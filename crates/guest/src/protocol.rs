@@ -533,6 +533,10 @@ pub struct Replay {
     pub has_prior_sessions: bool,
     /// The session ID the host resolved for `--resume`, if known on the host.
     pub resumed_session: Option<String>,
+    /// Absolute guest file paths that each replay pass snapshots before
+    /// starting the ACP server and restores (or removes if absent before) once
+    /// the server exits, so offline authentication cannot clobber kept state.
+    pub preserve_files: Vec<Vec<u8>>,
 }
 
 /// A share, as the guest mounts it.
@@ -1336,8 +1340,9 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// the run's certificate authority, the transcripts' directory and then the
 /// session files', each empty when there is none, the replay fields when
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
-/// `key` to unset, flags `r`/`m`, auth method, resumed session ID), and the
-/// prompt if there is one. Every string ends with a NUL. A start in a
+/// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, and
+/// absolute paths to preserve across each pass ended by an empty string), and
+/// the prompt if there is one. Every string ends with a NUL. A start in a
 /// terminal has its own tag, and the terminal's rows and columns, each a
 /// little-endian `u16`, before the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
@@ -1347,6 +1352,10 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             && (replay.auth_method.as_deref()).is_none_or(|method| is_name(method.as_bytes()))
             && (replay.resumed_session.as_deref()).is_none_or(|id| is_name(id.as_bytes()))
             && (replay.resumed_session.is_none() || replay.resume)
+            && replay
+                .preserve_files
+                .iter()
+                .all(|path| path.starts_with(b"/"))
     };
     if start.argv.is_empty()
         || start.env.iter().any(|(key, _)| !is_key(key))
@@ -1414,6 +1423,8 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
                 .as_bytes()
                 .to_vec(),
         );
+        replay_strings.extend(replay.preserve_files.iter().cloned());
+        replay_strings.push(Vec::new());
     }
     let strings = (start.argv.iter().cloned())
         .chain(variables)
@@ -1583,6 +1594,15 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         if resumed_session.is_some() && !resume {
             return Err(ProtocolError::Malformed);
         }
+        let mut preserve_files = Vec::new();
+        loop {
+            match strings.next() {
+                None => return Err(ProtocolError::Malformed),
+                Some(path) if path.is_empty() => break,
+                Some(path) if path.starts_with(b"/") => preserve_files.push(path),
+                Some(_) => return Err(ProtocolError::Malformed),
+            }
+        }
         Some(Replay {
             argv: replay_argv,
             env: replay_env,
@@ -1591,6 +1611,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
             resume,
             has_prior_sessions,
             resumed_session,
+            preserve_files,
         })
     };
     let prompt = strings.next();

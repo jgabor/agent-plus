@@ -22,9 +22,11 @@ use acp::{
 };
 use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -41,8 +43,8 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 /// standard input before signaling its process group.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(200);
 
-/// Maximum buffered bytes of replayed transcript messages in guest memory,
-/// matching SPEC.md's 256 MiB transcript limit.
+/// Maximum total bytes of replayed transcript messages per run, matching
+/// SPEC.md's 256 MiB transcript limit.
 const MAX_REPLAY_BYTES: usize = 256 << 20;
 
 /// Maximum `session/list` pages to follow via `nextCursor` so a looping server
@@ -51,6 +53,14 @@ const MAX_LIST_PAGES: usize = 64;
 
 /// Read chunk size from the ACP server's standard output.
 const READ_CHUNK: usize = 64 << 10;
+
+/// Known ACP setup `session/update` kinds that are never part of a turn's
+/// transcript and can be ignored without setting `left_out`.
+const IGNORED_UPDATES: &[&str] = &[
+    "available_commands_update",
+    "current_mode_update",
+    "config_option_update",
+];
 
 /// Options that steer one ACP replay pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +77,9 @@ pub struct Options {
     pub resume: bool,
     /// Specific session ID resolved on the host for `--resume`, if known.
     pub target_session: Option<String>,
+    /// Guest files to snapshot before each pass and restore (or remove if
+    /// absent before) once the ACP server exits.
+    pub preserve_files: Vec<PathBuf>,
 }
 
 /// Pre-run snapshot of non-child sessions present before the harness started.
@@ -92,13 +105,15 @@ pub struct Outcome {
     /// The session IDs that were loaded, in replay order.
     pub session_ids: Vec<String>,
     /// Emitted ACP JSON-RPC messages (each without trailing newline) for the
-    /// kept turns, ready to stream as `ToHost::Acp`.
+    /// kept turns, ready to stream as `ToHost::Acp`. Empty when using
+    /// [`stream_with_stop`].
     pub messages: Vec<Vec<u8>>,
     /// Whether the replay completed cleanly (as opposed to timing out, being
     /// stopped, exiting early, overflowing, or failing with an ACP error).
     pub completed: bool,
-    /// Whether something was left out (error, timeout, stop, oversized message,
-    /// or transcript size cap).
+    /// Whether something was left out (error, timeout, stop, oversized or
+    /// unparseable update, unbaselined reopened session, pagination cap, or
+    /// transcript size cap).
     pub left_out: bool,
 }
 
@@ -128,13 +143,20 @@ pub fn snapshot_with_stop(
     stop: impl Fn() -> bool,
 ) -> Option<Snapshot> {
     let replayer = Replayer::new_snapshot(options.clone());
-    let finished = drive(command, replayer, timeout, stop)?;
+    let finished = drive(
+        command,
+        &options.preserve_files,
+        replayer,
+        timeout,
+        stop,
+        |_| true,
+    )?;
     finished.into_snapshot()
 }
 
 /// Runs `command` (the harness's ACP server) offline within `timeout`,
 /// authenticates when configured, lists and loads every session created or
-/// changed since `snapshot`, converts `user_message_chunk` updates into
+/// resumed since `snapshot`, converts `user_message_chunk` updates into
 /// `session/prompt` turns, and returns the emitted ACP messages.
 pub fn run(command: Command, options: &Options, snapshot: &Snapshot, timeout: Duration) -> Outcome {
     run_with_stop(command, options, snapshot, timeout, || false)
@@ -148,35 +170,104 @@ pub fn run_with_stop(
     timeout: Duration,
     stop: impl Fn() -> bool,
 ) -> Outcome {
+    let mut messages = Vec::new();
+    let mut outcome = stream_with_stop(command, options, snapshot, timeout, stop, |msg| {
+        messages.push(msg);
+        true
+    });
+    outcome.messages = messages;
+    outcome
+}
+
+/// Like [`run_with_stop`], streaming each emitted ACP message directly to
+/// `emit` as turns finish instead of buffering the whole run in guest RAM.
+/// Stops early if `emit` returns `false`.
+pub fn stream_with_stop(
+    command: Command,
+    options: &Options,
+    snapshot: &Snapshot,
+    timeout: Duration,
+    stop: impl Fn() -> bool,
+    mut emit: impl FnMut(Vec<u8>) -> bool,
+) -> Outcome {
     let replayer = Replayer::new_replay(options.clone(), snapshot.clone());
-    match drive(command, replayer, timeout, stop) {
-        Some(finished) => finished.into_outcome(),
+    match drive(
+        command,
+        &options.preserve_files,
+        replayer,
+        timeout,
+        stop,
+        &mut emit,
+    ) {
+        Some(mut finished) => {
+            finished.flush_final(&mut emit);
+            finished.into_outcome()
+        }
         None => Outcome::failed(),
+    }
+}
+
+/// Saved pre-pass state of files in [`Options::preserve_files`].
+struct PreservedFiles {
+    entries: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl PreservedFiles {
+    fn capture(paths: &[PathBuf]) -> Self {
+        let entries = paths
+            .iter()
+            .map(|path| (path.clone(), fs::read(path).ok()))
+            .collect();
+        Self { entries }
+    }
+
+    fn restore(self) {
+        for (path, before) in self.entries {
+            match before {
+                Some(bytes) => {
+                    let _ = fs::write(&path, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
     }
 }
 
 /// Drives `replayer` against a spawned ACP server process group until it
 /// finishes, times out, hits `stop()`, or exits, then terminates the server
-/// and any surviving processes in its process group.
+/// and any surviving processes in its process group, and restores preserved
+/// files.
 fn drive(
     mut command: Command,
+    preserve_files: &[PathBuf],
     (mut replayer, initial): (Replayer, Vec<Vec<u8>>),
     timeout: Duration,
     stop: impl Fn() -> bool,
+    mut emit: impl FnMut(Vec<u8>) -> bool,
 ) -> Option<Replayer> {
     if stop() {
         return None;
     }
+    let preserved = PreservedFiles::capture(preserve_files);
     command
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let (mut child, status) = linux::spawn(&mut command).ok()?;
+    let (mut child, status) = match linux::spawn(&mut command) {
+        Ok(spawned) => spawned,
+        Err(_) => {
+            preserved.restore();
+            return None;
+        }
+    };
     let pid = child.id();
     let Some(mut stdout) = child.stdout.take() else {
         let _ = linux::kill_group(pid, true);
         let _ = status.recv_timeout(SHUTDOWN_GRACE);
+        preserved.restore();
         return None;
     };
     let writer = agent::write_lines(child.stdin.take());
@@ -203,7 +294,7 @@ fn drive(
             Ok(true) => match stdout.read(&mut buf) {
                 Ok(0) => break,
                 Ok(count) => {
-                    for line in replayer.feed(&buf[..count]) {
+                    for line in replayer.feed(&buf[..count], &mut emit) {
                         let _ = writer.send(Some(line));
                     }
                 }
@@ -237,6 +328,7 @@ fn drive(
     if linux::group_runs(pid) {
         let _ = linux::kill_group(pid, true);
     }
+    preserved.restore();
 
     Some(replayer)
 }
@@ -262,6 +354,7 @@ struct LoadTarget {
 
 /// Buffered turn accumulated from replayed `session/update` notifications.
 struct Turn {
+    session_id: String,
     prompt: Vec<Content>,
     updates: Vec<Vec<u8>>,
     /// True once any non-user update has been attached to this turn, so a
@@ -271,12 +364,21 @@ struct Turn {
     open_tool_calls: BTreeSet<String>,
 }
 
+/// A finished session's final turn kept back only until we know whether
+/// another turn follows in a later session, so only the run's very last turn
+/// omits its answer when cut short.
+struct HeldTurn {
+    turn: Turn,
+    model: Option<String>,
+    overflowed: bool,
+}
+
 /// Mode of [`Replayer`].
 enum Mode {
     /// Pre-run snapshot: list prior sessions and (when resuming) count updates
     /// in the resumed session without buffering message bytes.
     Snapshot,
-    /// Post-run replay: list and load every session created or changed since
+    /// Post-run replay: list and load every session created or resumed since
     /// the pre-run snapshot.
     Replay { snapshot: Snapshot },
 }
@@ -302,12 +404,15 @@ struct Replayer {
     preamble: Vec<Vec<u8>>,
     turns: Vec<Turn>,
     seen_updates: usize,
-    /// Accumulated output across loaded sessions.
+    /// The most recently completed turn held back until either another turn
+    /// arrives or the whole replay finishes.
+    held_last: Option<HeldTurn>,
+    /// Accumulated output metadata across loaded sessions.
     loaded_sessions: Vec<String>,
-    emitted_messages: Vec<Vec<u8>>,
     emitted_turn_id: i64,
-    buffered_bytes: usize,
+    emitted_bytes: usize,
     overflowed: bool,
+    sink_closed: bool,
     left_out: bool,
     /// Snapshot result when in [`Mode::Snapshot`].
     snapshot_result: Option<Snapshot>,
@@ -352,11 +457,12 @@ impl Replayer {
             preamble: Vec::new(),
             turns: Vec::new(),
             seen_updates: 0,
+            held_last: None,
             loaded_sessions: Vec::new(),
-            emitted_messages: Vec::new(),
             emitted_turn_id: 0,
-            buffered_bytes: 0,
+            emitted_bytes: 0,
             overflowed: false,
+            sink_closed: false,
             left_out: false,
             snapshot_result: None,
         };
@@ -373,11 +479,13 @@ impl Replayer {
     }
 
     fn is_finished(&self) -> bool {
-        matches!(self.stage, Stage::Done { .. })
+        matches!(self.stage, Stage::Done { .. }) || self.sink_closed
     }
 
     fn is_completed(&self) -> bool {
         matches!(self.stage, Stage::Done { completed: true })
+            && !self.overflowed
+            && !self.sink_closed
     }
 
     fn abort(&mut self) {
@@ -395,54 +503,105 @@ impl Replayer {
     }
 
     fn into_outcome(self) -> Outcome {
-        let completed = matches!(self.stage, Stage::Done { completed: true }) && !self.overflowed;
+        let completed = matches!(self.stage, Stage::Done { completed: true })
+            && !self.overflowed
+            && !self.sink_closed;
         let left_out = self.left_out || !completed;
         Outcome {
             session_ids: self.loaded_sessions,
-            messages: self.emitted_messages,
+            messages: Vec::new(),
             completed,
             left_out,
         }
     }
 
-    fn feed(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        let lines = self.lines.split(bytes);
+    fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
+        let (lines, dropped) = self.lines.split_checked(bytes);
+        if dropped {
+            self.left_out = true;
+        }
         let mut out = Vec::new();
         for line in lines {
             if self.is_finished() {
                 break;
             }
-            out.extend(self.message(&line));
+            out.extend(self.message(&line, emit));
         }
         out
     }
 
-    fn message(&mut self, line: &[u8]) -> Vec<Vec<u8>> {
+    fn message(&mut self, line: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
         let parsed = acp::read(line);
         match parsed {
-            Ok(Message::Response { id, result }) => self.answered(id, result),
+            Ok(Message::Response { id, result }) => self.answered(id, result, emit),
             Ok(Message::Notification(Notification::Update { session_id, update })) => {
                 if let Stage::Loading { target, .. } = &self.stage
                     && session_id == target.id
                 {
                     let skip = target.skip_updates;
                     let target_id = target.id.clone();
-                    self.record_update(&target_id, skip, update);
+                    self.record_update(&target_id, skip, update, emit);
                 }
                 Vec::new()
             }
-            Err(_) if self.try_record_session_info_update(line) => Vec::new(),
-            other => refuse_unexpected(other)
-                .and_then(|msg| encode_line(&msg))
-                .into_iter()
-                .collect(),
+            Err(_) if self.try_record_session_info_update(line, emit) => Vec::new(),
+            other => {
+                let refusal = refuse_unexpected(other);
+                if refusal.is_none() {
+                    self.check_unparsed_loading_line(line);
+                }
+                refusal
+                    .and_then(|msg| encode_line(&msg))
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// Marks `left_out` if `line` received during `session/load` is an
+    /// unparseable `session/update` for the loaded session (other than known
+    /// non-transcript setup updates) or garbled JSON.
+    fn check_unparsed_loading_line(&mut self, line: &[u8]) {
+        let Stage::Loading { target, .. } = &self.stage else {
+            return;
+        };
+        let Ok(value) = json::object(line, MAX_MESSAGE) else {
+            self.left_out = true;
+            return;
+        };
+        if value.get("method").and_then(Value::as_str) != Some(Method::Update.name()) {
+            return;
+        }
+        let Some(params) = value.get("params") else {
+            self.left_out = true;
+            return;
+        };
+        if params.get("sessionId").and_then(Value::as_str) != Some(target.id.as_str()) {
+            return;
+        }
+        let kind = params
+            .get("update")
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str);
+        if kind.is_some_and(|k| IGNORED_UPDATES.contains(&k)) {
+            return;
+        }
+        // Any other `session/update` for this session failed `acp::read`
+        // (for example an unsupported content block such as an image chunk).
+        self.seen_updates += 1;
+        if matches!(self.mode, Mode::Replay { .. }) && self.seen_updates > target.skip_updates {
+            self.left_out = true;
         }
     }
 
     /// Preserves ACP `session_info_update` notifications belonging to the
     /// currently loading session (which `crates/acp`'s `SessionUpdate` omits
     /// for live control sessions, but OpenCode emits during compaction replay).
-    fn try_record_session_info_update(&mut self, line: &[u8]) -> bool {
+    fn try_record_session_info_update(
+        &mut self,
+        line: &[u8],
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) -> bool {
         let Stage::Loading { target, .. } = &self.stage else {
             return false;
         };
@@ -455,11 +614,16 @@ impl Replayer {
         if matches!(self.mode, Mode::Snapshot) || self.seen_updates <= skip {
             return true;
         }
-        self.push_update_bytes(normalized);
+        self.push_update_bytes(normalized, skip == 0, emit);
         true
     }
 
-    fn answered(&mut self, id: Id, result: Result<Value, Error>) -> Vec<Vec<u8>> {
+    fn answered(
+        &mut self,
+        id: Id,
+        result: Result<Value, Error>,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) -> Vec<Vec<u8>> {
         let stage = std::mem::replace(&mut self.stage, Stage::Done { completed: false });
         match (stage, id) {
             (Stage::Initializing { id: expected }, Id::Number(got)) if got == expected => {
@@ -532,7 +696,7 @@ impl Replayer {
             ) if got == expected => match result {
                 Ok(val) => match Answer::read(Method::LoadSession, &val) {
                     Ok(Answer::LoadSession { config_options, .. }) => {
-                        self.handle_loaded(target, &config_options)
+                        self.handle_loaded(target, &config_options, emit)
                     }
                     _ => self.fail(),
                 },
@@ -630,10 +794,13 @@ impl Replayer {
             .get("nextCursor")
             .and_then(Value::as_str)
             .filter(|c| !c.is_empty())
-            && self.list_pages < MAX_LIST_PAGES
-            && self.seen_cursors.insert(next_cursor.to_owned())
         {
-            return self.send_list(Some(next_cursor.to_owned()));
+            if self.list_pages < MAX_LIST_PAGES && self.seen_cursors.insert(next_cursor.to_owned())
+            {
+                return self.send_list(Some(next_cursor.to_owned()));
+            }
+            // Stopped early due to page limit or repeated cursor.
+            self.left_out = true;
         }
         self.after_list()
     }
@@ -675,7 +842,11 @@ impl Replayer {
                 Vec::new()
             }
             Mode::Replay { snapshot } => {
-                let targets = select_replay_targets(&self.listed, &self.options, snapshot);
+                let (targets, skipped_unbaselined) =
+                    select_replay_targets(&self.listed, &self.options, snapshot);
+                if skipped_unbaselined {
+                    self.left_out = true;
+                }
                 self.queue = targets.into_iter().collect();
                 self.load_next()
             }
@@ -690,7 +861,7 @@ impl Replayer {
     }
 
     fn load_next(&mut self) -> Vec<Vec<u8>> {
-        if self.overflowed {
+        if self.overflowed || self.sink_closed {
             self.left_out = true;
             self.stage = Stage::Done { completed: false };
             return Vec::new();
@@ -736,6 +907,7 @@ impl Replayer {
         &mut self,
         target: LoadTarget,
         config_options: &[ConfigOption],
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) -> Vec<Vec<u8>> {
         match &self.mode {
             Mode::Snapshot => {
@@ -754,30 +926,36 @@ impl Replayer {
                     .then(|| config_options.iter().find_map(ConfigOption::model))
                     .flatten()
                     .map(str::to_owned);
-                self.emit_session_turns(&target, model);
+                self.finish_session_turns(&target, model, emit);
                 self.loaded_sessions.push(target.id);
                 self.load_next()
             }
         }
     }
 
-    fn record_update(&mut self, session_id: &str, skip_updates: usize, update: SessionUpdate) {
+    fn record_update(
+        &mut self,
+        session_id: &str,
+        skip_updates: usize,
+        update: SessionUpdate,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) {
         self.seen_updates += 1;
         if matches!(self.mode, Mode::Snapshot) || self.seen_updates <= skip_updates {
             return;
         }
-        if self.overflowed {
+        if self.overflowed || self.sink_closed {
             return;
         }
         match update {
             SessionUpdate::UserMessage(content) => {
                 let size = content_size(&content);
-                if self.buffered_bytes.saturating_add(size) > MAX_REPLAY_BYTES {
+                if self.emitted_bytes.saturating_add(size) > MAX_REPLAY_BYTES {
                     self.overflowed = true;
                     self.left_out = true;
                     return;
                 }
-                self.buffered_bytes += size;
+                self.emitted_bytes += size;
                 if let Some(turn) = self.turns.last_mut()
                     && !turn.has_updates
                 {
@@ -789,7 +967,24 @@ impl Replayer {
                     }
                     return;
                 }
+                // A new turn is starting: flush any turn held back from a
+                // previous session, and when `!read_model` flush the just-ended
+                // turn of this session immediately so memory stays O(1 turn).
+                self.flush_held_as_non_last(emit);
+                if !self.options.read_model {
+                    if skip_updates == 0 {
+                        for msg in std::mem::take(&mut self.preamble) {
+                            self.emit_bytes(msg, emit);
+                        }
+                    } else {
+                        self.preamble.clear();
+                    }
+                    if let Some(finished) = self.turns.pop() {
+                        self.emit_turn(finished, None, false, false, emit);
+                    }
+                }
                 self.turns.push(Turn {
+                    session_id: session_id.to_owned(),
                     prompt: vec![content],
                     updates: Vec::new(),
                     has_updates: false,
@@ -805,83 +1000,156 @@ impl Replayer {
                     update: other,
                 });
                 match message.write() {
-                    Ok(line) => self.push_update_bytes(line.into_bytes()),
+                    Ok(line) => self.push_update_bytes(line.into_bytes(), skip_updates == 0, emit),
                     Err(_) => self.left_out = true,
                 }
             }
         }
     }
 
-    fn push_update_bytes(&mut self, bytes: Vec<u8>) {
-        if self.overflowed {
+    fn push_update_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        keep_preamble: bool,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) {
+        if self.overflowed || self.sink_closed {
             return;
         }
-        if self.buffered_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
+        if self.emitted_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
             self.overflowed = true;
             self.left_out = true;
             return;
         }
-        self.buffered_bytes += bytes.len();
+        self.emitted_bytes += bytes.len();
         match self.turns.last_mut() {
             Some(turn) => {
                 turn.has_updates = true;
                 turn.updates.push(bytes);
             }
-            None => self.preamble.push(bytes),
+            None if keep_preamble => {
+                if !self.options.read_model {
+                    self.flush_held_as_non_last(emit);
+                    self.emit_bytes(bytes, emit);
+                } else {
+                    self.preamble.push(bytes);
+                }
+            }
+            None => {}
         }
     }
 
-    fn emit_session_turns(&mut self, target: &LoadTarget, model: Option<String>) {
-        if target.skip_updates == 0 {
-            self.emitted_messages
-                .extend(std::mem::take(&mut self.preamble));
-        } else {
-            self.preamble.clear();
+    fn finish_session_turns(
+        &mut self,
+        target: &LoadTarget,
+        model: Option<String>,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) {
+        let preamble = std::mem::take(&mut self.preamble);
+        let mut turns = std::mem::take(&mut self.turns);
+        if turns.is_empty() {
+            if target.skip_updates == 0 && !preamble.is_empty() {
+                self.flush_held_as_non_last(emit);
+                for msg in preamble {
+                    self.emit_bytes(msg, emit);
+                }
+            }
+            return;
         }
+        self.flush_held_as_non_last(emit);
+        if target.skip_updates == 0 {
+            for msg in preamble {
+                self.emit_bytes(msg, emit);
+            }
+        }
+        let last = turns.pop().expect("non-empty turns");
+        for turn in turns {
+            self.emit_turn(turn, model.as_deref(), false, false, emit);
+        }
+        self.held_last = Some(HeldTurn {
+            turn: last,
+            model,
+            overflowed: self.overflowed,
+        });
+    }
+
+    fn flush_held_as_non_last(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
+        if let Some(held) = self.held_last.take() {
+            self.emit_turn(
+                held.turn,
+                held.model.as_deref(),
+                false,
+                held.overflowed,
+                emit,
+            );
+        }
+    }
+
+    /// Flushes the final held turn after the replay loop exits.
+    fn flush_final(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
+        if let Some(held) = self.held_last.take() {
+            let cut_short = held.overflowed || !self.is_completed();
+            self.emit_turn(held.turn, held.model.as_deref(), true, cut_short, emit);
+        }
+    }
+
+    fn emit_turn(
+        &mut self,
+        turn: Turn,
+        model: Option<&str>,
+        is_run_last: bool,
+        truncated: bool,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) {
+        self.emitted_turn_id += 1;
+        let id = Id::Number(self.emitted_turn_id);
+        let prompt_msg = Message::Request {
+            id: id.clone(),
+            request: Request::Prompt {
+                session_id: turn.session_id,
+                prompt: turn.prompt,
+            },
+        };
+        let Ok(prompt_line) = prompt_msg.write() else {
+            self.left_out = true;
+            return;
+        };
+        self.emit_bytes(prompt_line.into_bytes(), emit);
+        for update in turn.updates {
+            self.emit_bytes(update, emit);
+        }
+        let unfinished = truncated || !turn.has_updates || !turn.open_tool_calls.is_empty();
+        if is_run_last && unfinished {
+            return;
+        }
+        let stop_reason = if unfinished {
+            StopReason::Cancelled
+        } else {
+            StopReason::EndTurn
+        };
         let meta = TranscriptMeta {
             time: None,
             usage: None,
-            model,
+            model: model.map(str::to_owned),
         };
-        let turns = std::mem::take(&mut self.turns);
-        let total = turns.len();
-        for (index, turn) in turns.into_iter().enumerate() {
-            let is_last = index + 1 == total;
-            self.emitted_turn_id += 1;
-            let id = Id::Number(self.emitted_turn_id);
-            let prompt_msg = Message::Request {
-                id: id.clone(),
-                request: Request::Prompt {
-                    session_id: target.id.clone(),
-                    prompt: turn.prompt,
-                },
-            };
-            let Ok(prompt_line) = prompt_msg.write() else {
-                self.left_out = true;
-                continue;
-            };
-            self.emitted_messages.push(prompt_line.into_bytes());
-            self.emitted_messages.extend(turn.updates);
-            let cut_short = is_last
-                && (self.overflowed || !turn.has_updates || !turn.open_tool_calls.is_empty());
-            if cut_short {
-                continue;
-            }
-            let answer_result = Answer::Prompt {
-                stop_reason: StopReason::EndTurn,
-            }
-            .value_with_meta(&meta);
-            match answer_result.ok().and_then(|result| {
-                (Message::Response {
-                    id,
-                    result: Ok(result),
-                })
-                .write()
-                .ok()
-            }) {
-                Some(answer_line) => self.emitted_messages.push(answer_line.into_bytes()),
-                None => self.left_out = true,
-            }
+        let answer_result = Answer::Prompt { stop_reason }.value_with_meta(&meta);
+        match answer_result.ok().and_then(|result| {
+            (Message::Response {
+                id,
+                result: Ok(result),
+            })
+            .write()
+            .ok()
+        }) {
+            Some(answer_line) => self.emit_bytes(answer_line.into_bytes(), emit),
+            None => self.left_out = true,
+        }
+    }
+
+    fn emit_bytes(&mut self, bytes: Vec<u8>, emit: &mut impl FnMut(Vec<u8>) -> bool) {
+        if !self.sink_closed && !emit(bytes) {
+            self.sink_closed = true;
+            self.left_out = true;
         }
     }
 }
@@ -932,30 +1200,37 @@ fn newest_session<'a>(listed: &'a [ListedSession], cwd: &str) -> Option<&'a List
     })
 }
 
-/// Selects every session created or changed since `snapshot`, ordered
-/// chronologically (oldest `updatedAt` first) for replay.
+/// Selects every session created or resumed since `snapshot`, ordered
+/// chronologically (oldest `updatedAt` first) for replay. Returns `(targets,
+/// skipped_unbaselined)` where `skipped_unbaselined` is true if a pre-existing
+/// non-resumed session changed (e.g. reopened mid-run) so its old turns are
+/// skipped rather than duplicated, signaling `left_out`.
 fn select_replay_targets(
     listed: &[ListedSession],
     options: &Options,
     snapshot: &Snapshot,
-) -> Vec<LoadTarget> {
+) -> (Vec<LoadTarget>, bool) {
     // Direct target with no pre-run snapshot (e.g. targeted crate test).
     if snapshot.prior.is_empty()
         && snapshot.resumed.is_none()
         && let Some(target_id) = &options.target_session
     {
         let found = listed.iter().find(|s| s.id == *target_id);
-        return vec![LoadTarget {
-            id: target_id.clone(),
-            cwd: found.map_or_else(|| options.cwd.clone(), |s| s.cwd.clone()),
-            updated_at: found.and_then(|s| s.updated_at.clone()),
-            skip_updates: 0,
-        }];
+        return (
+            vec![LoadTarget {
+                id: target_id.clone(),
+                cwd: found.map_or_else(|| options.cwd.clone(), |s| s.cwd.clone()),
+                updated_at: found.and_then(|s| s.updated_at.clone()),
+                skip_updates: 0,
+            }],
+            false,
+        );
     }
 
     let resumed_id = snapshot.resumed.as_ref().map(|(id, _)| id.as_str());
     let resumed_skip = snapshot.resumed.as_ref().map_or(0, |(_, skip)| *skip);
     let mut targets = Vec::new();
+    let mut skipped_unbaselined = false;
     for session in listed {
         let is_resumed = resumed_id == Some(session.id.as_str());
         let is_new = !snapshot.prior.contains_key(&session.id);
@@ -963,13 +1238,18 @@ fn select_replay_targets(
             .prior
             .get(&session.id)
             .is_some_and(|before| *before != session.updated_at);
-        if is_new || is_changed || is_resumed {
+        if is_new || is_resumed {
             targets.push(LoadTarget {
                 id: session.id.clone(),
                 cwd: session.cwd.clone(),
                 updated_at: session.updated_at.clone(),
                 skip_updates: if is_resumed { resumed_skip } else { 0 },
             });
+        } else if is_changed {
+            // An older session was modified without a pre-run update baseline:
+            // skip it rather than duplicating its earlier turns, and report
+            // `LeftOut`.
+            skipped_unbaselined = true;
         }
     }
     // Always load an explicitly resumed session directly even if `session/list`
@@ -988,7 +1268,7 @@ fn select_replay_targets(
         compare_updated_at(a.updated_at.as_deref(), b.updated_at.as_deref())
             .then_with(|| a.id.cmp(&b.id))
     });
-    targets
+    (targets, skipped_unbaselined)
 }
 
 /// Compares optional RFC 3339 timestamps by UTC instant, falling back to
@@ -1170,9 +1450,36 @@ fn content_size(content: &Content) -> usize {
 mod tests {
     use super::*;
     use std::cmp::Ordering;
+    use std::process::Command;
 
     #[test]
-    fn rfc3339_comparison_handles_fractional_seconds_and_offsets() {
+    fn rfc3339_parser_matches_gnu_date_oracle_and_compares_correctly() {
+        let samples = [
+            "1970-01-01T00:00:00Z",
+            "2000-02-29T23:59:59.5Z",
+            "2024-02-29T12:34:56.007890123Z",
+            "2026-06-01T00:00:05Z",
+            "2026-06-01T00:00:05.123Z",
+            "2026-06-01T02:00:05+02:00",
+            "2026-12-31T23:30:00-05:30",
+            "2027-01-01T00:00:00+09:00",
+        ];
+        for sample in samples {
+            let output = Command::new("/bin/date")
+                .args(["-u", "-d", sample, "+%s %N"])
+                .output()
+                .expect("GNU date is available on Linux");
+            assert!(output.status.success(), "{sample}: {output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            let mut parts = text.split_whitespace();
+            let expected_secs: i64 = parts.next().unwrap().parse().unwrap();
+            let expected_nanos: u32 = parts.next().unwrap().parse().unwrap();
+            assert_eq!(
+                parse_rfc3339_utc(sample),
+                Some((expected_secs, expected_nanos)),
+                "mismatch for {sample}"
+            );
+        }
         assert_eq!(
             compare_updated_at(
                 Some("2026-06-01T00:00:05Z"),
@@ -1187,12 +1494,15 @@ mod tests {
             ),
             Ordering::Equal
         );
-        assert_eq!(
-            compare_updated_at(
-                Some("2026-06-01T02:00:04+02:00"),
-                Some("2026-06-01T00:00:05Z")
-            ),
-            Ordering::Less
-        );
+        for invalid in [
+            "",
+            "not-a-date",
+            "2026-13-01T00:00:00Z",
+            "2026-06-01T00:00:05.",
+            "2026-06-01T00:00:05",
+            "2026-06-01T00:00:05+25:00",
+        ] {
+            assert_eq!(parse_rfc3339_utc(invalid), None, "{invalid}");
+        }
     }
 }

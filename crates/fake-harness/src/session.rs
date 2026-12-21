@@ -73,6 +73,9 @@ pub fn serve(arguments: &[String]) {
     {
         let _ = fs::write(pid_file, child.id().to_string());
     }
+    if let Some(write_file) = env::var_os("FAKE_HARNESS_ACP_WRITE_FILE") {
+        let _ = fs::write(write_file, r#"{"methodId":"gemini-api-key"}"#);
+    }
     let mut client = Client {
         received,
         sent: 0,

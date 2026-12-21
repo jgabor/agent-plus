@@ -1036,14 +1036,24 @@ impl Lines {
     }
 
     /// Each line that `output` ends, without its line feed.
-    pub(crate) fn split(&mut self, mut output: &[u8]) -> Vec<Vec<u8>> {
+    pub(crate) fn split(&mut self, output: &[u8]) -> Vec<Vec<u8>> {
+        self.split_checked(output).0
+    }
+
+    /// Each line that `output` ends, without its line feed, plus whether any
+    /// line exceeded [`MAX_MESSAGE`] and was discarded.
+    pub(crate) fn split_checked(&mut self, mut output: &[u8]) -> (Vec<Vec<u8>>, bool) {
         let mut lines = Vec::new();
+        let mut dropped = false;
         while !output.is_empty() {
             let end = output.iter().position(|byte| *byte == b'\n');
             let (part, rest) = output.split_at(end.unwrap_or(output.len()));
             if let Some(line) = &mut self.line {
                 match line.len() + part.len() > MAX_MESSAGE {
-                    true => self.line = None,
+                    true => {
+                        self.line = None;
+                        dropped = true;
+                    }
                     false => line.extend_from_slice(part),
                 }
             }
@@ -1053,7 +1063,7 @@ impl Lines {
                 lines.extend(self.line.replace(Vec::new()));
             }
         }
-        lines
+        (lines, dropped)
     }
 }
 

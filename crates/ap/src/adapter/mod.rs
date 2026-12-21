@@ -1365,6 +1365,12 @@ pub fn replay(
                 resume,
                 has_prior_sessions,
                 resumed_session,
+                // `agy acp`'s `authenticate` writes this cache file; restore it
+                // after each replay pass so `AUTH login` + `PERSIST home` keeps
+                // its remembered sign-in state intact.
+                preserve_files: vec![
+                    b"/home/agent/.gemini/antigravity-cli/cache/acp-auth-state.json".to_vec(),
+                ],
             })
         }
         Harness::Claude | Harness::Codex | Harness::OpenCode => None,

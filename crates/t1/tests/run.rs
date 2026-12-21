@@ -4770,30 +4770,40 @@ fn replay_failure_reports_left_out_and_keeps_harness_exit_status() {
 #[test]
 fn replay_killed_run_leaves_no_transcript() {
     let scratch = scratch("trace-replay-killed");
+    let wait_and_stop = |agent: &str, marker: &str| {
+        let command = run_command(
+            &scratch,
+            agent,
+            &format!("text {marker}\nawait never.txt"),
+            &[],
+        );
+        let (mut run, name, _) = start_run(&scratch, command);
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        loop {
+            let logs = scratch.ap(&["logs", &name]);
+            if String::from_utf8_lossy(&logs.stdout).contains(&format!("{marker}\n")) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{logs:?}");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(10));
+        }
+        printed(&scratch.ap(&["stop", &name]), "");
+        let status = wait_within(&mut run, Duration::from_secs(60));
+        printed(
+            &scratch.ap(&["trace", &name]),
+            "run: - in, - out, - total, cost -\n",
+        );
+        printed(&scratch.ap(&["trace", "--json", &name]), "");
+        status
+    };
+
     // 1. Signal-killed run leaves no replay transcript.
     scratch.build("killed-replay", &fake_antigravity(""));
-    let command = run_command(&scratch, "killed-replay", "text one\nawait never.txt", &[]);
-    let (mut run, name, _) = start_run(&scratch, command);
-    let deadline = Instant::now() + SHOWN_WITHIN;
-    loop {
-        let logs = scratch.ap(&["logs", &name]);
-        if String::from_utf8_lossy(&logs.stdout).contains("one\n") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{logs:?}");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(10));
-    }
-    printed(&scratch.ap(&["stop", &name]), "");
-    wait_within(&mut run, Duration::from_secs(60));
-    printed(
-        &scratch.ap(&["trace", &name]),
-        "run: - in, - out, - total, cost -\n",
-    );
-    printed(&scratch.ap(&["trace", "--json", &name]), "");
+    let _ = wait_and_stop("killed-replay", "one");
 
     // 2. Stopped run whose harness catches SIGTERM and exits 0 (testing the
     // `Relays::was_stopped` branch) also leaves no replay transcript.
@@ -4801,29 +4811,45 @@ fn replay_killed_run_leaves_no_transcript() {
         "stopped-clean",
         &fake_antigravity("ENV FAKE_HARNESS_EXIT_ON_TERM 1\n"),
     );
-    let command = run_command(&scratch, "stopped-clean", "text two\nawait never.txt", &[]);
-    let (mut run, name, _) = start_run(&scratch, command);
+    let status = wait_and_stop("stopped-clean", "two");
+    assert_eq!(status.code(), Some(0), "{status:?}");
+
+    // 3. `ap stop` ends a stalled pre-run replay snapshot cleanly without
+    // waiting for the 10-second host grace poweroff (exit 137).
+    let mark_dir = scratch.root.join("stop-mark");
+    fs::create_dir_all(&mark_dir).unwrap();
+    let mark_file = mark_dir.join("stalled");
+    scratch.build(
+        "stalled-snapshot",
+        &fake_antigravity(&format!(
+            "PERSIST sessions\n\
+             SHARE {} /stop-mark rw\n\
+             ENV FAKE_HARNESS_REPLAY_STALL list\n\
+             ENV FAKE_HARNESS_STALL_MARK /stop-mark/stalled\n",
+            mark_dir.display()
+        )),
+    );
+    let mut command = run_command(&scratch, "stalled-snapshot", "text never", &[]);
+    let mut run = Started(command.spawn().unwrap());
     let deadline = Instant::now() + SHOWN_WITHIN;
-    loop {
-        let logs = scratch.ap(&["logs", &name]);
-        if String::from_utf8_lossy(&logs.stdout).contains("two\n") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{logs:?}");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
+    while !mark_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "pre-run snapshot never reached stall"
+        );
+        #[expect(clippy::disallowed_methods, reason = "polls for the stall marker file")]
         thread::sleep(Duration::from_millis(10));
     }
+    let rows = scratch.ps();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let name = rows[0].split_whitespace().next().unwrap().to_owned();
     printed(&scratch.ap(&["stop", &name]), "");
     let status = wait_within(&mut run, Duration::from_secs(60));
-    assert_eq!(status.code(), Some(0), "{status:?}");
-    printed(
-        &scratch.ap(&["trace", &name]),
-        "run: - in, - out, - total, cost -\n",
+    assert_eq!(
+        status.code(),
+        Some(128 + 15),
+        "expected clean SIGTERM exit from stopped pre-run snapshot, not poweroff: {status:?}"
     );
-    printed(&scratch.ap(&["trace", "--json", &name]), "");
 }
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.

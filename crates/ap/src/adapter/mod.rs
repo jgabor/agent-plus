@@ -1320,10 +1320,7 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
 /// The guest directory and format that `harness` keeps the session file of a
 /// run in the guest directory `directory` in, when the guest reads the run's
 /// turns from it, as [`guest::transcript`] says.
-pub fn session_files(
-    harness: Harness,
-    directory: &str,
-) -> Option<guest::protocol::SessionFiles> {
+pub fn session_files(harness: Harness, directory: &str) -> Option<guest::protocol::SessionFiles> {
     match harness {
         Harness::Claude => Some(claude::session_files(directory)),
         Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,

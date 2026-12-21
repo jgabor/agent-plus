@@ -226,7 +226,10 @@ fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
     assert_eq!(got[0].0, Ok(StopReason::MaxTokens));
     assert_eq!(got[1].0, Ok(StopReason::Refusal));
     assert_eq!(got[2].0, Ok(StopReason::Cancelled));
-    assert_eq!(got[3].0, Err("Not logged in · Please run /login".to_owned()));
+    assert_eq!(
+        got[3].0,
+        Err("Not logged in · Please run /login".to_owned())
+    );
     assert_eq!(got[4].0, Ok(StopReason::EndTurn));
     assert_eq!(
         got[4].1.usage,
@@ -327,7 +330,10 @@ fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() 
     fs::write(dir.join("notes.jsonl"), "not json\n").unwrap();
 
     // Append a new resumed turn live and observe `session/prompt` arrive while still active.
-    let mut file = fs::File::options().append(true).open(&session_path).unwrap();
+    let mut file = fs::File::options()
+        .append(true)
+        .open(&session_path)
+        .unwrap();
     writeln!(
         file,
         r#"{{"type":"user","isSidechain":false,"message":{{"role":"user","content":"New turn."}}}}"#
@@ -389,7 +395,10 @@ fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() 
             thought_tokens: None,
         })
     );
-    assert!(joined.contains(r#""amount":0.05,"currency":"USD""#), "{joined}");
+    assert!(
+        joined.contains(r#""amount":0.05,"currency":"USD""#),
+        "{joined}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

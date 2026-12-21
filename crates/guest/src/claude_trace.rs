@@ -61,9 +61,7 @@ pub fn is_uuid(text: &[u8]) -> bool {
 
 /// Whether `name` is a Claude Code session file (`<uuid>.jsonl`).
 pub fn is_session_file(name: &OsStr) -> bool {
-    name.as_bytes()
-        .strip_suffix(b".jsonl")
-        .is_some_and(is_uuid)
+    name.as_bytes().strip_suffix(b".jsonl").is_some_and(is_uuid)
 }
 
 /// Known Claude Code session-file entry types that carry internal metadata or

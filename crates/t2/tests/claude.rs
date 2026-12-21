@@ -1141,13 +1141,14 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         Some("USD"),
         "{json1}"
     );
-    let answers1: Vec<&Value> = lines1.iter().filter(|m| m.get("result").is_some()).collect();
+    let answers1: Vec<&Value> = lines1
+        .iter()
+        .filter(|m| m.get("result").is_some())
+        .collect();
     assert_eq!(answers1.len(), 1, "expected 1 turn answer:\n{json1}");
-    let (ans1, meta1) = acp::Answer::read_with_meta(
-        acp::Method::Prompt,
-        answers1[0].get("result").unwrap(),
-    )
-    .unwrap_or_else(|e| panic!("invalid turn answer: {e:?}\n{json1}"));
+    let (ans1, meta1) =
+        acp::Answer::read_with_meta(acp::Method::Prompt, answers1[0].get("result").unwrap())
+            .unwrap_or_else(|e| panic!("invalid turn answer: {e:?}\n{json1}"));
     assert_eq!(
         ans1,
         acp::Answer::Prompt {
@@ -1228,13 +1229,18 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         }),
         "missing agent_thought_chunk:\n{json2}"
     );
-    let answers2: Vec<&Value> = lines2.iter().filter(|m| m.get("result").is_some()).collect();
-    assert_eq!(answers2.len(), 1, "expected 1 turn answer in run2:\n{json2}");
-    let (ans2, meta2) = acp::Answer::read_with_meta(
-        acp::Method::Prompt,
-        answers2[0].get("result").unwrap(),
-    )
-    .unwrap_or_else(|e| panic!("invalid turn answer in run2: {e:?}\n{json2}"));
+    let answers2: Vec<&Value> = lines2
+        .iter()
+        .filter(|m| m.get("result").is_some())
+        .collect();
+    assert_eq!(
+        answers2.len(),
+        1,
+        "expected 1 turn answer in run2:\n{json2}"
+    );
+    let (ans2, meta2) =
+        acp::Answer::read_with_meta(acp::Method::Prompt, answers2[0].get("result").unwrap())
+            .unwrap_or_else(|e| panic!("invalid turn answer in run2: {e:?}\n{json2}"));
     assert_eq!(
         ans2,
         acp::Answer::Prompt {

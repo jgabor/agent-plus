@@ -2195,13 +2195,13 @@ fn antigravity_truncates_global_system_text_past_24000_bytes() {
     assert!(at.requests.iter().any(|r| r.contains(start)), "{at:?}");
     assert!(at.requests.iter().any(|r| r.contains(end)), "{at:?}");
 
-    // Over 24,000 bytes, Antigravity truncates `~/.gemini/AGENTS.md` on a line
-    // boundary, so the end marker never reaches the model.
+    // Over 24,000 bytes (24,001), Antigravity truncates `~/.gemini/AGENTS.md`
+    // on a line boundary, so the end marker never reaches the model.
     let over_dir = scratch.root.join("over-limit");
     fs::create_dir_all(&over_dir).unwrap();
     fs::write(
         over_dir.join("system.md"),
-        padded_system(start, end, 24_500),
+        padded_system(start, end, 24_001),
     )
     .unwrap();
     build_antigravity(

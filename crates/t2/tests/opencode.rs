@@ -2820,20 +2820,24 @@ fn opencode_skips_global_system_text_past_512_kib() {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
 
+    let run_case = |size: usize| -> Vec<String> {
+        fs::write(dir.join("system.md"), padded_system(start, end, size)).unwrap();
+        build_with_provider(
+            &scratch,
+            port,
+            "anthropic",
+            "MODEL anthropic/claude-haiku-5-5\nSYSTEM ./system.md\n",
+        );
+        forget_requests(&upstream);
+        let run = scratch.ap_command(&["run", "opencode", "-p", "Say hi."]);
+        let ran = reaching(run, &upstream).output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        requests(&upstream)
+    };
+
     // At exactly 512 KiB (524,288 bytes), OpenCode 2.5.1 reads the whole
     // `~/.config/opencode/AGENTS.md` and sends both markers.
-    fs::write(dir.join("system.md"), padded_system(start, end, 512 * 1024)).unwrap();
-    build_with_provider(
-        &scratch,
-        port,
-        "anthropic",
-        "MODEL anthropic/claude-haiku-5-5\nSYSTEM ./system.md\n",
-    );
-    forget_requests(&upstream);
-    let run = scratch.ap_command(&["run", "opencode", "-p", "Say hi."]);
-    let ran = reaching(run, &upstream).output().unwrap();
-    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-    let at_requests = requests(&upstream);
+    let at_requests = run_case(512 * 1024);
     assert!(
         at_requests
             .iter()
@@ -2843,22 +2847,7 @@ fn opencode_skips_global_system_text_past_512_kib() {
 
     // At 512 KiB + 1 byte (524,289 bytes), OpenCode 2.5.1 skips the file
     // completely, so neither marker reaches the model.
-    fs::write(
-        dir.join("system.md"),
-        padded_system(start, end, 512 * 1024 + 1),
-    )
-    .unwrap();
-    build_with_provider(
-        &scratch,
-        port,
-        "anthropic",
-        "MODEL anthropic/claude-haiku-5-5\nSYSTEM ./system.md\n",
-    );
-    forget_requests(&upstream);
-    let run = scratch.ap_command(&["run", "opencode", "-p", "Say hi."]);
-    let ran = reaching(run, &upstream).output().unwrap();
-    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-    let over_requests = requests(&upstream);
+    let over_requests = run_case(512 * 1024 + 1);
     assert!(!over_requests.is_empty());
     assert!(
         !over_requests

@@ -837,7 +837,7 @@ fn a_wait_fails_once_its_time_passes() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn claude_code_reads_system_text_past_40k_and_skips_past_4_mib() {
+fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
     let scratch = Scratch::new("claude-system-limit");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -879,16 +879,20 @@ fn claude_code_reads_system_text_past_40k_and_skips_past_4_mib() {
         requests(&upstream)
     };
 
-    // At 45,000 bytes (past Claude Code's 40,000-char warning threshold),
-    // `~/.claude/CLAUDE.md` still arrives whole.
-    let kept = run_case("claude-45k", "CLAUDE_45K_START", "CLAUDE_45K_END", 45_000);
+    // At exactly 4 MiB (4,194,304 bytes), `~/.claude/CLAUDE.md` arrives whole.
+    let kept = run_case(
+        "claude-at-4mib",
+        "CLAUDE_AT_START",
+        "CLAUDE_AT_END",
+        4 * 1024 * 1024,
+    );
     assert!(
         kept.iter()
-            .any(|r| r.contains("CLAUDE_45K_START") && r.contains("CLAUDE_45K_END")),
-        "expected 45,000-byte ~/.claude/CLAUDE.md to arrive whole"
+            .any(|r| r.contains("CLAUDE_AT_START") && r.contains("CLAUDE_AT_END")),
+        "expected 4 MiB ~/.claude/CLAUDE.md to arrive whole"
     );
 
-    // Past 4 MiB (4,194,304 bytes), Claude Code 2.1.323 skips `~/.claude/CLAUDE.md`.
+    // Past 4 MiB (4,194,305 bytes), Claude Code 2.1.323 skips `~/.claude/CLAUDE.md`.
     let kept = run_case(
         "claude-over-4mib",
         "CLAUDE_OVER_START",

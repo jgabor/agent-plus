@@ -1,8 +1,9 @@
 //! `ap lint`, from SPEC.md's `ap lint` section: how it prints what it
 //! finds, what it reads and what it can't, and the rules `system-size`,
-//! `skill-size`, `duplicate-text`, `rule-conflict`, and `trigger-overlap`.
-//! The rules' own checks are the `lint` crate's. Each test runs the real
-//! `ap` with a home of its own, a `PATH` that holds nothing, and no VM.
+//! `system-unread`, `skill-size`, `duplicate-text`, `rule-conflict`, and
+//! `trigger-overlap`. The rules' own checks are the `lint` crate's. Each test
+//! runs the real `ap` with a home of its own, a `PATH` that holds nothing, and
+//! no VM.
 
 mod common;
 
@@ -1574,11 +1575,38 @@ fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without
     ]);
     assert_eq!(printed(&scratch.ap(&["lint"]), 0), missing_version);
 
+    // An oversized `SYSTEM` file under an unlocked version-dependent harness
+    // gets only `system-size`, not a missing-version `not checked` warning.
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode\nSYSTEM ./huge.md\n"),
+        ("huge.md", &padded("Intro.\n".to_string(), MAX_FILE + 1)),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: system-size: ./huge.md is over 1 MiB, the most that `ap lint` reads"
+        ]
+    );
+
+    // An exact `AGENT` version overrides a stale lockfile of the same harness.
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode:2.5.1\nSYSTEM ./sys.md\n"),
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nHARNESS opencode 2.4.3 {digest}\n"),
+        ),
+        ("sys.md", &over),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), flagged);
+
     // An unreadable lockfile emits only its own `not checked` warning, not two.
-    scratch.write(&[(
-        "Agentfile.lock",
-        &padded("LOCK 1\n".to_string(), MAX_FILE + 1),
-    )]);
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode\nSYSTEM ./sys.md\n"),
+        (
+            "Agentfile.lock",
+            &padded("LOCK 1\n".to_string(), MAX_FILE + 1),
+        ),
+    ]);
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [

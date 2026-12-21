@@ -564,16 +564,14 @@ pub fn read(
     if let Ok(settings) = Settings::read(&instructions) {
         let exact = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
         texts_harness = Some(settings.agent.harness);
-        texts_version = lock
-            .harness
-            .as_ref()
-            .and_then(|locked| {
-                (locked.harness == settings.agent.harness
-                    && (!exact(&settings.agent.version)
-                        || locked.version == settings.agent.version))
-                    .then(|| locked.version.clone())
-            })
-            .or_else(|| exact(&settings.agent.version).then(|| settings.agent.version.clone()));
+        texts_version = if exact(&settings.agent.version) {
+            Some(settings.agent.version.clone())
+        } else {
+            lock.harness
+                .as_ref()
+                .filter(|locked| locked.harness == settings.agent.harness)
+                .map(|locked| locked.version.clone())
+        };
         if update {
             lock.forget(&settings.agent);
         } else {

@@ -15,8 +15,8 @@ set -eu
 #    active in `ap trace`, and `ap trace --json` holds the `session/update`
 #    messages the client received in order, both while active and once finished.
 # 4. An unknown run exits 1, `ap ps -a` lists the finished runs, and after
-#    `ap rm <agent>`, the transcripts are deleted and `ap trace` says so on
-#    standard error and exits 1.
+#    `ap rm <agent>`, the runs and transcripts are deleted and `ap trace`
+#    reports on standard error that no run has that name and exits 1.
 
 control=$(cd "$(dirname "$0")/17-control" && pwd)
 # shellcheck source=SCRIPTDIR/17-control/lib.sh
@@ -82,10 +82,14 @@ trace_ok() {
 }
 
 # Runs `ap trace` with `$2...` into `$1` and `$1.err`, and fails unless it
-# exits 1 with empty stdout and non-empty stderr naming `$2` (the last arg).
+# exits 1 with empty stdout and stderr saying no run has that name. The run
+# name is the last argument.
 trace_missing() {
   out=$1
   shift
+  for last in "$@"; do
+    run_name=$last
+  done
   status=0
   timeout -k 5 60 ap trace "$@" </dev/null >"$out" 2>"$out.err" || status=$?
   if [ "$status" -ne 1 ]; then
@@ -94,8 +98,9 @@ trace_missing() {
   if [ -s "$out" ]; then
     fail "ap trace $* wrote standard output on failure:" "$out" "$out.err"
   fi
-  if [ ! -s "$out.err" ]; then
-    fail "ap trace $* wrote no error on standard error:" "$out.err"
+  if ! grep -qF "no run is named $run_name" "$out.err"; then
+    fail "ap trace $* didn't report missing run $run_name on standard error:" \
+      "$out.err"
   fi
 }
 
@@ -106,9 +111,10 @@ no_raw_controls() {
   fi
 }
 
-# Fails unless `$1` holds one ACP JSON-RPC 2.0 message per line, with no raw
-# control characters, `ap/time` on every non-error message, and `sessionId`
-# equal to `$2` wherever `sessionId` appears (and on every prompt and update).
+# Fails unless `$1` is non-empty, has JSON-RPC 2.0 object lines with no raw
+# control characters, has `sessionId` equal to `$2` wherever `sessionId`
+# appears (and on every prompt and update), and carries `ap/time` on every
+# prompt, update, and non-error answer.
 check_json_transcript() {
   file=$1
   run_id=$2
@@ -135,9 +141,13 @@ check_json_transcript() {
       if (!index($0, "\"sessionId\":\"" run_id "\"")) { bad = 1; exit 1 }
       if (!index($0, "\"ap/time\":\"")) { bad = 1; exit 1 }
     }
+    index($0, "\"result\":{") {
+      if (!index($0, "\"ap/time\":\"")) { bad = 1; exit 1 }
+    }
     END { if (bad) exit 1 }
   ' "$file"; then
-    fail "$file isn't valid ACP JSON-RPC lines for run $run_id:" "$file"
+    fail "$file failed ACP JSON-RPC line shape/metadata checks for run $run_id:" \
+      "$file"
   fi
 }
 
@@ -326,17 +336,20 @@ if ! grep -qE "^$session +traced " ps.out; then
 fi
 
 trace_ok active1.trace "$session"
-for line in \
-  '> tool /home/agent/project/work.txt Read work.txt' \
-  '> text First session reply.' \
-  'tool: Read work.txt (completed)' \
-  'First session reply.' \
-  'turn: - in, - out, - total, model fake-session-model' \
-  'run: - in, - out, - total, cost -'; do
-  if ! grep -qxF -- "$line" active1.trace; then
-    fail "active ap trace $session is missing line '$line':" active1.trace
-  fi
-done
+grep -v '^{"arguments":' active1.trace >active1.stripped
+cat >active1.expected <<'EOF'
+> tool /home/agent/project/work.txt Read work.txt
+> text First session reply.
+tool: Read work.txt (completed)
+First session reply.
+turn: - in, - out, - total, model fake-session-model
+run: - in, - out, - total, cost -
+EOF
+if ! cmp -s active1.expected active1.stripped; then
+  diff -u active1.expected active1.stripped >active1.diff || true
+  fail "active ap trace $session didn't match expected turn 1 transcript:" \
+    active1.diff active1.trace
+fi
 
 trace_ok active1.json --json "$session"
 check_json_transcript active1.json "$session"
@@ -353,25 +366,24 @@ request 4 '{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionI
 ended_turn 4
 
 trace_ok active2.trace "$session"
-for line in \
-  '> tool /home/agent/project/work.txt Read work.txt' \
-  '> text First session reply.' \
-  'tool: Read work.txt (completed)' \
-  'First session reply.' \
-  '> tool /home/agent/project/work.txt Check work.txt' \
-  '> text Second session reply.' \
-  'tool: Check work.txt (completed)' \
-  'Second session reply.' \
-  'run: - in, - out, - total, cost -'; do
-  if ! grep -qxF -- "$line" active2.trace; then
-    fail "active ap trace $session after turn 2 is missing line '$line':" \
-      active2.trace
-  fi
-done
-if [ "$(grep -cxF 'turn: - in, - out, - total, model fake-session-model' \
-  active2.trace)" -ne 2 ]; then
-  fail "active ap trace $session after turn 2 didn't print two turn lines:" \
-    active2.trace
+grep -v '^{"arguments":' active2.trace >active2.stripped
+cat >active2.expected <<'EOF'
+> tool /home/agent/project/work.txt Read work.txt
+> text First session reply.
+tool: Read work.txt (completed)
+First session reply.
+turn: - in, - out, - total, model fake-session-model
+> tool /home/agent/project/work.txt Check work.txt
+> text Second session reply.
+tool: Check work.txt (completed)
+Second session reply.
+turn: - in, - out, - total, model fake-session-model
+run: - in, - out, - total, cost -
+EOF
+if ! cmp -s active2.expected active2.stripped; then
+  diff -u active2.expected active2.stripped >active2.diff || true
+  fail "active ap trace $session after turn 2 didn't match expected transcript:" \
+    active2.diff active2.trace
 fi
 
 request 5 '{"jsonrpc":"2.0","id":5,"method":"session/close","params":{"sessionId":"{session}"}}'
@@ -404,15 +416,15 @@ updates_match_client finished.json client
 
 # 4. Unknown run, `ap ps -a`, and transcript deletion on `ap rm <agent>`.
 trace_missing unknown.out nosuchrn
-if ! grep -qF 'nosuchrn' unknown.out.err; then
-  fail "ap trace nosuchrn didn't name the unknown run on stderr:" unknown.out.err
-fi
 trace_missing unknown.json.out --json nosuchrn
 
 list_runs -a
 for run_id in "$rich" "$plain" "$session"; do
   if ! grep -qE "^$run_id +traced +[^ ]+ +exited " ps.out; then
     fail "ap ps -a doesn't list finished run $run_id of traced:" ps.out
+  fi
+  if [ ! -f "$store/transcripts/$run_id" ]; then
+    fail "transcript file for $run_id is missing before ap rm traced:"
   fi
 done
 
@@ -432,9 +444,5 @@ for run_id in "$rich" "$plain" "$session"; do
     fail "transcript file for $run_id still exists after ap rm traced:"
   fi
   trace_missing "deleted.$run_id.out" "$run_id"
-  if ! grep -qF "no run is named $run_id" "deleted.$run_id.out.err"; then
-    fail "ap trace $run_id after ap rm didn't report missing run on stderr:" \
-      "deleted.$run_id.out.err"
-  fi
   trace_missing "deleted.$run_id.json.out" --json "$run_id"
 done

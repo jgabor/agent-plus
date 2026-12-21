@@ -60,15 +60,16 @@ Drafter targets, in order:
      | "\(.number) \($label) \(.title)"' target/open.json
    ```
 
-   If it doesn't exit 0, report the error and stop. Adopt each one with the
-   same checks as step 10, except that it needs no gap and may be outside the
-   milestone: its `Definition of done` names checks, not a decision of the
-   owner's, `gh issue view <n> --json subIssues` shows no sub-issues, its body
-   has no `Milestone:` line, and no comment from the owner defers it for
-   something that hasn't happened yet. Edit its body first where it is out of
-   date, so that `Touches` names real paths and `Blocked by` names what it
-   needs first. Then add the inherited label with `gh issue edit <n>
-   --add-label <label>`, and leave the blocker without a parent: never attach
+   If it doesn't exit 0, report the error and stop. Adopt the `auto:pr` rows
+   first; whenever you adopt one, run the command above again and repeat until
+   no `auto:pr` row is adopted (skipping any row that fails the checks). Only
+   then adopt the `auto:merge` rows from that latest list, so a chain of
+   blockers never gets `auto:merge` under `auto:pr`.
+
+   Adopt each one with the same checks and body update as step 10, except that
+   it needs no gap, may be outside the milestone, and must also have no
+   `Milestone:` line in its body. Then add the inherited label with `gh issue
+   edit <n> --add-label <label>`, and leave it without a parent: never attach
    it under a blocked issue, because any issue with a sub-issue is a parent
    that `cargo xtask next` skips. It is apart from the milestone's limits, so
    the counts in steps 7 and 11 leave it out. Name each one you adopt when you
@@ -305,7 +306,7 @@ Drafter targets, in order:
 9. Read the parent's sub-issues, open and closed, with `gh issue view <parent>
    --json subIssues`. Choose the next work, only from gaps within the
    parent's goal and its milestone, and leave out any gap that an open
-   sub-issue already covers.
+   sub-issue or an open `auto:*` issue with no parent already covers.
 
    Each entry in `steps` of `target/gaps.json` has `"spend": true|false`,
    which is `true` for a step that spends money or needs one that does. When
@@ -354,12 +355,13 @@ Drafter targets, in order:
    the owner's raise of its target answers it.
 
    If no actionable gaps remain, no remaining gap is covered by an open
-   sub-issue or open nightly-failure issue, no paid step was already ticked in
-   `target/details.json`, and only written `spend: true` step(s) waiting on
-   nightly keep the milestone current, wait for the nightly job rather than
-   advancing to the next milestone, so nightly proves the milestone before the
-   next begins (step 4 has already ensured the next milestone has a parent
-   drafted). When `details_at` is non-empty, reuse that `details_at` to write
+   sub-issue, an open `auto:*` issue with no parent, or an open nightly-failure
+   issue, no paid step was already ticked in `target/details.json`, and only
+   written `spend: true` step(s) waiting on nightly keep the milestone
+   current, wait for the nightly job rather than advancing to the next
+   milestone, so nightly proves the milestone before the next begins (step 4
+   has already ensured the next milestone has a parent drafted). When
+   `details_at` is non-empty, reuse that `details_at` to write
    `target/gaps-wait.json` so later runs skip step 8's full scan until `HEAD`,
    #327's body, or the parent changes:
 
@@ -390,9 +392,9 @@ Drafter targets, in order:
 
    Say which milestone and paid step(s) wait on the nightly job, and stop. If
    no actionable gaps remain for any other reason (for example, open
-   sub-issues or open nightly-failure issues already cover them, or #327
-   ticked the step while `gaps` ran), say so and stop without writing
-   `target/gaps-wait.json`.
+   sub-issues, open unparented `auto:*` issues, or open nightly-failure issues
+   already cover them, or #327 ticked the step while `gaps` ran), say so and
+   stop without writing `target/gaps-wait.json`.
 10. For each gap you chose, up to the limit in step 11, look for an open issue
     that already covers it, among those with no parent and no label that says
     who acts next:

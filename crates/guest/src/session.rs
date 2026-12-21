@@ -911,7 +911,8 @@ impl PassThrough {
         let Ok(value) = result else {
             return vec![Out::Host(bytes.to_vec())];
         };
-        let Ok((Answer::Prompt { stop_reason }, meta)) = Answer::read_with_meta(Method::Prompt, &value)
+        let Ok((Answer::Prompt { stop_reason }, meta)) =
+            Answer::read_with_meta(Method::Prompt, &value)
         else {
             return vec![Out::Host(bytes.to_vec())];
         };

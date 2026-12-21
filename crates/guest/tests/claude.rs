@@ -84,7 +84,12 @@ fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
         .filter_map(|update| match update {
             SessionUpdate::ToolCall(call) => {
                 assert_eq!(call.status, ToolStatus::Pending);
-                Some(format!("start {} {} {}", call.id, call.kind.name(), call.title))
+                Some(format!(
+                    "start {} {} {}",
+                    call.id,
+                    call.kind.name(),
+                    call.title
+                ))
             }
             SessionUpdate::ToolCallUpdate(call) => {
                 Some(format!("end {} {}", call.id, call.status.unwrap().name()))
@@ -532,7 +537,8 @@ fn claude_accumulates_turn_usage_and_emits_cost_usage_update() {
 
     // Turn 4: no tokens reported -> ap/usage is absent.
     driver.host_message(prompt(4).as_bytes());
-    let turn4 = r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#.to_owned() + "\n";
+    let turn4 = r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#
+        .to_owned() + "\n";
     let sent = host_messages(driver.harness_output(turn4.as_bytes()));
     let [(_, meta)] = &prompt_meta(&sent)[..] else {
         panic!("{sent:?}");

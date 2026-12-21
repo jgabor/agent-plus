@@ -568,7 +568,9 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert!(call < ended && asked < ended && ended < said, "{order:?}");
     let usage_updates: Vec<&Value> = first
         .iter()
-        .filter(|m| at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update"))
+        .filter(|m| {
+            at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update")
+        })
         .collect();
     assert!(
         !usage_updates.is_empty(),
@@ -826,7 +828,11 @@ impl Client {
         let id = self.request("session/prompt", &params);
         let (before, answer) = self.answer(id);
         let reason = at(&answer, &["result", "stopReason"]);
-        (before, reason.unwrap_or_else(|| panic!("{answer:?}")), answer)
+        (
+            before,
+            reason.unwrap_or_else(|| panic!("{answer:?}")),
+            answer,
+        )
     }
 }
 

@@ -40,9 +40,9 @@ use crate::session::{
     update,
 };
 use acp::{
-    Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
-    Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, TurnUsage, UsageUpdate, Value,
+    Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry,
+    PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -296,11 +296,7 @@ impl Claude {
         }
         self.init_seen = true;
         self.model = string(message, "model").map(str::to_owned);
-        self.model
-            .clone()
-            .map(Out::Model)
-            .into_iter()
-            .collect()
+        self.model.clone().map(Out::Model).into_iter().collect()
     }
 
     /// Accumulates per-request token counts from a main-agent `assistant`

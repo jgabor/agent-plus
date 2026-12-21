@@ -30,29 +30,50 @@ Drafter targets, in order:
     "options": {"thought_level": "xhigh"}}
    ```
 
-1. Adopt the issues that hold up labeled work. Skip this step unless #840 is
-   open with an `auto:*` label. List each open issue that has no parent and
-   no label, that the owner's account filed, and that an open issue with an
-   `auto:*` label names in its `Blocked by` line:
+1. Adopt the issues that hold up labeled work. List each open issue that has
+   no parent and no label, that the owner's account filed, and that an open
+   issue with `auto:pr` or `auto:merge` names in its `Blocked by` line, along
+   with the narrowest `auto:*` label among the open labeled issues that name
+   it (`auto:pr` if any of them has `auto:pr`, otherwise `auto:merge`):
 
    ```sh
-   mkdir -p target
+   mkdir -p target &&
+   owner=$(gh repo view --json owner --jq .owner.login) &&
    gh issue list --state open --limit 1000 \
-     --json number,title,body,labels,author,parent > target/open.json
-   jq -r --arg owner "$(gh repo view --json owner --jq .owner.login)" '
-     [.[] | select(any(.labels[].name; startswith("auto:"))) | .body
-       | splits("\r?\n") | sub("^\\s+"; "") | select(startswith("Blocked by"))
-       | scan("#([0-9]+)") | .[0] | tonumber] as $named
+     --json number,title,body,labels,author,parent > target/open.json &&
+   jq -r --arg owner "$owner" '
+     if length < 1000 then .
+     else error("1000 open issues or more, so one could be missing") end
+     | [.[] | ([.labels[].name] | if index("auto:pr") then "auto:pr"
+       elif index("auto:merge") then "auto:merge" else empty end) as $label
+       | (.body // "") | splits("\r?\n") | sub("^\\s+"; "")
+       | select(startswith("Blocked by"))
+       | scan("#([0-9]+)") | .[0] | tonumber | {blocker: ., label: $label}]
+       as $refs
      | .[] | select(.parent == null and .labels == [] and
-       .author.login == $owner and IN(.number; $named[]))
-     | "\(.number) \(.title)"' target/open.json
+       .author.login == $owner)
+     | .number as $n
+     | [$refs[] | select(.blocker == $n) | .label] as $labels
+     | select(($labels | length) > 0)
+     | (if ($labels | index("auto:pr")) then "auto:pr" else "auto:merge" end)
+       as $label
+     | "\(.number) \($label) \(.title)"' target/open.json
    ```
 
-   Adopt each one under #840 as step 10 says, with the same checks, except
-   that it needs no gap and may be outside the milestone: fix its body first,
-   make it a sub-issue, and add #840's label only if that worked. It is apart
-   from the milestone's limits, so the counts in steps 7 and 11 leave it out.
-   Name each one you adopt when you stop, at whatever step.
+   If it doesn't exit 0, report the error and stop. Adopt the `auto:pr` rows
+   first; whenever you adopt one, run the command above again and repeat until
+   no `auto:pr` row is adopted (skipping any row that fails the checks). Only
+   then adopt the `auto:merge` rows from that latest list, so a chain of
+   blockers never gets `auto:merge` under `auto:pr`.
+
+   Adopt each one with the same checks and body update as step 10, except that
+   it needs no gap, may be outside the milestone, and must also have no
+   `Milestone:` line in its body. Then add the inherited label with `gh issue
+   edit <n> --add-label <label>`, and leave it without a parent: never attach
+   it under a blocked issue, because any issue with a sub-issue is a parent
+   that `cargo xtask next` skips. It is apart from the milestone's limits, so
+   the counts in steps 7 and 11 leave it out. Name each one you adopt when you
+   stop, at whatever step.
 2. Take the milestone from the roadmap, #158, which the nightly job writes.
    The first row of its table whose status isn't `Done` is the first
    milestone with a step that didn't pass in the job's last run:
@@ -284,8 +305,10 @@ Drafter targets, in order:
    ```
 9. Read the parent's sub-issues, open and closed, with `gh issue view <parent>
    --json subIssues`. Choose the next work, only from gaps within the
-   parent's goal and its milestone, and leave out any gap that an open
-   sub-issue already covers.
+   parent's goal and its milestone, and leave out any gap already covered by
+   an open sub-issue or by a standalone `auto:*` issue (an open `auto:*` issue
+   with no parent, no sub-issues, and no `Milestone:` line, such as an adopted
+   blocker).
 
    Each entry in `steps` of `target/gaps.json` has `"spend": true|false`,
    which is `true` for a step that spends money or needs one that does. When
@@ -314,12 +337,12 @@ Drafter targets, in order:
      for it and do not treat it as waiting on nightly or write
      `target/gaps-wait.json`.
    - If #327 is open and lists `- [ ] Step <id>: <name> (fails)`, the nightly
-     job ran the step and failed it. If an open sub-issue or open
-     nightly-failure issue already covers it, treat it as a covered gap (do
-     not file a duplicate and do not treat it as waiting on nightly or write
-     `target/gaps-wait.json`). If a sub-issue fixing it closed after
-     `details_at`, the fix is on `main` and waits on the next nightly run.
-     Otherwise treat it as an actionable gap.
+     job ran the step and failed it. If an open sub-issue, standalone `auto:*`
+     issue, or open nightly-failure issue already covers it, treat it as a
+     covered gap (do not file a duplicate and do not treat it as waiting on
+     nightly or write `target/gaps-wait.json`). If a sub-issue fixing it
+     closed after `details_at`, the fix is on `main` and waits on the next
+     nightly run. Otherwise treat it as an actionable gap.
    - Otherwise (its `script` file exists in the tree and #327 doesn't tick it
      or mark it `(fails)`, such as `(skipped)` or not yet listed), the step
      hasn't been run by the nightly job yet. Do not file or adopt a sub-issue
@@ -334,14 +357,14 @@ Drafter targets, in order:
    the owner's raise of its target answers it.
 
    If no actionable gaps remain, no remaining gap is covered by an open
-   sub-issue or open nightly-failure issue, no paid step was already ticked in
-   `target/details.json`, and only written `spend: true` step(s) waiting on
-   nightly keep the milestone current, wait for the nightly job rather than
-   advancing to the next milestone, so nightly proves the milestone before the
-   next begins (step 4 has already ensured the next milestone has a parent
-   drafted). When `details_at` is non-empty, reuse that `details_at` to write
-   `target/gaps-wait.json` so later runs skip step 8's full scan until `HEAD`,
-   #327's body, or the parent changes:
+   sub-issue, standalone `auto:*` issue, or open nightly-failure issue, no
+   paid step was already ticked in `target/details.json`, and only written
+   `spend: true` step(s) waiting on nightly keep the milestone current, wait
+   for the nightly job rather than advancing to the next milestone, so nightly
+   proves the milestone before the next begins (step 4 has already ensured the
+   next milestone has a parent drafted). When `details_at` is non-empty, reuse
+   that `details_at` to write `target/gaps-wait.json` so later runs skip step
+   8's full scan until `HEAD`, #327's body, or the parent changes:
 
    ```sh
    parent_json=$(gh api graphql -F owner='{owner}' -F name='{repo}' \
@@ -370,9 +393,9 @@ Drafter targets, in order:
 
    Say which milestone and paid step(s) wait on the nightly job, and stop. If
    no actionable gaps remain for any other reason (for example, open
-   sub-issues or open nightly-failure issues already cover them, or #327
-   ticked the step while `gaps` ran), say so and stop without writing
-   `target/gaps-wait.json`.
+   sub-issues, standalone `auto:*` issues, or open nightly-failure issues
+   already cover them, or #327 ticked the step while `gaps` ran), say so and
+   stop without writing `target/gaps-wait.json`.
 10. For each gap you chose, up to the limit in step 11, look for an open issue
     that already covers it, among those with no parent and no label that says
     who acts next:

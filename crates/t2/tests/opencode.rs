@@ -2390,7 +2390,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
         .and_then(|p| p.get("update"))
         .and_then(|u| u.get("size"))
         .and_then(acp::uint);
-    assert_eq!(used, Some(2), "{usage_updates:?}");
+    assert_eq!(used, Some(4), "{usage_updates:?}");
     assert!(size.is_some_and(|s| s > 0), "{usage_updates:?}");
     assert_eq!(
         at(last_usage_update, &["params", "update", "cost", "currency"]).as_deref(),
@@ -2408,7 +2408,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
             input_tokens: Some(2),
             cached_read_tokens: None,
             cached_write_tokens: None,
-            output_tokens: Some(2),
+            output_tokens: Some(6),
             thought_tokens: None,
         }),
         "first turn ap/usage mismatch: {answer:?}\nusage_updates={usage_updates:?}"

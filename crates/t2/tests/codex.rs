@@ -1289,8 +1289,19 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         "full",
         "POLICY +helper\nMCP ./mcp\nPLUGIN ./plugin\n",
     );
-    let arguments =
+    let mut arguments =
         ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+    // Turn off deferred tool search so Codex sends every MCP server's full
+    // qualified tool names (`mcp__<server>__<tool>`) directly in the request.
+    arguments.extend(
+        [
+            "-c",
+            "features.code_mode=false",
+            "-c",
+            "features.tool_search=false",
+        ]
+        .map(str::to_owned),
+    );
     let shown = exec_codex(&scratch, &name, port, arguments);
     let all = requests(&upstream).concat();
     for expected in [

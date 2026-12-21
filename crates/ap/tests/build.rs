@@ -12788,14 +12788,14 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
         "AGENT antigravity:1.5.30\n\
          OS minimal\n\
          NETWORK +\n\
-         MCP my.notes https://notes.example.com/mcp\n\
+         MCP my-notes https://notes.example.com/mcp\n\
          SKILL ./skills\n\
          PLUGIN ./tools\n",
     );
     fs::create_dir_all(dir.join("skills/ops")).unwrap();
     fs::write(
         dir.join("skills/ops/SKILL.md"),
-        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file mcp_my_notes_note mcp_my_tools_jot_note mcp_github_create_issue mcp_ap_list_agents mcp__claude_only__act\n---\nOps.\n",
+        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file mcp_my-notes_note mcp_my_tools_jot_note mcp_github_create_issue mcp_ap_list_agents mcp__claude_only__act\n---\nOps.\n",
     )
     .unwrap();
     let plug = dir.join("tools");
@@ -12828,7 +12828,7 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     assert!(msg.contains("mcp_github_create_issue") && msg.contains("github"), "{msg}");
     assert!(msg.contains("mcp_ap_list_agents"), "{msg}");
     assert!(msg.contains("mcp_ap_screenshot"), "{msg}");
-    assert!(!msg.contains("mcp_my_notes_note"), "{msg}");
+    assert!(!msg.contains("mcp_my-notes_note"), "{msg}");
     assert!(!msg.contains("mcp_my_tools_jot_note"), "{msg}");
     assert!(!msg.contains("mcp__claude_only__act"), "{msg}");
     assert!(!msg.contains("mcp_skipped_cmd_act"), "{msg}");

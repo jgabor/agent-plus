@@ -2248,7 +2248,7 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     fs::write(
         mcp.join("mcp.json"),
         r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {"my.notes": {"type": "stdio", "command": "./server.sh"}}}"#,
+            "mcpServers": {"my-notes": {"type": "stdio", "command": "./server.sh"}}}"#,
     )
     .unwrap();
     fs::write(
@@ -2273,7 +2273,7 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     prompt_end_turn(&mut client, &session, "Say done.");
     let all = requests(&upstream).concat();
     for expected in [
-        ap::adapter::mcp_tool_name(agentfile::Harness::Antigravity, None, "my.notes", "note"),
+        ap::adapter::mcp_tool_name(agentfile::Harness::Antigravity, None, "my-notes", "note"),
         ap::adapter::mcp_tool_name(
             agentfile::Harness::Antigravity,
             Some("my.tools"),

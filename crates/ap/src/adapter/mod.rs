@@ -1684,14 +1684,6 @@ pub(crate) fn mcp_sanitize_utf16(name: &str) -> String {
         .collect()
 }
 
-/// `name` sanitized per Unicode scalar value (as Go-based Antigravity
-/// sanitizes MCP server and tool name segments): each character outside ASCII
-/// letters, digits, `_`, and `-` becomes `_`.
-pub(crate) fn mcp_sanitize_chars(name: &str) -> String {
-    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    name.chars().map(|c| if kept(c) { c } else { '_' }).collect()
-}
-
 /// The tool name without any trailing `(...)` argument rule, such as
 /// `Bash(git:*)` or `mcp__github__create_issue(repo:*)`.
 pub(crate) fn strip_tool_rule(tool: &str) -> &str {
@@ -1712,7 +1704,7 @@ pub(crate) fn double_underscore_candidates(rest: &str) -> Vec<(&str, Option<&str
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut search = 1;
+    let mut search = rest.chars().next().map_or(0, char::len_utf8);
     while let Some(rel) = rest[search..].find("__") {
         let at = search + rel;
         let server = &rest[..at];
@@ -1732,7 +1724,7 @@ pub(crate) fn single_underscore_candidates(rest: &str) -> Vec<(&str, &str)> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut search = 1;
+    let mut search = rest.chars().next().map_or(0, char::len_utf8);
     while let Some(rel) = rest[search..].find('_') {
         let at = search + rel;
         let server = &rest[..at];

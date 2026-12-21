@@ -831,24 +831,20 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
     }
 }
 
-/// The sanitized server name Antigravity uses in `mcp_<server>_<tool>`:
+/// The server name Antigravity uses in `mcp_<server>_<tool>`:
 /// `<plugin>_<server>` for a plugin's server (as
-/// [`guest::session::plugin_server`] names it) and `<server>` for an `MCP`
-/// server, each with characters outside `[A-Za-z0-9_-]` replaced by `_`.
+/// [`guest::session::plugin_server`] names it, sanitizing only `<plugin>`)
+/// and `<server>` as written for an `MCP` server.
 pub fn mcp_server_name(plugin: Option<&str>, server: &str) -> String {
     match plugin {
-        Some(plugin) => super::mcp_sanitize_chars(&guest::session::plugin_server(plugin, server)),
-        None => super::mcp_sanitize_chars(server),
+        Some(plugin) => guest::session::plugin_server(plugin, server),
+        None => server.to_owned(),
     }
 }
 
 /// The tool name Antigravity exposes when loading `tool` of `server` eagerly.
 pub fn mcp_tool_name(plugin: Option<&str>, server: &str, tool: &str) -> String {
-    format!(
-        "mcp_{}_{}",
-        mcp_server_name(plugin, server),
-        super::mcp_sanitize_chars(tool)
-    )
+    format!("mcp_{}_{tool}", mcp_server_name(plugin, server))
 }
 
 /// Checks an allowed tool written in Antigravity's `mcp_<server>_<tool>` form

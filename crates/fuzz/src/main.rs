@@ -9950,6 +9950,16 @@ mod tests {
     }
 
     #[test]
+    fn lint_targets_are_registered() {
+        for name in ["lint-system", "lint-skill", "lint-overlap"] {
+            assert!(
+                TARGETS.iter().any(|t| t.name == name),
+                "expected lint fuzz target `{name}` in TARGETS"
+            );
+        }
+    }
+
+    #[test]
     fn usage_takes_seconds_and_maybe_a_seed() {
         let of = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
         assert_eq!(of(&["10", "4"]), Some((10, 4)));

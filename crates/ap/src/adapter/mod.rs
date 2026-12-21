@@ -248,6 +248,17 @@ pub fn shown_agent(harness: Harness, plugin: &str, agent: &extensions::plugin::A
     shown(harness, plugin, Kind::Agent, name)
 }
 
+/// The marketplace manifest formats `harness` reads, native format first.
+pub fn marketplace_formats(harness: Harness) -> [extensions::marketplace::Format; 2] {
+    use extensions::marketplace::Format;
+    match harness {
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => {
+            [Format::ClaudeCode, Format::Codex]
+        }
+        Harness::Codex => [Format::Codex, Format::ClaudeCode],
+    }
+}
+
 /// What a share of the agent's persisted state keeps, from SPEC.md's
 /// `AUTH` and `PERSIST` sections.
 #[derive(Clone, Debug, PartialEq, Eq)]

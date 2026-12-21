@@ -1373,6 +1373,58 @@ impl Resolved {
     }
 }
 
+/// Measures the body byte length of a plugin command or subagent file up to
+/// `limit` when the plugin reader stopped at its front-matter bound (`known` is
+/// `None`). Follows no symlinks outside `plugin_root`.
+fn component_body_bytes(
+    plugin_root: Option<&Path>,
+    rel_file: &str,
+    body_offset: usize,
+    known: Option<usize>,
+    limit: Option<usize>,
+) -> Option<usize> {
+    if known.is_some() {
+        return known;
+    }
+    let root = plugin_root?;
+    let host = HostPath::resolve(rel_file, root, root).ok()?;
+    if host.outside() {
+        return None;
+    }
+    let bytes = read_bounded(&host, limit).ok()?;
+    limit
+        .is_none_or(|max| bytes.len() <= max)
+        .then(|| bytes.len().saturating_sub(body_offset))
+}
+
+/// Resolves the root directory of a plugin named `name` inside a local
+/// marketplace at `host` when a command or subagent exceeded the front-matter
+/// bound.
+fn marketplace_plugin_root(
+    host: &Path,
+    harness: Harness,
+    entry_name: &str,
+    limit: Option<usize>,
+) -> Option<PathBuf> {
+    use extensions::marketplace::{self, Source};
+    let format = ap::adapter::marketplace_formats(harness)
+        .into_iter()
+        .find(|format| host.join(format.file()).is_file())?;
+    let entries = marketplace::read(format, |path| {
+        let file = HostPath::resolve(path, host, host)?;
+        if file.outside() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "outside"));
+        }
+        read_bounded(&file, limit)
+    })
+    .ok()?;
+    let entry = entries.into_iter().find(|entry| entry.name == entry_name)?;
+    match entry.source {
+        Source::Path(dir) => Some(host.join(dir)),
+        Source::Other(_) => None,
+    }
+}
+
 /// Formats a remote source for a `not checked` row in `ap lint --cost`.
 fn remote_source(remote: &agentfile::Remote) -> String {
     let mut out = remote.repository.clone();
@@ -2058,16 +2110,17 @@ fn plan(
             resolved.cost_not_checked(line, "PLUGIN", path);
             continue;
         };
-        let layer = host.and_then(|host| {
+        let layer = host.as_ref().map_err(|e| io::Error::other(e.to_string())).and_then(|host| {
             add::Layer::plugins_limited(
                 path,
                 &plugin.names,
-                &host,
+                host,
                 harness,
                 first,
                 resolved.limit(),
             )
         });
+        let host_root = host.as_ref().ok().map(|host| host.path().to_path_buf());
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
@@ -2108,25 +2161,65 @@ fn plan(
             }
         }
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
-        for one in found {
+        for (index, one) in found.into_iter().enumerate() {
             if !matches!(resolved.reach, Reach::All) {
+                let entry_name = plugin
+                    .names
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or(&one.name);
+                let plugin_root = || -> Option<PathBuf> {
+                    let root = host_root.as_deref()?;
+                    if plugin.names.is_empty() {
+                        Some(root.to_path_buf())
+                    } else {
+                        marketplace_plugin_root(root, harness, entry_name, resolved.limit())
+                    }
+                };
+                let mut cached_root: Option<Option<PathBuf>> = None;
+                let mut root_for = || {
+                    cached_root
+                        .get_or_insert_with(plugin_root)
+                        .as_deref()
+                };
                 if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
                     for command in ap::adapter::plugin::taken_commands(harness, &one) {
+                        let body_bytes = match &command.body {
+                            extensions::plugin::Body::File(file, _) => {
+                                let root = command.body_bytes.is_none().then(&mut root_for).flatten();
+                                component_body_bytes(
+                                    root,
+                                    file,
+                                    command.body_offset,
+                                    command.body_bytes,
+                                    resolved.limit(),
+                                )
+                            }
+                            extensions::plugin::Body::Inline(_) => command.body_bytes,
+                        };
                         resolved.texts.cost.commands.push(CostComponent {
                             line,
                             name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
                             description: command.summary_description().map(str::to_owned),
-                            body_bytes: command.body_bytes,
+                            body_bytes,
                         });
                     }
                 }
                 if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
                     for agent in ap::adapter::plugin::taken_agents(harness, &one) {
+                        let root = agent.body_bytes.is_none().then(&mut root_for).flatten();
+                        let body_bytes = component_body_bytes(
+                            root,
+                            &agent.file,
+                            agent.body,
+                            agent.body_bytes,
+                            resolved.limit(),
+                        );
                         resolved.texts.cost.subagents.push(CostComponent {
                             line,
                             name: ap::adapter::shown_agent(harness, &one.name, agent),
                             description: agent.description.clone(),
-                            body_bytes: agent.body_bytes,
+                            body_bytes,
                         });
                     }
                 }

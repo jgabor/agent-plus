@@ -1790,11 +1790,10 @@ MCP ./local-mcp
     let expected_agent_start = lint::tokens(format!("tools:reviewer: {agent_desc}").as_bytes());
     let expected_agent_use = lint::tokens(agent_body.as_bytes());
     let expected_ap_tools = lint::tokens(
-        mcp::Offered {
+        ap::adapter::offered_tools_json(mcp::Offered {
             computer: false,
             agents: true,
-        }
-        .tools_json()
+        })
         .as_bytes(),
     );
 
@@ -2154,11 +2153,10 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
     // parts and before total.
     let agent_only = run("AGENT claude\nOS minimal\nPOLICY +helper\nSYSTEM Be brief.\n");
     let expected_agents = lint::tokens(
-        mcp::Offered {
+        ap::adapter::offered_tools_json(mcp::Offered {
             computer: false,
             agents: true,
-        }
-        .tools_json()
+        })
         .as_bytes(),
     );
     let sys_str = sys_tokens.to_string();
@@ -2185,11 +2183,10 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
     // Default tier (`OS desktop`) or explicit `OS desktop` alone -> computer-use
     // tools only.
     let expected_computer = lint::tokens(
-        mcp::Offered {
+        ap::adapter::offered_tools_json(mcp::Offered {
             computer: true,
             agents: false,
-        }
-        .tools_json()
+        })
         .as_bytes(),
     );
     let expected_computer_str = expected_computer.to_string();
@@ -2214,11 +2211,10 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
     // OS desktop + POLICY + -> both sets of tools.
     let both = run("AGENT claude\nOS desktop\nPOLICY +\nSYSTEM Be brief.\n");
     let expected_both = lint::tokens(
-        mcp::Offered {
+        ap::adapter::offered_tools_json(mcp::Offered {
             computer: true,
             agents: true,
-        }
-        .tools_json()
+        })
         .as_bytes(),
     );
     assert!(expected_both > expected_computer && expected_both > expected_agents);

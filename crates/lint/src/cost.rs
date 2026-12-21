@@ -3,7 +3,13 @@
 
 use std::fmt::Write;
 
-use crate::{MAX_FILE, tokens, tokens_for_bytes};
+use crate::{BYTES_PER_TOKEN, MAX_FILE, tokens};
+
+/// Estimates the tokens for `bytes` UTF-8 bytes as `bytes` divided by
+/// [`BYTES_PER_TOKEN`], rounded up.
+fn tokens_for_bytes(bytes: usize) -> usize {
+    bytes.div_ceil(BYTES_PER_TOKEN)
+}
 
 /// The note in the total row.
 pub const TOTAL_NOTE: &str =

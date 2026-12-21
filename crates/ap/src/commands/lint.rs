@@ -318,7 +318,9 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
         computer: cost_data.os == agentfile::Os::Desktop,
         agents: cost_data.calls,
     };
-    let ap_tools = offered.any().then(|| offered.tools_json());
+    let ap_tools = offered
+        .any()
+        .then(|| ap::adapter::offered_tools_json(offered));
     let table = lint::cost::table(&rows, ap_tools.as_deref().map(str::as_bytes));
     Ok((findings, Some(table)))
 }

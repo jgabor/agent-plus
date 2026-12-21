@@ -259,6 +259,25 @@ pub fn marketplace_formats(harness: Harness) -> [extensions::marketplace::Format
     }
 }
 
+/// The JSON array of tool definitions that `ap`'s own MCP server returns from
+/// `tools/list` for `offered`, read through [`mcp::answer`] so `ap lint --cost`
+/// shares the server's single source of truth.
+pub fn offered_tools_json(offered: mcp::Offered) -> String {
+    const REQUEST: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    const PREFIX: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":"#;
+    const SUFFIX: &str = "}}";
+    let host = |_: &mcp::Tool| -> Result<mcp::Carried, String> {
+        Err("tools/list calls no tools".to_owned())
+    };
+    let answer = mcp::answer(REQUEST, offered, &host).expect("tools/list returns an answer");
+    answer
+        .json()
+        .strip_prefix(PREFIX)
+        .and_then(|rest| rest.strip_suffix(SUFFIX))
+        .expect("tools/list answer wraps the tools array")
+        .to_owned()
+}
+
 /// What a share of the agent's persisted state keeps, from SPEC.md's
 /// `AUTH` and `PERSIST` sections.
 #[derive(Clone, Debug, PartialEq, Eq)]

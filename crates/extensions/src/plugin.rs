@@ -196,18 +196,6 @@ pub struct Command {
     /// What an entry in the manifest's `commands` object sets, or else, for
     /// OpenCode, what the front matter of its file does.
     pub description: Option<String>,
-    /// What the front matter of the command's file or inline content sets as
-    /// `description`, read for both Claude Code and OpenCode without changing
-    /// [`Command::description`] or [`Command::fields`].
-    pub file_description: Option<String>,
-    /// Where the command's body starts in its file or inline text, after front
-    /// matter, read for both Claude Code and OpenCode.
-    pub body_offset: usize,
-    /// Byte length of the command's body (after front matter) when the whole
-    /// file fit within the reader's front-matter/command bound (or inline).
-    /// `None` when the file was longer than that bound or not read for this
-    /// target.
-    pub body_bytes: Option<usize>,
     pub model: Option<String>,
     /// What only an entry in the manifest's `commands` object sets.
     pub argument_hint: Option<String>,
@@ -231,14 +219,6 @@ impl Command {
             Body::File(file, _) => file,
             Body::Inline(_) => CLAUDE_CODE,
         }
-    }
-
-    /// The description loaded in the command's summary at session start: what
-    /// the manifest set, or else what its file's front matter set.
-    pub fn summary_description(&self) -> Option<&str> {
-        self.description
-            .as_deref()
-            .or(self.file_description.as_deref())
     }
 }
 
@@ -274,9 +254,6 @@ pub struct Agent {
     pub fields: Vec<String>,
     /// Where its prompt starts in its file, after its front matter.
     pub body: usize,
-    /// Byte length of its prompt after its front matter when the whole file
-    /// fit within [`skill::MAX_FRONT_MATTER`], or `None` when longer.
-    pub body_bytes: Option<usize>,
 }
 
 impl Agent {
@@ -308,8 +285,6 @@ impl Agent {
             model: text("model").map(|model| model.trim().to_string()),
             fields: skill::given(&fields),
             body,
-            body_bytes: (bytes.len() <= skill::MAX_FRONT_MATTER)
-                .then(|| bytes.len().saturating_sub(body)),
         }
     }
 }
@@ -1067,9 +1042,6 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             name: name.to_string(),
             body,
             description: owned("description")?,
-            file_description: None,
-            body_offset: 0,
-            body_bytes: None,
             argument_hint: owned("argumentHint")?,
             model: owned("model")?,
             allowed_tools,
@@ -1101,9 +1073,6 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             name,
             body: Body::File(file.clone(), 0),
             description: None,
-            file_description: None,
-            body_offset: 0,
-            body_bytes: None,
             argument_hint: None,
             model: None,
             allowed_tools: None,
@@ -1131,12 +1100,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 if self.target == Harness::OpenCode {
                     command.runs_shell = runs_shell(text);
                 }
-                let (fields, body) = skill::fields(text.as_bytes());
-                command.body_offset = body;
-                command.body_bytes = Some(text.len().saturating_sub(body));
-                command.file_description =
-                    filled(&fields, "description").map(|desc| desc.trim().to_string());
                 if !manifest_sets_tools && command.allowed_tools.is_none() {
+                    let (fields, _) = skill::fields(text.as_bytes());
                     command.allowed_tools = fields
                         .get("allowed-tools")
                         .or_else(|| fields.get("allowedTools"))
@@ -1147,15 +1112,11 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         };
         let bytes = self.bytes(file, max)?;
         let (fields, body) = skill::fields(&bytes[..bytes.len().min(skill::MAX_FRONT_MATTER + 1)]);
-        command.body_offset = body;
-        command.body_bytes = (bytes.len() <= max).then(|| bytes.len().saturating_sub(body));
-        let file_desc = filled(&fields, "description").map(|text| text.trim().to_string());
-        command.file_description = file_desc.clone();
         if self.target == Harness::OpenCode {
             *start = body;
             command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
             let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
-            command.description = command.description.take().or(file_desc);
+            command.description = command.description.take().or_else(|| text("description"));
             command.model = command.model.take().or_else(|| text("model"));
             let set = |key: &str| {
                 (command.fields.iter()).any(|(_, set)| match set.as_str() {

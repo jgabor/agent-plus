@@ -25,7 +25,7 @@
 pub mod cost;
 mod tokens;
 
-pub use tokens::{BYTES_PER_TOKEN, tokens, tokens_for_bytes};
+pub use tokens::{BYTES_PER_TOKEN, tokens};
 
 use std::collections::{HashMap, HashSet};
 

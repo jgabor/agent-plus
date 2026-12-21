@@ -1373,28 +1373,73 @@ impl Resolved {
     }
 }
 
-/// Measures the body byte length of a plugin command or subagent file up to
-/// `limit` when the plugin reader stopped at its front-matter bound (`known` is
-/// `None`). Follows no symlinks outside `plugin_root`.
-fn component_body_bytes(
+/// Reads a plugin Markdown component file (`rel_file`) under `plugin_root` up
+/// to `limit`, without following symlinks outside `plugin_root`.
+fn read_plugin_markdown(
     plugin_root: Option<&Path>,
     rel_file: &str,
-    body_offset: usize,
-    known: Option<usize>,
     limit: Option<usize>,
-) -> Option<usize> {
-    if known.is_some() {
-        return known;
-    }
+) -> Option<Vec<u8>> {
     let root = plugin_root?;
     let host = HostPath::resolve(rel_file, root, root).ok()?;
     if host.outside() {
         return None;
     }
-    let bytes = read_bounded(&host, limit).ok()?;
+    read_bounded(&host, limit).ok()
+}
+
+/// Computes `(description, body_bytes)` for a plugin command, returning `None`
+/// for `body_bytes` when the file exceeds `limit` or cannot be read.
+fn command_cost(
+    plugin_root: Option<&Path>,
+    command: &extensions::plugin::Command,
+    limit: Option<usize>,
+) -> (Option<String>, Option<usize>) {
+    match &command.body {
+        extensions::plugin::Body::Inline(text) => {
+            let raw = text.as_bytes();
+            let trimmed = raw.strip_prefix("\u{feff}".as_bytes()).unwrap_or(raw);
+            let body = extensions::skill::body(trimmed);
+            let desc = command
+                .description
+                .clone()
+                .or_else(|| extensions::skill::description(trimmed).map(|d| d.trim().to_owned()))
+                .filter(|d| !d.is_empty());
+            let body_bytes = limit
+                .is_none_or(|max| raw.len() <= max)
+                .then(|| trimmed.len().saturating_sub(body));
+            (desc, body_bytes)
+        }
+        extensions::plugin::Body::File(file, _) => {
+            let Some(bytes) = read_plugin_markdown(plugin_root, file, limit) else {
+                return (command.description.clone(), None);
+            };
+            if limit.is_some_and(|max| bytes.len() > max) {
+                return (command.description.clone(), None);
+            }
+            let trimmed = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&bytes);
+            let body = extensions::skill::body(trimmed);
+            let desc = command
+                .description
+                .clone()
+                .or_else(|| extensions::skill::description(trimmed).map(|d| d.trim().to_owned()))
+                .filter(|d| !d.is_empty());
+            (desc, Some(trimmed.len().saturating_sub(body)))
+        }
+    }
+}
+
+/// Computes the body byte length of a plugin subagent after its front matter,
+/// returning `None` when the file exceeds `limit` or cannot be read.
+fn agent_body_bytes(
+    plugin_root: Option<&Path>,
+    agent: &extensions::plugin::Agent,
+    limit: Option<usize>,
+) -> Option<usize> {
+    let bytes = read_plugin_markdown(plugin_root, &agent.file, limit)?;
     limit
         .is_none_or(|max| bytes.len() <= max)
-        .then(|| bytes.len().saturating_sub(body_offset))
+        .then(|| bytes.len().saturating_sub(agent.body))
 }
 
 /// Resolves the root directory of a plugin named `name` inside a local
@@ -2179,9 +2224,10 @@ fn plan(
                     } else {
                         Vec::new()
                     };
-                let needs_root = commands.iter().any(|c| {
-                    matches!(c.body, extensions::plugin::Body::File(..)) && c.body_bytes.is_none()
-                }) || subagents.iter().any(|a| a.body_bytes.is_none());
+                let needs_root = commands
+                    .iter()
+                    .any(|c| matches!(c.body, extensions::plugin::Body::File(..)))
+                    || !subagents.is_empty();
                 let plugin_root = if needs_root {
                     let entry_name = plugin
                         .names
@@ -2199,31 +2245,17 @@ fn plan(
                     None
                 };
                 for command in commands {
-                    let body_bytes = match &command.body {
-                        extensions::plugin::Body::File(file, _) => component_body_bytes(
-                            plugin_root.as_deref(),
-                            file,
-                            command.body_offset,
-                            command.body_bytes,
-                            limit,
-                        ),
-                        extensions::plugin::Body::Inline(_) => command.body_bytes,
-                    };
+                    let (description, body_bytes) =
+                        command_cost(plugin_root.as_deref(), command, limit);
                     resolved.texts.cost.commands.push(CostComponent {
                         line,
                         name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
-                        description: command.summary_description().map(str::to_owned),
+                        description,
                         body_bytes,
                     });
                 }
                 for agent in subagents {
-                    let body_bytes = component_body_bytes(
-                        plugin_root.as_deref(),
-                        &agent.file,
-                        agent.body,
-                        agent.body_bytes,
-                        limit,
-                    );
+                    let body_bytes = agent_body_bytes(plugin_root.as_deref(), agent, limit);
                     resolved.texts.cost.subagents.push(CostComponent {
                         line,
                         name: ap::adapter::shown_agent(harness, &one.name, agent),

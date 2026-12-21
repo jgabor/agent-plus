@@ -9,16 +9,10 @@
 /// The number of UTF-8 bytes per estimated token.
 pub const BYTES_PER_TOKEN: usize = 4;
 
-/// Estimates the tokens for `bytes` UTF-8 bytes as `bytes` divided by
-/// [`BYTES_PER_TOKEN`], rounded up.
-pub fn tokens_for_bytes(bytes: usize) -> usize {
-    bytes.div_ceil(BYTES_PER_TOKEN)
-}
-
 /// Estimates the tokens that `text` adds to an agent's context as its byte
 /// length divided by [`BYTES_PER_TOKEN`], rounded up. The count depends only
 /// on `text`, so the same text gets the same count under every `AGENT` and
 /// `MODEL`.
 pub fn tokens(text: &[u8]) -> usize {
-    tokens_for_bytes(text.len())
+    text.len().div_ceil(BYTES_PER_TOKEN)
 }

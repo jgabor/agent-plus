@@ -2735,16 +2735,41 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
         })
         .unwrap_or_else(|| panic!("no first prompt request with tools: {reqs:?}"));
     for expected in [
-        "notes_note",
-        "jot_note",
-        "ap_list_agents",
-        "ap_message_agent",
-        "ap_start_agent",
-        "ap_stop_agent",
-        "ap_wait_agent",
+        ap::adapter::mcp_tool_name(agentfile::Harness::OpenCode, None, "notes", "note"),
+        ap::adapter::mcp_tool_name(agentfile::Harness::OpenCode, Some("tools"), "jot", "note"),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::OpenCode,
+            None,
+            guest::mcp::NAME,
+            "list_agents",
+        ),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::OpenCode,
+            None,
+            guest::mcp::NAME,
+            "message_agent",
+        ),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::OpenCode,
+            None,
+            guest::mcp::NAME,
+            "start_agent",
+        ),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::OpenCode,
+            None,
+            guest::mcp::NAME,
+            "stop_agent",
+        ),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::OpenCode,
+            None,
+            guest::mcp::NAME,
+            "wait_agent",
+        ),
     ] {
         assert!(
-            first_tools.iter().any(|name| name == expected),
+            first_tools.iter().any(|name| name == &expected),
             "missing {expected} in first prompt tools: {first_tools:?}"
         );
     }

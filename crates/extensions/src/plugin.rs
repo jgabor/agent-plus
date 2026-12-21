@@ -199,6 +199,9 @@ pub struct Command {
     pub model: Option<String>,
     /// What only an entry in the manifest's `commands` object sets.
     pub argument_hint: Option<String>,
+    /// What an entry in the manifest's `commands` object sets, or else, for
+    /// Claude Code and OpenCode, what the front matter of its file or inline
+    /// content does (`None` when unrestricted or unset).
     pub allowed_tools: Option<Vec<String>>,
     /// Each field that the command has, read as `description` is: the file
     /// that sets it, and its name there.
@@ -208,12 +211,23 @@ pub struct Command {
     pub runs_shell: bool,
 }
 
+impl Command {
+    /// The file that declares this command, relative to the plugin's root:
+    /// its Markdown file, or [`CLAUDE_CODE`] for an inline command.
+    pub fn file(&self) -> &str {
+        match &self.body {
+            Body::File(file, _) => file,
+            Body::Inline(_) => CLAUDE_CODE,
+        }
+    }
+}
+
 /// Where a command's Markdown is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     /// A file, relative to the plugin's root, and where its text starts in
-    /// it, after its front matter. Only for OpenCode is the file read, and
-    /// for any other harness that is 0.
+    /// it, after its front matter. That offset is read for OpenCode, and is 0
+    /// for any other harness (Claude Code reads only the file's front matter).
     File(String, usize),
     /// Text in the manifest.
     Inline(String),
@@ -307,9 +321,9 @@ fn without_arguments(mut text: &str) -> &str {
     }
 }
 
-/// The tools that a subagent's `tools` or `disallowedTools` lists, as text
-/// or as a list, or `None` when one is `*`. Claude Code splits each text at
-/// a comma or a space outside parentheses.
+/// The tools that a subagent's `tools` or `disallowedTools`, or a command's
+/// `allowed-tools`, lists, as text or as a list, or `None` when one is `*`.
+/// Claude Code splits each text at a comma or whitespace outside parentheses.
 fn tools(field: &Field) -> Option<Vec<String>> {
     let texts = match field {
         Field::Text(text) => std::slice::from_ref(text),
@@ -318,12 +332,7 @@ fn tools(field: &Field) -> Option<Vec<String>> {
     };
     let mut tools = Vec::new();
     for text in texts {
-        let mut inside = false;
-        let parts = text.split(|c| {
-            inside = (inside || c == '(') && c != ')';
-            !inside && matches!(c, ',' | ' ')
-        });
-        tools.extend(parts.filter(|part| !part.is_empty()).map(str::to_string));
+        tools.extend(skill::split_tools(text));
     }
     (!tools.iter().any(|tool| tool == "*")).then_some(tools)
 }
@@ -445,7 +454,7 @@ pub fn read<'a, R: io::Read>(
 ) -> Result<Plugin, Error> {
     let mut source = Source {
         directory,
-        reads_commands: target == Harness::OpenCode,
+        target,
         files: paths.into_iter().collect(),
         open,
         named: BTreeSet::new(),
@@ -509,8 +518,8 @@ pub fn read<'a, R: io::Read>(
 /// What a plugin's components are read from, and what has been read.
 struct Source<'a, O> {
     directory: &'a str,
-    /// Whether the front matter of a command's file is read.
-    reads_commands: bool,
+    /// The harness the plugin is being read for.
+    target: Harness,
     files: BTreeSet<&'a str>,
     open: O,
     /// The paths that manifests named. One named again adds nothing.
@@ -1013,16 +1022,17 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             _ => return Err(wrong()),
         };
         let owned = |key| text(entry, key).map(|value| value.map(str::to_string));
-        let tools = Problem::Kind("allowedTools", "a list of text");
+        let tools_err = Problem::Kind("allowedTools", "a list of text");
         let allowed_tools = match entry.get("allowedTools") {
             None => None,
-            Some(Value::Array(values)) => Some(
-                (values.iter())
+            Some(Value::Array(values)) => {
+                let raw: Vec<String> = (values.iter())
                     .map(|tool| tool.as_str().map(str::to_string))
                     .collect::<Option<_>>()
-                    .ok_or(tools)?,
-            ),
-            Some(_) => return Err(tools),
+                    .ok_or(tools_err)?;
+                tools(&Field::List(raw))
+            }
+            Some(_) => return Err(tools_err),
         };
         let fields = (entry.as_object().unwrap_or_default().iter())
             .filter(|(key, _)| !matches!(key.as_str(), "source" | "content"))
@@ -1075,37 +1085,57 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// Gives `command` what the front matter of its file sets and the manifest
-    /// doesn't, and what its text does, for a harness that
-    /// [`Source::reads_commands`] is for.
+    /// doesn't, and for OpenCode what its text does, whenever `self.target`
+    /// takes commands (Claude Code and OpenCode).
     fn front_matter(&mut self, command: &mut Command) -> Result<(), Error> {
-        if !self.reads_commands {
-            return Ok(());
-        }
+        let max = match self.target {
+            Harness::OpenCode => mcp::MAX_FILE,
+            Harness::Claude => skill::MAX_FRONT_MATTER,
+            Harness::Codex | Harness::Antigravity => return Ok(()),
+        };
+        let manifest_sets_tools = command.fields.iter().any(|(_, key)| key == "allowedTools");
         let (file, start) = match &mut command.body {
             Body::File(file, start) => (file, start),
             Body::Inline(text) => {
-                command.runs_shell = runs_shell(text);
+                if self.target == Harness::OpenCode {
+                    command.runs_shell = runs_shell(text);
+                }
+                if !manifest_sets_tools && command.allowed_tools.is_none() {
+                    let (fields, _) = skill::fields(text.as_bytes());
+                    command.allowed_tools = fields
+                        .get("allowed-tools")
+                        .or_else(|| fields.get("allowedTools"))
+                        .and_then(tools);
+                }
                 return Ok(());
             }
         };
-        let bytes = self.bytes(file, mcp::MAX_FILE)?;
+        let bytes = self.bytes(file, max)?;
         let (fields, body) = skill::fields(&bytes[..bytes.len().min(skill::MAX_FRONT_MATTER + 1)]);
-        *start = body;
-        command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
-        let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
-        command.description = command.description.take().or_else(|| text("description"));
-        command.model = command.model.take().or_else(|| text("model"));
-        let set = |key: &str| {
-            (command.fields.iter()).any(|(_, set)| match set.as_str() {
-                "argumentHint" => key == "argument-hint",
-                "allowedTools" => key == "allowed-tools",
-                set => key == set,
-            })
-        };
-        let given = skill::given(&fields).into_iter();
-        let given = given.filter(|key| !set(key));
-        let given: Vec<_> = given.map(|key| (file.clone(), key)).collect();
-        command.fields.extend(given);
+        if self.target == Harness::OpenCode {
+            *start = body;
+            command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
+            let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
+            command.description = command.description.take().or_else(|| text("description"));
+            command.model = command.model.take().or_else(|| text("model"));
+            let set = |key: &str| {
+                (command.fields.iter()).any(|(_, set)| match set.as_str() {
+                    "argumentHint" => key == "argument-hint",
+                    "allowedTools" => key == "allowed-tools",
+                    set => key == set,
+                })
+            };
+            let given = skill::given(&fields).into_iter();
+            let given = given.filter(|key| !set(key));
+            let given: Vec<_> = given.map(|key| (file.clone(), key)).collect();
+            command.fields.extend(given);
+        }
+        if !manifest_sets_tools && command.allowed_tools.is_none() {
+            command.allowed_tools = fields
+                .get("allowed-tools")
+                .or_else(|| fields.get("allowedTools"))
+                .and_then(tools);
+        }
         Ok(())
     }
 

@@ -11,7 +11,7 @@ pub mod opencode;
 pub mod plugin;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -1637,6 +1637,248 @@ pub fn workspace<'a>(shares: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<&
         }
     }
     directories
+}
+
+/// What a tool name allowed by a skill, command, or subagent names on a
+/// harness's MCP servers when it can't resolve to a registered or offered
+/// tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpToolIssue {
+    /// Names a server that no `MCP` line and no plugin registers, and that
+    /// isn't `ap`'s own.
+    UnregisteredServer { server: String },
+    /// Names a tool of `ap`'s own server that the server doesn't offer to
+    /// this agent.
+    UnofferedApTool { reason: UnofferedReason },
+}
+
+/// Why `ap`'s own MCP server doesn't offer an allowed tool to this agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnofferedReason {
+    /// A tool for calling agents when `POLICY` allows no agent.
+    NoAgentPolicy,
+    /// A computer-use tool outside the `desktop` tier.
+    NotDesktop,
+    /// A tool that `ap`'s own MCP server doesn't have.
+    UnknownTool,
+    /// All tools of `ap`'s own server (e.g. `mcp__ap` or `mcp__ap__*`) when
+    /// the server offers no tool at all to this agent.
+    NoToolsOffered,
+}
+
+/// The most bytes of a tool reference that MCP tool parsing inspects, keeping
+/// candidate splitting linear and bounded on untrusted input.
+const MAX_MCP_TOOL_LEN: usize = 256;
+
+/// `name` sanitized as JavaScript-based harnesses (Claude Code, OpenCode) and
+/// Codex sanitize MCP server and tool name segments: each UTF-16 code unit
+/// outside ASCII letters, digits, `_`, and `-` becomes `_`.
+pub(crate) fn mcp_sanitize_utf16(name: &str) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    name.encode_utf16()
+        .map(|unit| {
+            char::from_u32(unit.into())
+                .filter(|&c| kept(c))
+                .unwrap_or('_')
+        })
+        .collect()
+}
+
+/// The tool name without any trailing `(...)` argument rule, such as
+/// `Bash(git:*)` or `mcp__github__create_issue(repo:*)`.
+pub(crate) fn strip_tool_rule(tool: &str) -> &str {
+    tool.split('(').next().unwrap_or_default()
+}
+
+/// Splits `rest` (the text after `mcp__`, and optionally after a plugin
+/// prefix) into candidate `(server, tool)` pairs at every `__` where `server`
+/// is non-empty, followed by `(rest, None)` for a whole-server rule. Returns
+/// empty when `rest` is empty, starts with `*` or `__`, or exceeds
+/// [`MAX_MCP_TOOL_LEN`].
+pub(crate) fn double_underscore_candidates(rest: &str) -> Vec<(&str, Option<&str>)> {
+    if rest.is_empty()
+        || rest.starts_with('*')
+        || rest.starts_with("__")
+        || rest.len() > MAX_MCP_TOOL_LEN
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut search = rest.chars().next().map_or(0, char::len_utf8);
+    while let Some(rel) = rest[search..].find("__") {
+        let at = search + rel;
+        let server = &rest[..at];
+        let tool = &rest[at + 2..];
+        out.push((server, (!tool.is_empty()).then_some(tool)));
+        search = at + 1;
+    }
+    out.push((rest, None));
+    out
+}
+
+/// Splits `rest` at every `_` where both `server` and `tool` are non-empty.
+/// Returns empty when `rest` is empty, starts with `_` or `*`, or exceeds
+/// [`MAX_MCP_TOOL_LEN`].
+pub(crate) fn single_underscore_candidates(rest: &str) -> Vec<(&str, &str)> {
+    if rest.is_empty() || rest.starts_with(['_', '*']) || rest.len() > MAX_MCP_TOOL_LEN {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut search = rest.chars().next().map_or(0, char::len_utf8);
+    while let Some(rel) = rest[search..].find('_') {
+        let at = search + rel;
+        let server = &rest[..at];
+        let tool = &rest[at + 1..];
+        if !tool.is_empty() {
+            out.push((server, tool));
+        }
+        search = at + 1;
+    }
+    out
+}
+
+/// Whether `pattern`, where `*` matches any sequence of bytes, matches `text`.
+pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut retry) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            retry = ti;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Checks candidate `(server, tool)` pairs against `registered` (sanitized
+/// server names registered for this harness) and `offered` (`ap`'s own MCP
+/// server tools).
+pub(crate) fn evaluate_mcp_candidates(
+    candidates: &[(&str, Option<&str>)],
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<McpToolIssue> {
+    if candidates.is_empty() {
+        return None;
+    }
+    for &(server, tool) in candidates {
+        if server.contains('*') {
+            if registered.iter().any(|reg| wildcard_match(server, reg)) {
+                return None;
+            }
+            if wildcard_match(server, mcp::NAME) && check_ap_tool(tool, offered).is_none() {
+                return None;
+            }
+        } else if registered.contains(server) {
+            return None;
+        }
+    }
+    for &(server, tool) in candidates {
+        if server == mcp::NAME {
+            return check_ap_tool(tool, offered);
+        }
+    }
+    Some(McpToolIssue::UnregisteredServer {
+        server: candidates[0].0.to_owned(),
+    })
+}
+
+fn check_ap_tool(tool: Option<&str>, offered: mcp::Offered) -> Option<McpToolIssue> {
+    match tool {
+        None | Some("*") => (!offered.any()).then_some(McpToolIssue::UnofferedApTool {
+            reason: UnofferedReason::NoToolsOffered,
+        }),
+        Some(pattern) if pattern.contains('*') => {
+            if offered
+                .tool_names()
+                .any(|name| wildcard_match(pattern, name))
+            {
+                return None;
+            }
+            let matches_agent = mcp::AGENT_TOOL_NAMES
+                .iter()
+                .any(|name| wildcard_match(pattern, name));
+            let matches_computer = mcp::COMPUTER_TOOL_NAMES
+                .iter()
+                .any(|name| wildcard_match(pattern, name));
+            let reason = match (matches_agent, matches_computer) {
+                (true, false) => UnofferedReason::NoAgentPolicy,
+                (false, true) => UnofferedReason::NotDesktop,
+                (true, true) => UnofferedReason::NoToolsOffered,
+                (false, false) => UnofferedReason::UnknownTool,
+            };
+            Some(McpToolIssue::UnofferedApTool { reason })
+        }
+        Some(name) => {
+            if offered.offers(name) {
+                return None;
+            }
+            let reason = match mcp::tool_kind(name) {
+                Some(mcp::ToolKind::Agent) => UnofferedReason::NoAgentPolicy,
+                Some(mcp::ToolKind::Computer) => UnofferedReason::NotDesktop,
+                None => UnofferedReason::UnknownTool,
+            };
+            Some(McpToolIssue::UnofferedApTool { reason })
+        }
+    }
+}
+
+/// The sanitized server segment that `harness` uses in MCP tool names for a
+/// server named `server`, from the plugin `plugin` when `Some`, or from an
+/// `MCP` line when `None`.
+pub fn mcp_server_name(harness: Harness, plugin: Option<&str>, server: &str) -> String {
+    match harness {
+        Harness::Claude => claude::mcp_server_name(plugin, server),
+        Harness::Codex => codex::mcp_server_name(server),
+        Harness::Antigravity => antigravity::mcp_server_name(plugin, server),
+        Harness::OpenCode => opencode::mcp_server_name(server),
+    }
+}
+
+/// The full tool name that `harness` exposes to the model for tool `tool` of
+/// server `server` (from `plugin` when `Some`, or from an `MCP` line when
+/// `None`).
+pub fn mcp_tool_name(harness: Harness, plugin: Option<&str>, server: &str, tool: &str) -> String {
+    match harness {
+        Harness::Claude => claude::mcp_tool_name(plugin, server, tool),
+        Harness::Codex => codex::mcp_tool_name(server, tool),
+        Harness::Antigravity => antigravity::mcp_tool_name(plugin, server, tool),
+        Harness::OpenCode => opencode::mcp_tool_name(server, tool),
+    }
+}
+
+/// Checks an allowed tool string `tool` under `harness` against `registered`
+/// (the [`mcp_server_name`] of every server registered by `MCP` lines and
+/// plugins) and `offered` (which tools `ap`'s own MCP server offers).
+/// `plugin_subagent` is `Some(plugin_name)` when checking a translated plugin
+/// subagent's `tools` field.
+pub fn check_mcp_tool(
+    harness: Harness,
+    tool: &str,
+    plugin_subagent: Option<&str>,
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<McpToolIssue> {
+    match harness {
+        Harness::Claude => claude::check_mcp_tool(tool, registered, offered),
+        Harness::Codex => codex::check_mcp_tool(tool, registered, offered),
+        Harness::Antigravity => antigravity::check_mcp_tool(tool, registered, offered),
+        Harness::OpenCode => opencode::check_mcp_tool(tool, plugin_subagent, registered, offered),
+    }
 }
 
 #[cfg(test)]

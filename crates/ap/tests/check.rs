@@ -1259,3 +1259,163 @@ fn check_warns_on_unbound_mcp_variables_and_read_only_write_rules() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn check_warns_on_unregistered_and_unoffered_mcp_tools_like_build() {
+    let scratch = Scratch::new("mcp-tools");
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS minimal\n\
+             NETWORK +\n\
+             MCP known https://mcp.example.com/mcp\n\
+             SKILL ./skills\n\
+             PLUGIN ./tools\n",
+        ),
+        (
+            "skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Deploys.\nallowed-tools: mcp__known__ok mcp__github__create_issue mcp__ap__list_agents\n---\nDeploy.\n",
+        ),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
+        (
+            "tools/commands/ship.md",
+            "---\ndescription: Ships.\nallowed-tools: mcp__ghost__run\n---\nShip.\n",
+        ),
+        (
+            "tools/agents/helper.md",
+            "---\nname: helper\ndescription: Helps.\ntools: mcp__ap__screenshot\n---\nHelp.\n",
+        ),
+    ]);
+
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let mut built: Vec<String> = lines(&build)
+        .into_iter()
+        .filter(|line| line.starts_with("Agentfile:"))
+        .collect();
+    built.sort();
+    assert_eq!(built.len(), 4, "{built:?}");
+
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked, built);
+    assert_eq!(printed(&scratch.ap(&["check", "--strict"]), 1), built);
+
+    // Clean tree: every named server is registered and `ap` offers both
+    // agent and desktop tools -> no warnings at all.
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\n\
+             OS desktop\n\
+             NETWORK +\n\
+             POLICY +helper\n\
+             MCP known https://mcp.example.com/mcp\n\
+             MCP github https://github.example.com/mcp\n\
+             MCP ghost https://ghost.example.com/mcp\n\
+             SKILL ./skills\n\
+             PLUGIN ./tools\n",
+    )]);
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+
+    // Remote cached `SKILL` reports exact repository-relative `SKILL.md` paths
+    // for nested directories and direct single-skill subdirectories.
+    let remote_url = "https://github.com/example/remote-skills";
+    let commits = cached(
+        &scratch,
+        remote_url,
+        &[&[
+            (
+                "skills/deploy/SKILL.md",
+                "---\nname: deploy\ndescription: Remote deploy.\nallowed-tools: mcp__remote_missing__ship\n---\nShip.\n",
+            ),
+            (
+                "skills/solo/SKILL.md",
+                "---\nname: solo\ndescription: Single skill dir.\nallowed-tools: mcp__solo_missing__run\n---\nRun.\n",
+            ),
+        ]],
+        false,
+    );
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS minimal\n\
+             SKILL example/remote-skills@main deploy\n\
+             SKILL https://github.com/example/remote-skills/tree/main/skills/solo\n",
+        ),
+        (
+            "Agentfile.lock",
+            &format!(
+                "LOCK 1\nSOURCE {remote_url} main refs/heads/main {}\n",
+                commits[0]
+            ),
+        ),
+    ]);
+    let remote_checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(remote_checked.len(), 2, "{remote_checked:?}");
+    assert!(
+        remote_checked[0].starts_with("Agentfile:3: warning: ")
+            && remote_checked[0].contains("skills/deploy/SKILL.md")
+            && remote_checked[0].contains("mcp__remote_missing__ship")
+            && remote_checked[0].contains("remote_missing"),
+        "{remote_checked:?}"
+    );
+    assert!(
+        remote_checked[1].starts_with("Agentfile:4: warning: ")
+            && remote_checked[1].contains("skills/solo/SKILL.md")
+            && !remote_checked[1].contains("skills/solo/solo/SKILL.md")
+            && remote_checked[1].contains("mcp__solo_missing__run")
+            && remote_checked[1].contains("solo_missing"),
+        "{remote_checked:?}"
+    );
+
+    // An unread `MCP` source outside the build context suppresses
+    // unregistered-server warnings (its servers aren't known), while `ap`'s
+    // own unoffered tools still warn.
+    let outside = scratch.root.join("outside-mcp");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join(".mcp.json"),
+        "{\"mcpServers\": {\"outside_srv\": {\"url\": \"https://mcp.example.com/mcp\"}}}\n",
+    )
+    .unwrap();
+    scratch.write(&[
+        (
+            "Agentfile",
+            &format!(
+                "AGENT claude\n\
+                 OS minimal\n\
+                 MCP {}\n\
+                 SKILL ./skills\n",
+                outside.join(".mcp.json").display()
+            ),
+        ),
+        (
+            "skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Deploys.\nallowed-tools: mcp__outside_srv__ok mcp__ap__list_agents\n---\nDeploy.\n",
+        ),
+    ]);
+    let unread_checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(unread_checked.len(), 2, "{unread_checked:?}");
+    assert!(
+        unread_checked[0].contains("not checked:"),
+        "{unread_checked:?}"
+    );
+    assert!(
+        unread_checked[1].contains("mcp__ap__list_agents"),
+        "{unread_checked:?}"
+    );
+    assert!(
+        !unread_checked
+            .iter()
+            .any(|line| line.contains("outside_srv")),
+        "{unread_checked:?}"
+    );
+}

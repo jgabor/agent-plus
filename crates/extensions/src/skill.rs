@@ -52,6 +52,54 @@ pub struct Skill {
     pub fields: Vec<String>,
 }
 
+impl Skill {
+    /// The tools that `allowed-tools` allows, split at commas or whitespace
+    /// outside parentheses, or empty when absent or `*`.
+    pub fn allowed_tools(&self) -> Vec<String> {
+        let Some(raw) = &self.allowed_tools else {
+            return Vec::new();
+        };
+        let tools = split_tools(raw);
+        if tools.iter().any(|tool| tool == "*") {
+            Vec::new()
+        } else {
+            tools
+        }
+    }
+}
+
+/// Splits a tool list such as `Bash(git:*), Read mcp__github__create_issue` at
+/// commas or whitespace outside parentheses.
+pub fn split_tools(text: &str) -> Vec<String> {
+    let mut tools = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => {
+                start.get_or_insert(at);
+                depth += 1;
+            }
+            ')' => {
+                start.get_or_insert(at);
+                depth = depth.saturating_sub(1);
+            }
+            c if depth == 0 && (c == ',' || c.is_whitespace()) => {
+                if let Some(from) = start.take() {
+                    tools.push(text[from..at].to_string());
+                }
+            }
+            _ => {
+                start.get_or_insert(at);
+            }
+        }
+    }
+    if let Some(from) = start {
+        tools.push(text[from..].to_string());
+    }
+    tools
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// No directory in the tree holds a `SKILL.md`.

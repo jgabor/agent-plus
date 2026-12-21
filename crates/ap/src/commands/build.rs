@@ -50,7 +50,7 @@
 //! does, and reads outside the build context only what you approved.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -1569,6 +1569,9 @@ fn plan(
     // The name the harness shows for each component, which no two may share,
     // and which is checked once every line is read.
     let mut names: Vec<Named> = Vec::new();
+    // Allowed tools of each component that the harness takes, checked against
+    // registered MCP servers and `ap`'s own offered tools once all lines are read.
+    let mut tool_checks: Vec<ToolCheck> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
     let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
@@ -1594,6 +1597,26 @@ fn plan(
                         let warned = layer.warnings.iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         let key = layer.key.clone();
+                        let base = path.trim_end_matches('/');
+                        for one in &found {
+                            if ap::adapter::unloaded(settings.agent.harness, &one.name).is_none() {
+                                let allowed = one.allowed_tools();
+                                if !allowed.is_empty() {
+                                    let rel = extensions::skill::skill_md(&one.directory);
+                                    let file = match base.is_empty() {
+                                        true => rel,
+                                        false => format!("{base}/{rel}"),
+                                    };
+                                    tool_checks.push(ToolCheck {
+                                        line: skill.line,
+                                        plugin: None,
+                                        subagent: false,
+                                        file,
+                                        tools: allowed,
+                                    });
+                                }
+                            }
+                        }
                         let found: Vec<_> = found.into_iter().map(|one| one.name).collect();
                         (Content::Add(layer), found, key)
                     }
@@ -1668,6 +1691,17 @@ fn plan(
                 match read {
                     Ok(read) => {
                         resolved.skills(skill.line, settings.agent.harness, read.texts());
+                        for (name, file, tools) in read.allowed_tools() {
+                            if ap::adapter::unloaded(settings.agent.harness, name).is_none() {
+                                tool_checks.push(ToolCheck {
+                                    line: skill.line,
+                                    plugin: None,
+                                    subagent: false,
+                                    file: file.clone(),
+                                    tools: tools.clone(),
+                                });
+                            }
+                        }
                         let found = read.names().map(str::to_string).collect();
                         let key = read.key().to_string();
                         (Content::Skills(read), found, key)
@@ -1706,6 +1740,9 @@ fn plan(
     // The servers for the file that the adapter writes, each with its line
     // and optional plugin name.
     let mut declared: Vec<(usize, Option<String>, Server)> = Vec::new();
+    // Whether an `MCP` or `PLUGIN` source wasn't read in `ap check`, so that
+    // the full set of registered servers isn't known.
+    let mut unread_servers = false;
     // The plugin data directories, and the `cwd`s in them, that the image
     // has.
     let mut made = Vec::new();
@@ -1744,6 +1781,7 @@ fn plan(
                 let data = format!("{MCP_DATA}/{}", &::store::sha256(path.as_bytes())[..16]);
                 let format = ap::adapter::mcp_format(harness);
                 let Some(host) = resolved.read(path, line) else {
+                    unread_servers = true;
                     continue;
                 };
                 let layer = host.and_then(|host| {
@@ -1752,7 +1790,9 @@ fn plan(
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
-                        if !resolved.past_size(line, &error) {
+                        if resolved.past_size(line, &error) {
+                            unread_servers = true;
+                        } else {
                             errors.push(fail(line, error.to_string()));
                         }
                         continue;
@@ -1822,6 +1862,7 @@ fn plan(
         };
         let first = plugins.len() + 1;
         let Some(host) = resolved.read(path, line) else {
+            unread_servers = true;
             continue;
         };
         let layer = host.and_then(|host| {
@@ -1837,7 +1878,9 @@ fn plan(
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
-                if !resolved.past_size(line, &error) {
+                if resolved.past_size(line, &error) {
+                    unread_servers = true;
+                } else {
                     let error = fail(line, error.to_string());
                     resolved.stopped(std::slice::from_ref(&error));
                     errors.push(error);
@@ -1871,6 +1914,44 @@ fn plan(
             }
             let unasked = ap::adapter::plugin::unasked(harness, settings.mode, &one);
             warnings.extend(unasked.into_iter().map(|warning| fail(line, warning)));
+            for skill in &one.skills {
+                let allowed = skill.allowed_tools();
+                if !allowed.is_empty() {
+                    tool_checks.push(ToolCheck {
+                        line,
+                        plugin: Some(one.name.clone()),
+                        subagent: false,
+                        file: extensions::skill::skill_md(&skill.directory),
+                        tools: allowed,
+                    });
+                }
+            }
+            for command in ap::adapter::plugin::taken_commands(harness, &one) {
+                if let Some(allowed) = &command.allowed_tools
+                    && !allowed.is_empty()
+                {
+                    tool_checks.push(ToolCheck {
+                        line,
+                        plugin: Some(one.name.clone()),
+                        subagent: false,
+                        file: command.file().to_string(),
+                        tools: allowed.clone(),
+                    });
+                }
+            }
+            for agent in ap::adapter::plugin::taken_agents(harness, &one) {
+                if let Some(allowed) = &agent.tools
+                    && !allowed.is_empty()
+                {
+                    tool_checks.push(ToolCheck {
+                        line,
+                        plugin: Some(one.name.clone()),
+                        subagent: true,
+                        file: agent.file.clone(),
+                        tools: allowed.clone(),
+                    });
+                }
+            }
             if let Some(data) = ap::adapter::plugin::data_dir(harness, &one.name) {
                 made.extend((one.servers.iter()).filter_map(|one| starts_below(one, &data)));
                 made.push(data);
@@ -2092,6 +2173,23 @@ fn plan(
             ));
         }
     }
+    let offered = mcp::Offered {
+        computer: settings.os == agentfile::Os::Desktop,
+        agents: calls,
+    };
+    let registered_names: BTreeSet<String> = registered_servers
+        .iter()
+        .map(|(_, plugin, server)| {
+            ap::adapter::mcp_server_name(harness, plugin.as_deref(), &server.name)
+        })
+        .collect();
+    warnings.extend(mcp_tool_warnings(
+        harness,
+        &tool_checks,
+        &registered_names,
+        unread_servers,
+        offered,
+    ));
     warnings.sort_by_key(|warning| warning.line);
     let hints = network.map_or_else(Vec::new, |network| {
         hints(&network, harness_hosts, &network_args, by_host)
@@ -2298,6 +2396,78 @@ fn secret_header_warnings(
                 (None, false) => continue,
             };
             warnings.push(Error::new(line, message));
+        }
+    }
+    warnings
+}
+
+/// Allowed tools of one component that the target harness takes.
+struct ToolCheck {
+    line: usize,
+    plugin: Option<String>,
+    /// True for a plugin subagent, whose `mcp__...` tools OpenCode's adapter
+    /// translates into `<server>_<tool>` permissions.
+    subagent: bool,
+    file: String,
+    tools: Vec<String>,
+}
+
+/// Warnings for every allowed tool in `checks` written in `harness`'s form for
+/// an MCP server tool when it names an unregistered server or an `ap` tool not
+/// offered to this agent. Extension-chosen names are escaped as approval
+/// prompts escape them.
+fn mcp_tool_warnings(
+    harness: Harness,
+    checks: &[ToolCheck],
+    registered: &BTreeSet<String>,
+    unread_servers: bool,
+    offered: mcp::Offered,
+) -> Vec<Error> {
+    use ap::adapter::{McpToolIssue, UnofferedReason};
+    let mut warnings = Vec::new();
+    for check in checks {
+        let mut seen = Vec::new();
+        let file = agentfile::printable(&check.file);
+        let owner = match &check.plugin {
+            Some(plugin) => format!("the plugin `{}`'s `{file}`", agentfile::printable(plugin)),
+            None => file,
+        };
+        let plugin_subagent = check.subagent.then_some(check.plugin.as_deref()).flatten();
+        for tool in &check.tools {
+            if seen.contains(&tool.as_str()) {
+                continue;
+            }
+            seen.push(tool.as_str());
+            let Some(issue) =
+                ap::adapter::check_mcp_tool(harness, tool, plugin_subagent, registered, offered)
+            else {
+                continue;
+            };
+            let shown_tool = agentfile::printable(tool);
+            let message = match issue {
+                McpToolIssue::UnregisteredServer { .. } if unread_servers => continue,
+                McpToolIssue::UnregisteredServer { server } => {
+                    let server = agentfile::printable(&server);
+                    format!("{owner} allows `{shown_tool}`, and no server `{server}` is registered")
+                }
+                McpToolIssue::UnofferedApTool { reason } => match reason {
+                    UnofferedReason::NoAgentPolicy => format!(
+                        "{owner} allows `{shown_tool}`, which `ap` doesn't offer because `POLICY` allows no agent"
+                    ),
+                    UnofferedReason::NotDesktop => format!(
+                        "{owner} allows `{shown_tool}`, which `ap` doesn't offer outside `OS desktop`"
+                    ),
+                    UnofferedReason::UnknownTool => {
+                        format!("{owner} allows `{shown_tool}`, which `ap` doesn't have")
+                    }
+                    UnofferedReason::NoToolsOffered => {
+                        format!(
+                            "{owner} allows `{shown_tool}`, and `ap` offers no tools to this agent"
+                        )
+                    }
+                },
+            };
+            warnings.push(Error::new(check.line, message));
         }
     }
     warnings

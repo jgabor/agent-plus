@@ -114,6 +114,7 @@ dependencies = [
  "http",
  "libc",
  "lint",
+ "mcp",
  "miniz_oxide 0.9.1",
  "net",
  "netstack",

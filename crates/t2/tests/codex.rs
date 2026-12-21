@@ -1247,3 +1247,119 @@ fn codex_reads_global_system_text_past_32_kib_without_truncating() {
         "expected global ~/.codex/AGENTS.md past 32 KiB to arrive whole: {shown}"
     );
 }
+
+#[test]
+fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("codex-mcp-names");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("codex");
+    let mcp = dir.join("mcp");
+    let plug = dir.join("plugin");
+    fs::create_dir_all(&mcp).unwrap();
+    fs::create_dir_all(&plug).unwrap();
+    for server_dir in [&mcp, &plug] {
+        let script = server_dir.join("server.sh");
+        fs::write(&script, MCP_SERVER).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        mcp.join("mcp.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {"my.notes": {"type": "stdio", "command": "./server.sh"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join("plugin.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "my.tools"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join("mcp.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {"jot": {"type": "stdio", "command": "./server.sh"}}}"#,
+    )
+    .unwrap();
+    let (_run, name) = start_codex(
+        &scratch,
+        &upstream,
+        "full",
+        "POLICY +helper\nMCP ./mcp\nPLUGIN ./plugin\n",
+    );
+    // Use `CATALOG`'s `catalog-model`, which has no deferred tool search or
+    // code-mode indirection, so Codex lists every registered MCP server's full
+    // qualified tool names (`mcp__<server>__<tool>`) directly in `tools`.
+    let set_up = scratch.ap(&[
+        "exec",
+        &name,
+        "sh",
+        "-c",
+        "printf %s \"$0\" > /tmp/catalog.json",
+        CATALOG,
+    ]);
+    assert_eq!(set_up.status.code(), Some(0), "{set_up:?}");
+    let mut arguments = ap::adapter::codex::arguments(
+        pin("codex").version,
+        Some("catalog-model"),
+        None,
+        Mode::Full,
+        false,
+    );
+    arguments.extend(["-c", "model_catalog_json=\"/tmp/catalog.json\""].map(str::to_owned));
+    let shown = exec_codex(&scratch, &name, port, arguments);
+    let mut listed = Vec::new();
+    for request in requests(&upstream) {
+        let Some((_, body)) = request.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let Some(parsed) = extensions::json::parse(body) else {
+            continue;
+        };
+        let Some(tools) = parsed
+            .get("tools")
+            .and_then(extensions::json::Value::as_array)
+        else {
+            continue;
+        };
+        for tool in tools {
+            let kind = tool.get("type").and_then(extensions::json::Value::as_str);
+            let Some(name) = tool.get("name").and_then(extensions::json::Value::as_str) else {
+                continue;
+            };
+            if kind == Some("namespace") {
+                if let Some(inner) = tool
+                    .get("tools")
+                    .and_then(extensions::json::Value::as_array)
+                {
+                    for nested in inner {
+                        if let Some(nested_name) =
+                            nested.get("name").and_then(extensions::json::Value::as_str)
+                        {
+                            listed.push(format!("{name}__{nested_name}"));
+                        }
+                    }
+                }
+            } else {
+                listed.push(name.to_owned());
+            }
+        }
+    }
+    for expected in [
+        ap::adapter::mcp_tool_name(agentfile::Harness::Codex, None, "my.notes", "note"),
+        ap::adapter::mcp_tool_name(agentfile::Harness::Codex, Some("my.tools"), "jot", "note"),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::Codex,
+            None,
+            guest::mcp::NAME,
+            "list_agents",
+        ),
+    ] {
+        assert!(
+            listed.iter().any(|name| name == &expected),
+            "missing {expected} in Codex listed tools {listed:?}\n{shown}"
+        );
+    }
+}

@@ -8038,7 +8038,7 @@ fn lint_system_input(input: &str) -> Vec<lint::Finding> {
             None => (parse_system_limit(rest), ""),
         },
         None => (
-            match input.len() % 2 == 0 {
+            match input.len().is_multiple_of(2) {
                 true => Some(24_000),
                 false => None,
             },

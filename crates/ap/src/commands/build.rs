@@ -1297,18 +1297,8 @@ impl Resolved {
     /// lint` rule reads, each once, as two readers of one line can find the
     /// same error. Reading as `ap build` does keeps none.
     fn stopped(&mut self, found: &[Error]) {
-        if let Reach::All = self.reach {
-            return;
-        }
-        for error in found {
-            let finding = Finding {
-                line: error.line,
-                level: Level::Error,
-                message: error.message.clone(),
-            };
-            if !self.texts.errors.contains(&finding) {
-                self.texts.errors.push(finding);
-            }
+        if !matches!(self.reach, Reach::All) {
+            push_errors(&mut self.texts.errors, found);
         }
     }
 
@@ -1332,18 +1322,8 @@ impl Resolved {
     /// Keeps additional errors `found` that stop `ap lint --cost` (without
     /// changing plain `ap lint`).
     fn cost_stopped(&mut self, found: &[Error]) {
-        if let Reach::All = self.reach {
-            return;
-        }
-        for error in found {
-            let finding = Finding {
-                line: error.line,
-                level: Level::Error,
-                message: error.message.clone(),
-            };
-            if !self.texts.cost.errors.contains(&finding) {
-                self.texts.cost.errors.push(finding);
-            }
+        if !matches!(self.reach, Reach::All) {
+            push_errors(&mut self.texts.cost.errors, found);
         }
     }
 
@@ -1381,15 +1361,32 @@ impl Resolved {
     }
 }
 
+fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
+    for error in found {
+        let finding = Finding {
+            line: error.line,
+            level: Level::Error,
+            message: error.message.clone(),
+        };
+        if !target.contains(&finding) {
+            target.push(finding);
+        }
+    }
+}
+
 /// Reads a plugin Markdown component file (`rel_file`) under `plugin_root` up
-/// to `limit`, without following symlinks outside `plugin_root`.
+/// to `limit`, without following symlinks or expanding `~/`.
 fn read_plugin_markdown(
     plugin_root: Option<&Path>,
     rel_file: &str,
     limit: Option<usize>,
 ) -> Option<Vec<u8>> {
     let root = plugin_root?;
-    let host = HostPath::resolve(rel_file, root, root).ok()?;
+    if !unignored_file(root, rel_file, None) {
+        return None;
+    }
+    let rel = format!("./{rel_file}");
+    let host = HostPath::resolve(&rel, root, root).ok()?;
     if host.outside() {
         return None;
     }
@@ -1451,10 +1448,10 @@ fn command_description(trimmed: &[u8]) -> Option<String> {
             let lines: Vec<&str> = block
                 .iter()
                 .map(|line| {
-                    if line.len() >= min_indent {
-                        &line[min_indent..]
-                    } else {
+                    if line.trim().is_empty() {
                         ""
+                    } else {
+                        &line[min_indent..]
                     }
                 })
                 .collect();
@@ -1603,21 +1600,22 @@ fn marketplace_plugin_roots(
     vec![None; entry_names.len()]
 }
 
-/// Returns whether `root` holds an oversized `SKILL.md` for skill `name` in
-/// standard skill locations (`skills/<name>/SKILL.md`, `<name>/SKILL.md`, or
-/// root `SKILL.md`).
+/// Returns whether `root` holds an unignored, non-symlink oversized `SKILL.md`
+/// for skill `name` in standard skill locations (`skills/<name>/SKILL.md`,
+/// `<name>/SKILL.md`, or root `SKILL.md` when `root` itself is named `name`).
 fn has_oversized_skill(root: &Path, name: &str, max: usize) -> bool {
-    let candidates = [
+    let ignore = ap::gitignore::Gitignore::load(root).ok();
+    let mut candidates = vec![
         format!("skills/{name}/SKILL.md"),
         format!("{name}/SKILL.md"),
-        "SKILL.md".to_owned(),
     ];
+    if root.file_name().and_then(|dir| dir.to_str()) == Some(name) {
+        candidates.push("SKILL.md".to_owned());
+    }
     candidates.iter().any(|rel| {
-        HostPath::resolve(rel, root, root)
-            .ok()
-            .filter(|host| !host.outside())
-            .and_then(|host| fs::symlink_metadata(host.path()).ok())
-            .is_some_and(|meta| meta.is_file() && meta.len() > max as u64)
+        unignored_file(root, rel, ignore.as_ref())
+            && fs::symlink_metadata(root.join(rel))
+                .is_ok_and(|meta| meta.is_file() && meta.len() > max as u64)
     })
 }
 

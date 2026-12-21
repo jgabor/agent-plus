@@ -2529,11 +2529,16 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
     let scratch = Scratch::new("cost-review-edge-cases");
 
     // Claude Code command with YAML list `allowed-tools`, unquoted colon in
-    // `description`, and `:\t` tab separator still counts its description in START.
+    // `description`, `:\t` tab separator, and a block scalar containing a
+    // non-ASCII Unicode whitespace blank line (`\u{3000}`) still counts its
+    // description cleanly without panicking.
     let cmd_body = "Deploy cleanly.\n";
     let cmd_colon =
         format!("---\nallowed-tools: [Read, Bash]\ndescription: Deploy: prod\n---\n{cmd_body}");
     let cmd_tab = format!("---\ndescription:\tCheck: health\n---\n{cmd_body}");
+    let cmd_block = format!(
+        "---\nallowed-tools: [Read]\ndescription: |\n    Line one.\n\u{3000}\u{3000}\n    Line two.\n---\n{cmd_body}"
+    );
 
     // Multi-plugin marketplace with a gitignored Claude marketplace manifest
     // (so Codex manifest is used) and oversized skills of the same bare name
@@ -2549,6 +2554,7 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
         ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
         ("tools/commands/deploy.md", &cmd_colon),
         ("tools/commands/health.md", &cmd_tab),
+        ("tools/commands/notes.md", &cmd_block),
         ("mkt/.gitignore", ".claude-plugin/\n"),
         (
             "mkt/.claude-plugin/marketplace.json",
@@ -2588,6 +2594,7 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
         .collect();
     let deploy_start = lint::tokens(b"tools:deploy: Deploy: prod").to_string();
     let health_start = lint::tokens(b"tools:health: Check: health").to_string();
+    let notes_start = lint::tokens(b"tools:notes: Line one.\n\nLine two.").to_string();
     let cmd_use = lint::tokens(cmd_body.as_bytes()).to_string();
     let run_start = lint::tokens(b"alpha:run: Run.").to_string();
     let run_use = lint::tokens(b"Run.\n").to_string();
@@ -2605,6 +2612,12 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
                 cmd_use.as_str(),
                 "3",
                 "command tools:health"
+            ),
+            (
+                notes_start.as_str(),
+                cmd_use.as_str(),
+                "3",
+                "command tools:notes"
             ),
             (
                 run_start.as_str(),

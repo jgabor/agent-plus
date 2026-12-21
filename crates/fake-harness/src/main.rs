@@ -106,13 +106,18 @@
 //!
 //! Started in the structured mode of the harness it stands in for, it takes
 //! its prompts there instead. With Codex's `app-server` among its arguments
-//! before any `--`, it speaks ACP itself, as [`session`] says, and with
-//! Claude Code's `--input-format stream-json`, it speaks Claude Code's
-//! `stream-json`, as [`stream`] says. Of the variables, only
-//! `FAKE_HARNESS_IGNORE_TERM`, `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`,
+//! before any `--`, or with `acp` as its first argument before any `--`, it
+//! speaks ACP itself, as [`session`] says, and with Claude Code's
+//! `--input-format stream-json`, it speaks Claude Code's `stream-json`, as
+//! [`stream`] says. Of the variables, only `FAKE_HARNESS_IGNORE_TERM`,
+//! `FAKE_HARNESS_EXIT_ON_TERM`, `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`,
 //! `FAKE_HARNESS_MODEL`, `FAKE_HARNESS_AUTH_METHODS`,
 //! `FAKE_HARNESS_AUTH_REQUIRED`, `FAKE_HARNESS_MODES`,
-//! `FAKE_HARNESS_REFUSE_MODES`, and `FAKE_HARNESS_CONFIG_OPTIONS` steer it
+//! `FAKE_HARNESS_REFUSE_MODES`, `FAKE_HARNESS_CONFIG_OPTIONS`,
+//! `FAKE_HARNESS_REPLAY_DIR`, `FAKE_HARNESS_REPLAY_STALL`,
+//! `FAKE_HARNESS_REPLAY_EXIT_EARLY`, `FAKE_HARNESS_STALL_MARK`,
+//! `FAKE_HARNESS_LIST_PAGE_SIZE`, `FAKE_HARNESS_LIST_FILTER_CWD`,
+//! `FAKE_HARNESS_ACP_SPAWN_CHILD`, and `FAKE_HARNESS_ACP_WRITE_FILE` steer it
 //! there.
 
 use std::collections::BTreeMap;
@@ -136,12 +141,22 @@ const SIG_IGN: usize = 1;
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn signal(signal: c_int, handler: usize) -> usize;
+    fn _exit(status: c_int) -> !;
+}
+
+extern "C" fn exit_on_term(_: c_int) {
+    // SAFETY: `_exit` is async-signal-safe and exits with status 0 without
+    // running any non-reentrant cleanup.
+    unsafe { _exit(0) };
 }
 
 fn main() -> ExitCode {
     if env::var_os("FAKE_HARNESS_IGNORE_TERM").is_some() {
         // SAFETY: ignoring a signal runs no code in this process.
         unsafe { signal(SIGTERM, SIG_IGN) };
+    } else if env::var_os("FAKE_HARNESS_EXIT_ON_TERM").is_some() {
+        // SAFETY: `exit_on_term` only calls async-signal-safe `_exit`.
+        unsafe { signal(SIGTERM, exit_on_term as *const () as usize) };
     }
     let arguments: Vec<String> = env::args_os()
         .skip(1)
@@ -225,7 +240,9 @@ pub(crate) fn reported_model() -> Option<String> {
 fn structured(arguments: &[String]) -> Option<Structured> {
     let options = arguments.split(|argument| argument == "--").next();
     let options = options.unwrap_or_default();
-    if options.iter().any(|option| option == "app-server") {
+    if options.iter().any(|option| option == "app-server")
+        || options.first().is_some_and(|option| option == "acp")
+    {
         return Some(Structured::Acp);
     }
     (options.windows(2))

@@ -494,12 +494,49 @@ pub struct Start {
     /// session file in, when the guest reads the run's turns from it, as
     /// [`crate::transcript`] says. A session doesn't take it.
     pub session_files: Option<Vec<u8>>,
+    /// How the guest replays a finished headless or interactive run's
+    /// transcript through the harness's ACP server, as [`crate::replay`] says.
+    /// A session doesn't take it, and neither does a start with
+    /// `session_files`.
+    pub replay: Option<Replay>,
     /// The prompt, which follows the last argument. `None` takes the one the
     /// agent was built with.
     pub prompt: Option<Vec<u8>>,
     /// The size of the terminal the harness starts in. Without one, it
     /// starts with pipes.
     pub terminal: Option<Size>,
+}
+
+/// How the guest replays a finished headless or interactive run's transcript
+/// through the harness's ACP server, as [`crate::replay`] says. No value holds
+/// a NUL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replay {
+    /// The ACP server and its arguments (e.g. `["/usr/local/bin/agy", "acp"]`).
+    pub argv: Vec<Vec<u8>>,
+    /// Environment adjustments on top of the run's environment: `Some(value)`
+    /// sets or overrides the variable, and `None` removes it. A key is not
+    /// empty and has no `=`.
+    pub env: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// The ACP sign-in method ID to send in `authenticate` before
+    /// `session/list` and `session/load`, if configured.
+    pub auth_method: Option<String>,
+    /// Whether to read `ap/model` from the `model`-category entry's
+    /// `currentValue` in `session/load`'s `configOptions`.
+    pub read_model: bool,
+    /// Whether this run resumed an existing session (`--resume`), so replay
+    /// captures a pre-run baseline and keeps only newly added turns.
+    pub resume: bool,
+    /// Whether the guest may already hold sessions from earlier runs (e.g.
+    /// `PERSIST sessions`, `PERSIST home`, or `--resume`), so replay takes a
+    /// pre-run snapshot of existing session IDs and timestamps.
+    pub has_prior_sessions: bool,
+    /// The session ID the host resolved for `--resume`, if known on the host.
+    pub resumed_session: Option<String>,
+    /// Absolute guest file paths that each replay pass snapshots before
+    /// starting the ACP server and restores (or removes if absent before) once
+    /// the server exits, so offline authentication cannot clobber kept state.
+    pub preserve_files: Vec<Vec<u8>>,
 }
 
 /// A share, as the guest mounts it.
@@ -1174,6 +1211,9 @@ impl ToGuest {
                     | Start {
                         session_files: Some(_),
                         ..
+                    }
+                    | Start {
+                        replay: Some(_), ..
                     } => Err(ProtocolError::Malformed),
                     start => Ok(Some(ToGuest::Session(start, driver))),
                 }
@@ -1230,6 +1270,7 @@ impl ToGuest {
                 if start.terminal.is_some()
                     || start.prompt.is_some()
                     || start.session_files.is_some()
+                    || start.replay.is_some()
                 {
                     return Err(ProtocolError::Malformed);
                 }
@@ -1289,18 +1330,33 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 }
 
 /// A start's payload: the number of arguments, of variables, of shares, of
-/// files, and of files written only when absent, each a little-endian
+/// files, of files written only when absent, of replay arguments (0 when there
+/// is no replay), and of replay environment adjustments, each a little-endian
 /// `u32`, then the arguments, the variables as `key=value`, each share's
 /// guest path, its file's name, which is empty for a directory, `overlay`
 /// for an overlay's share and nothing for any other, and each of its paths
 /// from the image, then an empty string, each file's guest path and
 /// contents, each file's written only when absent likewise, the directory,
 /// the run's certificate authority, the transcripts' directory and then the
-/// session files', each empty when there is none, and the prompt if there is
-/// one. Every string ends with a NUL. A start in a terminal has its own tag,
-/// and the terminal's rows and columns, each a little-endian `u16`, before
-/// the payload.
+/// session files', each empty when there is none, the replay fields when
+/// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
+/// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, and
+/// absolute paths to preserve across each pass ended by an empty string), and
+/// the prompt if there is one. Every string ends with a NUL. A start in a
+/// terminal has its own tag, and the terminal's rows and columns, each a
+/// little-endian `u16`, before the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
+    let valid_replay = |replay: &Replay| {
+        !replay.argv.is_empty()
+            && replay.env.iter().all(|(key, _)| is_key(key))
+            && (replay.auth_method.as_deref()).is_none_or(|method| is_name(method.as_bytes()))
+            && (replay.resumed_session.as_deref()).is_none_or(|id| is_name(id.as_bytes()))
+            && (replay.resumed_session.is_none() || replay.resume)
+            && replay
+                .preserve_files
+                .iter()
+                .all(|path| path.starts_with(b"/"))
+    };
     if start.argv.is_empty()
         || start.env.iter().any(|(key, _)| !is_key(key))
         || !start.shares.iter().all(Share::is_valid)
@@ -1309,20 +1365,67 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             .into_iter()
             .flatten())
         .any(|path| !path.starts_with(b"/"))
+        || (start.session_files.is_some() && start.replay.is_some())
+        || start.replay.as_ref().is_some_and(|r| !valid_replay(r))
     {
         return Err(ProtocolError::Malformed);
     }
     let count = |n: usize| u32::try_from(n).map_err(|_| ProtocolError::Malformed);
+    let (replay_argc, replay_envc) = match &start.replay {
+        Some(replay) => (replay.argv.len(), replay.env.len()),
+        None => (0, 0),
+    };
     let mut payload = Vec::new();
     payload.extend_from_slice(&count(start.argv.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.env.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.shares.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.files.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.absent_files.len())?.to_le_bytes());
+    payload.extend_from_slice(&count(replay_argc)?.to_le_bytes());
+    payload.extend_from_slice(&count(replay_envc)?.to_le_bytes());
     let variables = start
         .env
         .iter()
         .map(|(key, value)| [key.as_slice(), b"=", value].concat());
+    let mut replay_strings = Vec::new();
+    if let Some(replay) = &start.replay {
+        replay_strings.extend(replay.argv.iter().cloned());
+        for (key, value) in &replay.env {
+            match value {
+                Some(value) => replay_strings.push([key.as_slice(), b"=", value].concat()),
+                None => replay_strings.push(key.clone()),
+            }
+        }
+        let mut flags = Vec::with_capacity(3);
+        if replay.resume {
+            flags.push(b'r');
+        }
+        if replay.read_model {
+            flags.push(b'm');
+        }
+        if replay.has_prior_sessions {
+            flags.push(b'p');
+        }
+        replay_strings.push(flags);
+        replay_strings.push(
+            replay
+                .auth_method
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec(),
+        );
+        replay_strings.push(
+            replay
+                .resumed_session
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec(),
+        );
+        replay_strings.extend(replay.preserve_files.iter().cloned());
+        replay_strings.push(Vec::new());
+    }
     let strings = (start.argv.iter().cloned())
         .chain(variables)
         .chain(start.shares.iter().flat_map(|share| {
@@ -1346,6 +1449,7 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             start.transcripts.clone().unwrap_or_default(),
             start.session_files.clone().unwrap_or_default(),
         ])
+        .chain(replay_strings)
         .chain(start.prompt.clone());
     for text in strings {
         if text.contains(&0) {
@@ -1374,9 +1478,20 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     let (absentc, rest) = rest
         .split_first_chunk::<4>()
         .ok_or(ProtocolError::Malformed)?;
+    let (replay_argc, rest) = rest
+        .split_first_chunk::<4>()
+        .ok_or(ProtocolError::Malformed)?;
+    let (replay_envc, rest) = rest
+        .split_first_chunk::<4>()
+        .ok_or(ProtocolError::Malformed)?;
     let sharec = u32::from_le_bytes(*sharec);
     let filec = u32::from_le_bytes(*filec);
     let absentc = u32::from_le_bytes(*absentc);
+    let replay_argc = u32::from_le_bytes(*replay_argc);
+    let replay_envc = u32::from_le_bytes(*replay_envc);
+    if replay_argc == 0 && replay_envc != 0 {
+        return Err(ProtocolError::Malformed);
+    }
     let strings = rest.strip_suffix(&[0]).ok_or(ProtocolError::Malformed)?;
     let mut strings = strings.split(|byte| *byte == 0).map(<[u8]>::to_vec);
     // The counts come from the other side, so nothing is reserved for them.
@@ -1427,6 +1542,78 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         _ => Err(ProtocolError::Malformed),
     };
     let (transcripts, session_files) = (path()?, path()?);
+    let replay = if replay_argc == 0 {
+        None
+    } else {
+        if session_files.is_some() {
+            return Err(ProtocolError::Malformed);
+        }
+        let replay_argv: Vec<Vec<u8>> = strings.by_ref().take(replay_argc as usize).collect();
+        if replay_argv.len() != replay_argc as usize {
+            return Err(ProtocolError::Malformed);
+        }
+        let mut replay_env = Vec::new();
+        for variable in strings.by_ref().take(replay_envc as usize) {
+            match variable.iter().position(|byte| *byte == b'=') {
+                Some(at) => {
+                    let key = variable[..at].to_vec();
+                    if !is_key(&key) {
+                        return Err(ProtocolError::Malformed);
+                    }
+                    replay_env.push((key, Some(variable[at + 1..].to_vec())));
+                }
+                None => {
+                    if !is_key(&variable) {
+                        return Err(ProtocolError::Malformed);
+                    }
+                    replay_env.push((variable, None));
+                }
+            }
+        }
+        if replay_env.len() != replay_envc as usize {
+            return Err(ProtocolError::Malformed);
+        }
+        let flags = strings.next().ok_or(ProtocolError::Malformed)?;
+        let (resume, read_model, has_prior_sessions) = match &flags[..] {
+            b"" => (false, false, false),
+            b"r" => (true, false, false),
+            b"m" => (false, true, false),
+            b"p" => (false, false, true),
+            b"rm" => (true, true, false),
+            b"rp" => (true, false, true),
+            b"mp" => (false, true, true),
+            b"rmp" => (true, true, true),
+            _ => return Err(ProtocolError::Malformed),
+        };
+        let auth = strings.next().ok_or(ProtocolError::Malformed)?;
+        let auth_method = (!auth.is_empty()).then(|| read_name(&auth)).transpose()?;
+        let resumed = strings.next().ok_or(ProtocolError::Malformed)?;
+        let resumed_session = (!resumed.is_empty())
+            .then(|| read_name(&resumed))
+            .transpose()?;
+        if resumed_session.is_some() && !resume {
+            return Err(ProtocolError::Malformed);
+        }
+        let mut preserve_files = Vec::new();
+        loop {
+            match strings.next() {
+                None => return Err(ProtocolError::Malformed),
+                Some(path) if path.is_empty() => break,
+                Some(path) if path.starts_with(b"/") => preserve_files.push(path),
+                Some(_) => return Err(ProtocolError::Malformed),
+            }
+        }
+        Some(Replay {
+            argv: replay_argv,
+            env: replay_env,
+            auth_method,
+            read_model,
+            resume,
+            has_prior_sessions,
+            resumed_session,
+            preserve_files,
+        })
+    };
     let prompt = strings.next();
     let complete = argv.len() == argc as usize
         && env.len() == envc as usize
@@ -1447,6 +1634,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         authority,
         transcripts,
         session_files,
+        replay,
         prompt,
         terminal,
     })

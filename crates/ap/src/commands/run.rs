@@ -2948,6 +2948,18 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let session_files = (!args.session)
         .then(|| ap::adapter::session_files(harness, &directory))
         .flatten();
+    let has_prior_sessions = args.resume || history.is_some() || keeps_home;
+    let replay = (!args.session)
+        .then(|| {
+            ap::adapter::replay(
+                harness,
+                args.resume,
+                has_prior_sessions,
+                resumed.clone(),
+                |key| env.contains_key(key.as_bytes()),
+            )
+        })
+        .flatten();
     let start = Start {
         argv,
         env: env.into_iter().collect(),
@@ -2966,6 +2978,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         authority: Vec::new(),
         transcripts: ap::adapter::transcripts(harness, taking).map(Into::into),
         session_files: session_files.map(String::into_bytes),
+        replay,
         prompt: prepared.prompt,
         terminal,
     };

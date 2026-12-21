@@ -124,8 +124,9 @@ use crate::linux::{
 use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
-    PassThroughConfig, ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
+    PassThroughConfig, ProtocolError, Replay, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
 };
+use crate::replay;
 use crate::session::{self, Drive, Out};
 use crate::transcript::Follower;
 use extensions::json::Value;
@@ -395,6 +396,24 @@ pub fn serve(
                     })
                     .ok()
             });
+        // Start listening for `ap stop` before any pre-run replay snapshot so
+        // `ap stop` ends a stalled snapshot promptly as well as the harness
+        // and post-exit replay.
+        let mut stop_target = None;
+        let replay = match (&started, start.replay.clone()) {
+            (Ok((_, context)), Some(config)) => {
+                let target = Arc::new(Mutex::new(StopTarget::default()));
+                feed(
+                    channel.split_reader()?,
+                    Input::Empty,
+                    Arc::clone(&target),
+                    Some(context.relays.stops()),
+                );
+                stop_target = Some(target);
+                prepare_replay(config, Arc::clone(context))
+            }
+            _ => None,
+        };
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
             offer_exec(Arc::clone(context), connect);
         }
@@ -405,12 +424,16 @@ pub fn serve(
                 return session(command, &start.directory, driver, channel, relays);
             }
             (Ok((command, context)), None, None) => {
-                let from_host = FromHost::Stop(channel.split_reader()?);
+                let from_host = match stop_target {
+                    Some(target) => FromHost::Watched(target),
+                    None => FromHost::Stop(channel.split_reader()?),
+                };
                 let relays = Some(&context.relays);
                 let kept = Kept {
                     transcripts: (start.transcripts.as_deref())
                         .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path)))),
                     follower,
+                    replay,
                 };
                 return run(command, channel, from_host, harness_refused, relays, kept);
             }
@@ -425,16 +448,20 @@ pub fn serve(
                         return ToHost::Failed(reason.into_bytes()).write(channel);
                     }
                 };
-                let stops = channel.split_reader()?;
+                let stops = match stop_target {
+                    Some(target) => TerminalStops::Watched(target),
+                    None => TerminalStops::Reader(channel.split_reader()?),
+                };
                 return run_in_terminal(
                     command,
                     size,
                     channel,
                     keys,
-                    Some(stops),
+                    stops,
                     harness_refused,
                     Some(&context.relays),
                     follower,
+                    replay,
                 );
             }
             (Err(reason), ..) => ToHost::Failed(reason.into_bytes()).write(channel)?,
@@ -518,6 +545,11 @@ impl Relays {
     /// Where [`feed`] records a stop.
     fn stops(&self) -> Arc<OnceLock<Instant>> {
         Arc::clone(&self.stopped)
+    }
+
+    /// Whether the host asked the harness to stop with [`ToGuest::Terminate`].
+    fn was_stopped(&self) -> bool {
+        self.stopped.get().is_some()
     }
 
     fn running(&self) -> MutexGuard<'_, Option<(PipeWriter, Sender<()>)>> {
@@ -657,7 +689,17 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
         }
         Some(size) => {
             let keys = channel.split_reader()?;
-            run_in_terminal(command, size, channel, keys, None, exec_refused, None, None)
+            run_in_terminal(
+                command,
+                size,
+                channel,
+                keys,
+                TerminalStops::None,
+                exec_refused,
+                None,
+                None,
+                None,
+            )
         }
     }
 }
@@ -768,13 +810,17 @@ fn rewrite(file: &File, contents: &[u8]) -> io::Result<()> {
     file.write_all_at(contents, 0)
 }
 
-/// Writes `contents` at `path`, with `mode`, and gives it to `agent` if it
-/// isn't the agent's already. It is written whole beside `path` first, and
-/// renamed there, so another run that shares the directory never finds it
-/// part written. With `over`, it replaces what is at `path`. Without, it is
-/// placed only if nothing is there, not even a symlink. Returns whether it
-/// was placed.
-fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::Result<bool> {
+/// Writes `contents` at `path`, with `mode`, and gives it to `agent` when
+/// owned by root. It is written whole beside `path` first, and renamed there,
+/// so another run that shares the directory never finds it part written. With
+/// `over`, it replaces what is at `path`. Without, it is placed only if
+/// nothing is there, not even a symlink. Returns whether it was placed.
+pub(crate) fn place_by_rename(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    over: bool,
+) -> io::Result<bool> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let unique = fs::read_to_string(RANDOM_UUID)?;
     let mut beside = OsString::from(".");
@@ -788,8 +834,7 @@ fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::R
         .open(&beside)?;
     let placed = written.write_all(contents).and_then(|()| {
         written.set_permissions(fs::Permissions::from_mode(mode))?;
-        let metadata = written.metadata()?;
-        if (metadata.uid(), metadata.gid()) != (ID, ID) {
+        if written.metadata()?.uid() == 0 {
             fchown(&written, Some(ID), Some(ID))?;
         }
         match over {
@@ -1529,6 +1574,53 @@ enum Update {
     ServersStarted,
 }
 
+/// Coordinates `ToGuest::Terminate` delivery between [`feed`] and a harness
+/// that may not have spawned yet (for example while a pre-run replay snapshot
+/// runs).
+#[derive(Default)]
+struct StopTarget {
+    pid: Option<u32>,
+    stopped: bool,
+}
+
+impl StopTarget {
+    fn for_pid(pid: u32) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            pid: Some(pid),
+            stopped: false,
+        }))
+    }
+
+    fn bind_pid(target: &Mutex<Self>, pid: u32) {
+        let already_stopped = {
+            let mut guard = target.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.pid = Some(pid);
+            guard.stopped
+        };
+        if already_stopped {
+            let _ = linux::terminate(pid);
+        }
+    }
+
+    fn signal(target: &Mutex<Self>) {
+        let pid = {
+            let mut guard = target.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.stopped = true;
+            guard.pid
+        };
+        if let Some(pid) = pid {
+            let _ = linux::terminate(pid);
+        }
+    }
+}
+
+/// How [`run_in_terminal`] receives `ToGuest::Terminate`.
+enum TerminalStops {
+    None,
+    Reader(Box<dyn Read + Send>),
+    Watched(Arc<Mutex<StopTarget>>),
+}
+
 /// What the host sends while a program with pipes runs.
 enum FromHost {
     /// Nothing, and the program's input is empty.
@@ -1537,6 +1629,9 @@ enum FromHost {
     Input(Box<dyn Read + Send>),
     /// Only a request to stop, and the program's input is empty.
     Stop(Box<dyn Read + Send>),
+    /// A stop reader is already running on `StopTarget`, and the program's
+    /// input is empty.
+    Watched(Arc<Mutex<StopTarget>>),
     /// A session's ACP messages, which the driver takes, with the session's
     /// working directory, and the servers to take out of the harness's file
     /// once they have started.
@@ -1581,13 +1676,128 @@ fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
     }
 }
 
-/// What the guest reads in the files that a harness keeps of its run.
+/// What the guest reads in the files that a harness keeps of its run, or
+/// replays through its ACP server once it exits.
 #[derive(Default)]
 struct Kept {
     /// What it left out of its output.
     transcripts: Option<Transcripts>,
     /// The run's turns.
     follower: Option<Follower>,
+    /// ACP replay configuration and optional `--resume` baseline.
+    replay: Option<ReplayRun>,
+}
+
+/// Prepared ACP replay state for a headless or interactive run.
+struct ReplayRun {
+    config: Replay,
+    context: Arc<Context>,
+    cwd: String,
+    /// Pre-run session snapshot, or `None` if capturing the snapshot failed
+    /// (in which case post-exit replay reports `ToHost::LeftOut` instead of
+    /// guessing and duplicating older sessions).
+    snapshot: Option<replay::Snapshot>,
+}
+
+/// Builds the ACP server command for `replay` as `agent` in `context`.
+fn replay_command(replay: &Replay, context: &Context) -> Command {
+    let mut command = beside_harness(
+        replay.argv.iter().map(|arg| OsStr::from_bytes(arg)),
+        context,
+    );
+    for (key, value) in &replay.env {
+        let key = OsStr::from_bytes(key);
+        match value {
+            Some(value) => command.env(key, OsStr::from_bytes(value)),
+            None => command.env_remove(key),
+        };
+    }
+    command
+}
+
+fn replay_options(config: &Replay, cwd: &str, read_model: bool) -> replay::Options {
+    replay::Options {
+        cwd: cwd.to_owned(),
+        auth_method: config.auth_method.clone(),
+        read_model,
+        resume: config.resume,
+        target_session: config.resumed_session.clone(),
+        preserve_files: config
+            .preserve_files
+            .iter()
+            .map(|p| PathBuf::from(OsStr::from_bytes(p)))
+            .collect(),
+    }
+}
+
+/// Prepares ACP replay before the harness starts, capturing a pre-run
+/// snapshot whenever the guest may already hold sessions (`PERSIST sessions`,
+/// `PERSIST home`, or `--resume`) so only sessions and turns added by this run
+/// are emitted.
+fn prepare_replay(config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
+    let dir = Path::new(OsStr::from_bytes(&context.directory));
+    let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let cwd = resolved.to_string_lossy().into_owned();
+    let snapshot = if config.has_prior_sessions || config.resume || config.resumed_session.is_some()
+    {
+        let options = replay_options(&config, &cwd, false);
+        replay::snapshot_with_stop(
+            replay_command(&config, &context),
+            &options,
+            replay::TIMEOUT,
+            || context.relays.was_stopped(),
+        )
+    } else {
+        Some(replay::Snapshot::empty())
+    };
+    Some(ReplayRun {
+        config,
+        context,
+        cwd,
+        snapshot,
+    })
+}
+
+/// Runs post-exit ACP replay and streams each emitted message to the host.
+/// Stops promptly if `relays` records a stop request, and reports
+/// `ToHost::LeftOut` when the pre-run snapshot or post-exit replay failed,
+/// timed out, was interrupted, or left messages out.
+fn emit_replay(
+    replay_run: &ReplayRun,
+    relays: Option<&Relays>,
+    channel: &mut impl Write,
+) -> Result<(), ProtocolError> {
+    let Some(snapshot) = &replay_run.snapshot else {
+        ToHost::LeftOut.write(channel)?;
+        return Ok(());
+    };
+    let options = replay_options(
+        &replay_run.config,
+        &replay_run.cwd,
+        replay_run.config.read_model,
+    );
+    let mut write_error: Option<ProtocolError> = None;
+    let outcome = replay::stream_with_stop(
+        replay_command(&replay_run.config, &replay_run.context),
+        &options,
+        snapshot,
+        replay::TIMEOUT,
+        || relays.is_some_and(Relays::was_stopped),
+        |message| match ToHost::Acp(message).write(channel) {
+            Ok(()) => true,
+            Err(error) => {
+                write_error = Some(error);
+                false
+            }
+        },
+    );
+    if let Some(error) = write_error {
+        return Err(error);
+    }
+    if !outcome.completed || outcome.left_out {
+        ToHost::LeftOut.write(channel)?;
+    }
+    Ok(())
 }
 
 /// Passes the turns that `follower` reads to `updates`, until the program
@@ -1623,7 +1833,7 @@ fn run(
     command
         .stdin(match from_host {
             FromHost::Input(_) | FromHost::Session(..) => Stdio::piped(),
-            FromHost::Nothing | FromHost::Stop(_) => Stdio::null(),
+            FromHost::Nothing | FromHost::Stop(_) | FromHost::Watched(_) => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1636,17 +1846,23 @@ fn run(
     let mut session = None;
     match from_host {
         FromHost::Nothing => {}
+        FromHost::Watched(target) => StopTarget::bind_pid(&target, child.id()),
         FromHost::Input(input) => {
             let stdin = child.stdin.take().map_or(Input::Empty, Input::Stdin);
-            feed(input, stdin, child.id(), stopped);
+            feed(input, stdin, StopTarget::for_pid(child.id()), stopped);
         }
-        FromHost::Stop(input) => feed(input, Input::Empty, child.id(), stopped),
+        FromHost::Stop(input) => feed(
+            input,
+            Input::Empty,
+            StopTarget::for_pid(child.id()),
+            stopped,
+        ),
         FromHost::Session(input, driver, cwd, added) => {
             let passed = Arc::new(Mutex::new(Some(updates.clone())));
             feed(
                 input,
                 Input::Session(Arc::clone(&passed)),
-                child.id(),
+                StopTarget::for_pid(child.id()),
                 stopped,
             );
             let driver = session::start(*driver, &cwd);
@@ -1677,7 +1893,13 @@ fn run(
     drop(ended);
     wait(status, updates, ended_writer);
     match session {
-        None => report(&received, channel, relays, kept.transcripts.as_ref()),
+        None => report(
+            &received,
+            channel,
+            relays,
+            kept.transcripts.as_ref(),
+            kept.replay.as_ref(),
+        ),
         Some((driver, passed, to_harness, added)) => {
             let harness = (&to_harness, added);
             converse(&received, channel, driver, passed, harness, relays)
@@ -1689,7 +1911,7 @@ fn run(
 /// or nothing can, and then closes it. A line the program doesn't read yet
 /// waits in memory, so that the program's output, which the driver answers,
 /// never waits for its input.
-fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
+pub(crate) fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
     let (lines, received) = mpsc::channel::<Option<Vec<u8>>>();
     thread::spawn(move || {
         let Some(mut stdin) = stdin else {
@@ -1983,14 +2205,14 @@ fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
 }
 
 /// Passes what the host sends to the program's input, as `input` says, and
-/// sends the program `pid` `SIGTERM` when the host asks, until the host
-/// hangs up. Once the program stops reading, the rest of its input is
-/// dropped, so the host is never held back. When the host first asks,
-/// `stopped` records it.
+/// signals `target` with `SIGTERM` when the host asks, until the host hangs
+/// up. Once the program stops reading, the rest of its input is dropped, so
+/// the host is never held back. When the host first asks, `stopped` records
+/// it.
 fn feed(
     mut from_host: Box<dyn Read + Send>,
     mut input: Input,
-    pid: u32,
+    target: Arc<Mutex<StopTarget>>,
     stopped: Option<Arc<OnceLock<Instant>>>,
 ) {
     thread::spawn(move || {
@@ -2015,7 +2237,7 @@ fn feed(
                         stopped.get_or_init(Instant::now);
                     }
                     // A program that has ended has nothing to stop.
-                    let _ = linux::terminate(pid);
+                    StopTarget::signal(&target);
                 }
                 // A boot with no desktop has no socket, and nothing to start.
                 // A connection the compositor never takes holds up nothing
@@ -2061,10 +2283,11 @@ fn run_in_terminal(
     size: Size,
     channel: &mut impl Write,
     keys: Box<dyn Read + Send>,
-    stops: Option<Box<dyn Read + Send>>,
+    stops: TerminalStops,
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
     follower: Option<Follower>,
+    replay: Option<ReplayRun>,
 ) -> Result<(), ProtocolError> {
     let (controller, terminal) = match linux::open_terminal(size) {
         Ok(pair) => pair,
@@ -2100,11 +2323,20 @@ fn run_in_terminal(
         ended,
     );
     type_into(keys, controller);
-    if let Some(stops) = stops {
-        feed(stops, Input::Empty, child.id(), relays.map(Relays::stops));
+    match stops {
+        TerminalStops::None => {}
+        TerminalStops::Reader(stops) => {
+            feed(
+                stops,
+                Input::Empty,
+                StopTarget::for_pid(child.id()),
+                relays.map(Relays::stops),
+            );
+        }
+        TerminalStops::Watched(target) => StopTarget::bind_pid(&target, child.id()),
     }
     wait(status, updates, ended_writer);
-    report(&received, channel, relays, None)
+    report(&received, channel, relays, None, replay.as_ref())
 }
 
 /// Passes what the host types to the terminal, and resizes it, until the
@@ -2137,6 +2369,7 @@ fn report(
     channel: &mut impl Write,
     relays: Option<&Relays>,
     transcripts: Option<&Transcripts>,
+    replay: Option<&ReplayRun>,
 ) -> Result<(), ProtocolError> {
     let mut printed = Vec::new();
     let mut send = |output: ToHost| {
@@ -2160,6 +2393,10 @@ fn report(
         for rest in transcripts.unprinted(&printed).chunks(MAX_OUTPUT) {
             ToHost::Stdout(rest.to_vec()).write(channel)?;
         }
+    }
+    let killed = status.signal().is_some() || relays.is_some_and(Relays::was_stopped);
+    if !killed && let Some(replay_run) = replay {
+        emit_replay(replay_run, relays, channel)?;
     }
     if let Some(relays) = relays {
         relays.end();
@@ -2445,6 +2682,7 @@ mod tests {
                 Kept {
                     transcripts: Some(transcripts),
                     follower: None,
+                    replay: None,
                 },
             )
             .unwrap();
@@ -2508,13 +2746,22 @@ mod tests {
                     let keys = Box::new(io::empty());
                     let refused = harness_refused;
                     run_in_terminal(
-                        command, size, &mut host, keys, None, refused, None, follower,
+                        command,
+                        size,
+                        &mut host,
+                        keys,
+                        TerminalStops::None,
+                        refused,
+                        None,
+                        follower,
+                        None,
                     )
                 }
                 false => {
                     let kept = Kept {
                         transcripts: None,
                         follower,
+                        replay: None,
                     };
                     let from_host = FromHost::Nothing;
                     run(command, &mut host, from_host, harness_refused, None, kept)
@@ -2808,9 +3055,10 @@ mod tests {
                         size,
                         &mut host,
                         keys,
-                        Some(stop),
+                        TerminalStops::Reader(stop),
                         harness_refused,
                         relays,
+                        None,
                         None,
                     )
                 }
@@ -2934,8 +3182,9 @@ mod tests {
             size,
             &mut host,
             keys,
-            None,
+            TerminalStops::None,
             harness_refused,
+            None,
             None,
             None,
         )

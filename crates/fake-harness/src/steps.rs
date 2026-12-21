@@ -51,10 +51,62 @@ pub trait Turn {
     }
 }
 
+/// File suffix for ACP-replayable session logs written by `fake-harness`.
+pub const REPLAY_SUFFIX: &str = ".replay.jsonl";
+
+/// The 16-byte SQLite 3 header that Antigravity's `latest_session` checks on
+/// `<uuid>.db` files.
+const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
+
+/// Which real harness `fake-harness` is standing in for, by `argv[0]`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HarnessKind {
+    Claude,
+    Codex,
+    Antigravity,
+    OpenCode,
+}
+
+/// Which real harness `fake-harness` is standing in for.
+pub fn harness_kind() -> HarnessKind {
+    let program = env::args_os().next().unwrap_or_default();
+    match Path::new(&program).file_name().and_then(|n| n.to_str()) {
+        Some("codex") => HarnessKind::Codex,
+        Some("agy") => HarnessKind::Antigravity,
+        Some("opencode") => HarnessKind::OpenCode,
+        _ => HarnessKind::Claude,
+    }
+}
+
+/// Where `fake-harness` stores and reads ACP-replayable session files.
+pub fn replay_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("FAKE_HARNESS_REPLAY_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    match harness_kind() {
+        HarnessKind::Antigravity => home.join(".gemini/antigravity-cli/conversations"),
+        HarnessKind::OpenCode => home.join(".local/share/opencode/fake-sessions"),
+        HarnessKind::Claude | HarnessKind::Codex => history(),
+    }
+}
+
+/// Whether headless and interactive turns should be recorded as ACP replay
+/// sessions (for `session/list` and `session/load`) instead of `.acp.jsonl`.
+fn records_replay() -> bool {
+    env::var_os("FAKE_HARNESS_REPLAY_DIR").is_some()
+        || matches!(
+            harness_kind(),
+            HarnessKind::Antigravity | HarnessKind::OpenCode
+        )
+}
+
 /// What a harness tells of its model's part in a turn.
 pub enum Told {
     /// The model wrote this text.
     Text(String),
+    /// The model wrote this reasoning text.
+    Thought(String),
     /// The model called a tool, which completed.
     Tool {
         /// The file that the call was about.
@@ -135,6 +187,15 @@ impl Printing {
         let Some(id) = self.turn.id.take() else {
             return Ok(());
         };
+        if records_replay() {
+            // Touch `<id>.db` so Antigravity's host-side `latest_session`
+            // picks up this session on `--resume`.
+            if harness_kind() == HarnessKind::Antigravity {
+                let db = replay_dir().join(format!("{}.db", session_id()?));
+                let _ = fs::write(&db, SQLITE_HEADER);
+            }
+            return Ok(());
+        }
         let meta = TranscriptMeta {
             time: None,
             usage: TurnUsage::sum(&self.turn.tokens),
@@ -155,6 +216,26 @@ impl Printing {
     }
 
     fn keep_line(&mut self, line: &str) -> Result<(), String> {
+        if records_replay() {
+            let id = session_id()?;
+            let file = match &self.file {
+                Some(file) => file,
+                None => {
+                    let path = replay_dir().join(format!("{id}{REPLAY_SUFFIX}"));
+                    self.file.insert(path)
+                }
+            };
+            let cwd = env::current_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let header = format!(
+                "{{\"sessionId\":{},\"cwd\":{},\"updatedAt\":{}}}",
+                super::quote(id),
+                super::quote(&cwd),
+                super::quote(&now_rfc3339())
+            );
+            return append(file, Some(&header), line);
+        }
         let file = match &self.file {
             Some(file) => file,
             None => {
@@ -198,18 +279,25 @@ impl Turn for Printing {
             self.turns += 1;
             let id = acp::Id::Number(self.turns);
             self.turn.id = Some(id.clone());
-            let prompt = vec![Content::Text(self.turn.prompt.clone())];
-            let session_id = session_id()?.to_owned();
-            self.keep(&Message::Request {
-                id,
-                request: Request::Prompt { session_id, prompt },
-            })?;
+            if records_replay() {
+                self.update(SessionUpdate::UserMessage(Content::Text(
+                    self.turn.prompt.clone(),
+                )))?;
+            } else {
+                let prompt = vec![Content::Text(self.turn.prompt.clone())];
+                let session_id = session_id()?.to_owned();
+                self.keep(&Message::Request {
+                    id,
+                    request: Request::Prompt { session_id, prompt },
+                })?;
+            }
         }
         match told {
             Told::Text(text) => {
                 self.say(&text);
                 self.update(SessionUpdate::AgentMessage(Content::Text(text)))
             }
+            Told::Thought(text) => self.update(SessionUpdate::AgentThought(Content::Text(text))),
             Told::Tool { path, title } => {
                 self.calls += 1;
                 self.update(completed(format!("call-{}", self.calls), path, title))
@@ -350,6 +438,8 @@ fn told(line: &str, word: &str, rest: &str) -> Result<Option<Told>, String> {
     let told = match word {
         "text" if !rest.is_empty() => Told::Text(rest.to_owned()),
         "text" => return Err(needs("some text")),
+        "thought" if !rest.is_empty() => Told::Thought(rest.to_owned()),
+        "thought" => return Err(needs("some text")),
         "tool" => (rest.split_once(' '))
             .filter(|(path, title)| !path.is_empty() && !title.is_empty())
             .map(|(path, title)| Told::Tool {
@@ -863,8 +953,7 @@ fn serve(line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
 
 /// Whether the harness runs as Codex.
 fn codex() -> bool {
-    let program = env::args_os().next().unwrap_or_default();
-    Path::new(&program).file_name() == Some("codex".as_ref())
+    harness_kind() == HarnessKind::Codex
 }
 
 /// The file of the session `id`, where the real harness keeps it. Claude
@@ -983,12 +1072,30 @@ fn resumed(arguments: &[String]) -> Option<&str> {
         .map(|pair| pair[1].as_str())
 }
 
+/// Current UTC timestamp in RFC 3339 format with millisecond precision.
+fn now_rfc3339() -> String {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let (year, month, day, hour, minute, second) = utc_parts(since.as_secs());
+    let millis = since.subsec_millis();
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
 /// The UTC day and time now, as Codex names a session's day directory,
 /// `<year>/<month>/<day>`, and its file, `<year>-<month>-<day>T<hour>-<minute>-<second>`.
 fn now() -> (String, String) {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
+    let (year, month, day, hour, minute, second) = utc_parts(seconds);
+    (
+        format!("{year:04}/{month:02}/{day:02}"),
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}"),
+    )
+}
+
+fn utc_parts(seconds: u64) -> (i64, i64, i64, u64, u64, u64) {
     let of_day = seconds % 86_400;
     let (hour, minute, second) = (of_day / 3600, of_day / 60 % 60, of_day % 60);
     // Howard Hinnant's `civil_from_days`, for days since 1970-01-01.
@@ -1005,10 +1112,7 @@ fn now() -> (String, String) {
         shifted - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (
-        format!("{year:04}/{month:02}/{day:02}"),
-        format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}"),
-    )
+    (year, month, day, hour, minute, second)
 }
 
 /// The components of a relative path, which stays below the working

@@ -83,6 +83,7 @@ fn boot(
             authority: Vec::new(),
             transcripts: None,
             session_files: None,
+            replay: None,
             // The harness's last argument.
             prompt: Some(argument.as_bytes().to_vec()),
             terminal: None,

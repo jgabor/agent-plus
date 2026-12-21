@@ -757,7 +757,9 @@ enum Turns {
 fn turns(request: Option<&ToGuest>) -> Turns {
     match request {
         Some(ToGuest::Session(..)) => Turns::Session,
-        Some(ToGuest::Start(start)) if start.session_files.is_some() => Turns::File,
+        Some(ToGuest::Start(start)) if start.session_files.is_some() || start.replay.is_some() => {
+            Turns::File
+        }
         _ => Turns::Nothing,
     }
 }
@@ -3252,6 +3254,7 @@ mod tests {
             authority: Vec::new(),
             transcripts: None,
             session_files,
+            replay: None,
             prompt: None,
             terminal: None,
         }

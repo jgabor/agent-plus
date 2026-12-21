@@ -2791,6 +2791,7 @@ fn vm_owner_process() {
         authority: Vec::new(),
         transcripts: None,
         session_files,
+        replay: None,
         prompt: None,
         terminal: None,
     };

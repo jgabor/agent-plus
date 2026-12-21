@@ -951,9 +951,11 @@ name = "guest"
 version = "0.0.0"
 dependencies = [
  "acp",
+ "agent-client-protocol",
  "extensions",
  "httparse",
  "mcp",
+ "serde_json",
 ]
 
 [[package]]

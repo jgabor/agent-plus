@@ -280,6 +280,13 @@ impl Turn for Streaming<'_> {
                 let said = object(vec![("type", text("text")), ("text", text(&said))]);
                 assistant(vec![said], None);
             }
+            Told::Thought(thought) => {
+                let thought = object(vec![
+                    ("type", text("thinking")),
+                    ("thinking", text(&thought)),
+                ]);
+                assistant(vec![thought], None);
+            }
             Told::Tool { path, title } => {
                 self.harness.calls += 1;
                 let id = format!("toolu_{}", self.harness.calls);

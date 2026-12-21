@@ -2523,3 +2523,97 @@ fn cost_measures_large_command_and_subagent_bodies_past_front_matter_bound() {
         ]
     );
 }
+
+#[test]
+fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_oversized_skills() {
+    let scratch = Scratch::new("cost-review-edge-cases");
+
+    // Claude Code command with YAML list `allowed-tools`, unquoted colon in
+    // `description`, and `:\t` tab separator still counts its description in START.
+    let cmd_body = "Deploy cleanly.\n";
+    let cmd_colon =
+        format!("---\nallowed-tools: [Read, Bash]\ndescription: Deploy: prod\n---\n{cmd_body}");
+    let cmd_tab = format!("---\ndescription:\tCheck: health\n---\n{cmd_body}");
+
+    // Multi-plugin marketplace with a gitignored Claude marketplace manifest
+    // (so Codex manifest is used) and oversized skills of the same bare name
+    // `big` in both `alpha` and `beta`.
+    let codex_marketplace = r#"{"name":"mkt","plugins":[{"name":"alpha","source":{"source":"local","path":"./alpha"}},{"name":"beta","source":{"source":"local","path":"./beta"}}]}"#;
+    let ignored_claude_marketplace = r#"{"name":"ignored","plugins":[]}"#;
+
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./mkt alpha beta\n",
+        ),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("tools/commands/deploy.md", &cmd_colon),
+        ("tools/commands/health.md", &cmd_tab),
+        ("mkt/.gitignore", ".claude-plugin/\n"),
+        (
+            "mkt/.claude-plugin/marketplace.json",
+            ignored_claude_marketplace,
+        ),
+        ("mkt/.agents/plugins/marketplace.json", codex_marketplace),
+        (
+            "mkt/alpha/.claude-plugin/plugin.json",
+            "{\"name\":\"alpha\"}\n",
+        ),
+        (
+            "mkt/alpha/skills/big/SKILL.md",
+            &padded(skill_md("big", "Oversized alpha.\n"), MAX_FILE + 1),
+        ),
+        (
+            "mkt/alpha/commands/run.md",
+            "---\ndescription: Run.\n---\nRun.\n",
+        ),
+        (
+            "mkt/beta/.claude-plugin/plugin.json",
+            "{\"name\":\"beta\"}\n",
+        ),
+        (
+            "mkt/beta/skills/big/SKILL.md",
+            &padded(skill_md("big", "Oversized beta.\n"), MAX_FILE + 1),
+        ),
+    ]);
+
+    let output = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+
+    let out = stdout_lines(&output);
+    let rows: Vec<_> = out[1..out.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    let deploy_start = lint::tokens(b"tools:deploy: Deploy: prod").to_string();
+    let health_start = lint::tokens(b"tools:health: Check: health").to_string();
+    let cmd_use = lint::tokens(cmd_body.as_bytes()).to_string();
+    let run_start = lint::tokens(b"alpha:run: Run.").to_string();
+    let run_use = lint::tokens(b"Run.\n").to_string();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                deploy_start.as_str(),
+                cmd_use.as_str(),
+                "3",
+                "command tools:deploy"
+            ),
+            (
+                health_start.as_str(),
+                cmd_use.as_str(),
+                "3",
+                "command tools:health"
+            ),
+            (
+                run_start.as_str(),
+                run_use.as_str(),
+                "4",
+                "command alpha:run"
+            ),
+            ("-", "-", "4", "skill alpha:big, over 1 MiB"),
+            ("-", "-", "4", "skill beta:big, over 1 MiB"),
+        ]
+    );
+}

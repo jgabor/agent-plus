@@ -9,9 +9,10 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::path::PathBuf;
 
-use super::build::{self, Finding, Level, Located, PromptState, Reach};
+use super::build::{self, ComponentBody, Finding, Level, Located, PromptState, Reach};
 use ap::adapter::{ContextPart, Loading};
 use ap::output;
 
@@ -45,6 +46,28 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         return None;
     }
     Some(Args { strict, cost, dir })
+}
+
+fn print_findings(shown: &impl Display, findings: &[Finding]) {
+    for finding in findings {
+        let message = match finding.level {
+            Level::Error => finding.message.clone(),
+            Level::Warning => format!("warning: {}", finding.message),
+        };
+        output::eprintln(ap::diagnostic_at(shown, finding.line, message));
+    }
+}
+
+/// Reads `located` as `ap lint` and `ap lint --cost` read it: through
+/// [`build::read`], bounded by the Agentfile's stored approvals.
+fn read_agent(located: &Located) -> Result<build::Reading, String> {
+    let places = build::Places::read()?;
+    let cache = places.cache()?;
+    let approved = ::store::Approvals::new(&places.root)
+        .get(located.agentfile.path())
+        .map_err(|error| format!("ap: {error}"))?;
+    let reach = Reach::Approved(approved.map(Box::new));
+    build::read(located, &places.home, Some(cache), reach, false)
 }
 
 /// Lints the agent, prints each finding on standard error (or with `--cost`,
@@ -90,13 +113,7 @@ pub fn run(args: &Args) -> u8 {
                 return 1;
             }
         };
-        for finding in &findings {
-            let message = match finding.level {
-                Level::Error => finding.message.clone(),
-                Level::Warning => format!("warning: {}", finding.message),
-            };
-            output::eprintln(ap::diagnostic_at(&shown, finding.line, message));
-        }
+        print_findings(&shown, &findings);
         if let Some(table) = table {
             output::print(table);
             return 0;
@@ -110,13 +127,7 @@ pub fn run(args: &Args) -> u8 {
             return 1;
         }
     };
-    for finding in &findings {
-        let message = match finding.level {
-            Level::Error => finding.message.clone(),
-            Level::Warning => format!("warning: {}", finding.message),
-        };
-        output::eprintln(ap::diagnostic_at(&shown, finding.line, message));
-    }
+    print_findings(&shown, &findings);
     let error = findings.iter().any(|finding| finding.level == Level::Error);
     u8::from(error || (args.strict && !findings.is_empty()))
 }
@@ -130,17 +141,51 @@ fn cost_mode(loading: Loading) -> lint::cost::Mode {
     }
 }
 
+fn push_component_rows(
+    rows: &mut Vec<lint::cost::Row>,
+    kind: &str,
+    loading: Option<Loading>,
+    items: &[build::CostComponent],
+) {
+    let Some(loading) = loading else {
+        return;
+    };
+    let mode = cost_mode(loading);
+    let mut sorted: Vec<&build::CostComponent> = items.iter().collect();
+    sorted.sort_by_key(|item| item.line);
+    let mut named = HashSet::new();
+    for item in sorted {
+        if !named.insert(item.name.as_str()) {
+            continue;
+        }
+        match item.body {
+            ComponentBody::Bytes(body_bytes) => rows.push(lint::cost::Row::component(
+                item.line,
+                kind,
+                &item.name,
+                item.description.as_deref(),
+                body_bytes,
+                mode,
+            )),
+            ComponentBody::OverLimit => {
+                rows.push(lint::cost::Row::component_over_limit(
+                    item.line, kind, &item.name,
+                ));
+            }
+            ComponentBody::Unreadable => {
+                rows.push(lint::cost::Row::not_checked_source(
+                    item.line, kind, &item.name,
+                ));
+            }
+        }
+    }
+}
+
 /// Computes the `ap lint --cost` table and stderr findings (errors and `not
 /// checked` warnings, with no rule findings) for `located`. Returns `None` for
 /// the table when an error stopped reading.
 fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
-    let places = build::Places::read()?;
-    let cache = places.cache()?;
-    let approved = ::store::Approvals::new(&places.root)
-        .get(located.agentfile.path())
-        .map_err(|error| format!("ap: {error}"))?;
-    let reach = Reach::Approved(approved.map(Box::new));
-    let reading = build::read(located, &places.home, Some(cache), reach, false)?;
+    let reading = read_agent(located)?;
     let texts = reading.texts;
     let mut cost_data = texts.cost;
     let mut findings = texts.errors;
@@ -227,61 +272,19 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
         }
     }
 
-    // Commands (deduplicated by shown name, earliest line wins).
-    if let Some(loading) = ap::adapter::loading(harness, ContextPart::Command) {
-        let mode = cost_mode(loading);
-        let mut commands: Vec<&build::CostComponent> = cost_data.commands.iter().collect();
-        commands.sort_by_key(|command| command.line);
-        let mut named = HashSet::new();
-        for command in commands {
-            if !named.insert(command.name.as_str()) {
-                continue;
-            }
-            match command.body_bytes {
-                Some(body_bytes) => rows.push(lint::cost::Row::component(
-                    command.line,
-                    "command",
-                    &command.name,
-                    command.description.as_deref(),
-                    body_bytes,
-                    mode,
-                )),
-                None => rows.push(lint::cost::Row::component_over_limit(
-                    command.line,
-                    "command",
-                    &command.name,
-                )),
-            }
-        }
-    }
-
-    // Subagents (deduplicated by shown name, earliest line wins).
-    if let Some(loading) = ap::adapter::loading(harness, ContextPart::Subagent) {
-        let mode = cost_mode(loading);
-        let mut subagents: Vec<&build::CostComponent> = cost_data.subagents.iter().collect();
-        subagents.sort_by_key(|agent| agent.line);
-        let mut named = HashSet::new();
-        for agent in subagents {
-            if !named.insert(agent.name.as_str()) {
-                continue;
-            }
-            match agent.body_bytes {
-                Some(body_bytes) => rows.push(lint::cost::Row::component(
-                    agent.line,
-                    "subagent",
-                    &agent.name,
-                    agent.description.as_deref(),
-                    body_bytes,
-                    mode,
-                )),
-                None => rows.push(lint::cost::Row::component_over_limit(
-                    agent.line,
-                    "subagent",
-                    &agent.name,
-                )),
-            }
-        }
-    }
+    // Commands and subagents (deduplicated by shown name, earliest line wins).
+    push_component_rows(
+        &mut rows,
+        "command",
+        ap::adapter::loading(harness, ContextPart::Command),
+        &cost_data.commands,
+    );
+    push_component_rows(
+        &mut rows,
+        "subagent",
+        ap::adapter::loading(harness, ContextPart::Subagent),
+        &cost_data.subagents,
+    );
 
     // MCP servers (deduplicated by shown name, earliest line wins).
     if let Some(loading) = ap::adapter::loading(harness, ContextPart::McpServer) {
@@ -333,13 +336,7 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
 /// what your approval of the Agentfile covers, and a remote source only
 /// from the download cache.
 pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
-    let places = build::Places::read()?;
-    let cache = places.cache()?;
-    let approved = ::store::Approvals::new(&places.root)
-        .get(located.agentfile.path())
-        .map_err(|error| format!("ap: {error}"))?;
-    let reach = Reach::Approved(approved.map(Box::new));
-    let reading = build::read(located, &places.home, Some(cache), reach, false)?;
+    let reading = read_agent(located)?;
     let texts = reading.texts;
     let system: Vec<lint::Value> = (texts.system.iter())
         .map(|value| lint::Value {

@@ -94,12 +94,13 @@ fn table_omits_ap_tools_row_when_none_and_supports_all_loading_modes() {
             "    -      10     7  command tools/status\n",
             "{sub:>5}      20     7  subagent tools/reviewer\n",
             "{inl:>5}       -     8  skill inline\n",
-            "{total:>5}                {TOTAL_NOTE}\n",
+            "{total:>5}                {note}\n",
         ),
         prompt = prompt_tokens,
         sub = subagent_start,
         inl = inline_start,
         total = total,
+        note = TOTAL_NOTE,
     );
     assert_eq!(rendered, expected);
 }
@@ -134,8 +135,10 @@ fn oversized_and_not_checked_rows_have_dashes_and_add_nothing_to_total() {
             "    -       -     8  PROMPT, not checked\n",
             "    -       -     9  SKILL https://github.com/org/repo@main, not checked\n",
             "    -       -    10  Agentfile, not checked\n",
-            "    0                {TOTAL_NOTE}\n",
+            "    0                {note}\n",
         ),
+        mib = mib,
+        note = TOTAL_NOTE,
     );
     assert_eq!(rendered, expected);
 }
@@ -196,8 +199,9 @@ fn empty_table_prints_header_and_zero_total() {
     let expected = format!(
         concat!(
             "START  ON USE  LINE  WHAT\n",
-            "    0                {TOTAL_NOTE}\n",
+            "    0                {note}\n",
         ),
+        note = TOTAL_NOTE,
     );
     assert_eq!(rendered, expected);
 }

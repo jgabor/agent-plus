@@ -2,8 +2,8 @@
 //! keeps a request's ID where the refusal can be answered.
 
 use acp::{
-    Content, Error, Id, Message, Method, Notification, Refusal, Request, SessionUpdate,
-    ToolCallUpdate, ToolContent, Value, read,
+    Content, Cost, Error, Id, Message, Method, Notification, Refusal, Request, SessionUpdate,
+    ToolCallUpdate, ToolContent, UsageUpdate, Value, read,
 };
 
 /// A prompt whose text is `text`, which the reader takes.
@@ -76,13 +76,13 @@ fn a_member_named_twice_is_refused_wherever_it_is() {
 
 #[test]
 fn a_method_ap_does_not_know_is_refused_with_the_request_s_id() {
-    let load = r#"{"jsonrpc":"2.0","id":"load","method":"session/load","params":{"sessionId":"s","cwd":"/","mcpServers":[]}}"#;
-    let refusal = read(load.as_bytes()).unwrap_err();
+    let resume = r#"{"jsonrpc":"2.0","id":"resume","method":"session/resume","params":{"sessionId":"s","cwd":"/","mcpServers":[]}}"#;
+    let refusal = read(resume.as_bytes()).unwrap_err();
     assert_eq!(
         refusal,
         Refusal::UnknownMethod {
-            id: Some(Id::String("load".to_string())),
-            method: "session/load".to_string(),
+            id: Some(Id::String("resume".to_string())),
+            method: "session/resume".to_string(),
         }
     );
     assert_eq!(refusal.code(), Error::METHOD_NOT_FOUND);
@@ -334,4 +334,103 @@ fn auth_mode_and_config_option_messages_refuse_invalid_members() {
         let error = acp::Answer::read(method, &value).unwrap_err();
         assert_eq!(error.0, expected, "{result}");
     }
+}
+
+#[test]
+fn usage_update_user_message_and_load_session_refuse_invalid_members() {
+    for (params, why) in [
+        (
+            r#""session/load","params":{"cwd":"/","mcpServers":[]}"#,
+            "params.sessionId is missing",
+        ),
+        (
+            r#""session/load","params":{"sessionId":"s","mcpServers":[]}"#,
+            "params.cwd is missing",
+        ),
+        (
+            r#""session/load","params":{"sessionId":"s","cwd":"/"}"#,
+            "params.mcpServers is missing",
+        ),
+        (
+            r#""session/load","params":{"sessionId":"s","cwd":"/","mcpServers":[{"command":"x"}]}"#,
+            "params.mcpServers[0].name is missing",
+        ),
+        (
+            r#""session/load","params":{"sessionId":"s","cwd":"/","mcpServers":[],"systemPrompt":"bad"}"#,
+            "params.systemPrompt is not an object",
+        ),
+    ] {
+        let message = format!(r#"{{"jsonrpc":"2.0","id":1,"method":{params}}}"#);
+        match read(message.as_bytes()) {
+            Err(Refusal::Invalid { why: found, .. }) => assert_eq!(found.0, why, "{message}"),
+            other => panic!("{message} read as {other:?}"),
+        }
+    }
+    for (update, why) in [
+        (
+            r#"{"sessionUpdate":"usage_update","size":10}"#,
+            "params.update.used is missing",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":10}"#,
+            "params.update.size is missing",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":-1,"size":10}"#,
+            "params.update.used is not a non-negative whole number",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":1.5,"size":10}"#,
+            "params.update.used is not a non-negative whole number",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":1,"size":10,"cost":{"currency":"USD"}}"#,
+            "params.update.cost.amount is missing",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":1,"size":10,"cost":{"amount":1e400,"currency":"USD"}}"#,
+            "params.update.cost.amount is not a finite number",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":1,"size":10,"cost":{"amount":0.5}}"#,
+            "params.update.cost.currency is missing",
+        ),
+        (
+            r#"{"sessionUpdate":"user_message_chunk"}"#,
+            "params.update.content is missing",
+        ),
+        (
+            r#"{"sessionUpdate":"user_message_chunk","content":{"type":"image","data":"AA==","mimeType":"image/png"}}"#,
+            r#"params.update.content.type can't be "image""#,
+        ),
+    ] {
+        let message = format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{update}}}}}"#
+        );
+        match read(message.as_bytes()) {
+            Err(Refusal::Invalid { why: found, .. }) => assert_eq!(found.0, why, "{message}"),
+            other => panic!("{message} read as {other:?}"),
+        }
+    }
+    for amount in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad = Message::Notification(Notification::Update {
+            session_id: "s".to_string(),
+            update: SessionUpdate::UsageUpdate(UsageUpdate {
+                used: 1,
+                size: 10,
+                cost: Some(Cost {
+                    amount,
+                    currency: "USD".to_string(),
+                }),
+            }),
+        });
+        assert_eq!(bad.write(), Err(Refusal::NotJson));
+    }
+    let bad_load_result = extensions::json::parse(r#"{"modes":{"currentModeId":"a"}}"#).unwrap();
+    assert_eq!(
+        acp::Answer::read(Method::LoadSession, &bad_load_result)
+            .unwrap_err()
+            .0,
+        "result.modes.availableModes is missing"
+    );
 }

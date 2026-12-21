@@ -24,13 +24,13 @@ mod fields;
 mod types;
 
 pub use extensions::json::Value;
-pub use fields::{Invalid, integer};
+pub use fields::{Invalid, float, integer, uint};
 pub use types::*;
 
 use extensions::json;
 use fields::{Members, Object, number, string};
 use std::fmt;
-use types::names;
+use types::{merge_meta, names};
 
 /// The version of ACP that `ap` speaks.
 pub const VERSION: u16 = 1;
@@ -47,6 +47,7 @@ names! {
         Initialize = "initialize",
         Authenticate = "authenticate",
         NewSession = "session/new",
+        LoadSession = "session/load",
         SetMode = "session/set_mode",
         SetConfigOption = "session/set_config_option",
         Prompt = "session/prompt",
@@ -177,6 +178,7 @@ pub enum Request {
         method_id: String,
     },
     NewSession(NewSession),
+    LoadSession(LoadSession),
     SetMode {
         session_id: String,
         mode_id: String,
@@ -225,6 +227,10 @@ pub enum Answer {
     Authenticate,
     NewSession {
         session_id: String,
+        modes: Option<SessionModeState>,
+        config_options: Vec<ConfigOption>,
+    },
+    LoadSession {
         modes: Option<SessionModeState>,
         config_options: Vec<ConfigOption>,
     },
@@ -299,6 +305,20 @@ impl Refusal {
 
 /// Reads `bytes` as one message.
 pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
+    read_inner(bytes, false).map(|(message, _)| message)
+}
+
+/// Reads `bytes` as one message together with its transcript `_meta`
+/// (`ap/time`, and on a turn's successful answer, `ap/usage` and `ap/model`).
+///
+/// Refuses `ap/usage` and `ap/model` on requests, notifications, and non-turn
+/// answers, refuses invalid `ap/time` values, and refuses `_meta` on an error
+/// response.
+pub fn read_with_meta(bytes: &[u8]) -> Result<(Message, TranscriptMeta), Refusal> {
+    read_inner(bytes, true)
+}
+
+fn read_inner(bytes: &[u8], with_meta: bool) -> Result<(Message, TranscriptMeta), Refusal> {
     use extensions::json::Refusal as Json;
     let message = json::object(bytes, MAX_MESSAGE).map_err(|refusal| match refusal {
         Json::TooLong => Refusal::TooLong,
@@ -308,10 +328,30 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
     if let Some(member) = message.repeated() {
         return Err(Refusal::Repeated(member));
     }
+    let error_has_meta = with_meta
+        && message
+            .get("error")
+            .and_then(Value::as_object)
+            .is_some_and(|members| members.iter().any(|(key, _)| key == "_meta"));
     let (id, method, params) = match Envelope::read(message)? {
         Envelope::Request { id, method, params } => (Some(id), method, params),
         Envelope::Notification { method, params } => (None, method, params),
-        Envelope::Response { id, result } => return Ok(Message::Response { id, result }),
+        Envelope::Response { id, result } => {
+            let meta = if with_meta {
+                match &result {
+                    Ok(value) => match Object::new(value, "result") {
+                        Ok(object) => TranscriptMeta::read(&object, is_turn_answer(value))
+                            .map_err(|_| Refusal::NotMessage)?,
+                        Err(_) => TranscriptMeta::default(),
+                    },
+                    Err(_) if error_has_meta => return Err(Refusal::NotMessage),
+                    Err(_) => TranscriptMeta::default(),
+                }
+            } else {
+                TranscriptMeta::default()
+            };
+            return Ok((Message::Response { id, result }, meta));
+        }
     };
     let Some(known) = Method::from_name(&method) else {
         return Err(Refusal::UnknownMethod { id, method });
@@ -323,15 +363,19 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
         why,
     };
     let params = Object::new(&params, "params").map_err(invalid)?;
-    match id.clone() {
-        Some(id) => Ok(Message::Request {
+    let meta = if with_meta {
+        TranscriptMeta::read(&params, false).map_err(invalid)?
+    } else {
+        TranscriptMeta::default()
+    };
+    let parsed = match id.clone() {
+        Some(id) => Message::Request {
             request: request(known, &params).map_err(invalid)?,
             id,
-        }),
-        None => Ok(Message::Notification(
-            notification(known, &params).map_err(invalid)?,
-        )),
-    }
+        },
+        None => Message::Notification(notification(known, &params).map_err(invalid)?),
+    };
+    Ok((parsed, meta))
 }
 
 /// A response's result, or its error, of which it has one.
@@ -363,6 +407,7 @@ fn request(method: Method, params: &Object) -> Result<Request, Invalid> {
             method_id: params.string("methodId")?,
         },
         Method::NewSession => Request::NewSession(NewSession::read(params)?),
+        Method::LoadSession => Request::LoadSession(LoadSession::read(params)?),
         Method::SetMode => Request::SetMode {
             session_id: session_id()?,
             mode_id: params.string("modeId")?,
@@ -411,6 +456,7 @@ impl Request {
             Request::Initialize { .. } => Method::Initialize,
             Request::Authenticate { .. } => Method::Authenticate,
             Request::NewSession(_) => Method::NewSession,
+            Request::LoadSession(_) => Method::LoadSession,
             Request::SetMode { .. } => Method::SetMode,
             Request::SetConfigOption { .. } => Method::SetConfigOption,
             Request::Prompt { .. } => Method::Prompt,
@@ -432,6 +478,7 @@ impl Request {
                 Members::new().with("methodId", string(method_id)).into()
             }
             Request::NewSession(new) => new.value(),
+            Request::LoadSession(load) => load.value(),
             Request::SetMode {
                 session_id,
                 mode_id,
@@ -469,16 +516,16 @@ impl Notification {
         }
     }
 
-    fn params(&self) -> Value {
-        match self {
+    fn params(&self) -> Option<Value> {
+        let members = match self {
             Notification::Cancel { session_id } => {
                 Members::new().with("sessionId", string(session_id))
             }
             Notification::Update { session_id, update } => Members::new()
                 .with("sessionId", string(session_id))
-                .with("update", update.value()),
-        }
-        .into()
+                .with("update", update.value()?),
+        };
+        Some(members.into())
     }
 }
 
@@ -486,45 +533,20 @@ impl Answer {
     /// Reads `result`, the result of a request whose method was `method`.
     pub fn read(method: Method, result: &Value) -> Result<Answer, Invalid> {
         let result = Object::new(result, "result")?;
-        Ok(match method {
-            Method::Initialize => Answer::Initialize {
-                protocol_version: result.integer("protocolVersion", 0, u16::MAX.into())? as u16,
-                capabilities: AgentCapabilities::read(
-                    result.optional_object("agentCapabilities")?,
-                )?,
-                auth_methods: result
-                    .optional_each("authMethods", AuthMethod::read)?
-                    .unwrap_or_default(),
-            },
-            Method::Authenticate => Answer::Authenticate,
-            Method::NewSession => Answer::NewSession {
-                session_id: result.string("sessionId")?,
-                modes: result
-                    .optional_object("modes")?
-                    .map(|modes| SessionModeState::read(&modes))
-                    .transpose()?,
-                config_options: result
-                    .optional_each("configOptions", ConfigOption::read)?
-                    .unwrap_or_default(),
-            },
-            Method::SetMode => Answer::SetMode,
-            Method::SetConfigOption => Answer::SetConfigOption {
-                config_options: result.each("configOptions", ConfigOption::read)?,
-            },
-            Method::Prompt => Answer::Prompt {
-                stop_reason: result.name("stopReason", StopReason::from_name)?,
-            },
-            Method::ListSessions => Answer::ListSessions {
-                sessions: result.each("sessions", SessionInfo::read)?,
-            },
-            Method::CloseSession => Answer::CloseSession,
-            Method::RequestPermission => Answer::RequestPermission(Outcome::read(&result)?),
-            Method::Agents => Answer::Agents(result.each("agents", AgentInfo::read)?),
-            Method::Runs => Answer::Runs(result.each("runs", RunInfo::read)?),
-            Method::Cancel | Method::Update => {
-                return Err(Invalid(format!("{} has no answer", method.name())));
-            }
-        })
+        read_answer(method, &result)
+    }
+
+    /// Reads `result`, the result of a request whose method was `method`,
+    /// together with its transcript `_meta`. `ap/usage` and `ap/model` are
+    /// accepted only when `method` is [`Method::Prompt`].
+    pub fn read_with_meta(
+        method: Method,
+        result: &Value,
+    ) -> Result<(Answer, TranscriptMeta), Invalid> {
+        let result = Object::new(result, "result")?;
+        let answer = read_answer(method, &result)?;
+        let meta = TranscriptMeta::read(&result, method == Method::Prompt)?;
+        Ok((answer, meta))
     }
 
     pub fn method(&self) -> Method {
@@ -532,6 +554,7 @@ impl Answer {
             Answer::Initialize { .. } => Method::Initialize,
             Answer::Authenticate => Method::Authenticate,
             Answer::NewSession { .. } => Method::NewSession,
+            Answer::LoadSession { .. } => Method::LoadSession,
             Answer::SetMode => Method::SetMode,
             Answer::SetConfigOption { .. } => Method::SetConfigOption,
             Answer::Prompt { .. } => Method::Prompt,
@@ -546,6 +569,18 @@ impl Answer {
     /// The result, as a [`Message::Response`] holds it.
     pub fn value(&self) -> Value {
         let list = |name, items: Vec<Value>| Members::new().with(name, Value::Array(items));
+        let session_setup = |members: Members,
+                             modes: &Option<SessionModeState>,
+                             config_options: &[ConfigOption]| {
+            members
+                .maybe("modes", modes.as_ref().map(SessionModeState::value))
+                .maybe(
+                    "configOptions",
+                    (!config_options.is_empty()).then(|| {
+                        Value::Array(config_options.iter().map(ConfigOption::value).collect())
+                    }),
+                )
+        };
         match self {
             Answer::Initialize {
                 protocol_version,
@@ -563,15 +598,15 @@ impl Answer {
                 session_id,
                 modes,
                 config_options,
-            } => Members::new()
-                .with("sessionId", string(session_id))
-                .maybe("modes", modes.as_ref().map(SessionModeState::value))
-                .maybe(
-                    "configOptions",
-                    (!config_options.is_empty()).then(|| {
-                        Value::Array(config_options.iter().map(ConfigOption::value).collect())
-                    }),
-                ),
+            } => session_setup(
+                Members::new().with("sessionId", string(session_id)),
+                modes,
+                config_options,
+            ),
+            Answer::LoadSession {
+                modes,
+                config_options,
+            } => session_setup(Members::new(), modes, config_options),
             Answer::SetMode => Members::new(),
             Answer::SetConfigOption { config_options } => list(
                 "configOptions",
@@ -589,6 +624,71 @@ impl Answer {
         }
         .into()
     }
+
+    /// The result with transcript `_meta` attached. `ap/usage` and `ap/model`
+    /// are allowed only on [`Answer::Prompt`].
+    pub fn value_with_meta(&self, meta: &TranscriptMeta) -> Result<Value, Invalid> {
+        let mut value = self.value();
+        let extra = meta.members("result", matches!(self, Answer::Prompt { .. }))?;
+        merge_meta(&mut value, extra, "result")?;
+        Ok(value)
+    }
+}
+
+fn read_answer(method: Method, result: &Object) -> Result<Answer, Invalid> {
+    let session_setup = || {
+        let modes = result
+            .optional_object("modes")?
+            .map(|modes| SessionModeState::read(&modes))
+            .transpose()?;
+        let config_options = result
+            .optional_each("configOptions", ConfigOption::read)?
+            .unwrap_or_default();
+        Ok::<_, Invalid>((modes, config_options))
+    };
+    Ok(match method {
+        Method::Initialize => Answer::Initialize {
+            protocol_version: result.integer("protocolVersion", 0, u16::MAX.into())? as u16,
+            capabilities: AgentCapabilities::read(result.optional_object("agentCapabilities")?)?,
+            auth_methods: result
+                .optional_each("authMethods", AuthMethod::read)?
+                .unwrap_or_default(),
+        },
+        Method::Authenticate => Answer::Authenticate,
+        Method::NewSession => {
+            let session_id = result.string("sessionId")?;
+            let (modes, config_options) = session_setup()?;
+            Answer::NewSession {
+                session_id,
+                modes,
+                config_options,
+            }
+        }
+        Method::LoadSession => {
+            let (modes, config_options) = session_setup()?;
+            Answer::LoadSession {
+                modes,
+                config_options,
+            }
+        }
+        Method::SetMode => Answer::SetMode,
+        Method::SetConfigOption => Answer::SetConfigOption {
+            config_options: result.each("configOptions", ConfigOption::read)?,
+        },
+        Method::Prompt => Answer::Prompt {
+            stop_reason: result.name("stopReason", StopReason::from_name)?,
+        },
+        Method::ListSessions => Answer::ListSessions {
+            sessions: result.each("sessions", SessionInfo::read)?,
+        },
+        Method::CloseSession => Answer::CloseSession,
+        Method::RequestPermission => Answer::RequestPermission(Outcome::read(result)?),
+        Method::Agents => Answer::Agents(result.each("agents", AgentInfo::read)?),
+        Method::Runs => Answer::Runs(result.each("runs", RunInfo::read)?),
+        Method::Cancel | Method::Update => {
+            return Err(Invalid(format!("{} has no answer", method.name())));
+        }
+    })
 }
 
 impl Message {
@@ -597,26 +697,77 @@ impl Message {
     /// [`MAX_MESSAGE`], or nests deeper than the JSON reader allows, as a
     /// tool's input can.
     pub fn write(&self) -> Result<String, Refusal> {
+        self.write_with_meta(&TranscriptMeta::default())
+    }
+
+    /// The message as JSON on one line with transcript `_meta` attached to its
+    /// `params` (or `result` for a successful answer). Refuses `ap/usage` and
+    /// `ap/model` on requests, notifications, and non-turn answers, and refuses
+    /// any `_meta` on an error response.
+    pub fn write_with_meta(&self, meta: &TranscriptMeta) -> Result<String, Refusal> {
         let message = Members::new().with("jsonrpc", string("2.0"));
         let message = match self {
-            Message::Request { id, request } => message
-                .with("id", id.value())
-                .with("method", string(request.method().name()))
-                .maybe("params", request.params()),
-            Message::Notification(notification) => message
-                .with("method", string(notification.method().name()))
-                .with("params", notification.params()),
+            Message::Request { id, request } => {
+                let method = request.method();
+                let invalid = |why| Refusal::Invalid {
+                    id: Some(id.clone()),
+                    method,
+                    why,
+                };
+                let extra = meta.members("params", false).map_err(invalid)?;
+                let params = match (request.params(), extra.is_empty()) {
+                    (Some(mut params), false) => {
+                        merge_meta(&mut params, extra, "params").map_err(invalid)?;
+                        Some(params)
+                    }
+                    (None, false) => Some(Members::new().with("_meta", extra).into()),
+                    (params, true) => params,
+                };
+                message
+                    .with("id", id.value())
+                    .with("method", string(method.name()))
+                    .maybe("params", params)
+            }
+            Message::Notification(notification) => {
+                let method = notification.method();
+                let invalid = |why| Refusal::Invalid {
+                    id: None,
+                    method,
+                    why,
+                };
+                let extra = meta.members("params", false).map_err(invalid)?;
+                let mut params = notification.params().ok_or(Refusal::NotJson)?;
+                merge_meta(&mut params, extra, "params").map_err(invalid)?;
+                message
+                    .with("method", string(method.name()))
+                    .with("params", params)
+            }
             Message::Response { id, result } => {
                 let message = message.with("id", id.value());
                 match result {
-                    Ok(result) => message.with("result", result.clone()),
-                    Err(error) => message.with(
-                        "error",
-                        Members::new()
-                            .with("code", number(error.code.into()))
-                            .with("message", string(&error.message))
-                            .maybe("data", error.data.clone()),
-                    ),
+                    Ok(result) => {
+                        let mut result = result.clone();
+                        if !meta.is_empty() {
+                            let extra = meta
+                                .members("result", is_turn_answer(&result))
+                                .map_err(|_| Refusal::NotMessage)?;
+                            merge_meta(&mut result, extra, "result")
+                                .map_err(|_| Refusal::NotMessage)?;
+                        }
+                        message.with("result", result)
+                    }
+                    Err(error) => {
+                        if !meta.is_empty() {
+                            return Err(Refusal::NotMessage);
+                        }
+                        message.with(
+                            "error",
+                            Members::new()
+                                .with("code", number(error.code.into()))
+                                .with("message", string(&error.message))
+                                .maybe("data", error.data.clone()),
+                        )
+                    }
                 }
             }
         };
@@ -626,4 +777,14 @@ impl Message {
             _ => Err(Refusal::TooLong),
         }
     }
+}
+
+/// Whether `result` carries a valid ACP `stopReason`, identifying it as a
+/// turn's answer (`session/prompt` response).
+fn is_turn_answer(result: &Value) -> bool {
+    result
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .and_then(StopReason::from_name)
+        .is_some()
 }

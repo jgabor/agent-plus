@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":14,"result":{"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask before actions"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"claude-opus-5-5","options":[{"value":"claude-opus-5-5","name":"Claude Opus"}]}]}}

@@ -130,7 +130,8 @@ pub fn text(value: &Value, layout: Layout) -> String {
 
 /// `value` as JSON on one line, as [`Layout::Compact`] lays it out, or
 /// `None` if its arrays and objects nest deeper than [`parse`] reads. No line
-/// ends inside it, because [`string`] escapes each control character.
+/// ends inside it, because [`string`] escapes each control character and
+/// bidirectional control.
 pub fn line(value: &Value) -> Option<String> {
     within(value, MAX_DEPTH).then(|| text(value, Layout::Compact))
 }
@@ -189,14 +190,15 @@ fn write(text: &mut String, value: &Value, layout: Layout, depth: usize) {
     text.push(close);
 }
 
-/// `text` as a JSON string.
+/// `text` as a JSON string, escaping each control character and bidirectional
+/// override as a JSON `\u` escape.
 pub fn string(text: &str) -> String {
     let mut quoted = String::from('"');
     for character in text.chars() {
         match character {
             '"' => quoted.push_str("\\\""),
             '\\' => quoted.push_str("\\\\"),
-            character if character.is_control() => {
+            character if character.is_control() || agentfile::changes_direction(character) => {
                 quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
             }
             character => quoted.push(character),
@@ -512,5 +514,34 @@ mod tests {
             assert_eq!(parse(&text(&deeper, Layout::Compact)), None);
             assert_eq!(line(&deeper), None);
         }
+    }
+
+    #[test]
+    fn escapes_control_characters_and_bidirectional_overrides_as_unicode() {
+        let mut all = String::new();
+        for ch in ('\u{0000}'..='\u{001f}')
+            .chain('\u{007f}'..='\u{009f}')
+            .chain(['\u{061c}', '\u{200e}', '\u{200f}'])
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+        {
+            all.push(ch);
+        }
+        let encoded = string(&all);
+        for ch in encoded.chars() {
+            assert!(
+                !ch.is_control() && !agentfile::changes_direction(ch),
+                "raw control or bidi char U+{:04X} in {encoded}",
+                u32::from(ch)
+            );
+        }
+        assert!(encoded.contains(r"\u001b"), "{encoded}");
+        assert!(encoded.contains(r"\u061c"), "{encoded}");
+        assert!(encoded.contains(r"\u200e"), "{encoded}");
+        assert!(encoded.contains(r"\u200f"), "{encoded}");
+        assert!(encoded.contains(r"\u202e"), "{encoded}");
+        assert!(encoded.contains(r"\u2066"), "{encoded}");
+        assert!(encoded.contains(r"\u2069"), "{encoded}");
+        assert_eq!(parse(&encoded), Some(Value::String(all)));
     }
 }

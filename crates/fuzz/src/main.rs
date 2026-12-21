@@ -3825,13 +3825,14 @@ fn same_acp(message: &acp::Message) -> String {
 fn canonical(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
-        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
-            (Some(whole), _) => Value::from(whole),
-            (None, Some(0.0)) => Value::from(0),
-            (None, Some(float)) => {
+        Value::Number(number) => match (number.as_i64(), number.as_u64(), number.as_f64()) {
+            (Some(whole), _, _) => Value::from(whole),
+            (None, Some(whole), _) => Value::from(whole),
+            (None, None, Some(0.0)) => Value::from(0),
+            (None, None, Some(float)) => {
                 serde_json::Number::from_f64(float).map_or(Value::Null, Value::Number)
             }
-            (None, None) => Value::Number(number),
+            (None, None, None) => Value::Number(number),
         },
         Value::Array(values) => Value::Array(values.into_iter().map(canonical).collect()),
         Value::Object(members) => Value::Object(
@@ -3850,13 +3851,16 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
 /// because ours keeps them as the client sent them, and checks only that
 /// each is an object.
 fn same_as_theirs(method: acp::Method, written: &str) {
-    if let Ok(acp::Message::Request {
-        request: acp::Request::NewSession(new),
-        ..
-    }) = acp::read(written.as_bytes())
-        && (!new.mcp_servers.is_empty() || new.system_prompt.is_some())
-    {
-        return;
+    match acp::read(written.as_bytes()) {
+        Ok(acp::Message::Request {
+            request: acp::Request::NewSession(new),
+            ..
+        }) if !new.mcp_servers.is_empty() || new.system_prompt.is_some() => return,
+        Ok(acp::Message::Request {
+            request: acp::Request::LoadSession(load),
+            ..
+        }) if !load.mcp_servers.is_empty() || load.system_prompt.is_some() => return,
+        _ => {}
     }
     let theirs = theirs::written(method, written)
         .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"));

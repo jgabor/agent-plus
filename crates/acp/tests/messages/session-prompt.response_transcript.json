@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":15,"result":{"stopReason":"end_turn","_meta":{"ap/time":"2026-12-01T10:00:02Z","ap/usage":{"inputTokens":48210,"cachedReadTokens":12000,"cachedWriteTokens":500,"outputTokens":912,"thoughtTokens":200,"totalTokens":49122},"ap/model":"claude-opus-5-5"}}}

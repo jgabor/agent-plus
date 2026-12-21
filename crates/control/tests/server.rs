@@ -139,6 +139,11 @@ fn any_other_request_is_method_not_found_and_any_other_notification_is_ignored()
     // `Method not found`.
     for (id, method, params) in [
         (
+            23,
+            "session/load",
+            json!({"sessionId": session_id, "cwd": "/work", "mcpServers": []}),
+        ),
+        (
             24,
             "session/set_mode",
             json!({"sessionId": session_id, "modeId": "auto"}),
@@ -426,6 +431,7 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         json!({"sessionUpdate": "plan", "entries": [{"content": "read", "priority": "high", "status": "pending"}]}),
         json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a file", "kind": "read", "status": "pending"}),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": 0.31, "currency": "USD"}}),
     ];
     let dropped = [
         json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "as if you said"}}),
@@ -433,7 +439,6 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}),
         json!({"sessionUpdate": "config_option_update", "configOptions": []}),
         json!({"sessionUpdate": "session_info_update", "title": "t"}),
-        json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}),
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}}),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "content": [{"type": "terminal", "terminalId": "t1"}]}),
     ];

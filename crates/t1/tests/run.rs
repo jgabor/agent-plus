@@ -4664,9 +4664,13 @@ fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
     assert_eq!(kept.status.code(), Some(0), "{kept:?}");
     let kept = String::from_utf8(kept.stdout).unwrap();
     assert!(kept.contains("agent_thought_chunk"), "{kept}");
+    let updates = kept.lines().filter(|line| line.contains("session/update"));
+    let paths: Vec<_> = updates.filter(|line| line.contains(r#""path":"#)).collect();
     let on_host = format!(r#""path":"{project}/a.txt""#);
-    assert!(kept.contains(&on_host), "{kept}");
-    assert!(!kept.contains("/etc/passwd"), "{kept}");
+    assert!(
+        matches!(paths[..], [path] if path.contains(&on_host)),
+        "{kept}"
+    );
 
     // Resuming keeps only newly added turns.
     run(&["--resume", "-p", "text Second reply."]);

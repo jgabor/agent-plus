@@ -14,19 +14,24 @@
 //! completed or failed when it ends. A step that fails stops the turn, and
 //! the prompt's answer is an error that says why.
 //!
+//! What a step tells of the model isn't a tool call for the step: `text` is
+//! an agent's message, `tool` a tool call that completed, and `cost` a
+//! `usage_update`. The turn's `tokens` are in the `_meta` of the prompt's
+//! answer, unless that is an error.
+//!
 //! A `session/cancel` stops the turn once its step ends, and at once while
 //! `ask` or `request` waits for its answer, and the prompt's answer says
 //! that it was cancelled. So does a permission request's answer that says
 //! so. Any other request gets an error. The harness stays open between
 //! turns, and exits once its standard input closes.
 
-use crate::steps::{self, Turn};
+use crate::steps::{self, Told, Turn};
 use acp::{
     AgentCapabilities, Answer, AuthMethod, ConfigOption, ConfigOptionKind, ConfigOptionValue,
     ConfigSelectOption, ConfigSelectOptions, Content, Error, Id, Message, Method, Notification,
     OptionKind, Outcome, PermissionOption, Refusal, Request, RequestPermission, SessionMode,
     SessionModeState, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, VERSION, Value,
+    ToolStatus, TranscriptMeta, TurnUsage, VERSION, Value,
 };
 use extensions::json;
 use std::env;
@@ -300,6 +305,7 @@ impl Client {
             session,
             step: None,
             cancelled: false,
+            tokens: Vec::new(),
         };
         let taken = steps::take(&text, arguments, &mut turn);
         let stop_reason = match (turn.cancelled, taken) {
@@ -307,7 +313,12 @@ impl Client {
             (false, Ok(())) => StopReason::EndTurn,
             (false, Err(why)) => return Err(error(Error::INTERNAL, why)),
         };
-        Ok(Answer::Prompt { stop_reason }.value())
+        let meta = TranscriptMeta {
+            usage: TurnUsage::sum(&turn.tokens),
+            ..TranscriptMeta::default()
+        };
+        (Answer::Prompt { stop_reason }.value_with_meta(&meta))
+            .map_err(|why| error(Error::INTERNAL, why.0))
     }
 
     /// The regular report JSON with the session's active auth method, mode, and
@@ -508,6 +519,8 @@ struct Taking<'a> {
     /// The step it takes.
     step: Option<Step>,
     cancelled: bool,
+    /// The tokens of each request to the model.
+    tokens: Vec<TurnUsage>,
 }
 
 struct Step {
@@ -695,6 +708,25 @@ impl Turn for Taking<'_> {
         ]);
         let line = json::line(&request).ok_or("the request nests too deep to send")?;
         self.ask_client(Id::Number(id), &line)
+    }
+
+    fn tell(&mut self, told: Told) -> Result<(), String> {
+        let update = match told {
+            Told::Text(text) => SessionUpdate::AgentMessage(Content::Text(text)),
+            Told::Tool { path, title } => {
+                self.client.calls += 1;
+                steps::completed(format!("call-{}", self.client.calls), path, title)
+            }
+            Told::Cost(cost) => steps::costing(cost),
+            Told::Tokens(tokens) => {
+                self.tokens.push(tokens);
+                return Ok(());
+            }
+            Told::Model(_) => return Ok(()),
+            Told::Unknown(_) => return Err(steps::NO_FILE.to_string()),
+        };
+        self.client.update(self.session, update);
+        Ok(())
     }
 
     fn holds_output(&self) -> bool {

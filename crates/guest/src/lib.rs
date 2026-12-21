@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod root;
 pub mod session;
 pub mod share;
+pub mod transcript;
 
 use std::ffi::{CStr, c_ulong};
 use std::io;

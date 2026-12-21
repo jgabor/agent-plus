@@ -119,6 +119,7 @@ const TURN: u8 = 41;
 const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const TYPE_TEXT: u8 = 44;
+const LEFT_OUT: u8 = 45;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -489,6 +490,10 @@ pub struct Start {
     /// what the model answered, as [`crate::antigravity`] says. Only a
     /// harness with pipes takes it, and a session doesn't.
     pub transcripts: Option<Vec<u8>>,
+    /// The directory, which is absolute, that the harness keeps this run's
+    /// session file in, when the guest reads the run's turns from it, as
+    /// [`crate::transcript`] says. A session doesn't take it.
+    pub session_files: Option<Vec<u8>>,
     /// The prompt, which follows the last argument. `None` takes the one the
     /// agent was built with.
     pub prompt: Option<Vec<u8>>,
@@ -561,9 +566,13 @@ pub enum ToHost {
     /// Asks the host to carry out a pixel-level computer-use tool. The guest
     /// chose every byte, so the host checks each value before it acts.
     Computer(Computer),
-    /// One ACP message from the session, as JSON with no line feed. The
-    /// guest chose every byte.
+    /// One ACP message from the session, or of a turn that the guest read in
+    /// the harness's session file, as JSON with no line feed. The guest chose
+    /// every byte.
     Acp(Vec<u8>),
+    /// The guest left out something of the harness's session file, because
+    /// it doesn't know what it is.
+    LeftOut,
     /// Asks the host to call another agent. The guest chose every byte, so
     /// the host checks each value before it acts.
     Call(Call),
@@ -1161,6 +1170,10 @@ impl ToGuest {
                 match read_start(rest, None)? {
                     Start {
                         prompt: Some(_), ..
+                    }
+                    | Start {
+                        session_files: Some(_),
+                        ..
                     } => Err(ProtocolError::Malformed),
                     start => Ok(Some(ToGuest::Session(start, driver))),
                 }
@@ -1214,7 +1227,10 @@ impl ToGuest {
                 }
             },
             ToGuest::Session(start, driver) => {
-                if start.terminal.is_some() || start.prompt.is_some() {
+                if start.terminal.is_some()
+                    || start.prompt.is_some()
+                    || start.session_files.is_some()
+                {
                     return Err(ProtocolError::Malformed);
                 }
                 let payload = [&driver.payload()?[..], &start_payload(start)?].concat();
@@ -1279,9 +1295,9 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// for an overlay's share and nothing for any other, and each of its paths
 /// from the image, then an empty string, each file's guest path and
 /// contents, each file's written only when absent likewise, the directory,
-/// the run's certificate authority, the transcripts' directory, which is
-/// empty when there is none, and the prompt if there is one. Every string
-/// ends with a NUL. A start in a terminal has its own tag,
+/// the run's certificate authority, the transcripts' directory and then the
+/// session files', each empty when there is none, and the prompt if there is
+/// one. Every string ends with a NUL. A start in a terminal has its own tag,
 /// and the terminal's rows and columns, each a little-endian `u16`, before
 /// the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
@@ -1289,7 +1305,10 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
         || start.env.iter().any(|(key, _)| !is_key(key))
         || !start.shares.iter().all(Share::is_valid)
         || !(start.files.iter().chain(&start.absent_files)).all(|file| file.path.starts_with(b"/"))
-        || (start.transcripts.as_ref()).is_some_and(|path| !path.starts_with(b"/"))
+        || ([&start.transcripts, &start.session_files]
+            .into_iter()
+            .flatten())
+        .any(|path| !path.starts_with(b"/"))
     {
         return Err(ProtocolError::Malformed);
     }
@@ -1325,6 +1344,7 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             start.directory.clone(),
             start.authority.clone(),
             start.transcripts.clone().unwrap_or_default(),
+            start.session_files.clone().unwrap_or_default(),
         ])
         .chain(start.prompt.clone());
     for text in strings {
@@ -1401,11 +1421,12 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     let absent_files = read_files(&mut strings, absentc)?;
     let directory = strings.next().ok_or(ProtocolError::Malformed)?;
     let authority = strings.next().ok_or(ProtocolError::Malformed)?;
-    let transcripts = match strings.next().ok_or(ProtocolError::Malformed)? {
-        path if path.is_empty() => None,
-        path if path.starts_with(b"/") => Some(path),
-        _ => return Err(ProtocolError::Malformed),
+    let mut path = || match strings.next().ok_or(ProtocolError::Malformed)? {
+        path if path.is_empty() => Ok(None),
+        path if path.starts_with(b"/") => Ok(Some(path)),
+        _ => Err(ProtocolError::Malformed),
     };
+    let (transcripts, session_files) = (path()?, path()?);
     let prompt = strings.next();
     let complete = argv.len() == argc as usize
         && env.len() == envc as usize
@@ -1425,6 +1446,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         absent_files,
         authority,
         transcripts,
+        session_files,
         prompt,
         terminal,
     })
@@ -1469,6 +1491,8 @@ impl ToHost {
             (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
             (COMPUTER, request) => Ok(Some(ToHost::Computer(Computer::read(request)?))),
             (ACP, message) => Ok(Some(ToHost::Acp(message.to_vec()))),
+            (LEFT_OUT, []) => Ok(Some(ToHost::LeftOut)),
+            (LEFT_OUT, _) => Err(ProtocolError::Malformed),
             (CALL, call) => Ok(Some(ToHost::Call(Call::read(call)?))),
             (MODEL, model) => Ok(Some(ToHost::Model(model.to_vec()))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
@@ -1485,6 +1509,7 @@ impl ToHost {
             ToHost::Open(url) => write_frame(writer, OPEN, url),
             ToHost::Computer(request) => write_frame(writer, COMPUTER, &request.payload()?),
             ToHost::Acp(message) => write_frame(writer, ACP, message),
+            ToHost::LeftOut => write_frame(writer, LEFT_OUT, &[]),
             ToHost::Call(call) => write_frame(writer, CALL, &call.payload()?),
             ToHost::Model(model) => write_frame(writer, MODEL, model),
         }

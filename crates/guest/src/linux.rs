@@ -2,9 +2,12 @@
 
 use crate::protocol::Size;
 use crate::{MOUNTS, Mount, System, net, root, share};
-use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{
+    CStr, CString, OsStr, OsString, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void,
+};
 use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
@@ -16,7 +19,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use std::{env, fs, io, mem, ptr, thread};
+use std::{env, fs, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
 const ECHILD: i32 = 10;
@@ -30,6 +33,11 @@ const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
 const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
+/// What a [`Watch`] asks the kernel for, and what it can say besides.
+const IN_MODIFY: u32 = 0x2;
+const IN_MOVED_TO: u32 = 0x80;
+const IN_Q_OVERFLOW: u32 = 0x4000;
+const IN_ONLYDIR: u32 = 0x0100_0000;
 /// A poll's timeout that never ends.
 const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
@@ -507,6 +515,73 @@ pub fn readable_within(fd: BorrowedFd, milliseconds: c_int) -> io::Result<bool> 
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// A watch on what programs in the guest write to the files of a directory.
+/// The kernel tells of no write that another machine makes there.
+pub struct Watch(File);
+
+/// What a [`Watch`] saw since it was last read.
+pub struct Changes {
+    /// The names of the files that were written to, or moved there.
+    pub names: BTreeSet<OsString>,
+    /// Whether the kernel had more to tell than it keeps.
+    pub lost: bool,
+}
+
+impl Watch {
+    pub fn new(directory: &Path) -> io::Result<Watch> {
+        // `inotify_init1`'s and `inotify_add_watch`'s numbers on x86_64.
+        const INOTIFY_INIT1: c_long = 294;
+        const INOTIFY_ADD_WATCH: c_long = 254;
+        let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: this call takes no pointers.
+        let fd = unsafe { syscall(INOTIFY_INIT1, O_CLOEXEC | O_NONBLOCK) };
+        let fd = checked(fd as c_int)?;
+        // SAFETY: the call returned a new descriptor that nothing else owns.
+        let watch = unsafe { File::from_raw_fd(fd) };
+        let events = IN_MODIFY | IN_MOVED_TO | IN_ONLYDIR;
+        // SAFETY: the path is a `CString` that outlives the call.
+        let added = unsafe { syscall(INOTIFY_ADD_WATCH, fd, directory.as_ptr(), events) };
+        checked(added as c_int)?;
+        Ok(Watch(watch))
+    }
+
+    /// What the watch has seen, without waiting for more.
+    pub fn changes(&mut self) -> io::Result<Changes> {
+        let mut changes = Changes {
+            names: BTreeSet::new(),
+            lost: false,
+        };
+        let mut events = vec![0; bytes_waiting(self.0.as_fd())?];
+        if events.is_empty() {
+            return Ok(changes);
+        }
+        let count = self.0.read(&mut events)?;
+        let mut rest = &events[..count];
+        // Each is a `struct inotify_event`: the watch, the mask, a cookie,
+        // and the length of the name, each 4 bytes, then the name, which NULs
+        // fill up.
+        while let Some((header, after)) = rest.split_first_chunk::<16>() {
+            let word = |at: usize| {
+                u32::from_ne_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+            };
+            let (name, after) = after.split_at((word(12) as usize).min(after.len()));
+            let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+            changes.lost |= word(4) & IN_Q_OVERFLOW != 0;
+            if !name.is_empty() {
+                changes.names.insert(OsStr::from_bytes(name).to_owned());
+            }
+            rest = after;
+        }
+        Ok(changes)
+    }
+}
+
+impl AsFd for Watch {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 

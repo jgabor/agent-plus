@@ -54,7 +54,9 @@
 //! [`KEYS_PORT`](crate::protocol::KEYS_PORT), so a harness that doesn't read
 //! them holds back only them. A harness with pipes has an empty input.
 //! When the start says where it keeps its transcripts, what it leaves out of
-//! its answer follows its output, as [`Transcripts`] says.
+//! its answer follows its output, as [`Transcripts`] says. When it says
+//! where the harness keeps the run's session file, the host gets the run's
+//! turns from it, as [`Follower`] says.
 //! A [`ToGuest::Session`] starts the harness as a start with pipes does,
 //! but with no prompt, and runs a session of it, as [`session`] says.
 //! In each case, another thread is then the channel's only reader, and waits
@@ -125,6 +127,7 @@ use crate::protocol::{
     PassThroughConfig, ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
 };
 use crate::session::{self, Drive, Out};
+use crate::transcript::Follower;
 use extensions::json::Value;
 use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT};
 use std::ffi::{OsStr, OsString};
@@ -325,7 +328,7 @@ pub fn serve(
                     FromHost::Nothing,
                     exec_refused,
                     None,
-                    None,
+                    Kept::default(),
                 )?;
                 continue;
             }
@@ -377,6 +380,21 @@ pub fn serve(
                 }
                 Ok((harness(&start, driver.is_some(), resolved)?, context))
             });
+        // Before anything of the agent's starts, and once what it writes in is mounted.
+        // The run goes on without a transcript of its turns.
+        let follower = (start.session_files.as_deref())
+            .filter(|_| started.is_ok())
+            .map(|path| Path::new(OsStr::from_bytes(path)))
+            .and_then(|path| {
+                Follower::before_run(path)
+                    .inspect_err(|error| {
+                        eprintln!(
+                            "ap: can't follow the sessions in {}: {error}",
+                            path.display()
+                        );
+                    })
+                    .ok()
+            });
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
             offer_exec(Arc::clone(context), connect);
         }
@@ -389,16 +407,12 @@ pub fn serve(
             (Ok((command, context)), None, None) => {
                 let from_host = FromHost::Stop(channel.split_reader()?);
                 let relays = Some(&context.relays);
-                let transcripts = (start.transcripts.as_deref())
-                    .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
-                return run(
-                    command,
-                    channel,
-                    from_host,
-                    harness_refused,
-                    relays,
-                    transcripts.as_ref(),
-                );
+                let kept = Kept {
+                    transcripts: (start.transcripts.as_deref())
+                        .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path)))),
+                    follower,
+                };
+                return run(command, channel, from_host, harness_refused, relays, kept);
             }
             (Ok((command, context)), Some(size), None) => {
                 let keys = connect
@@ -420,6 +434,7 @@ pub fn serve(
                     Some(stops),
                     harness_refused,
                     Some(&context.relays),
+                    follower,
                 );
             }
             (Err(reason), ..) => ToHost::Failed(reason.into_bytes()).write(channel)?,
@@ -458,7 +473,8 @@ pub fn session(
     };
     let cwd = String::from_utf8_lossy(directory).into_owned();
     let from_host = FromHost::Session(from_host, Box::new(driver), cwd, added);
-    run(command, channel, from_host, harness_refused, relays, None)
+    let kept = Kept::default();
+    run(command, channel, from_host, harness_refused, relays, kept)
 }
 
 /// What a command beside the harness shares with it.
@@ -636,12 +652,12 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
                 FromHost::Input(input),
                 exec_refused,
                 None,
-                None,
+                Kept::default(),
             )
         }
         Some(size) => {
             let keys = channel.split_reader()?;
-            run_in_terminal(command, size, channel, keys, None, exec_refused, None)
+            run_in_terminal(command, size, channel, keys, None, exec_refused, None, None)
         }
     }
 }
@@ -1565,17 +1581,42 @@ fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
     }
 }
 
+/// What the guest reads in the files that a harness keeps of its run.
+#[derive(Default)]
+struct Kept {
+    /// What it left out of its output.
+    transcripts: Option<Transcripts>,
+    /// The run's turns.
+    follower: Option<Follower>,
+}
+
+/// Passes the turns that `follower` reads to `updates`, until the program
+/// has `ended`.
+fn follow(
+    follower: Option<Follower>,
+    updates: &SyncSender<Update>,
+    ended: &PipeReader,
+) -> io::Result<()> {
+    if let Some(follower) = follower {
+        let updates = updates.clone();
+        follower.follow(ended.try_clone()?, move |message| {
+            updates.send(Update::Output(message)).is_ok()
+        });
+    }
+    Ok(())
+}
+
 /// Runs `command`, and streams back its output and status. Its input is
 /// what the host sends `from_host`. If it can't be spawned, `refused` says
-/// what to report instead. Its status waits for `relays`, and for what it
-/// left out that `transcripts` has, as [`report`] says.
+/// what to report instead. Its status waits for `relays`, and for what the
+/// guest reads in what it `kept`, as [`report`] says.
 fn run(
     mut command: Command,
     channel: &mut impl Write,
     from_host: FromHost,
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
-    transcripts: Option<&Transcripts>,
+    kept: Kept,
 ) -> Result<(), ProtocolError> {
     // Both ends close on exec, so the program can't hold this open.
     let (ended, ended_writer) = io::pipe()?;
@@ -1632,10 +1673,11 @@ fn run(
             ended,
         );
     }
+    follow(kept.follower, &updates, &ended)?;
     drop(ended);
     wait(status, updates, ended_writer);
     match session {
-        None => report(&received, channel, relays, transcripts),
+        None => report(&received, channel, relays, kept.transcripts.as_ref()),
         Some((driver, passed, to_harness, added)) => {
             let harness = (&to_harness, added);
             converse(&received, channel, driver, passed, harness, relays)
@@ -2011,7 +2053,9 @@ fn keymap_part(so_far: &mut Option<Vec<u8>>, part: &[u8]) -> Option<Vec<u8>> {
 /// Runs `command` in a new terminal of this size, and streams back what the
 /// terminal shows and the status. What the host sends `keys` meanwhile
 /// reaches the terminal, and a request to stop on `stops` sends the program
-/// `SIGTERM`. The status waits for `relays`, as [`report`] says.
+/// `SIGTERM`. The status waits for `relays`, as [`report`] says, and for the
+/// turns that `follower` reads.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_in_terminal(
     mut command: Command,
     size: Size,
@@ -2020,6 +2064,7 @@ fn run_in_terminal(
     stops: Option<Box<dyn Read + Send>>,
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
+    follower: Option<Follower>,
 ) -> Result<(), ProtocolError> {
     let (controller, terminal) = match linux::open_terminal(size) {
         Ok(pair) => pair,
@@ -2046,6 +2091,7 @@ fn run_in_terminal(
     };
 
     let (updates, received) = sync_channel(QUEUE);
+    follow(follower, &updates, &ended)?;
     forward(
         controller.try_clone()?,
         ToHost::Stdout,
@@ -2332,7 +2378,7 @@ mod tests {
             FromHost::Stop(stop),
             harness_refused,
             None,
-            None,
+            Kept::default(),
         )
         .unwrap();
 
@@ -2396,7 +2442,10 @@ mod tests {
                 FromHost::Nothing,
                 harness_refused,
                 None,
-                Some(&transcripts),
+                Kept {
+                    transcripts: Some(transcripts),
+                    follower: None,
+                },
             )
             .unwrap();
             let mut wire = host.received.as_slice();
@@ -2416,6 +2465,72 @@ mod tests {
             assert_eq!(end, Some(ToHost::Exited(status)));
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_turn_a_harness_keeps_reaches_the_host_before_its_status() {
+        let line = |id: &str, member: &str| {
+            format!(r#"{{"jsonrpc":"2.0","id":"{id}",{member}}}"#).into_bytes()
+        };
+        let prompt = r#""method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go."}]}"#;
+        let turns = [
+            line("1", prompt),
+            line("1", r#""result":{"stopReason":"end_turn"}"#),
+            line("2", prompt),
+        ];
+        for interactive in [false, true] {
+            let directory = std::env::temp_dir()
+                .join(format!("ap-followed-{interactive}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir(&directory).unwrap();
+            let follower = Some(Follower::before_run(&directory).unwrap());
+            let mut command = Command::new("sh");
+            command
+                .args([
+                    "-c",
+                    r#"for turn; do echo "$turn" >>s.acp.jsonl; done"#,
+                    "sh",
+                ])
+                .args(turns.iter().map(|turn| OsStr::from_bytes(turn)))
+                .current_dir(&directory);
+            let mut host = Host {
+                sent: io::Cursor::new(Vec::new()),
+                received: Vec::new(),
+            };
+            let ran = match interactive {
+                true => {
+                    let size = Size {
+                        rows: 24,
+                        columns: 80,
+                    };
+                    let keys = Box::new(io::empty());
+                    let refused = harness_refused;
+                    run_in_terminal(
+                        command, size, &mut host, keys, None, refused, None, follower,
+                    )
+                }
+                false => {
+                    let kept = Kept {
+                        transcripts: None,
+                        follower,
+                    };
+                    let from_host = FromHost::Nothing;
+                    run(command, &mut host, from_host, harness_refused, None, kept)
+                }
+            };
+            ran.unwrap();
+            let mut wire = host.received.as_slice();
+            let mut reports = Vec::new();
+            while let Some(report) = ToHost::read(&mut wire).unwrap() {
+                reports.push(report);
+            }
+            let sent = turns.iter().cloned().map(ToHost::Acp);
+            let expected: Vec<ToHost> = sent.chain([ToHost::Exited(0)]).collect();
+            assert_eq!(reports, expected, "{interactive}");
+            fs::remove_dir_all(&directory).unwrap();
+        }
     }
 
     /// The guest's end of a connection whose other end the test holds. With
@@ -2541,7 +2656,7 @@ mod tests {
             from_host,
             harness_refused,
             Some(relays),
-            None,
+            Kept::default(),
         )
         .unwrap();
         ToHost::read(&mut host.received.as_slice()).unwrap()
@@ -2696,6 +2811,7 @@ mod tests {
                         Some(stop),
                         harness_refused,
                         relays,
+                        None,
                     )
                 }
                 "session" => {
@@ -2711,7 +2827,7 @@ mod tests {
                         from_host,
                         harness_refused,
                         Some(&relays),
-                        None,
+                        Kept::default(),
                     )
                 }
                 _ => run(
@@ -2720,7 +2836,7 @@ mod tests {
                     FromHost::Stop(stop),
                     harness_refused,
                     Some(&relays),
-                    None,
+                    Kept::default(),
                 ),
             };
             ran.unwrap();
@@ -2813,7 +2929,17 @@ mod tests {
             columns: 100,
         };
         let keys = host.split_reader().unwrap();
-        run_in_terminal(command, size, &mut host, keys, None, harness_refused, None).unwrap();
+        run_in_terminal(
+            command,
+            size,
+            &mut host,
+            keys,
+            None,
+            harness_refused,
+            None,
+            None,
+        )
+        .unwrap();
 
         let mut wire = host.received.as_slice();
         let mut shown = Vec::new();
@@ -2853,7 +2979,7 @@ mod tests {
             FromHost::Input(input),
             exec_refused,
             None,
-            None,
+            Kept::default(),
         )
         .unwrap();
 

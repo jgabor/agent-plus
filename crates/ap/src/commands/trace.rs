@@ -11,6 +11,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use acp::{Cost, Id, Message, Notification, Request, SessionUpdate, TurnUsage};
 use ap::output;
 use ap::session::Transcript;
+use store::TranscriptMark;
 
 /// The arguments of `ap trace`.
 pub struct Args {
@@ -52,9 +53,11 @@ fn print(args: &Args) -> Result<(), String> {
         .transcript(&args.name)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("the transcript of run {} was deleted", args.name))?;
-    let limited = runs
-        .transcript_limited(&args.name)
-        .map_err(|error| error.to_string())?;
+    let has = |mark| {
+        (runs.transcript_has(&args.name, mark)).map_err(|error: io::Error| error.to_string())
+    };
+    let limited = has(TranscriptMark::Limited)?;
+    let left_out = has(TranscriptMark::LeftOut)?;
     // An active run's transcript ends where it was when it was opened.
     let length = transcript
         .metadata()
@@ -74,6 +77,13 @@ fn print(args: &Args) -> Result<(), String> {
         let _ = writeln!(
             stderr,
             "ap: transcript of run {} reached the 256 MiB limit and stops here",
+            args.name
+        );
+    }
+    if left_out {
+        let _ = writeln!(
+            stderr,
+            "ap: transcript of run {} leaves out something that the harness kept, because ap doesn't know what it is",
             args.name
         );
     }

@@ -790,7 +790,10 @@ fn trace_prints_limit_notice_on_stderr_and_exits_0() {
         prompt_line(1, "r1", vec![Content::Text("before limit".to_owned())]),
         answer_line(1, StopReason::EndTurn, None, None),
     ]);
-    scratch.runs().mark_transcript_limited(&run).unwrap();
+    scratch
+        .runs()
+        .mark_transcript(&run, store::TranscriptMark::Limited)
+        .unwrap();
 
     let output = scratch.ap(&["trace", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -817,4 +820,29 @@ fn trace_prints_limit_notice_on_stderr_and_exits_0() {
         "{}",
         stderr(&json_output)
     );
+}
+
+// spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
+#[test]
+fn trace_says_on_stderr_that_something_was_left_out() {
+    let scratch = Scratch::new("left-out");
+    let run = scratch.run_with(&[
+        prompt_line(1, "r1", vec![Content::Text("hi".to_owned())]),
+        answer_line(1, StopReason::EndTurn, None, None),
+    ]);
+    let plain = scratch.ap(&["trace", &run]);
+    assert!(!stderr(&plain).contains("leaves out something"));
+    (scratch.runs())
+        .mark_transcript(&run, store::TranscriptMark::LeftOut)
+        .unwrap();
+    for options in [&["trace"][..], &["trace", "--json"]] {
+        let output = scratch.ap(&[options, &[&run]].concat());
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let said = format!(
+            "ap: transcript of run {run} leaves out something that the harness kept, because ap doesn't know what it is\n"
+        );
+        assert!(stderr(&output).contains(&said), "{}", stderr(&output));
+    }
+    // What it holds prints as before.
+    assert_eq!(stdout(&scratch.ap(&["trace", &run])), stdout(&plain));
 }

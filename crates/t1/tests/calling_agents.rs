@@ -293,6 +293,7 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
     drop(run);
 }
 
+// spec(ap trace): Every kind of run has a transcript: a headless run, an interactive run, a session, and a run that another agent called.
 // spec(ap trace): The transcript of the run that called another shows the call as a tool call.
 #[test]
 fn a_session_calling_another_agent_shows_the_call_as_a_tool_call_in_its_transcript() {

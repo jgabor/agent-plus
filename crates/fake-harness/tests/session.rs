@@ -5,6 +5,7 @@ use acp::{
     Content, Error, Id, Message, Notification, OptionKind, Outcome, Refusal, Request,
     SessionUpdate, ToolCallUpdate, ToolContent, ToolStatus, Value,
 };
+use extensions::json;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -427,6 +428,44 @@ fn it_sends_its_client_a_request_and_says_the_answer() {
 }
 
 #[test]
+fn a_session_s_client_hears_what_a_step_tells_of_the_model() {
+    let directory = empty_directory("told");
+    let (mut harness, session, _) = Harness::open(&directory);
+    let counts = r#"{"inputTokens":10,"outputTokens":2,"totalTokens":12}"#;
+    let prompt = format!(
+        "text Done.\ntool /a.txt Read a.txt\ntokens {counts}\ntokens {counts}\ncost 0.5 USD\nmodel m"
+    );
+    let prompt = harness.prompt(&session, &prompt);
+    let (updates, result) = harness.turn(&prompt);
+    let [_report, said, called, cost] = updates.as_slice() else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(
+        said,
+        &SessionUpdate::AgentMessage(Content::Text("Done.".to_owned()))
+    );
+    assert!(
+        matches!(called, SessionUpdate::ToolCall(call)
+            if call.title == "Read a.txt" && call.locations[0].path == "/a.txt"),
+        "{called:?}"
+    );
+    assert!(
+        matches!(cost, SessionUpdate::UsageUpdate(usage)
+            if usage.cost.as_ref().is_some_and(|cost| cost.amount == 0.5)),
+        "{cost:?}"
+    );
+    let usage = result.unwrap();
+    let usage = usage.get("_meta").and_then(|meta| meta.get("ap/usage"));
+    let total = usage.and_then(|usage| usage.get("totalTokens"));
+    assert_eq!(total, Some(&Value::Number("24".to_owned())));
+
+    // It has no file to put a line in.
+    let prompt = harness.prompt(&session, "unknown {}");
+    let (_, result) = harness.turn(&prompt);
+    assert!(result.is_err());
+}
+
+#[test]
 fn it_exits_when_its_input_closes_before_any_session() {
     let directory = empty_directory("closed");
     let harness = Harness::start(&directory, &["app-server", "--"]);
@@ -525,52 +564,75 @@ fn session_new_reports_configured_model_from_file_or_env() {
     assert_eq!(model, Some("fake-env-1"));
 }
 
-#[test]
-fn stream_json_reports_configured_model_once_on_first_turn() {
-    use extensions::json;
-
-    let directory = empty_directory("stream-model");
-    let model_file = directory.join("model.txt");
-
-    let run_turns = |env: &[(&str, &str)], prompts: &[&str]| -> Vec<Value> {
-        let mut harness = Harness::start_with_env(
-            &directory,
-            &[
-                "-p",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-            ],
-            env,
+/// The events of a turn for each of `prompts`, in Claude Code's structured
+/// mode, in `directory`, with `env`.
+fn stream_turns(directory: &Path, env: &[(&str, &str)], prompts: &[&str]) -> Vec<Value> {
+    let mut harness = Harness::start_with_env(
+        directory,
+        &[
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ],
+        env,
+    );
+    let mut events = Vec::new();
+    for text in prompts {
+        let prompt = format!(
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{}}}]}},\"parent_tool_use_id\":null,\"session_id\":\"\"}}\n",
+            json::string(text)
         );
-        let mut events = Vec::new();
-        for text in prompts {
-            let prompt = format!(
-                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}},\"parent_tool_use_id\":null,\"session_id\":\"\"}}\n"
-            );
-            harness
-                .stdin
-                .as_mut()
-                .unwrap()
-                .write_all(prompt.as_bytes())
-                .unwrap();
-            loop {
-                let line = harness
-                    .lines
-                    .recv_timeout(HANG)
-                    .expect("the harness should write a stream-json line");
-                let value = json::parse(std::str::from_utf8(&line).unwrap()).unwrap();
-                let done = value.get("type").and_then(Value::as_str) == Some("result");
-                events.push(value);
-                if done {
-                    break;
-                }
+        (harness.stdin.as_mut().unwrap())
+            .write_all(prompt.as_bytes())
+            .unwrap();
+        loop {
+            let line = (harness.lines.recv_timeout(HANG))
+                .expect("the harness should write a stream-json line");
+            let value = json::parse(std::str::from_utf8(&line).unwrap()).unwrap();
+            let done = value.get("type").and_then(Value::as_str) == Some("result");
+            events.push(value);
+            if done {
+                break;
             }
         }
-        assert!(harness.close().success());
-        events
+    }
+    assert!(harness.close().success());
+    events
+}
+
+#[test]
+fn stream_json_tells_of_the_model_as_claude_code_does() {
+    let directory = empty_directory("stream-told");
+    let counts = r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
+    let prompt = format!(
+        "text Done.\ntool /a.txt Read\ntokens {counts}\ntokens {counts}\ncost 0.5 USD\nmodel m"
+    );
+    let events = stream_turns(&directory, &[], &[&prompt, "cost 1 credits"]);
+    let lines: Vec<String> = (events.iter())
+        .map(|event| json::text(event, json::Layout::Compact))
+        .collect();
+    let [_report, said, called, result, ended, ..] = lines.as_slice() else {
+        panic!("{lines:?}");
     };
+    assert!(said.contains(r#""text":"Done.""#), "{said}");
+    assert!(
+        called.contains(r#""name":"Read","input":{"file_path":"/a.txt"}"#),
+        "{called}"
+    );
+    assert!(result.contains(r#""is_error":false"#), "{result}");
+    let usage = r#""usage":{"input_tokens":12,"cache_read_input_tokens":8,"cache_creation_input_tokens":0,"output_tokens":4},"total_cost_usd":0.5"#;
+    assert!(ended.contains(usage), "{ended}");
+    // Its cost is always in USD.
+    let last = lines.last().unwrap();
+    assert!(last.contains(r#""is_error":true"#), "{last}");
+}
+
+#[test]
+fn stream_json_reports_configured_model_once_on_first_turn() {
+    let directory = empty_directory("stream-model");
+    let model_file = directory.join("model.txt");
 
     let init_models = |events: &[Value]| -> Vec<String> {
         events
@@ -589,7 +651,7 @@ fn stream_json_reports_configured_model_once_on_first_turn() {
     };
 
     // Without either variable, no system/init event is emitted.
-    let events = run_turns(&[], &["hi"]);
+    let events = stream_turns(&directory, &[], &["hi"]);
     assert!(init_models(&events).is_empty(), "{events:?}");
 
     // With FAKE_HARNESS_MODEL_FILE, the first turn emits system/init once with
@@ -602,7 +664,11 @@ fn stream_json_reports_configured_model_once_on_first_turn() {
         ("bad\nmodel\n", "bad\nmodel"),
     ] {
         fs::write(&model_file, contents).unwrap();
-        let events = run_turns(&[("FAKE_HARNESS_MODEL_FILE", "model.txt")], &["one", "two"]);
+        let events = stream_turns(
+            &directory,
+            &[("FAKE_HARNESS_MODEL_FILE", "model.txt")],
+            &["one", "two"],
+        );
         assert_eq!(
             init_models(&events),
             [expected],
@@ -616,7 +682,7 @@ fn stream_json_reports_configured_model_once_on_first_turn() {
     }
 
     // With FAKE_HARNESS_MODEL and no file variable, the env value is reported.
-    let events = run_turns(&[("FAKE_HARNESS_MODEL", "fake-env-1")], &["hi"]);
+    let events = stream_turns(&directory, &[("FAKE_HARNESS_MODEL", "fake-env-1")], &["hi"]);
     assert_eq!(init_models(&events), ["fake-env-1"], "{events:?}");
 }
 

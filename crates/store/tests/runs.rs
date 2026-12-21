@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use store::{Runs, random_name, valid_run_name};
+use store::{Runs, TranscriptMark, random_name, valid_run_name};
 
 /// A fresh store root for one test.
 fn store_root(test: &str) -> PathBuf {
@@ -211,8 +211,11 @@ fn a_run_keeps_its_0600_transcript_until_it_is_removed() {
     let root = store_root("transcript");
     let runs = Runs::new(&root);
     let run = runs.create("notes", 1).unwrap();
+    let marks = [TranscriptMark::Limited, TranscriptMark::LeftOut];
     assert!(runs.transcript(&run.name).unwrap().is_none());
-    assert!(!runs.transcript_limited(&run.name).unwrap());
+    for mark in marks {
+        assert!(!runs.transcript_has(&run.name, mark).unwrap());
+    }
 
     let mut transcript = runs.create_transcript(&run.name).unwrap();
     transcript.write_all(b"{\"jsonrpc\":\"2.0\"}\n").unwrap();
@@ -232,19 +235,26 @@ fn a_run_keeps_its_0600_transcript_until_it_is_removed() {
         "{\"jsonrpc\":\"2.0\"}\n"
     );
 
-    runs.mark_transcript_limited(&run.name).unwrap();
-    assert!(runs.transcript_limited(&run.name).unwrap());
-    let limit_mode = fs::metadata(root.join("transcripts").join(format!("{}.limit", run.name)))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(limit_mode & 0o777, 0o600);
+    runs.mark_transcript(&run.name, marks[0]).unwrap();
+    assert!(runs.transcript_has(&run.name, marks[0]).unwrap());
+    assert!(!runs.transcript_has(&run.name, marks[1]).unwrap());
+    runs.mark_transcript(&run.name, marks[1]).unwrap();
+    assert!(runs.transcript_has(&run.name, marks[1]).unwrap());
+    for mark in ["limit", "left-out"] {
+        let path = root
+            .join("transcripts")
+            .join(format!("{}.{mark}", run.name));
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mark}");
+    }
 
     runs.remove(&run.name).unwrap();
     assert!(runs.transcript(&run.name).unwrap().is_none());
-    assert!(!runs.transcript_limited(&run.name).unwrap());
     assert!(runs.transcript("../agents").is_err());
     assert!(runs.create_transcript("../agents").is_err());
-    assert!(runs.mark_transcript_limited("../agents").is_err());
-    assert!(runs.transcript_limited("../agents").is_err());
+    for mark in marks {
+        assert!(!runs.transcript_has(&run.name, mark).unwrap());
+        assert!(runs.mark_transcript("../agents", mark).is_err());
+        assert!(runs.transcript_has("../agents", mark).is_err());
+    }
 }

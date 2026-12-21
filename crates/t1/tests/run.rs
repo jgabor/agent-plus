@@ -4471,6 +4471,158 @@ fn ap_run_resume_continues_the_latest_session_in_the_directory() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+/// What `ap trace` prints on standard output, and on standard error, of the
+/// one run that `seen` doesn't name, which it adds there.
+fn trace_newest(scratch: &Scratch, seen: &mut Vec<String>) -> (String, String) {
+    let rows = scratch.ps_all();
+    let mut new = rows
+        .iter()
+        .map(|row| &row[0])
+        .filter(|run| !seen.contains(run));
+    let (Some(run), None) = (new.next(), new.next()) else {
+        panic!("one new run: {rows:?}, after {seen:?}");
+    };
+    seen.push(run.clone());
+    let traced = scratch.ap(&["trace", run]);
+    assert_eq!(traced.status.code(), Some(0), "{traced:?}");
+    (
+        String::from_utf8(traced.stdout).unwrap(),
+        String::from_utf8(traced.stderr).unwrap(),
+    )
+}
+
+// spec(ap trace): Every kind of run has a transcript: a headless run, an interactive run, a session, and a run that another agent called.
+// spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+// spec(ap trace): In any other run, `ap/model` is the model that its harness kept with the turn, or else with the run's session.
+// spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
+// spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
+// spec(ap trace): A guest path outside every share is never given as either.
+#[test]
+fn a_headless_run_s_transcript_holds_the_turn_that_the_run_added() {
+    let scratch = scratch("trace-headless");
+    scratch.build(
+        "kept",
+        &fake("PERSIST sessions\nENV FAKE_HARNESS_MODEL of-the-session\n"),
+    );
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap();
+    let mut seen = Vec::new();
+    let run = |args: &[&str]| {
+        let output = scratch.ap(&[&["run", "kept", "--share", project], args].concat());
+        assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    };
+
+    // `say` is in the harness's own format, which `--resume` looks for.
+    let counts = r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
+    let prompt = format!(
+        "say first\ntext I'll look.\ntool /home/agent/project/a.txt Read a.txt\n\
+         tool /etc/passwd Read passwd\ntokens {counts}\ntokens {counts}\n\
+         cost 0.25 USD\nmodel of-the-turn"
+    );
+    run(&["-p", &prompt]);
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    let shown = prompt.replace('\n', "\n> ");
+    assert_eq!(
+        traced,
+        format!(
+            "> {shown}\nI'll look.\ntool: Read a.txt (completed)\n\
+             tool: Read passwd (completed)\n\
+             turn: 20 in, 4 out, 24 total, model of-the-turn\n\
+             run: 20 in, 4 out, 24 total, cost 0.25 USD\n"
+        )
+    );
+    assert_eq!(said, "");
+
+    // The share's file is where your host has it, and no other path is
+    // given.
+    let kept = scratch.ap(&["trace", "--json", &seen[0]]);
+    let kept = String::from_utf8(kept.stdout).unwrap();
+    let updates = kept.lines().filter(|line| line.contains("session/update"));
+    let paths: Vec<_> = updates.filter(|line| line.contains(r#""path":"#)).collect();
+    let on_the_host = format!(r#""path":"{project}/a.txt""#);
+    assert!(
+        matches!(paths[..], [path] if path.contains(&on_the_host)),
+        "{kept}"
+    );
+
+    // The resumed session's file still holds the first turn.
+    run(&["--resume", "-p", "text two\nunknown {}"]);
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    assert_eq!(
+        traced,
+        "> text two\n> unknown {}\ntwo\n\
+         turn: - in, - out, - total, model of-the-session\n\
+         run: - in, - out, - total, cost -\n"
+    );
+    assert!(
+        said.contains(&format!(
+            "transcript of run {} leaves out something",
+            seen[1]
+        )),
+        "{said}"
+    );
+}
+
+// spec(ap trace): Every kind of run has a transcript: a headless run, an interactive run, a session, and a run that another agent called.
+// spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
+// spec(ap trace): In any other run, `ap/model` is the model that its harness kept with the turn, or else with the run's session.
+#[test]
+fn an_interactive_run_s_transcript_has_a_turn_for_each_prompt() {
+    let scratch = scratch("trace-interactive");
+    scratch.build("open", &fake("ENV FAKE_HARNESS_MODEL of-the-session\n"));
+    let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
+    run.wait_for_report();
+    // The harness repeats a line before it takes the line's step.
+    for line in ["text one", "no step", "text two"] {
+        run.type_line(line);
+        run.wait_for(&format!("typed {line}"));
+    }
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let turn = "turn: - in, - out, - total, model of-the-session\n";
+    assert_eq!(
+        trace_newest(&scratch, &mut Vec::new()),
+        (
+            format!(
+                "> text one\none\n{turn}> text two\ntwo\n{turn}\
+                 run: - in, - out, - total, cost -\n"
+            ),
+            String::new()
+        )
+    );
+}
+
+// spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
+// spec(ap trace): A turn that hasn't ended has no answer yet.
+#[test]
+fn a_turn_that_the_run_s_end_cut_short_has_no_answer() {
+    let scratch = scratch("trace-cut-short");
+    scratch.build("cut", &fake(""));
+    let command = run_command(&scratch, "cut", "text one\nawait never.txt", &[]);
+    let (mut run, name, _) = start_run(&scratch, command);
+    // The run's harness has said so before it waits, and a transcript grows
+    // while its run goes on.
+    let cut_short = "> text one\n> await never.txt\none\nrun: - in, - out, - total, cost -\n";
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    loop {
+        let traced = scratch.ap(&["trace", &name]);
+        if String::from_utf8_lossy(&traced.stdout) == cut_short {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{traced:?}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    printed(&scratch.ap(&["trace", &name]), cut_short);
+}
+
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn ap_run_resume_starts_codex_with_its_latest_session() {

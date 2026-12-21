@@ -126,13 +126,16 @@ pub enum Report<'a> {
     Call(u32, &'a Call),
 }
 
-/// What a machine hands on from its guest: a report, or in a session, one
-/// of the harness's ACP messages or its reported model, as the guest sent it.
-/// Only a run's machine runs a session, so only [`boot_agent`] and
-/// [`boot_session`] hand on the session messages.
+/// What a machine hands on from its guest: a report, or one of a harness's
+/// ACP messages, from its session or from the file that it keeps one in, or
+/// in a session, its reported model, as the guest sent it. Only a run's
+/// machine runs a harness, so only [`boot_agent`] and [`boot_session`] hand
+/// on more than reports.
 pub enum FromGuest<'a> {
     Report(Report<'a>),
     Acp(&'a [u8]),
+    /// The guest left out something of the harness's session file.
+    LeftOut,
     /// The model that a session's harness reported as the session started.
     /// The guest chose every byte.
     Model(&'a [u8]),
@@ -719,6 +722,7 @@ fn relayed(
                 Report::Call(id, call) => Piece::Call(id, call.clone()),
             }),
             FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
+            FromGuest::LeftOut => relay.send(Piece::LeftOut),
             FromGuest::Model(model) => relay.send(Piece::Model(model.to_vec())),
         },
     );
@@ -735,7 +739,27 @@ enum Piece {
     Open(Vec<u8>),
     Call(u32, Call),
     Acp(Vec<u8>),
+    LeftOut,
     Model(Vec<u8>),
+}
+
+/// What of its harness's turns a guest sends the host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turns {
+    Nothing,
+    /// Those that it reads in the file that the harness keeps its session in.
+    File,
+    /// The ACP messages of a session, and its model.
+    Session,
+}
+
+/// What of its harness's turns a guest that gets `request` sends.
+fn turns(request: Option<&ToGuest>) -> Turns {
+    match request {
+        Some(ToGuest::Session(..)) => Turns::Session,
+        Some(ToGuest::Start(start)) if start.session_files.is_some() => Turns::File,
+        _ => Turns::Nothing,
+    }
 }
 
 /// Hands output to a thread of its own, so that a reader that doesn't read
@@ -808,6 +832,7 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
             Piece::Open(url) => FromGuest::Report(Report::Open(url)),
             Piece::Call(id, call) => FromGuest::Report(Report::Call(*id, call)),
             Piece::Acp(message) => FromGuest::Acp(message),
+            Piece::LeftOut => FromGuest::LeftOut,
             Piece::Model(model) => FromGuest::Model(model),
         });
         if written.send(()).is_err() {
@@ -827,13 +852,13 @@ pub fn boot(guest: Guest, on_report: impl FnMut(Report)) -> Result<Option<u8>, E
     boot_sharing(guest, None, on_report)
 }
 
-/// Boots `guest` as [`boot`] does, handing on session messages too, such as
-/// [`FromGuest::Model`].
+/// Boots `guest` as [`boot`] does, handing on a harness's messages too, such
+/// as [`FromGuest::Model`].
 pub fn boot_session(guest: Guest, on_report: impl FnMut(FromGuest)) -> Result<Option<u8>, Error> {
     boot_machine(guest, None, None, None, false, on_report)
 }
 
-/// What a machine that runs no session hands on, which is only reports, as
+/// What a machine that runs no harness hands on, which is only reports, as
 /// `on_report` takes them.
 fn reports<'a>(mut on_report: impl FnMut(Report) + 'a) -> impl FnMut(FromGuest) + 'a {
     move |from_guest| {
@@ -919,7 +944,7 @@ fn boot_machine(
     )?;
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
-    let session = matches!(guest.request, Some(ToGuest::Session(..)));
+    let turns = turns(guest.request.as_ref());
     let mut entries = vec![Entry::File {
         path: "init",
         mode: 0o755,
@@ -989,7 +1014,7 @@ fn boot_machine(
         vm.memory(),
         lines,
         parts,
-        (run_frame, session),
+        (run_frame, turns),
         guest.input,
         on_report,
         Box::new(alarm),
@@ -1135,9 +1160,8 @@ struct Machine<'vm, F, I> {
     frame: Vec<u8>,
     /// The request to send once the init is ready.
     run_frame: Option<Vec<u8>>,
-    /// Whether the request starts a session, whose harness's ACP messages
-    /// the guest sends on the init's connection.
-    session: bool,
+    /// What of the harness's turns the guest sends on the init's connection.
+    turns: Turns,
     finished: bool,
     ready: bool,
     status: Option<u8>,
@@ -1321,7 +1345,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
         parts: Parts,
-        (run_frame, session): (Option<Vec<u8>>, bool),
+        (run_frame, turns): (Option<Vec<u8>>, Turns),
         input: Option<&'vm Input>,
         on_report: F,
         clock: Box<dyn Clock + 'vm>,
@@ -1370,7 +1394,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             connection: None,
             frame: Vec::new(),
             run_frame,
-            session,
+            turns,
             finished: false,
             ready: false,
             status: None,
@@ -1421,7 +1445,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 return;
             }
             self.frame.extend_from_slice(&buffer[..len]);
-            while !self.finished && frame_is_complete(&self.frame, self.session) {
+            while !self.finished && frame_is_complete(&self.frame, self.turns != Turns::Nothing) {
                 self.handle_frame(connection);
             }
         }
@@ -1827,10 +1851,13 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             }
             Ok(Some(ToHost::Stdout(bytes))) if running => self.report(Report::Stdout(&bytes)),
             Ok(Some(ToHost::Stderr(bytes))) if running => self.report(Report::Stderr(&bytes)),
-            Ok(Some(ToHost::Acp(message))) if running && self.session => {
+            Ok(Some(ToHost::Acp(message))) if running && self.turns != Turns::Nothing => {
                 (self.on_report)(FromGuest::Acp(&message));
             }
-            Ok(Some(ToHost::Model(model))) if running && self.session => {
+            Ok(Some(ToHost::LeftOut)) if running && self.turns == Turns::File => {
+                (self.on_report)(FromGuest::LeftOut);
+            }
+            Ok(Some(ToHost::Model(model))) if running && self.turns == Turns::Session => {
                 (self.on_report)(FromGuest::Model(&model));
             }
             Ok(Some(ToHost::Exited(status))) if running => {
@@ -1926,15 +1953,15 @@ fn receive_exec(
 
 /// Whether `bytes` hold a whole frame, or a length that can't be one. The
 /// guest chooses the length, so nothing waits for more than a frame can
-/// hold: [`MAX_BODY`], or in a `session`, a tag and one of the harness's ACP
-/// messages, so that one comes whole. [`ToHost::read`] refuses a frame
-/// that is longer than its tag allows.
-fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
+/// hold: [`MAX_BODY`], or where one of the harness's ACP messages can come,
+/// as `acp` says, a tag and one, so that one comes whole. [`ToHost::read`]
+/// refuses a frame that is longer than its tag allows.
+fn frame_is_complete(bytes: &[u8], acp: bool) -> bool {
     let Some(header) = bytes.first_chunk::<HEADER_SIZE>() else {
         return false;
     };
     let length = u32::from_le_bytes(*header) as usize;
-    let most = match session {
+    let most = match acp {
         true => 1 + MAX_ACP,
         false => MAX_BODY,
     };
@@ -2726,6 +2753,7 @@ mod tests {
         Open(Vec<u8>),
         Call(u32, Call),
         Acp(Vec<u8>),
+        LeftOut,
         Model(Vec<u8>),
     }
 
@@ -2858,6 +2886,7 @@ mod tests {
                     FromGuest::Report(Report::Open(url)) => Seen::Open(url.to_vec()),
                     FromGuest::Report(Report::Call(id, call)) => Seen::Call(id, call.clone()),
                     FromGuest::Acp(message) => Seen::Acp(message.to_vec()),
+                    FromGuest::LeftOut => Seen::LeftOut,
                     FromGuest::Model(model) => Seen::Model(model.to_vec()),
                 });
             });
@@ -2872,7 +2901,7 @@ mod tests {
                 parts,
                 (
                     request.map(|request| request_frame(request).unwrap()),
-                    matches!(request, Some(ToGuest::Session(..))),
+                    turns(request),
                 ),
                 input,
                 reports,
@@ -3212,8 +3241,8 @@ mod tests {
         );
     }
 
-    fn session() -> ToGuest {
-        let start = Start {
+    fn harness(session_files: Option<Vec<u8>>) -> Start {
+        Start {
             argv: vec![b"harness".to_vec()],
             env: Vec::new(),
             directory: b"/".to_vec(),
@@ -3222,11 +3251,15 @@ mod tests {
             absent_files: Vec::new(),
             authority: Vec::new(),
             transcripts: None,
+            session_files,
             prompt: None,
             terminal: None,
-        };
+        }
+    }
+
+    fn session() -> ToGuest {
         ToGuest::Session(
-            start,
+            harness(None),
             guest::protocol::Driver::PassThrough(Default::default()),
         )
     }
@@ -3302,15 +3335,51 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_isn_t_a_session_takes_no_acp_message() {
+    fn a_run_whose_session_file_is_read_takes_its_messages() {
+        let request = ToGuest::Start(harness(Some(b"/sessions".to_vec())));
         let memory = memory();
-        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        let mut driver = Driver::new(&memory, no_parts(), Some(&request), None);
         driver.connect(INIT, PORT);
         driver.say(INIT, PORT, &[ready()]);
-        driver.say(INIT, PORT, &[ToHost::Acp(b"{}".to_vec())]);
-        assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
-        assert!(driver.shut_down(INIT));
-        assert!(driver.machine.outcome(Stop::Shutdown, true).is_err());
+        let long = vec![b'x'; 2 * MAX_BODY];
+        let mut sent = frame_of(ToHost::Acp(long.clone()));
+        sent.extend(frame_of(ToHost::LeftOut));
+        sent.extend(frame_of(ToHost::Exited(0)));
+        say_in_parts(&mut driver, &sent);
+        let expected = [
+            Seen::Ready("6.1.0".to_owned()),
+            Seen::Acp(long),
+            Seen::LeftOut,
+        ];
+        assert_eq!(driver.seen(), expected);
+        assert_eq!(
+            driver.machine.outcome(Stop::Shutdown, true).unwrap(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_run_takes_nothing_that_its_request_didn_t_ask_for() {
+        let followed = ToGuest::Start(harness(Some(b"/sessions".to_vec())));
+        let unfollowed = ToGuest::Start(harness(None));
+        for (request, message) in [
+            (run(), ToHost::Acp(b"{}".to_vec())),
+            (run(), ToHost::LeftOut),
+            (unfollowed.clone(), ToHost::Acp(b"{}".to_vec())),
+            (unfollowed, ToHost::LeftOut),
+            (followed, ToHost::Model(b"model".to_vec())),
+            (session(), ToHost::LeftOut),
+        ] {
+            let memory = memory();
+            let mut driver = Driver::new(&memory, no_parts(), Some(&request), None);
+            driver.connect(INIT, PORT);
+            driver.say(INIT, PORT, &[ready()]);
+            driver.say(INIT, PORT, std::slice::from_ref(&message));
+            let ready = [Seen::Ready("6.1.0".to_owned())];
+            assert_eq!(driver.seen(), ready, "{message:?}");
+            assert!(driver.shut_down(INIT));
+            assert!(driver.machine.outcome(Stop::Shutdown, true).is_err());
+        }
     }
 
     // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.

@@ -151,6 +151,7 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
                 | FromRun::Open(_)
                 | FromRun::Attached(_)
                 | FromRun::Acp(_)
+                | FromRun::LeftOut
                 | FromRun::Call(..)
                 | FromRun::Model(_),
             )

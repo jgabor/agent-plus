@@ -1,8 +1,12 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
 //! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`,
-//! `serve`, `await`, `ask`, and `request`.
+//! `serve`, `await`, `ask`, `request`, `text`, `tool`, `tokens`, `cost`,
+//! `model`, and `unknown`.
 
-use acp::Error;
+use acp::{
+    Answer, Content, Cost, Error, Location, Message, Notification, Request, SessionUpdate,
+    StopReason, ToolCall, ToolKind, ToolStatus, TranscriptMeta, TurnUsage, UsageUpdate,
+};
 use extensions::json::{self, Layout, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
@@ -13,6 +17,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +38,9 @@ pub trait Turn {
     /// Sends a request for `method` with `params`, and gives back its result,
     /// or its error.
     fn request(&mut self, method: &str, params: Value) -> Result<Result<Value, Error>, String>;
+    /// Tells what the harness's model did, as `told` says, where the harness
+    /// tells of its turns.
+    fn tell(&mut self, told: Told) -> Result<(), String>;
     /// Whether standard output carries the turn, so that a program a step
     /// starts can't write there.
     fn holds_output(&self) -> bool;
@@ -43,11 +51,128 @@ pub trait Turn {
     }
 }
 
-/// A turn that prints what its steps say, as the harness does outside a
-/// session, where nothing can answer a question. So each question is denied,
-/// as a headless harness, such as Claude Code in its print mode, denies a
-/// call that needs your approval.
-pub struct Printing;
+/// What a harness tells of its model's part in a turn.
+pub enum Told {
+    /// The model wrote this text.
+    Text(String),
+    /// The model called a tool, which completed.
+    Tool {
+        /// The file that the call was about.
+        path: String,
+        title: String,
+    },
+    /// The tokens of one request to the model.
+    Tokens(TurnUsage),
+    /// What the session has cost so far.
+    Cost(Cost),
+    /// The model that took the turn.
+    Model(String),
+    /// A line that is none of these.
+    Unknown(String),
+}
+
+/// The call of a tool named `title` that completed on the file at `path`.
+pub fn completed(id: String, path: String, title: String) -> SessionUpdate {
+    SessionUpdate::ToolCall(ToolCall {
+        id,
+        title,
+        kind: ToolKind::Other,
+        status: ToolStatus::Completed,
+        content: Vec::new(),
+        locations: vec![Location { path, line: None }],
+        raw_input: None,
+        raw_output: None,
+    })
+}
+
+/// The update that says what the session has cost. It says nothing of the
+/// model's context.
+pub fn costing(cost: Cost) -> SessionUpdate {
+    SessionUpdate::UsageUpdate(UsageUpdate {
+        used: 0,
+        size: 0,
+        cost: Some(cost),
+    })
+}
+
+/// The turns of a harness outside a session, which print what their steps
+/// say. Nothing can answer a question there, so each is denied, as a headless
+/// harness, such as Claude Code in its print mode, denies a call that needs
+/// your approval.
+///
+/// The harness keeps a turn that tells of its model in a file beside its
+/// session's, which holds ACP's messages, one to a line, for `ap`'s
+/// transcript of the run.
+#[derive(Default)]
+pub struct Printing {
+    file: Option<PathBuf>,
+    /// How many turns, and how many tool calls, the file has.
+    turns: i64,
+    calls: u64,
+    turn: Kept,
+}
+
+/// The turn that runs, as the file holds it.
+#[derive(Default)]
+struct Kept {
+    prompt: String,
+    /// The ID of its request, once the file has it.
+    id: Option<acp::Id>,
+    tokens: Vec<TurnUsage>,
+    model: Option<String>,
+}
+
+impl Printing {
+    /// Takes the steps in `prompt`, as [`take`] says. A turn that a step
+    /// fails has no answer in the file, as one that the harness's end cut
+    /// short has none.
+    pub fn turn(&mut self, prompt: &str, arguments: &[String]) -> Result<(), String> {
+        self.turn = Kept {
+            prompt: prompt.to_owned(),
+            ..Kept::default()
+        };
+        take(prompt, arguments, self)?;
+        let Some(id) = self.turn.id.take() else {
+            return Ok(());
+        };
+        let meta = TranscriptMeta {
+            time: None,
+            usage: TurnUsage::sum(&self.turn.tokens),
+            model: self.turn.model.take().or_else(super::reported_model),
+        };
+        let stop_reason = StopReason::EndTurn;
+        let result = Answer::Prompt { stop_reason }.value_with_meta(&meta);
+        self.keep(&Message::Response {
+            id,
+            result: Ok(result.map_err(|why| why.0)?),
+        })
+    }
+
+    /// Adds `message` to the file.
+    fn keep(&mut self, message: &Message) -> Result<(), String> {
+        let line = (message.write()).map_err(|_| "a message is too long to keep".to_string())?;
+        self.keep_line(&line)
+    }
+
+    fn keep_line(&mut self, line: &str) -> Result<(), String> {
+        let file = match &self.file {
+            Some(file) => file,
+            None => {
+                let id = session_id()?;
+                let file = session_file(id, format!("rollout-{}-{id}.jsonl", now().1))?;
+                self.file.insert(file.with_extension("acp.jsonl"))
+            }
+        };
+        append(file, None, line)
+    }
+
+    fn update(&mut self, update: SessionUpdate) -> Result<(), String> {
+        self.keep(&Message::Notification(Notification::Update {
+            session_id: session_id()?.to_owned(),
+            update,
+        }))
+    }
+}
 
 impl Turn for Printing {
     fn next(&mut self, _: &str) {}
@@ -68,12 +193,49 @@ impl Turn for Printing {
         Err(NO_CLIENT.to_string())
     }
 
+    fn tell(&mut self, told: Told) -> Result<(), String> {
+        if self.turn.id.is_none() {
+            self.turns += 1;
+            let id = acp::Id::Number(self.turns);
+            self.turn.id = Some(id.clone());
+            let prompt = vec![Content::Text(self.turn.prompt.clone())];
+            let session_id = session_id()?.to_owned();
+            self.keep(&Message::Request {
+                id,
+                request: Request::Prompt { session_id, prompt },
+            })?;
+        }
+        match told {
+            Told::Text(text) => {
+                self.say(&text);
+                self.update(SessionUpdate::AgentMessage(Content::Text(text)))
+            }
+            Told::Tool { path, title } => {
+                self.calls += 1;
+                self.update(completed(format!("call-{}", self.calls), path, title))
+            }
+            Told::Cost(cost) => self.update(costing(cost)),
+            Told::Tokens(tokens) => {
+                self.turn.tokens.push(tokens);
+                Ok(())
+            }
+            Told::Model(model) => {
+                self.turn.model = Some(model);
+                Ok(())
+            }
+            Told::Unknown(line) => self.keep_line(&line),
+        }
+    }
+
     fn holds_output(&self) -> bool {
         false
     }
 }
 
 const NO_CLIENT: &str = "only a session has a client to ask";
+
+/// Why `unknown` fails in a session.
+pub const NO_FILE: &str = "a session has no file of messages";
 
 /// Takes each step in `prompt`, one per line, in order, and stops at the
 /// first one that fails, or when `turn` says to. A line that starts with no
@@ -83,12 +245,10 @@ pub fn take(prompt: &str, arguments: &[String], turn: &mut dyn Turn) -> Result<(
     // What changed since the last commit, by path: a file's mode in git and
     // its new contents, or `None` for a deleted file.
     let mut changes: Changes = BTreeMap::new();
-    // The session that `say` speaks in, once it has spoken.
-    let mut session = None;
     for line in prompt.lines() {
         let line = line.trim_end_matches('\r');
         turn.next(line);
-        match step(line, arguments, &mut changes, &mut session, turn) {
+        match step(line, arguments, &mut changes, turn) {
             Ok(false) => {}
             taken => turn.ended(taken.map(drop))?,
         }
@@ -96,12 +256,12 @@ pub fn take(prompt: &str, arguments: &[String], turn: &mut dyn Turn) -> Result<(
     Ok(())
 }
 
-/// Takes the step on `line`, and says whether `line` is one.
+/// Takes the step on `line`, and says whether `line` is one that the harness
+/// does, and not one that tells of its model.
 fn step(
     line: &str,
     arguments: &[String],
     changes: &mut Changes,
-    session: &mut Option<String>,
     turn: &mut dyn Turn,
 ) -> Result<bool, String> {
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -155,7 +315,7 @@ fn step(
             let file = session_file(id, format!("rollout-{id}.jsonl"))?;
             append(&file, None, text)?;
         }
-        "say" if !rest.is_empty() => say(session, arguments, rest)?,
+        "say" if !rest.is_empty() => say(rest)?,
         "say" => return Err(format!("`{line}` needs some text")),
         "lock" => lock(rest)?,
         "sign-in" if !rest.is_empty() => sign_in(rest)?,
@@ -173,9 +333,48 @@ fn step(
         }
         "ask" => return Err(format!("`{line}` needs some text")),
         "request" => request_of_client(line, rest, turn)?,
-        _ => return Ok(false),
+        _ => {
+            if let Some(told) = told(line, word, rest)? {
+                turn.tell(told)?;
+            }
+            return Ok(false);
+        }
     }
     Ok(true)
+}
+
+/// What the step on `line`, `word` and then `rest`, tells of the model, if
+/// it is one that does.
+fn told(line: &str, word: &str, rest: &str) -> Result<Option<Told>, String> {
+    let needs = |what: &str| format!("`{line}` needs {what}");
+    let told = match word {
+        "text" if !rest.is_empty() => Told::Text(rest.to_owned()),
+        "text" => return Err(needs("some text")),
+        "tool" => (rest.split_once(' '))
+            .filter(|(path, title)| !path.is_empty() && !title.is_empty())
+            .map(|(path, title)| Told::Tool {
+                path: path.to_owned(),
+                title: title.to_owned(),
+            })
+            .ok_or_else(|| needs("a path and a title"))?,
+        "tokens" => {
+            let counts = json::parse(rest).ok_or_else(|| needs("its counts as JSON"))?;
+            Told::Tokens(TurnUsage::read(&counts, "tokens").map_err(|why| why.0)?)
+        }
+        "cost" => (rest.split_once(' '))
+            .and_then(|(amount, unit)| {
+                Some(Told::Cost(Cost {
+                    amount: amount.parse().ok()?,
+                    currency: unit.to_owned(),
+                }))
+            })
+            .ok_or_else(|| needs("an amount and its unit"))?,
+        "model" if !rest.is_empty() => Told::Model(rest.to_owned()),
+        "model" => return Err(needs("a name")),
+        "unknown" => Told::Unknown(rest.to_owned()),
+        _ => return Ok(None),
+    };
+    Ok(Some(told))
 }
 
 /// Sends a request from `rest`, a `<method> <params>`, where the params are
@@ -726,31 +925,17 @@ fn append(file: &Path, first: Option<&str>, text: &str) -> Result<(), String> {
 }
 
 /// Says `text` in the conversation, as you would type it: appends it as a
-/// message from you to the session the harness resumes, which `arguments`
-/// name, or else to a new one with an ID of its own, in the real harness's
-/// format, as [`session_file`] says. Each `say` of one run speaks in one
-/// session, which `session` holds.
-fn say(session: &mut Option<String>, arguments: &[String], text: &str) -> Result<(), String> {
-    let id = match session {
-        Some(id) => id.clone(),
-        None => {
-            let id = match resumed(arguments) {
-                Some(id) => id.to_owned(),
-                None => fs::read_to_string("/proc/sys/kernel/random/uuid")
-                    .map_err(|e| format!("couldn't make a session ID: {e}"))?
-                    .trim()
-                    .to_owned(),
-            };
-            session.insert(id).clone()
-        }
-    };
+/// message from you to the harness's session, in the real harness's format,
+/// as [`session_file`] says.
+fn say(text: &str) -> Result<(), String> {
+    let id = session_id()?;
     let directory = env::current_dir().map_err(|e| e.to_string())?;
     let directory = super::quote(&directory.to_string_lossy());
-    let (quoted, text) = (super::quote(&id), super::quote(text));
+    let (quoted, text) = (super::quote(id), super::quote(text));
     match codex() {
         true => {
             let (_, stamp) = now();
-            let file = session_file(&id, format!("rollout-{stamp}-{id}.jsonl"))?;
+            let file = session_file(id, format!("rollout-{stamp}-{id}.jsonl"))?;
             let meta = format!(
                 "{{\"type\":\"session_meta\",\"payload\":{{\"id\":{quoted},\"cwd\":{directory},\"source\":\"exec\"}}}}"
             );
@@ -760,13 +945,31 @@ fn say(session: &mut Option<String>, arguments: &[String], text: &str) -> Result
             append(&file, Some(&meta), &message)
         }
         false => {
-            let file = session_file(&id, String::new())?;
+            let file = session_file(id, String::new())?;
             let message = format!(
                 "{{\"type\":\"user\",\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
             );
             append(&file, None, &message)
         }
     }
+}
+
+/// The ID of the session that the harness speaks in from its start to its
+/// end: the one that it resumes, or else a new one.
+fn session_id() -> Result<&'static str, String> {
+    static ID: OnceLock<Result<String, String>> = OnceLock::new();
+    let id = ID.get_or_init(|| {
+        let arguments: Vec<String> = (env::args_os().skip(1))
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        match resumed(&arguments) {
+            Some(id) => Ok(id.to_owned()),
+            None => fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .map(|id| id.trim().to_owned())
+                .map_err(|e| format!("couldn't make a session ID: {e}")),
+        }
+    });
+    id.as_deref().map_err(Clone::clone)
 }
 
 /// The ID of the session that `arguments` resume, if they resume one: the

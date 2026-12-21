@@ -127,6 +127,12 @@ fn it_fails_a_step_it_cant_take() {
         "serve 8080",
         "serve http hello",
         "await",
+        "text",
+        "tool a.txt",
+        "tokens 12",
+        "tokens {\"inputTokens\":1,\"outputTokens\":1}",
+        "cost much USD",
+        "model",
     ] {
         let output = harness(&directory, prompt);
         assert!(!output.status.success(), "{prompt}");
@@ -682,4 +688,110 @@ fn it_fails_a_wait_that_its_time_runs_out_on() {
         stderr.contains("no MCP server is named missing"),
         "{stderr}"
     );
+}
+
+/// The files that hold a session's messages, below `directory`, where the
+/// harness keeps its history, and the lines of each, as `acp` reads them, or
+/// as they are.
+fn kept(directory: &Path) -> Vec<Vec<Result<(acp::Message, acp::TranscriptMeta), String>>> {
+    let projects = directory.join("projects");
+    let project = fs::read_dir(projects).unwrap().next().unwrap().unwrap();
+    let mut files: Vec<PathBuf> = (fs::read_dir(project.path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_str().unwrap().ends_with(".acp.jsonl"))
+        .collect();
+    files.sort();
+    (files.iter())
+        .map(|file| {
+            let text = fs::read_to_string(file).unwrap();
+            (text.lines())
+                .map(|line| acp::read_with_meta(line.as_bytes()).map_err(|_| line.to_owned()))
+                .collect()
+        })
+        .collect()
+}
+
+const COUNTS: &str = r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
+
+#[test]
+fn it_keeps_a_turn_that_tells_of_its_model() {
+    let directory = empty_directory("told");
+    let configuration = directory.join("claude");
+    let tell = |options: &[&OsStr], prompt: &str| {
+        (headless_command(&directory, options, prompt))
+            .env("CLAUDE_CONFIG_DIR", &configuration)
+            .env("FAKE_HARNESS_MODEL", "from-the-session")
+            .output()
+            .unwrap()
+    };
+    let prompt = format!(
+        "put a.txt a\ntext I'll look.\ntool a.txt Read a.txt\ntokens {COUNTS}\n\
+         tokens {COUNTS}\ncost 0.25 USD\nunknown {{}}\nmodel from-the-turn"
+    );
+    let output = tell(&[], &prompt);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    // What the model says is all that joins the report.
+    assert_eq!(stdout.lines().skip(1).collect::<Vec<_>>(), ["I'll look."]);
+
+    let files = kept(&configuration);
+    let [turn] = files.as_slice() else {
+        panic!("one session: {files:?}");
+    };
+    let update = |kept: &Result<_, _>| match kept {
+        Ok((acp::Message::Notification(acp::Notification::Update { update, .. }), _)) => {
+            format!("{update:?}")
+        }
+        other => panic!("not an update: {other:?}"),
+    };
+    assert_eq!(turn.len(), 6, "{turn:?}");
+    assert!(
+        matches!(&turn[0], Ok((acp::Message::Request { request: acp::Request::Prompt { prompt: held, .. }, .. }, _))
+            if *held == [acp::Content::Text(prompt.clone())]),
+        "{turn:?}"
+    );
+    assert!(update(&turn[1]).contains("I'll look."), "{turn:?}");
+    let call = update(&turn[2]);
+    assert!(
+        call.contains("Read a.txt")
+            && call.contains("Completed")
+            && call.contains("path: \"a.txt\""),
+        "{call}"
+    );
+    assert!(update(&turn[3]).contains("0.25"), "{turn:?}");
+    assert_eq!(turn[4], Err("{}".to_owned()));
+    let Ok((acp::Message::Response { result: Ok(_), .. }, _)) = &turn[5] else {
+        panic!("no answer: {turn:?}");
+    };
+
+    // The turn's tokens are those of both requests, and its model is its own.
+    let project = fs::read_dir(configuration.join("projects")).unwrap();
+    let file = fs::read_dir(project.last().unwrap().unwrap().path()).unwrap();
+    let text = fs::read_to_string(file.last().unwrap().unwrap().path()).unwrap();
+    let answer = text.lines().last().unwrap();
+    assert!(
+        answer
+            .contains(r#""inputTokens":20,"cachedReadTokens":8,"outputTokens":4,"totalTokens":24"#)
+            && answer.contains(r#""ap/model":"from-the-turn""#),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_resumed_session_goes_on_in_its_file_and_a_failed_turn_has_no_answer() {
+    let directory = empty_directory("told-again");
+    let configuration = directory.join("claude");
+    let id = "0e6f1f6e-6f5b-4b43-9d0b-0a3f3b8f7c11";
+    let tell = |prompt: &str| {
+        let options = [OsStr::new("--resume"), OsStr::new(id)];
+        (headless_command(&directory, &options, prompt))
+            .env("CLAUDE_CONFIG_DIR", &configuration)
+            .output()
+            .unwrap()
+    };
+    assert!(tell("text one").status.success());
+    assert_eq!(kept(&configuration)[0].len(), 3);
+    assert!(!tell("text two\ndelete missing.txt").status.success());
+    let files = kept(&configuration);
+    assert_eq!((files.len(), files[0].len()), (1, 5), "{files:?}");
 }

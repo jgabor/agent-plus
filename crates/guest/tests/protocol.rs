@@ -50,6 +50,7 @@ const TURN: u8 = 41;
 const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const TYPE_TEXT: u8 = 44;
+const LEFT_OUT: u8 = 45;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -119,6 +120,7 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
+        session_files: Some(b"/home/agent/.harness/sessions".to_vec()),
         prompt: prompt.map(<[u8]>::to_vec),
         terminal: None,
     })
@@ -140,6 +142,16 @@ fn without_transcripts(message: ToGuest) -> ToGuest {
     };
     ToGuest::Start(Start {
         transcripts: None,
+        ..start
+    })
+}
+
+fn without_session_files(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Start(Start {
+        session_files: None,
         ..start
     })
 }
@@ -284,7 +296,7 @@ fn session(message: ToGuest) -> ToGuest {
 }
 
 fn driven(message: ToGuest, driver: Driver) -> ToGuest {
-    let ToGuest::Start(start) = message else {
+    let ToGuest::Start(start) = without_session_files(message) else {
         panic!("not a start");
     };
     ToGuest::Session(start, driver)
@@ -312,6 +324,8 @@ fn every_message_survives_the_wire() {
         without_authority(start(Some(b"Hi"))),
         without_transcripts(start(None)),
         without_transcripts(start(Some(b"Hi"))),
+        without_session_files(start(None)),
+        without_session_files(start(Some(b"Hi"))),
         without_files(start(Some(b"Hi"))),
         without_absent_files(start(Some(b"Hi"))),
         in_terminal(start(None), 24, 80),
@@ -409,6 +423,7 @@ fn every_message_survives_the_wire() {
         ToHost::Acp(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec()),
         ToHost::Acp(vec![0, 255, b'\n']),
         ToHost::Acp(vec![b'x'; MAX_ACP]),
+        ToHost::LeftOut,
         ToHost::Model(b"claude-opus-5-5".to_vec()),
         ToHost::Model(Vec::new()),
         ToHost::Model(vec![0, 255, b'\n']),
@@ -511,6 +526,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
         transcripts: Some(b"/t".to_vec()),
+        session_files: Some(b"/n".to_vec()),
         prompt: Some(b"p".to_vec()),
         terminal: None,
     })
@@ -520,15 +536,15 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
     // then `overlay` for an overlay's share and nothing for any other, then
     // each of its paths from the image, and an empty string after them.
     // Then each file's path and contents, each file's written only when
-    // absent, and the authority and the transcripts' directory after the
-    // directory.
+    // absent, and the authority, the transcripts' directory, and the session
+    // files' after the directory.
     let payload = [
         &1u32.to_le_bytes()[..],
         &1u32.to_le_bytes(),
         &4u32.to_le_bytes(),
         &1u32.to_le_bytes(),
         &1u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -550,6 +566,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
             transcripts: Some(b"/t".to_vec()),
+            session_files: Some(b"/n".to_vec()),
             prompt: Some(b"p".to_vec()),
             terminal: None,
         }),
@@ -584,6 +601,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        session_files: None,
         prompt: None,
         terminal: None,
     };
@@ -718,6 +736,14 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         },
         Start {
             transcripts: Some(b"/t\0".to_vec()),
+            ..base.clone()
+        },
+        Start {
+            session_files: Some(b"n".to_vec()),
+            ..base.clone()
+        },
+        Start {
+            session_files: Some(b"/n\0".to_vec()),
             ..base.clone()
         },
         Start {
@@ -1542,7 +1568,7 @@ fn every_unknown_tag_is_refused() {
             ));
         }
         if !(STDOUT..=READY).contains(&tag)
-            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL].contains(&tag)
+            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL, LEFT_OUT].contains(&tag)
         {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
@@ -1637,7 +1663,7 @@ fn an_acp_message_holds_at_most_4_mib() {
 #[test]
 fn a_session_is_its_driver_then_what_a_start_holds() {
     let mut started = Vec::new();
-    start(None).write(&mut started).unwrap();
+    (without_session_files(start(None)).write(&mut started)).unwrap();
     let mut wire = Vec::new();
     session(start(None)).write(&mut wire).unwrap();
     // Driver 1 (PassThrough): flags=0, auth_method="", mode="",
@@ -1658,11 +1684,16 @@ fn a_session_is_its_driver_then_what_a_start_holds() {
 }
 
 /// A session's harness takes ACP on its standard input, and its prompts as
-/// ACP's, so it has no terminal and no prompt.
+/// ACP's, so it has no terminal and no prompt, and the guest reads its turns
+/// in no file.
 #[test]
 fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     let mut wire = Vec::new();
+    let ToGuest::Start(followed) = start(None) else {
+        panic!("not a start");
+    };
     for message in [
+        ToGuest::Session(followed, Driver::Claude),
         session(in_terminal(start(None), 24, 80)),
         session(start(Some(b"Hi"))),
         session(start(Some(b""))),
@@ -1729,10 +1760,12 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     }
     assert!(wire.is_empty());
     let mut prompted = Vec::new();
-    start(Some(b"Hi")).write(&mut prompted).unwrap();
+    (without_session_files(start(Some(b"Hi"))).write(&mut prompted)).unwrap();
     let default_prefix = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let start_body = &wire_of(start(None))[5..];
+    let start_body = &wire_of(without_session_files(start(None)))[5..];
+    let followed = &wire_of(start(None))[5..];
     for body in [
+        [&default_prefix[..], followed].concat(),
         [&default_prefix[..], &prompted[5..]].concat(),
         [&[SESSION, 0][..], start_body].concat(),
         [&[SESSION, 4][..], start_body].concat(),

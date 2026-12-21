@@ -688,6 +688,15 @@ impl Transcript {
 /// The most bytes a run's transcript holds: 256 MiB.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 << 20;
 
+/// How many of a run's turns can wait for their answers. A harness has one
+/// open, or a few, but a guest could open them without end, and each answer
+/// looks for its turn among them.
+const MAX_OPEN_TURNS: usize = 1024;
+
+/// How long the ID of a turn from a file can be, since each open turn's is
+/// held.
+const MAX_TURN_ID: usize = 1024;
+
 /// One open turn waiting for its prompt answer.
 struct OpenTurn {
     id: Id,
@@ -702,6 +711,8 @@ struct OpenTurn {
 /// - rewrites every session ID to the run's name
 /// - maps share paths in updates to host paths and drops guest paths outside
 ///   every share
+/// - in a run that is no session, takes each turn from what the guest read in
+///   the harness's session file, in place of a client
 /// - leaves out `session/request_permission` requests and answers,
 ///   `user_message_chunk`, and non-turn messages
 /// - enforces the 4 MiB per-message limit and the 256 MiB per-transcript limit
@@ -788,20 +799,7 @@ impl<W: Write> SessionTranscript<W> {
                 id,
                 request: Request::Prompt { prompt, .. },
             }) => {
-                let stored = Message::Request {
-                    id: id.clone(),
-                    request: Request::Prompt {
-                        session_id: self.session_id.clone(),
-                        prompt,
-                    },
-                };
-                let time = (self.now)();
-                if self.write_message(&stored, &TranscriptMeta::at(time)) {
-                    self.open_turns.push(OpenTurn {
-                        id,
-                        cancelled: false,
-                    });
-                }
+                self.open_turn(id, prompt);
             }
             Ok(Message::Notification(Notification::Cancel { .. })) => {
                 for turn in &mut self.open_turns {
@@ -826,18 +824,10 @@ impl<W: Write> SessionTranscript<W> {
         if self.ended || self.limited {
             return;
         }
+        let model = model.filter(|model| is_valid_model(model));
         match acp::read(message) {
             Ok(Message::Notification(Notification::Update { update, .. })) => {
-                if matches!(update, SessionUpdate::UserMessage(_)) {
-                    return;
-                }
-                let update = update_on_host(update, &self.shares);
-                let stored = Message::Notification(Notification::Update {
-                    session_id: self.session_id.clone(),
-                    update,
-                });
-                let time = (self.now)();
-                self.write_message(&stored, &TranscriptMeta::at(time));
+                self.write_update(update);
             }
             Ok(Message::Response { id, result }) => {
                 let Some(pos) = self.open_turns.iter().position(|turn| turn.id == id) else {
@@ -876,13 +866,98 @@ impl<W: Write> SessionTranscript<W> {
                         self.open_turns.insert(pos, turn);
                     }
                     Err(failed) => {
-                        let message = format!("the agent's turn failed: {}", failed.message);
-                        self.write_error_answer(id, message);
+                        self.write_failed_turn(id, &failed);
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// Records a message of a turn that the guest read in the file that its
+    /// harness keeps its session in: the turn's prompt, an update, or the
+    /// answer, with the turn's tokens and its model. The guest chose every
+    /// byte, so what `crates/acp` refuses is dropped, and so is an answer to
+    /// no open turn. Nothing here answers a turn that the run's end cut short.
+    pub fn from_file(&mut self, message: &[u8]) {
+        if self.ended || self.limited {
+            return;
+        }
+        match acp::read(message) {
+            Ok(Message::Request {
+                id,
+                request: Request::Prompt { prompt, .. },
+            }) if self.open_turns.len() < MAX_OPEN_TURNS
+                && !matches!(&id, Id::String(id) if id.len() > MAX_TURN_ID) =>
+            {
+                self.open_turn(id, prompt);
+            }
+            Ok(Message::Notification(Notification::Update { update, .. })) => {
+                self.write_update(update);
+            }
+            Ok(Message::Response { id, result }) => {
+                let Some(turn) = self.open_turns.iter().position(|turn| turn.id == id) else {
+                    return;
+                };
+                let answer = result.map(|value| Answer::read_with_meta(Method::Prompt, &value));
+                if matches!(answer, Ok(Err(_))) {
+                    return;
+                }
+                self.open_turns.remove(turn);
+                match answer {
+                    Ok(Ok((Answer::Prompt { stop_reason }, meta))) => {
+                        self.write_prompt_answer(
+                            id,
+                            stop_reason,
+                            meta.usage,
+                            meta.model.as_deref(),
+                        );
+                    }
+                    Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
+                    Err(failed) => self.write_failed_turn(id, &failed),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes a turn's prompt, and opens the turn, unless the prompt can't be
+    /// written.
+    fn open_turn(&mut self, id: Id, prompt: Vec<Content>) {
+        let stored = Message::Request {
+            id: id.clone(),
+            request: Request::Prompt {
+                session_id: self.session_id.clone(),
+                prompt,
+            },
+        };
+        let time = (self.now)();
+        if self.write_message(&stored, &TranscriptMeta::at(time)) && !self.limited {
+            self.open_turns.push(OpenTurn {
+                id,
+                cancelled: false,
+            });
+        }
+    }
+
+    /// Writes an update, with its paths as your host has them. An update that
+    /// repeats what the user said isn't one that a turn has.
+    fn write_update(&mut self, update: SessionUpdate) {
+        if matches!(update, SessionUpdate::UserMessage(_)) {
+            return;
+        }
+        let update = update_on_host(update, &self.shares);
+        let stored = Message::Notification(Notification::Update {
+            session_id: self.session_id.clone(),
+            update,
+        });
+        let time = (self.now)();
+        self.write_message(&stored, &TranscriptMeta::at(time));
+    }
+
+    /// Writes the answer of a turn that the harness says `failed`.
+    fn write_failed_turn(&mut self, id: Id, failed: &Error) {
+        self.write_error_answer(id, format!("the agent's turn failed: {}", failed.message));
     }
 
     /// Finalizes any turns still open when the session's run ends, recording
@@ -893,6 +968,7 @@ impl<W: Write> SessionTranscript<W> {
             return;
         }
         self.ended = true;
+        let model = model.filter(|model| is_valid_model(model));
         let open = std::mem::take(&mut self.open_turns);
         let ended =
             (self.signed_out.clone()).unwrap_or_else(|| format!("the session's run ended: {why}"));
@@ -912,7 +988,6 @@ impl<W: Write> SessionTranscript<W> {
         usage: Option<TurnUsage>,
         model: Option<&str>,
     ) {
-        let model = model.filter(|m| is_valid_model(m)).map(str::to_owned);
         let stored = Message::Response {
             id,
             result: Ok(Answer::Prompt { stop_reason }.value()),
@@ -920,7 +995,7 @@ impl<W: Write> SessionTranscript<W> {
         let meta = TranscriptMeta {
             time: Some((self.now)()),
             usage,
-            model,
+            model: model.map(str::to_owned),
         };
         self.write_message(&stored, &meta);
     }
@@ -1943,6 +2018,126 @@ mod tests {
         assert_eq!(parsed[7].1.model.as_deref(), Some("claude-opus-5-5"));
         assert!(parsed[7].1.usage.is_none());
         assert!(acp::is_rfc3339_utc(parsed[7].1.time.as_deref().unwrap()));
+    }
+
+    /// A transcript in `buf` that holds at most `limit` bytes.
+    fn filed(buf: &Buffer, limit: u64) -> SessionTranscript<Buffer> {
+        SessionTranscript::with_limit_and_clock(
+            "k3x9q2mf".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            limit,
+            || {},
+            || "2026-12-01T10:00:00Z".to_owned(),
+        )
+    }
+
+    fn prompt_from_file(id: i64) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"hi"}}]}}}}"#
+        )
+    }
+
+    // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
+    // spec(ap trace): In any other run, `ap/model` is the model that its harness kept with the turn, or else with the run's session.
+    // spec(ap trace): `ap/usage` and `ap/model` are only on a turn's answer, and never on one that is an error.
+    #[test]
+    fn a_turn_from_a_file_keeps_its_own_tokens_and_model_and_only_its_own_answer() {
+        let buf = Buffer::default();
+        let mut t = filed(&buf, MAX_TRANSCRIPT_BYTES);
+        let answer = |id: i64, meta: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"stopReason":"end_turn","_meta":{meta}}}}}"#
+            )
+        };
+        let usage =
+            r#"{"ap/time":"1999-01-01T00:00:00Z","ap/usage":{"inputTokens":7},"ap/model":"opus"}"#;
+        // An answer to no open turn, and what no transcript holds, is left
+        // out.
+        t.from_file(answer(1, usage).as_bytes());
+        t.from_file(b"{");
+        t.from_file(prompt_from_file(1).as_bytes());
+        t.from_file(prompt_from_file(2).as_bytes());
+        // One with a count that the spec doesn't allow answers nothing.
+        t.from_file(answer(1, r#"{"ap/usage":{"inputTokens":-1}}"#).as_bytes());
+        t.from_file(answer(1, usage).as_bytes());
+        t.from_file(answer(1, usage).as_bytes());
+        t.from_file(
+            br#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"no more tokens"}}"#,
+        );
+        t.from_file(prompt_from_file(3).as_bytes());
+
+        let kept = buf.lines();
+        let kinds: Vec<_> = (kept.iter())
+            .map(|(message, _)| match message {
+                Message::Request { id, .. } => (id.clone(), "prompt"),
+                Message::Response { id, result: Ok(_) } => (id.clone(), "answer"),
+                Message::Response { id, .. } => (id.clone(), "error"),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (Id::Number(1), "prompt"),
+                (Id::Number(2), "prompt"),
+                (Id::Number(1), "answer"),
+                (Id::Number(2), "error"),
+                (Id::Number(3), "prompt"),
+            ]
+        );
+        let meta = &kept[2].1;
+        // The time is when `ap` kept it, whatever the guest says.
+        assert_eq!(meta.time.as_deref(), Some("2026-12-01T10:00:00Z"));
+        assert_eq!(meta.model.as_deref(), Some("opus"));
+        assert_eq!(meta.usage.and_then(|usage| usage.input_tokens), Some(7));
+        assert!(
+            buf.text()
+                .contains("the agent's turn failed: no more tokens")
+        );
+    }
+
+    // spec(ap trace): `ap` keeps no message longer than 4 MiB, as a session drops a longer update (see [Messages](#messages)).
+    // spec(ap trace): `ap` keeps no message that would take it past that, and none after it, and the run goes on.
+    #[test]
+    fn what_a_file_holds_stays_within_a_transcript_s_bounds() {
+        let buf = Buffer::default();
+        let mut t = filed(&buf, MAX_TRANSCRIPT_BYTES);
+        // It holds no turn's ID that is too long.
+        let prompt = prompt_from_file(0);
+        for (length, open) in [(MAX_TURN_ID + 1, 0), (MAX_TURN_ID, 1)] {
+            let id = format!(r#""id":"{}""#, "i".repeat(length));
+            let mut t = filed(&Buffer::default(), MAX_TRANSCRIPT_BYTES);
+            t.from_file(prompt.replacen(r#""id":0"#, &id, 1).as_bytes());
+            assert_eq!(t.open_turns.len(), open);
+        }
+
+        // It takes no more open turns than it answers.
+        for id in 0..2 * MAX_OPEN_TURNS as i64 {
+            t.from_file(prompt_from_file(id).as_bytes());
+        }
+        assert_eq!(t.open_turns.len(), MAX_OPEN_TURNS);
+        assert_eq!(buf.text().lines().count(), MAX_OPEN_TURNS);
+
+        // As long as a message may be, it is too long with its time.
+        let said = |text: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
+            )
+        };
+        let longest = said(&"a".repeat(acp::MAX_MESSAGE - said("").len()));
+        assert_eq!(longest.len(), acp::MAX_MESSAGE);
+        let buf = Buffer::default();
+        let mut t = filed(&buf, 1000);
+        t.from_file(longest.as_bytes());
+        assert_eq!((buf.text(), t.limit_reached()), (String::new(), false));
+
+        for _ in 0..1000 {
+            t.from_file(said("more").as_bytes());
+        }
+        assert!(t.limit_reached());
+        assert!(buf.text().len() <= 1000 && !buf.lines().is_empty());
     }
 
     // spec(ap trace): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path when the file is inside a share.

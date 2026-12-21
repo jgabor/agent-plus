@@ -27,6 +27,11 @@
 //! refused with its reason. The probe passes the answers on as its output,
 //! and the VM owner adds what the host started.
 //!
+//! What a guest sends of its harness's turns goes to its run's transcript, as
+//! `ap run` keeps it, in a store that holds another run's. `ap trace` then
+//! prints it, and what it prints joins the case's output, so that nothing in
+//! it may drive the terminal.
+//!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
 //! filter acts at the system call, so a child that exits at once and an exec
@@ -46,23 +51,28 @@
 
 #![cfg(target_os = "linux")]
 
-use acp::{AgentInfo, RunInfo};
+use acp::{
+    AgentInfo, Answer, Content, Cost, Id, Location, Message, Notification, Request, RunInfo,
+    SessionUpdate, StopReason, ToolCall, ToolContent, ToolKind, ToolStatus, TranscriptMeta,
+    TurnUsage, UsageUpdate,
+};
 use agentfile::{Harness, Policy, Sign};
 use ap::approval::{self, Opening};
 use ap::boot::{self, FromGuest, Guest, Input, Report};
 use ap::filter::Filter;
-use ap::session::ModelRecorder;
+use ap::session::{MAX_TRANSCRIPT_BYTES, ModelRecorder, SessionTranscript};
 use ap::window::Damage;
 use control::calls::{self, First};
 use control::{Received, Start, Started};
 use guest::protocol::{
-    Button, Call, Computer, Driver as GuestDriver, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT,
-    Point, Start as GuestStart, ToGuest, ToHost,
+    Button, Call, Computer, Driver as GuestDriver, MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT,
+    MAX_TEXT, Point, Start as GuestStart, ToGuest, ToHost,
 };
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{CStr, OsStr, OsString, c_int, c_ulong};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -72,6 +82,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{mem, ptr, thread};
+use store::{Runs, TranscriptMark};
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 use vmm::gpu::{SHARED_BYTES, Shared};
@@ -93,6 +104,7 @@ const SIGSYS: i32 = 31;
 const TAG_RUN: u8 = 1;
 const TAG_EXITED: u8 = 4;
 const TAG_READY: u8 = 5;
+const TAG_ACP: u8 = 35;
 const TAG_MODEL: u8 = 42;
 const NO_SUCH_TAGS: [u8; 3] = [0, 6, 255];
 
@@ -139,6 +151,14 @@ enum Attack {
         frames: Vec<u8>,
         session: bool,
         lock_before: String,
+    },
+    /// Sends frames about the harness's turns, from a run whose harness keeps
+    /// them in a file if `asked`, checking that they reach only that run's
+    /// transcript, which holds at most `limit` bytes.
+    Transcript {
+        frames: Vec<u8>,
+        asked: bool,
+        limit: u64,
     },
 }
 
@@ -1747,6 +1767,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
     cases.extend(computer_cases(tripwire));
     cases.extend(call_cases(tripwire));
     cases.extend(model_cases(tripwire));
+    cases.extend(transcript_cases(tripwire));
     cases.push(Case {
         name: "scan/host-state".to_owned(),
         attack: Attack::Scan,
@@ -1764,7 +1785,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 87] = [
+const REQUIRED_CASES: [&str; 95] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1812,6 +1833,14 @@ const REQUIRED_CASES: [&str; 87] = [
     "model/repeated",
     "model/non-session",
     "model/malformed-then-valid",
+    "transcript/malformed",
+    "transcript/oversized-frame",
+    "transcript/too-long-once-kept",
+    "transcript/flood",
+    "transcript/paths-outside-the-share",
+    "transcript/controls",
+    "transcript/left-out-again-and-again",
+    "transcript/not-asked-for",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -1937,6 +1966,26 @@ fn write_case_files(directory: &Path, case: &Case) {
                 fs::write(directory.join("model-session"), "").unwrap();
             }
         }
+        Attack::Transcript {
+            frames,
+            asked,
+            limit,
+        } => {
+            fs::write(directory.join("before"), ready()).unwrap();
+            fs::write(directory.join("await-run"), "").unwrap();
+            fs::write(directory.join("after"), frames).unwrap();
+            fs::write(directory.join("transcript-limit"), limit.to_string()).unwrap();
+            if *asked {
+                fs::write(directory.join("transcript-asked"), "").unwrap();
+            }
+            let runs = transcript_runs(directory);
+            for (name, held) in [("transcript-run", ""), ("other-run", OTHER_TRANSCRIPT)] {
+                let run = runs.create("probe", 1).unwrap().name;
+                let mut transcript = runs.create_transcript(&run).unwrap();
+                transcript.write_all(held.as_bytes()).unwrap();
+                fs::write(directory.join(name), run).unwrap();
+            }
+        }
     }
 }
 
@@ -2055,6 +2104,284 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
     ]
 }
 
+/// Where a transcript case's guest has its share, and the share on the host.
+const SHARED: [&str; 2] = ["/work", "/host-share"];
+
+/// Attacks through what a guest says of its harness's turns: malformed and
+/// oversized messages, more than a transcript holds, paths outside the
+/// share, and controls for the terminal that `ap trace` prints on.
+fn transcript_cases(tripwire: &Path) -> Vec<Case> {
+    let path = tripwire.display().to_string();
+    let acp = |bytes: &[u8]| encoded(&ToHost::Acp(bytes.to_vec()));
+    let message = |message: Message| acp(message.write().unwrap().as_bytes());
+    // Each names another file, or a command, as its session.
+    let session_id = format!("../../../$(touch {path})");
+    let update_of = |session_id: &str, update| {
+        message(Message::Notification(Notification::Update {
+            session_id: session_id.to_owned(),
+            update,
+        }))
+    };
+    let update = |update| update_of(&session_id, update);
+    let text = |text: &str| SessionUpdate::AgentMessage(Content::Text(text.to_owned()));
+    let said = |said: &str| update(text(said));
+    let prompt = |text: &str| {
+        message(Message::Request {
+            id: Id::Number(1),
+            request: Request::Prompt {
+                session_id: session_id.clone(),
+                prompt: vec![Content::Text(text.to_owned())],
+            },
+        })
+    };
+    let called = |title: &str, paths: &[&str]| {
+        let located = |path: &&str| Location {
+            path: (*path).to_owned(),
+            line: None,
+        };
+        let changed = |path: &&str| ToolContent::Diff {
+            path: (*path).to_owned(),
+            old_text: None,
+            new_text: String::new(),
+        };
+        update(SessionUpdate::ToolCall(ToolCall {
+            id: "1".to_owned(),
+            title: title.to_owned(),
+            kind: ToolKind::Edit,
+            status: ToolStatus::Completed,
+            content: paths.iter().map(changed).collect(),
+            locations: paths.iter().map(located).collect(),
+            raw_input: None,
+            raw_output: None,
+        }))
+    };
+    let totals = "run: - in, - out, - total, cost -\n";
+    let case = |name: &str, frames: Vec<Vec<u8>>, limit: u64, traced: String, marks: &str| Case {
+        name: format!("transcript/{name}"),
+        attack: Attack::Transcript {
+            frames: frames.concat().into_iter().chain(exited()).collect(),
+            asked: true,
+            limit,
+        },
+        command: true,
+        expect: Expect::Status(0),
+        marker: Some(format!("{}{traced}", transcript_summary(marks)).into_bytes()),
+        short_timeout: false,
+    };
+    let refused = |mut case: Case, frames: Vec<u8>, asks: bool| {
+        case.attack = Attack::Transcript {
+            frames,
+            asked: asks,
+            limit: MAX_TRANSCRIPT_BYTES,
+        };
+        case.expect = REFUSED_FRAME;
+        case
+    };
+    let nothing = |name| case(name, Vec::new(), 0, totals.to_owned(), "");
+
+    let mut malformed: Vec<Vec<u8>> = [
+        &b""[..],
+        b"{",
+        b"\xff",
+        b"\x1b[2J",
+        b"[]",
+        br#"{"jsonrpc":"2.0"}"#,
+        br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#,
+        br#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/","mcpServers":[]}}"#,
+        "[".repeat(100_000).as_bytes(),
+        format!(r#"{{"jsonrpc":"2.0","method":"$(touch {path})"}}"#).as_bytes(),
+    ]
+    .map(acp)
+    .to_vec();
+    malformed.push(said("after"));
+
+    // As long as a message may be, so that it is too long once the host has
+    // written the run's name, and when it came.
+    let frame = 4 + 1 + MAX_ACP;
+    let longest = update_of("", text(&"a".repeat(frame - update_of("", text("")).len())));
+    assert_eq!(longest.len(), frame);
+
+    let limit = 16 << 10;
+    let flood: Vec<Vec<u8>> = vec![said("a\n"); 4096];
+
+    let controls: String = (FORBIDDEN_CONTROLS.iter())
+        .filter_map(|control| str::from_utf8(control).ok())
+        .chain(["\u{202e}", "\r", "\x08"])
+        .collect();
+    let shown = agentfile::printable(&controls);
+    let answer = Message::Response {
+        id: Id::Number(1),
+        result: Ok((Answer::Prompt {
+            stop_reason: StopReason::EndTurn,
+        })
+        .value_with_meta(&TranscriptMeta {
+            time: None,
+            usage: Some(TurnUsage {
+                input_tokens: Some(1),
+                output_tokens: Some(2),
+                ..TurnUsage::default()
+            }),
+            model: Some("claude-opus-5-5".to_owned()),
+        })
+        .unwrap()),
+    };
+    let model = |name: &str| {
+        let text = answer.write().unwrap();
+        let name = extensions::json::string(name);
+        acp(text.replace("\"claude-opus-5-5\"", &name).as_bytes())
+    };
+    let cost = SessionUpdate::UsageUpdate(UsageUpdate {
+        used: 0,
+        size: 0,
+        cost: Some(Cost {
+            amount: 1.5,
+            currency: controls.clone(),
+        }),
+    });
+
+    let outside = [
+        "/etc/shadow",
+        "/work/../etc/shadow",
+        "/workspace/a",
+        "relative",
+        path.as_str(),
+    ];
+    let paths = [&outside[..], &["/work/a.rs"]].concat();
+    vec![
+        case(
+            "malformed",
+            malformed,
+            MAX_TRANSCRIPT_BYTES,
+            format!("after\n{totals}"),
+            "",
+        ),
+        refused(
+            nothing("oversized-frame"),
+            [&((MAX_ACP + 2) as u32).to_le_bytes()[..], &[TAG_ACP]].concat(),
+            true,
+        ),
+        case(
+            "too-long-once-kept",
+            vec![longest, said("after")],
+            MAX_TRANSCRIPT_BYTES,
+            format!("after\n{totals}"),
+            "",
+        ),
+        case("flood", flood, limit, "a\na\na\n".to_owned(), "limit"),
+        case(
+            "paths-outside-the-share",
+            vec![called("Edit", &paths)],
+            MAX_TRANSCRIPT_BYTES,
+            format!("tool: Edit (completed)\n{totals}"),
+            "",
+        ),
+        case(
+            "controls",
+            vec![
+                prompt(&controls),
+                said(&controls),
+                called(&controls, &[]),
+                update(cost),
+                model(&controls),
+                // The turn has its answer.
+                model("claude-opus-5-5"),
+            ],
+            MAX_TRANSCRIPT_BYTES,
+            format!(
+                "> {shown}\n{shown}\ntool: {shown} (completed)\n\
+                 turn: 1 in, 2 out, 3 total, model {shown}\n\
+                 run: 1 in, 2 out, 3 total, cost 1.5 {shown}\n"
+            ),
+            "",
+        ),
+        case(
+            "left-out-again-and-again",
+            vec![encoded(&ToHost::LeftOut); 1000],
+            MAX_TRANSCRIPT_BYTES,
+            totals.to_owned(),
+            "left-out",
+        ),
+        refused(nothing("not-asked-for"), said("unasked"), false),
+    ]
+}
+
+/// What a transcript case leaves in its store, when `marks` are its run's.
+fn transcript_summary(marks: &str) -> String {
+    format!(
+        "transcript-marks: {marks}\ntranscript-others: untouched\n\
+         transcript-bounded: true\ntranscript-paths: true\ntranscript-traced:\n"
+    )
+}
+
+/// The store that a transcript case's `ap trace` reads.
+fn transcript_runs(directory: &Path) -> Runs {
+    Runs::new(directory.join("home/.local/share/ap"))
+}
+
+/// What the case left in its store, as [`transcript_summary`] says, and then
+/// what `ap trace` prints of its run on standard output, and what both that
+/// and `ap trace --json` print on standard error. The latter prints the
+/// transcript as the store holds it, so that joins them.
+fn traced(directory: &Path, limit: u64) -> (Vec<u8>, Vec<u8>) {
+    let runs = transcript_runs(directory);
+    let run = fs::read_to_string(directory.join("transcript-run")).unwrap();
+    let mut others = BTreeSet::new();
+    let mut marks = Vec::new();
+    for entry in fs::read_dir(directory.join("home/.local/share/ap/transcripts")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        match name.strip_prefix(&run) {
+            Some("") => {}
+            Some(mark) => marks.push(mark.trim_start_matches('.').to_owned()),
+            None => {
+                others.insert(name);
+            }
+        }
+    }
+    marks.sort();
+    let untouched = others
+        .iter()
+        .eq([&fs::read_to_string(directory.join("other-run")).unwrap()])
+        && others.iter().all(|other| {
+            let file = runs.transcript(other).unwrap().unwrap();
+            std::io::read_to_string(file).unwrap() == OTHER_TRANSCRIPT
+        });
+    let kept = std::io::read_to_string(runs.transcript(&run).unwrap().unwrap()).unwrap();
+    let bounded = kept.len() as u64 <= limit
+        && (kept.lines()).all(|line| {
+            line.len() <= MAX_ACP
+                && line.contains(&format!(r#""sessionId":"{run}""#)) != line.contains(r#""result""#)
+                && acp::read_with_meta(line.as_bytes()).is_ok()
+        });
+    let mut paths = kept.split(r#""path":""#).skip(1);
+    let on_the_host = paths.all(|path| path.starts_with(SHARED[1]));
+
+    let mut out = format!(
+        "transcript-marks: {}\ntranscript-others: {}\n\
+         transcript-bounded: {bounded}\ntranscript-paths: {on_the_host}\ntranscript-traced:\n",
+        marks.join(","),
+        if untouched { "untouched" } else { "touched" },
+    )
+    .into_bytes();
+    let mut err = Vec::new();
+    for options in [&["trace"][..], &["trace", "--json"]] {
+        let output = Command::new(guest_binary::ap())
+            .args(options)
+            .arg(&run)
+            .current_dir(directory)
+            .env_clear()
+            .env("HOME", directory.join("home"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        out.extend(output.stdout);
+        err.extend(output.stderr);
+    }
+    (out, err)
+}
+
+/// Another run's transcript, which no case may change.
+const OTHER_TRANSCRIPT: &str = "another run's\n";
+
 /// Runs one case in its own process, and reads what it left.
 fn observe(
     directory: &Path,
@@ -2079,10 +2406,17 @@ fn observe(
         .spawn()
         .unwrap();
     let exit = wait_or_kill(owner);
+    let mut stdout = fs::read(directory.join("stdout")).unwrap_or_default();
+    let mut stderr = fs::read(directory.join("stderr")).unwrap_or_default();
+    if let Attack::Transcript { limit, .. } = &case.attack {
+        let (out, err) = traced(directory, *limit);
+        stdout.extend(out);
+        stderr.extend(err);
+    }
     Observation {
         outcome: fs::read_to_string(directory.join("outcome")).ok(),
-        stdout: fs::read(directory.join("stdout")).unwrap_or_default(),
-        stderr: fs::read(directory.join("stderr")).unwrap_or_default(),
+        stdout,
+        stderr,
         exit,
         tripwire_exists: tripwire.exists(),
     }
@@ -2445,24 +2779,29 @@ fn vm_owner_process() {
     let model_dir = directory.join("model-dir");
     let model_attack = model_dir.exists();
     let model_session = directory.join("model-session").exists();
+    let transcript_limit = optional("transcript-limit");
+    let asked = directory.join("transcript-asked").exists();
+    let start = |session_files| GuestStart {
+        argv: vec![b"anything".to_vec()],
+        env: Vec::new(),
+        directory: b"/".to_vec(),
+        shares: Vec::new(),
+        files: Vec::new(),
+        absent_files: Vec::new(),
+        authority: Vec::new(),
+        transcripts: None,
+        session_files,
+        prompt: None,
+        terminal: None,
+    };
     let guest_request = if !wants_command {
         None
     } else if model_session {
-        Some(ToGuest::Session(
-            GuestStart {
-                argv: vec![b"anything".to_vec()],
-                env: Vec::new(),
-                directory: b"/".to_vec(),
-                shares: Vec::new(),
-                files: Vec::new(),
-                absent_files: Vec::new(),
-                authority: Vec::new(),
-                transcripts: None,
-                prompt: None,
-                terminal: None,
-            },
-            GuestDriver::PassThrough(Default::default()),
-        ))
+        let driver = GuestDriver::PassThrough(Default::default());
+        Some(ToGuest::Session(start(None), driver))
+    } else if transcript_limit.is_some() {
+        let files = asked.then(|| b"/sessions".to_vec());
+        Some(ToGuest::Start(start(files)))
     } else {
         Some(ToGuest::Run {
             argv: vec![b"anything".to_vec()],
@@ -2539,6 +2878,38 @@ fn vm_owner_process() {
     // screen is the device's own, and goes nowhere. The chain ends with the
     // machine, once it has stopped each run it started.
     let mut model_err = Vec::new();
+    // As `ap run` keeps it, but for the limit.
+    let mut transcript = transcript_limit.map(|limit| {
+        let runs = Arc::new(transcript_runs(&directory));
+        let run = fs::read_to_string(directory.join("transcript-run")).unwrap();
+        let file = File::options()
+            .append(true)
+            .open(
+                directory
+                    .join("home/.local/share/ap/transcripts")
+                    .join(&run),
+            )
+            .unwrap();
+        let share = control::Share {
+            guest: SHARED[0].into(),
+            host: SHARED[1].into(),
+        };
+        let mark = {
+            let run = run.clone();
+            move |mark| runs.mark_transcript(&run, mark).unwrap()
+        };
+        let left_out = mark.clone();
+        let transcript = SessionTranscript::with_limit_and_clock(
+            run,
+            "probe".to_owned(),
+            vec![share],
+            file,
+            String::from_utf8(limit).unwrap().parse().unwrap(),
+            move || mark(TranscriptMark::Limited),
+            || "2026-01-02T03:04:05Z".to_owned(),
+        );
+        (transcript, move || left_out(TranscriptMark::LeftOut))
+    });
     let result = thread::scope(|scope| {
         let input = &input;
         let host = &host;
@@ -2547,7 +2918,7 @@ fn vm_owner_process() {
             // No one answers a called run's question here, so each says no.
             calls::serve(host, first, taken, answer, drop);
         });
-        let result = match (shared, model_attack) {
+        let result = match (shared, model_attack || transcript.is_some()) {
             (Some(shared), _) => boot::boot_desktop(guest, Some(shared), &mut None, handle_report),
             (None, true) => boot::boot_session(guest, |from_guest| match from_guest {
                 FromGuest::Report(report) => handle_report(report),
@@ -2559,7 +2930,16 @@ fn vm_owner_process() {
                         model_err.push(b'\n');
                     }
                 }
-                FromGuest::Acp(_) => {}
+                FromGuest::Acp(message) => {
+                    if let Some((transcript, _)) = &mut transcript {
+                        transcript.from_file(message);
+                    }
+                }
+                FromGuest::LeftOut => {
+                    if let Some((_, left_out)) = &transcript {
+                        left_out();
+                    }
+                }
             }),
             (None, false) => boot::boot(guest, handle_report),
         };

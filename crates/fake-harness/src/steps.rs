@@ -953,8 +953,7 @@ fn serve(line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
 
 /// Whether the harness runs as Codex.
 fn codex() -> bool {
-    let program = env::args_os().next().unwrap_or_default();
-    Path::new(&program).file_name() == Some("codex".as_ref())
+    harness_kind() == HarnessKind::Codex
 }
 
 /// The file of the session `id`, where the real harness keeps it. Claude

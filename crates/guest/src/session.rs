@@ -353,13 +353,10 @@ impl PassThrough {
         };
         let id = driver.next_request_id();
         driver.stage = Stage::Initializing { id };
-        let initialize = Message::Request {
-            id: Id::Number(id),
-            request: Request::Initialize {
-                protocol_version: VERSION,
-            },
-        };
-        (driver, to_harness(&initialize).into_iter().collect())
+        (
+            driver,
+            initialize_line(id).map(Out::Harness).into_iter().collect(),
+        )
     }
 
     fn next_request_id(&mut self) -> i64 {
@@ -548,21 +545,7 @@ impl PassThrough {
                     Some(Out::Host(bytes.to_vec()))
                 }
             }
-            Ok(Message::Request { id, request }) => {
-                let why = format!("ap doesn't answer {}", request.method().name());
-                to_harness(&refusal(id, Error::METHOD_NOT_FOUND, &why))
-            }
-            Err(Refusal::UnknownMethod {
-                id: Some(id),
-                method,
-            }) => {
-                let why = format!("ap doesn't answer {method}");
-                to_harness(&refusal(id, Error::METHOD_NOT_FOUND, &why))
-            }
-            Err(Refusal::Invalid {
-                id: Some(id), why, ..
-            }) => to_harness(&refusal(id, Error::INVALID_PARAMS, &why.0)),
-            _ => None,
+            other => refuse_unexpected(other).and_then(|msg| to_harness(&msg)),
         };
         sent.into_iter().collect()
     }
@@ -579,16 +562,12 @@ impl PassThrough {
                         auth_methods,
                         ..
                     })) => {
-                        self.terminal_auth = auth_methods
-                            .iter()
-                            .filter(|method| method.terminal)
-                            .map(|method| method.id.clone())
-                            .collect();
-                        if let Some(method_id) = self.config.auth_method.clone()
-                            && auth_methods
-                                .iter()
-                                .any(|method| !method.terminal && method.id == method_id)
-                        {
+                        let (terminal_auth, authenticate) = check_initialize_auth(
+                            &auth_methods,
+                            self.config.auth_method.as_deref(),
+                        );
+                        self.terminal_auth = terminal_auth;
+                        if let Some(method_id) = authenticate {
                             self.authenticate(method_id)
                         } else {
                             self.open()
@@ -628,14 +607,21 @@ impl PassThrough {
                         }
                     }
                     Ok(answer) => self.bad_answer("session/new", answer),
-                    Err(error) if error.code == Error::AUTH_REQUIRED && !self.authenticated => {
-                        if let Some(method_id) = self.config.auth_method.clone()
-                            && !self.terminal_auth.iter().any(|id| id == &method_id)
-                        {
-                            self.authenticate(method_id)
-                        } else {
-                            self.setup_error(error, "the harness couldn't start a session")
-                        }
+                    Err(error)
+                        if fallback_auth(
+                            &error,
+                            self.authenticated,
+                            self.config.auth_method.as_deref(),
+                            &self.terminal_auth,
+                        )
+                        .is_some() =>
+                    {
+                        let method_id = self
+                            .config
+                            .auth_method
+                            .clone()
+                            .expect("fallback_auth checked auth_method");
+                        self.authenticate(method_id)
                     }
                     Err(error) => {
                         let signed_out = error.code == Error::AUTH_REQUIRED
@@ -697,14 +683,10 @@ impl PassThrough {
     fn authenticate(&mut self, method_id: String) -> Vec<Out> {
         self.authenticated = true;
         let id = self.next_request_id();
-        let request = Message::Request {
-            id: Id::Number(id),
-            request: Request::Authenticate { method_id },
-        };
-        match to_harness(&request) {
-            Some(sent) => {
+        match authenticate_line(id, method_id) {
+            Some(line) => {
                 self.stage = Stage::Authenticating { id };
-                vec![sent]
+                vec![Out::Harness(line)]
             }
             None => self.fail("the authentication method is longer than ACP allows".to_owned()),
         }
@@ -1075,11 +1057,18 @@ impl Lines {
     }
 }
 
+/// `message` encoded as a newline-terminated JSON-RPC line for an ACP server,
+/// or `None` if it is too long to write.
+pub(crate) fn encode_line(message: &Message) -> Option<Vec<u8>> {
+    let mut line = message.write().ok()?.into_bytes();
+    line.push(b'\n');
+    Some(line)
+}
+
 /// `message` as a line for the harness, or nothing if it is too long to
 /// write.
 fn to_harness(message: &Message) -> Option<Out> {
-    let line = message.write().ok()?;
-    Some(Out::Harness(format!("{line}\n").into_bytes()))
+    encode_line(message).map(Out::Harness)
 }
 
 /// `message` for the host, or nothing if it is too long to write.
@@ -1088,7 +1077,7 @@ pub(crate) fn to_host(message: &Message) -> Option<Out> {
 }
 
 /// The error that answers the request `id`.
-fn refusal(id: Id, code: i32, why: &str) -> Message {
+pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
     let error = Error {
         code,
         message: why.to_owned(),
@@ -1097,6 +1086,82 @@ fn refusal(id: Id, code: i32, why: &str) -> Message {
     Message::Response {
         id,
         result: Err(error),
+    }
+}
+
+/// Builds a JSON-RPC error response for an unexpected incoming request or
+/// invalid message carrying a request ID.
+pub(crate) fn refuse_unexpected(parsed: Result<Message, Refusal>) -> Option<Message> {
+    match parsed {
+        Ok(Message::Request { id, request }) => {
+            let why = format!("ap doesn't answer {}", request.method().name());
+            Some(refusal(id, Error::METHOD_NOT_FOUND, &why))
+        }
+        Err(Refusal::UnknownMethod {
+            id: Some(id),
+            method,
+        }) => {
+            let why = format!("ap doesn't answer {method}");
+            Some(refusal(id, Error::METHOD_NOT_FOUND, &why))
+        }
+        Err(Refusal::Invalid {
+            id: Some(id), why, ..
+        }) => Some(refusal(id, Error::INVALID_PARAMS, &why.0)),
+        _ => None,
+    }
+}
+
+/// Encodes an ACP `initialize` request with ID `id`.
+pub(crate) fn initialize_line(id: i64) -> Option<Vec<u8>> {
+    encode_line(&Message::Request {
+        id: Id::Number(id),
+        request: Request::Initialize {
+            protocol_version: VERSION,
+        },
+    })
+}
+
+/// Encodes an ACP `authenticate` request with ID `id` and `method_id`.
+pub(crate) fn authenticate_line(id: i64, method_id: String) -> Option<Vec<u8>> {
+    encode_line(&Message::Request {
+        id: Id::Number(id),
+        request: Request::Authenticate { method_id },
+    })
+}
+
+/// Extracts terminal auth method IDs and the non-terminal `configured` method
+/// advertised by `initialize`, if present.
+pub(crate) fn check_initialize_auth(
+    auth_methods: &[acp::AuthMethod],
+    configured: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let terminal_auth = auth_methods
+        .iter()
+        .filter(|method| method.terminal)
+        .map(|method| method.id.clone())
+        .collect();
+    let authenticate = configured
+        .filter(|id| {
+            auth_methods
+                .iter()
+                .any(|method| !method.terminal && method.id == *id)
+        })
+        .map(str::to_owned);
+    (terminal_auth, authenticate)
+}
+
+/// Returns the configured non-terminal authentication method when a request
+/// fails with `AUTH_REQUIRED` before authentication has run.
+pub(crate) fn fallback_auth<'a>(
+    error: &Error,
+    authenticated: bool,
+    configured: Option<&'a str>,
+    terminal_auth: &[String],
+) -> Option<&'a str> {
+    if error.code == Error::AUTH_REQUIRED && !authenticated {
+        configured.filter(|id| !terminal_auth.iter().any(|t| t == id))
+    } else {
+        None
     }
 }
 

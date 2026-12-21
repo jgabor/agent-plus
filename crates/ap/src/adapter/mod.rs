@@ -1341,6 +1341,7 @@ pub fn session_files(harness: Harness, directory: &str) -> Option<String> {
 pub fn replay(
     harness: Harness,
     resume: bool,
+    has_prior_sessions: bool,
     resumed_session: Option<String>,
     has_env: impl Fn(&str) -> bool,
 ) -> Option<guest::protocol::Replay> {
@@ -1362,6 +1363,7 @@ pub fn replay(
                 auth_method: Some(antigravity::AUTH_KEY_METHOD.to_owned()),
                 read_model: false,
                 resume,
+                has_prior_sessions,
                 resumed_session,
             })
         }

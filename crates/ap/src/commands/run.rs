@@ -2948,11 +2948,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let session_files = (!args.session)
         .then(|| ap::adapter::session_files(harness, &directory))
         .flatten();
+    let has_prior_sessions = args.resume || history.is_some() || keeps_home;
     let replay = (!args.session)
         .then(|| {
-            ap::adapter::replay(harness, args.resume, resumed.clone(), |key| {
-                env.contains_key(key.as_bytes())
-            })
+            ap::adapter::replay(
+                harness,
+                args.resume,
+                has_prior_sessions,
+                resumed.clone(),
+                |key| env.contains_key(key.as_bytes()),
+            )
         })
         .flatten();
     let start = Start {

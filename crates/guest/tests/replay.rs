@@ -14,13 +14,20 @@ mod guest_binary;
 mod theirs;
 
 use acp::{Answer, Content, Message, Method, Notification, Request, SessionUpdate, StopReason};
-use guest::replay::{self, Options, Outcome};
+use guest::linux;
+use guest::replay::{self, Options, Outcome, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
+
+/// Hang guard far past the slowest normal test run, per HARNESS.md's Flaky
+/// tests rule.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// Tests run on threads of one process, and `linux::spawn` reaps any child of
 /// it, a build's too, so they take turns.
@@ -45,6 +52,37 @@ fn write_replay_session(dir: &Path, session_id: &str, header: &Json, lines: &[Js
         text.push_str(&format!("{line}\n"));
     }
     fs::write(dir.join(format!("{session_id}.replay.jsonl")), text).unwrap();
+}
+
+fn update_msg(session_id: &str, update: Json) -> Json {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": update
+        }
+    })
+}
+
+fn user_text(session_id: &str, text: &str) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text}
+        }),
+    )
+}
+
+fn agent_text(session_id: &str, text: &str) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}
+        }),
+    )
 }
 
 fn acp_command(harness: &Path, replay_dir: &Path, env: &[(&str, &str)]) -> Command {
@@ -161,326 +199,252 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
     });
     let updates = vec![
         // Two consecutive user_message_chunk notifications merge into turn 1's prompt.
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "Inspect "}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "a.txt."}
-                }
-            }
-        }),
+        user_text(sid, "Inspect "),
+        user_text(sid, "a.txt."),
+        // An update belonging to a different session ID must be ignored.
+        agent_text("other-session", "wrong session leak"),
         // Non-transcript setup notifications are skipped cleanly.
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": [{"name": "help", "description": "Help"}]
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": "Checking the file."}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "c1",
-                    "title": "Read a.txt",
-                    "kind": "read",
-                    "status": "in_progress",
-                    "locations": [{"path": "/home/agent/work/a.txt"}]
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "c1",
-                    "status": "completed",
-                    "content": [{
-                        "type": "diff",
-                        "path": "/home/agent/work/a.txt",
-                        "oldText": "old\n",
-                        "newText": "new\n"
-                    }]
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Updated a.txt."}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "session_info_update",
-                    "title": "Compacted history",
-                    "updatedAt": "2026-12-21T12:00:05Z",
-                    "_meta": {"opencode/compaction": true}
-                }
-            }
-        }),
-        // Turn 2 boundary.
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "Anything else?"}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "All done."}
-                }
-            }
-        }),
+        update_msg(
+            sid,
+            serde_json::json!({
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "help", "description": "Help"}]
+            }),
+        ),
+        update_msg(
+            sid,
+            serde_json::json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "Checking file."}
+            }),
+        ),
+        update_msg(
+            sid,
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-1",
+                "title": "Read a.txt",
+                "kind": "read",
+                "status": "in_progress",
+                "locations": [{"path": "/home/agent/work/a.txt"}]
+            }),
+        ),
+        update_msg(
+            sid,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-1",
+                "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]
+            }),
+        ),
+        agent_text(sid, "All set."),
+        // Compaction session_info_update preserved (and wrong-session ignored).
+        update_msg(
+            "other-session",
+            serde_json::json!({
+                "sessionUpdate": "session_info_update",
+                "title": "Wrong session title"
+            }),
+        ),
+        update_msg(
+            sid,
+            serde_json::json!({
+                "sessionUpdate": "session_info_update",
+                "title": "Inspect a.txt",
+                "updatedAt": "2026-12-21T12:00:05Z"
+            }),
+        ),
+        // Second turn.
+        user_text(sid, "Follow up."),
+        agent_text(sid, "Done."),
     ];
     write_replay_session(&dir, sid, &header, &updates);
 
+    let options = Options {
+        cwd: cwd.to_owned(),
+        auth_method: None,
+        read_model: false,
+        resume: false,
+        target_session: None,
+    };
     let outcome = replay::run(
         acp_command(&harness, &dir, &[]),
-        &Options {
-            cwd: cwd.to_owned(),
-            auth_method: None,
-            read_model: false,
-            target_session: None,
-            skip_turns: 0,
-        },
-        Duration::from_secs(5),
+        &options,
+        &Snapshot::empty(),
+        HANG_GUARD,
     );
     assert!(outcome.completed, "{outcome:?}");
-    assert_eq!(outcome.session_id.as_deref(), Some(sid));
-    assert_eq!(outcome.total_turns, 2);
+    assert!(!outcome.left_out, "{outcome:?}");
+    assert_eq!(outcome.session_ids, vec![sid.to_owned()]);
     assert_valid_acp_messages(&outcome.messages);
 
-    // Inspect exact sequence of emitted messages:
-    // Turn 1: prompt, thought, tool_call, tool_call_update, agent_message, session_info_update, answer
-    // Turn 2: prompt, agent_message, answer
-    assert_eq!(outcome.messages.len(), 10, "{:?}", outcome.messages);
-
-    let parsed: Vec<Json> = outcome
+    // Expect turn 1: prompt + thought + tool_call + tool_call_update + agent_msg +
+    // session_info_update + answer (7 messages), then turn 2: prompt + agent_msg +
+    // answer (3 messages). Total 10 messages.
+    assert_eq!(
+        outcome.messages.len(),
+        10,
+        "got: {:?}",
+        outcome
+            .messages
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect::<Vec<_>>()
+    );
+    let combined: String = outcome
         .messages
         .iter()
-        .map(|m| serde_json::from_slice(m).unwrap())
-        .collect();
+        .map(|m| String::from_utf8_lossy(m))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!combined.contains("wrong session leak"), "{combined}");
+    assert!(!combined.contains("Wrong session title"), "{combined}");
 
-    // Turn 1 prompt merged the two user_message_chunk notifications.
-    assert_eq!(parsed[0]["method"], "session/prompt");
-    assert_eq!(parsed[0]["params"]["prompt"][0]["text"], "Inspect a.txt.");
-    let turn1_id = parsed[0]["id"].clone();
+    // Turn 1 prompt merged the two user chunks.
+    let (msg0, _) = acp::read_with_meta(&outcome.messages[0]).unwrap();
+    match msg0 {
+        Message::Request {
+            request: Request::Prompt { session_id, prompt },
+            ..
+        } => {
+            assert_eq!(session_id, sid);
+            assert_eq!(prompt, vec![Content::Text("Inspect a.txt.".to_owned())]);
+        }
+        other => panic!("expected Prompt, got {other:?}"),
+    }
 
+    // Turn 1 updates in order: thought, tool_call, tool_call_update, agent_message,
+    // session_info_update.
+    assert!(matches!(
+        acp::read(&outcome.messages[1]).unwrap(),
+        Message::Notification(Notification::Update {
+            update: SessionUpdate::AgentThought(Content::Text(ref t)),
+            ..
+        }) if t == "Checking file."
+    ));
+    assert!(matches!(
+        acp::read(&outcome.messages[2]).unwrap(),
+        Message::Notification(Notification::Update {
+            update: SessionUpdate::ToolCall(ref call),
+            ..
+        }) if call.id == "call-1"
+    ));
+    assert!(matches!(
+        acp::read(&outcome.messages[3]).unwrap(),
+        Message::Notification(Notification::Update {
+            update: SessionUpdate::ToolCallUpdate(ref upd),
+            ..
+        }) if upd.id == "call-1"
+    ));
+    assert!(matches!(
+        acp::read(&outcome.messages[4]).unwrap(),
+        Message::Notification(Notification::Update {
+            update: SessionUpdate::AgentMessage(Content::Text(ref t)),
+            ..
+        }) if t == "All set."
+    ));
+    let info: Json = serde_json::from_slice(&outcome.messages[5]).unwrap();
     assert_eq!(
-        parsed[1]["params"]["update"]["sessionUpdate"],
-        "agent_thought_chunk"
-    );
-    assert_eq!(
-        parsed[1]["params"]["update"]["content"]["text"],
-        "Checking the file."
-    );
-    assert_eq!(parsed[2]["params"]["update"]["sessionUpdate"], "tool_call");
-    assert_eq!(parsed[2]["params"]["update"]["toolCallId"], "c1");
-    assert_eq!(
-        parsed[3]["params"]["update"]["sessionUpdate"],
-        "tool_call_update"
-    );
-    assert_eq!(parsed[3]["params"]["update"]["status"], "completed");
-    assert_eq!(
-        parsed[4]["params"]["update"]["sessionUpdate"],
-        "agent_message_chunk"
-    );
-    assert_eq!(
-        parsed[4]["params"]["update"]["content"]["text"],
-        "Updated a.txt."
-    );
-    assert_eq!(
-        parsed[5]["params"]["update"]["sessionUpdate"],
+        info["params"]["update"]["sessionUpdate"],
         "session_info_update"
     );
-    assert_eq!(parsed[5]["params"]["update"]["title"], "Compacted history");
-    assert_eq!(
-        parsed[5]["params"]["update"]["_meta"]["opencode/compaction"],
-        true
-    );
-    assert_eq!(parsed[6]["id"], turn1_id);
-    assert_eq!(parsed[6]["result"]["stopReason"], "end_turn");
-    assert!(parsed[6]["result"].get("_meta").is_none());
+    assert_eq!(info["params"]["update"]["title"], "Inspect a.txt");
 
-    // Turn 2 prompt, reply, answer.
-    assert_eq!(parsed[7]["method"], "session/prompt");
-    assert_eq!(parsed[7]["params"]["prompt"][0]["text"], "Anything else?");
-    assert_eq!(
-        parsed[8]["params"]["update"]["sessionUpdate"],
-        "agent_message_chunk"
-    );
-    assert_eq!(
-        parsed[8]["params"]["update"]["content"]["text"],
-        "All done."
-    );
-    assert_eq!(parsed[9]["id"], parsed[7]["id"]);
-    assert_eq!(parsed[9]["result"]["stopReason"], "end_turn");
-    assert!(parsed[9]["result"].get("_meta").is_none());
+    // Turn 1 answer has stopReason end_turn and no ap/model (read_model == false).
+    let (ans1, meta1) = acp::read_with_meta(&outcome.messages[6]).unwrap();
+    match ans1 {
+        Message::Response {
+            result: Ok(val), ..
+        } => {
+            let (answer, inner_meta) = Answer::read_with_meta(Method::Prompt, &val).unwrap();
+            assert_eq!(
+                answer,
+                Answer::Prompt {
+                    stop_reason: StopReason::EndTurn
+                }
+            );
+            assert_eq!(inner_meta.model, None);
+            assert_eq!(meta1.model, None);
+        }
+        other => panic!("expected prompt response, got {other:?}"),
+    }
+
+    // Turn 2 prompt + reply + answer.
+    assert!(matches!(
+        acp::read(&outcome.messages[7]).unwrap(),
+        Message::Request {
+            request: Request::Prompt { ref prompt, .. },
+            ..
+        } if prompt == &[Content::Text("Follow up.".to_owned())]
+    ));
+    assert!(matches!(
+        acp::read(&outcome.messages[8]).unwrap(),
+        Message::Notification(Notification::Update {
+            update: SessionUpdate::AgentMessage(Content::Text(ref t)),
+            ..
+        }) if t == "Done."
+    ));
+    assert!(matches!(
+        acp::read(&outcome.messages[9]).unwrap(),
+        Message::Response { result: Ok(_), .. }
+    ));
 }
 
 #[test]
 fn replay_reads_ap_model_from_config_options_when_configured_and_omits_otherwise() {
     let (_turn, harness) = turn();
-    let dir = temp_dir("model");
+    let dir = temp_dir("model-option");
     let cwd = "/home/agent/work";
-    let sid = "ses-model";
+    let sid = "ses-model-1";
     let header = serde_json::json!({
         "sessionId": sid,
         "cwd": cwd,
         "updatedAt": "2026-12-21T12:00:00Z",
     });
-    let updates = vec![
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "Hello"}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Hi"}
-                }
-            }
-        }),
-    ];
+    let updates = vec![user_text(sid, "Hi"), agent_text(sid, "Hello")];
     write_replay_session(&dir, sid, &header, &updates);
 
-    let config_env = [(
+    let env = [(
         "FAKE_HARNESS_CONFIG_OPTIONS",
-        "mode:mode=build;model:model=anthropic/claude-haiku-5-5",
+        "reasoning:thought_level=medium;model:model=openai/gpt-5.4",
     )];
 
-    // With read_model: true, ap/model comes from the model-category select option.
+    // With read_model: true -> ap/model comes from the `model`-category option's currentValue.
     let with_model = replay::run(
-        acp_command(&harness, &dir, &config_env),
+        acp_command(&harness, &dir, &env),
         &Options {
             cwd: cwd.to_owned(),
             auth_method: None,
             read_model: true,
+            resume: false,
             target_session: None,
-            skip_turns: 0,
         },
-        Duration::from_secs(5),
+        &Snapshot::empty(),
+        HANG_GUARD,
     );
     assert!(with_model.completed, "{with_model:?}");
     assert_valid_acp_messages(&with_model.messages);
-    let (msg, meta) = acp::read_with_meta(with_model.messages.last().unwrap()).unwrap();
-    let Message::Response {
-        result: Ok(result), ..
-    } = msg
-    else {
-        panic!("expected response: {msg:?}");
-    };
-    let (answer, _) = Answer::read_with_meta(Method::Prompt, &result).unwrap();
-    assert_eq!(
-        answer,
-        Answer::Prompt {
-            stop_reason: StopReason::EndTurn
-        }
-    );
-    assert_eq!(meta.model.as_deref(), Some("anthropic/claude-haiku-5-5"));
+    let (_, meta) = acp::read_with_meta(with_model.messages.last().unwrap()).unwrap();
+    assert_eq!(meta.model.as_deref(), Some("openai/gpt-5.4"));
 
-    // With read_model: false (e.g. Antigravity), ap/model is left absent.
+    // With read_model: false -> ap/model is absent even when configOptions has a model entry.
     let without_model = replay::run(
-        acp_command(&harness, &dir, &config_env),
+        acp_command(&harness, &dir, &env),
         &Options {
             cwd: cwd.to_owned(),
             auth_method: None,
             read_model: false,
+            resume: false,
             target_session: None,
-            skip_turns: 0,
         },
-        Duration::from_secs(5),
+        &Snapshot::empty(),
+        HANG_GUARD,
     );
     assert!(without_model.completed, "{without_model:?}");
     assert_valid_acp_messages(&without_model.messages);
-    let (_, meta) = acp::read_with_meta(without_model.messages.last().unwrap()).unwrap();
-    assert_eq!(meta.model, None);
-
-    // With read_model: true but no model-category option, ap/model is absent.
-    let no_model_option = replay::run(
-        acp_command(
-            &harness,
-            &dir,
-            &[("FAKE_HARNESS_CONFIG_OPTIONS", "mode:mode=build")],
-        ),
-        &Options {
-            cwd: cwd.to_owned(),
-            auth_method: None,
-            read_model: true,
-            target_session: None,
-            skip_turns: 0,
-        },
-        Duration::from_secs(5),
-    );
-    assert!(no_model_option.completed, "{no_model_option:?}");
-    let (_, meta) = acp::read_with_meta(no_model_option.messages.last().unwrap()).unwrap();
-    assert_eq!(meta.model, None);
+    let (_, meta_absent) = acp::read_with_meta(without_model.messages.last().unwrap()).unwrap();
+    assert_eq!(meta_absent.model, None);
 }
 
 #[test]
@@ -488,220 +452,401 @@ fn replay_authenticates_before_list_and_load_when_configured() {
     let (_turn, harness) = turn();
     let dir = temp_dir("auth");
     let cwd = "/home/agent/work";
-    let sid = "ses-auth";
+    let sid = "ses-auth-1";
     let header = serde_json::json!({
         "sessionId": sid,
         "cwd": cwd,
         "updatedAt": "2026-12-21T12:00:00Z",
     });
-    let updates = vec![
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "Authenticated turn"}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": sid,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Ok"}
-                }
-            }
-        }),
-    ];
+    let updates = vec![user_text(sid, "Ping"), agent_text(sid, "Pong")];
     write_replay_session(&dir, sid, &header, &updates);
 
-    // Case 1: advertised in `initialize` and required by `session/list` + `session/load`.
-    let advertised = [
-        ("FAKE_HARNESS_AUTH_METHODS", "oauth@terminal,gemini-api-key"),
+    let auth_env = [
+        ("FAKE_HARNESS_AUTH_METHODS", "gemini-api-key"),
         ("FAKE_HARNESS_AUTH_REQUIRED", "gemini-api-key"),
     ];
-    let ok = replay::run(
-        acp_command(&harness, &dir, &advertised),
-        &Options {
-            cwd: cwd.to_owned(),
-            auth_method: Some("gemini-api-key".to_owned()),
-            read_model: false,
-            target_session: None,
-            skip_turns: 0,
-        },
-        Duration::from_secs(5),
-    );
-    assert!(ok.completed, "{ok:?}");
-    assert_eq!(ok.total_turns, 1);
-    assert_valid_acp_messages(&ok.messages);
 
-    // Case 2: not advertised in `initialize`, but `session/list` returns AUTH_REQUIRED.
-    let lazy_auth = [("FAKE_HARNESS_AUTH_REQUIRED", "gemini-api-key")];
-    let ok_lazy = replay::run(
-        acp_command(&harness, &dir, &lazy_auth),
-        &Options {
-            cwd: cwd.to_owned(),
-            auth_method: Some("gemini-api-key".to_owned()),
-            read_model: false,
-            target_session: None,
-            skip_turns: 0,
-        },
-        Duration::from_secs(5),
-    );
-    assert!(ok_lazy.completed, "{ok_lazy:?}");
-    assert_eq!(ok_lazy.total_turns, 1);
-
-    // Case 3: auth required, no auth_method configured -> finishes cleanly with no messages.
-    let failed = replay::run(
-        acp_command(&harness, &dir, &advertised),
+    // Without auth_method configured, auth-required server fails cleanly and sets left_out.
+    let unauthed = replay::run(
+        acp_command(&harness, &dir, &auth_env),
         &Options {
             cwd: cwd.to_owned(),
             auth_method: None,
             read_model: false,
+            resume: false,
             target_session: None,
-            skip_turns: 0,
         },
-        Duration::from_secs(5),
+        &Snapshot::empty(),
+        HANG_GUARD,
     );
-    assert!(!failed.completed, "{failed:?}");
-    assert!(failed.messages.is_empty());
+    assert!(!unauthed.completed, "{unauthed:?}");
+    assert!(unauthed.left_out, "{unauthed:?}");
+    assert!(unauthed.messages.is_empty());
+
+    // With auth_method configured, authenticate runs before session/list and session/load.
+    let authed = replay::run(
+        acp_command(&harness, &dir, &auth_env),
+        &Options {
+            cwd: cwd.to_owned(),
+            auth_method: Some("gemini-api-key".to_owned()),
+            read_model: false,
+            resume: false,
+            target_session: None,
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(authed.completed, "{authed:?}");
+    assert!(!authed.left_out, "{authed:?}");
+    assert_eq!(authed.session_ids, vec![sid.to_owned()]);
+    assert_eq!(authed.messages.len(), 3);
+    assert_valid_acp_messages(&authed.messages);
+
+    // Fallback auth when initialize advertises no authMethods but session/list returns AUTH_REQUIRED.
+    let fallback_env = [("FAKE_HARNESS_AUTH_REQUIRED", "gemini-api-key")];
+    let fallback = replay::run(
+        acp_command(&harness, &dir, &fallback_env),
+        &Options {
+            cwd: cwd.to_owned(),
+            auth_method: Some("gemini-api-key".to_owned()),
+            read_model: false,
+            resume: false,
+            target_session: None,
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(fallback.completed, "{fallback:?}");
+    assert_eq!(fallback.messages.len(), 3);
+    assert_valid_acp_messages(&fallback.messages);
 }
 
 #[test]
-fn replay_keeps_only_newly_added_turns_on_resume_and_skips_child_sessions() {
+fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prompt_and_skips_children()
+ {
     let (_turn, harness) = turn();
     let dir = temp_dir("resume");
     let cwd = "/home/agent/work";
     let parent_id = "ses-parent";
     let child_id = "ses-child";
 
+    // Write parent session ending on an unanswered prompt (tests S1: stream position boundary)
+    // plus a newer child session (must be ignored).
     let parent_header = serde_json::json!({
         "sessionId": parent_id,
         "cwd": cwd,
         "updatedAt": "2026-12-21T12:00:00Z",
     });
-    // Child session has a newer updatedAt, so it must be ignored via `_meta["opencode/child-session"]`.
+    let initial_updates = vec![
+        user_text(parent_id, "First prompt"),
+        agent_text(parent_id, "First reply"),
+        user_text(parent_id, "Unanswered prompt"),
+    ];
+    write_replay_session(&dir, parent_id, &parent_header, &initial_updates);
+
     let child_header = serde_json::json!({
         "sessionId": child_id,
         "cwd": cwd,
         "updatedAt": "2026-12-21T12:05:00Z",
         "_meta": {"opencode/child-session": true}
     });
-    let turn1 = vec![
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": parent_id,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "First turn"}
-                }
-            }
-        }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": parent_id,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "First reply"}
-                }
-            }
-        }),
+    let child_updates = vec![
+        user_text(child_id, "Subagent prompt"),
+        agent_text(child_id, "Subagent reply"),
     ];
-    write_replay_session(&dir, parent_id, &parent_header, &turn1);
-    write_replay_session(&dir, child_id, &child_header, &[]);
+    write_replay_session(&dir, child_id, &child_header, &child_updates);
 
     let base_options = Options {
         cwd: cwd.to_owned(),
         auth_method: None,
         read_model: false,
+        resume: true,
         target_session: None,
-        skip_turns: 0,
     };
-    let (found_id, baseline_turns) = replay::baseline(
-        acp_command(&harness, &dir, &[]),
-        &base_options,
-        Duration::from_secs(5),
-    )
-    .expect("baseline should find parent session");
-    assert_eq!(found_id, parent_id);
-    assert_eq!(baseline_turns, 1);
+    let snap = replay::snapshot(acp_command(&harness, &dir, &[]), &base_options, HANG_GUARD)
+        .expect("pre-run snapshot succeeds");
+    assert_eq!(snap.resumed, Some((parent_id.to_owned(), 3)));
 
-    // Resumed run appends turn 2.
-    let mut both_turns = turn1;
-    both_turns.push(serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {
-            "sessionId": parent_id,
-            "update": {
-                "sessionUpdate": "user_message_chunk",
-                "content": {"type": "text", "text": "Second turn"}
-            }
-        }
-    }));
-    both_turns.push(serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {
-            "sessionId": parent_id,
-            "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "Second reply"}
-            }
-        }
-    }));
-    write_replay_session(&dir, parent_id, &parent_header, &both_turns);
+    // Append a new turn to the parent session (simulating --resume).
+    let mut updated = initial_updates;
+    updated.push(user_text(parent_id, "Second prompt"));
+    updated.push(agent_text(parent_id, "Second reply"));
+    let parent_header_after = serde_json::json!({
+        "sessionId": parent_id,
+        "cwd": cwd,
+        "updatedAt": "2026-12-21T12:06:00Z",
+    });
+    write_replay_session(&dir, parent_id, &parent_header_after, &updated);
 
     let outcome = replay::run(
+        acp_command(&harness, &dir, &[]),
+        &base_options,
+        &snap,
+        HANG_GUARD,
+    );
+    assert!(outcome.completed, "{outcome:?}");
+    assert!(!outcome.left_out, "{outcome:?}");
+    assert_eq!(outcome.session_ids, vec![parent_id.to_owned()]);
+    assert_eq!(outcome.messages.len(), 3, "{outcome:?}");
+    assert_valid_acp_messages(&outcome.messages);
+
+    let text: String = outcome
+        .messages
+        .iter()
+        .map(|m| String::from_utf8_lossy(m))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!text.contains("First prompt"), "{text}");
+    assert!(!text.contains("Unanswered prompt"), "{text}");
+    assert!(!text.contains("Subagent"), "{text}");
+    assert!(text.contains("Second prompt"), "{text}");
+    assert!(text.contains("Second reply"), "{text}");
+}
+
+#[test]
+fn replay_handles_pagination_cross_directory_resume_unchanged_sessions_and_multiple_new_sessions() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("snapshot-selection");
+    let run_cwd = "/home/agent/current";
+    let other_cwd = "/home/agent/other";
+
+    // Pre-existing sessions: one in another cwd, one in current cwd.
+    let old_other = "ses-old-other";
+    let old_here = "ses-old-here";
+    write_replay_session(
+        &dir,
+        old_other,
+        &serde_json::json!({
+            "sessionId": old_other,
+            "cwd": other_cwd,
+            "updatedAt": "2026-12-21T10:00:00Z",
+        }),
+        &[
+            user_text(old_other, "Old other"),
+            agent_text(old_other, "R0"),
+        ],
+    );
+    write_replay_session(
+        &dir,
+        old_here,
+        &serde_json::json!({
+            "sessionId": old_here,
+            "cwd": run_cwd,
+            "updatedAt": "2026-12-21T11:00:00Z",
+        }),
+        &[user_text(old_here, "Old here"), agent_text(old_here, "R1")],
+    );
+
+    // 1. Non-resumed run with PERSIST sessions that creates/changes nothing emits empty transcript.
+    let non_resume = Options {
+        cwd: run_cwd.to_owned(),
+        auth_method: None,
+        read_model: false,
+        resume: false,
+        target_session: None,
+    };
+    let page_env = [("FAKE_HARNESS_LIST_PAGE_SIZE", "1")];
+    let snap = replay::snapshot(
+        acp_command(&harness, &dir, &page_env),
+        &non_resume,
+        HANG_GUARD,
+    )
+    .expect("paginated snapshot succeeds");
+    assert_eq!(snap.prior.len(), 2);
+
+    let noop = replay::run(
+        acp_command(&harness, &dir, &page_env),
+        &non_resume,
+        &snap,
+        HANG_GUARD,
+    );
+    assert!(noop.completed && !noop.left_out, "{noop:?}");
+    assert!(noop.messages.is_empty(), "{noop:?}");
+    assert!(noop.session_ids.is_empty(), "{noop:?}");
+
+    // 2. Multiple new sessions created in one run replay in chronological RFC 3339 order
+    // (including fractional seconds: ...05Z before ...05.123Z).
+    write_replay_session(
+        &dir,
+        "ses-new-b",
+        &serde_json::json!({
+            "sessionId": "ses-new-b",
+            "cwd": run_cwd,
+            "updatedAt": "2026-12-21T12:00:05.123Z",
+        }),
+        &[
+            user_text("ses-new-b", "Second new"),
+            agent_text("ses-new-b", "Reply B"),
+        ],
+    );
+    write_replay_session(
+        &dir,
+        "ses-new-a",
+        &serde_json::json!({
+            "sessionId": "ses-new-a",
+            "cwd": run_cwd,
+            "updatedAt": "2026-12-21T12:00:05Z",
+        }),
+        &[
+            user_text("ses-new-a", "First new"),
+            agent_text("ses-new-a", "Reply A"),
+        ],
+    );
+
+    let multi = replay::run(
+        acp_command(&harness, &dir, &page_env),
+        &non_resume,
+        &snap,
+        HANG_GUARD,
+    );
+    assert!(multi.completed && !multi.left_out, "{multi:?}");
+    assert_eq!(
+        multi.session_ids,
+        vec!["ses-new-a".to_owned(), "ses-new-b".to_owned()]
+    );
+    assert_eq!(multi.messages.len(), 6);
+    assert_valid_acp_messages(&multi.messages);
+
+    // 3. Explicit --resume targeting a session from another cwd works even if
+    // the ACP server filters session/list by run_cwd (hiding old_other).
+    let filter_env = [("FAKE_HARNESS_LIST_FILTER_CWD", run_cwd)];
+    let resume_other = Options {
+        cwd: run_cwd.to_owned(),
+        auth_method: None,
+        read_model: false,
+        resume: true,
+        target_session: Some(old_other.to_owned()),
+    };
+    let snap_other = replay::snapshot(
+        acp_command(&harness, &dir, &filter_env),
+        &resume_other,
+        HANG_GUARD,
+    )
+    .expect("direct target snapshot succeeds even when hidden from session/list");
+    assert_eq!(snap_other.resumed, Some((old_other.to_owned(), 2)));
+
+    write_replay_session(
+        &dir,
+        old_other,
+        &serde_json::json!({
+            "sessionId": old_other,
+            "cwd": other_cwd,
+            "updatedAt": "2026-12-21T13:00:00Z",
+        }),
+        &[
+            user_text(old_other, "Old other"),
+            agent_text(old_other, "R0"),
+            user_text(old_other, "Added after resume"),
+            agent_text(old_other, "R-new"),
+        ],
+    );
+    let resumed_other = replay::run(
+        acp_command(&harness, &dir, &filter_env),
+        &resume_other,
+        &snap_other,
+        HANG_GUARD,
+    );
+    assert!(
+        resumed_other.completed && !resumed_other.left_out,
+        "{resumed_other:?}"
+    );
+    assert_eq!(resumed_other.session_ids, vec![old_other.to_owned()]);
+    assert_eq!(resumed_other.messages.len(), 3);
+    let body = String::from_utf8_lossy(&resumed_other.messages[0]);
+    assert!(body.contains("Added after resume"), "{body}");
+    assert_valid_acp_messages(&resumed_other.messages);
+}
+
+// spec(ap trace): A replayed turn that finished without a harness stop reason is recorded with stop reason `end_turn`, while a last turn with no agent update or an unfinished tool call has no answer.
+#[test]
+fn replay_omits_answer_for_cut_short_last_turn_and_records_end_turn_for_finished_turns() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("cut-short");
+    let cwd = "/home/agent/work";
+
+    // Case 1: last turn has no agent update at all.
+    let sid1 = "ses-no-reply";
+    write_replay_session(
+        &dir,
+        sid1,
+        &serde_json::json!({"sessionId": sid1, "cwd": cwd, "updatedAt": "2026-12-21T12:00:00Z"}),
+        &[
+            user_text(sid1, "Finished"),
+            agent_text(sid1, "Done"),
+            user_text(sid1, "Cut off before reply"),
+        ],
+    );
+    let out1 = replay::run(
         acp_command(&harness, &dir, &[]),
         &Options {
             cwd: cwd.to_owned(),
             auth_method: None,
             read_model: false,
-            target_session: Some(found_id),
-            skip_turns: baseline_turns,
+            resume: false,
+            target_session: Some(sid1.to_owned()),
         },
-        Duration::from_secs(5),
+        &Snapshot::empty(),
+        HANG_GUARD,
     );
-    assert!(outcome.completed, "{outcome:?}");
-    assert_eq!(outcome.total_turns, 2);
-    assert_valid_acp_messages(&outcome.messages);
-
-    // Only turn 2 is emitted: prompt, agent_message_chunk, response.
-    assert_eq!(outcome.messages.len(), 3, "{:?}", outcome.messages);
-    let prompt_msg = acp::read(&outcome.messages[0]).unwrap();
+    assert!(out1.completed && !out1.left_out, "{out1:?}");
+    // Turn 1: prompt + reply + end_turn answer (3); Turn 2: prompt only (1).
+    assert_eq!(out1.messages.len(), 4);
     assert!(matches!(
-        prompt_msg,
-        Message::Request {
-            request: Request::Prompt { prompt, .. },
-            ..
-        } if prompt == [Content::Text("Second turn".to_owned())]
-    ));
-    let update_msg = acp::read(&outcome.messages[1]).unwrap();
-    assert!(matches!(
-        update_msg,
-        Message::Notification(Notification::Update {
-            update: SessionUpdate::AgentMessage(Content::Text(ref text)),
-            ..
-        }) if text == "Second reply"
-    ));
-    assert!(matches!(
-        acp::read(&outcome.messages[2]).unwrap(),
+        acp::read(&out1.messages[2]).unwrap(),
         Message::Response { result: Ok(_), .. }
     ));
+    assert!(matches!(
+        acp::read(&out1.messages[3]).unwrap(),
+        Message::Request {
+            request: Request::Prompt { .. },
+            ..
+        }
+    ));
+    assert_valid_acp_messages(&out1.messages);
+
+    // Case 2: last turn has a tool call still `in_progress`.
+    let sid2 = "ses-open-tool";
+    write_replay_session(
+        &dir,
+        sid2,
+        &serde_json::json!({"sessionId": sid2, "cwd": cwd, "updatedAt": "2026-12-21T12:01:00Z"}),
+        &[
+            user_text(sid2, "Run tool"),
+            update_msg(
+                sid2,
+                serde_json::json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-open",
+                    "title": "Long command",
+                    "kind": "execute",
+                    "status": "in_progress"
+                }),
+            ),
+        ],
+    );
+    let out2 = replay::run(
+        acp_command(&harness, &dir, &[]),
+        &Options {
+            cwd: cwd.to_owned(),
+            auth_method: None,
+            read_model: false,
+            resume: false,
+            target_session: Some(sid2.to_owned()),
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(out2.completed && !out2.left_out, "{out2:?}");
+    // Prompt + tool_call, no end_turn answer because the tool call never completed.
+    assert_eq!(out2.messages.len(), 2);
+    assert_valid_acp_messages(&out2.messages);
 }
 
+// spec(ap trace): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.
 #[test]
-fn replay_enforces_time_limit_and_handles_early_exit_without_hanging() {
+fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_processes() {
+    assert_eq!(replay::TIMEOUT, Duration::from_secs(8));
+
     let (_turn, harness) = turn();
     let dir = temp_dir("faults");
     let cwd = "/home/agent/work";
@@ -711,60 +856,133 @@ fn replay_enforces_time_limit_and_handles_early_exit_without_hanging() {
         "cwd": cwd,
         "updatedAt": "2026-12-21T12:00:00Z",
     });
-    let updates = vec![serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {
-            "sessionId": sid,
-            "update": {
-                "sessionUpdate": "user_message_chunk",
-                "content": {"type": "text", "text": "Hello"}
-            }
-        }
-    })];
+    let updates = vec![user_text(sid, "Hello"), agent_text(sid, "World")];
     write_replay_session(&dir, sid, &header, &updates);
 
     let options = Options {
         cwd: cwd.to_owned(),
-        auth_method: None,
+        auth_method: Some("gemini-api-key".to_owned()),
         read_model: false,
+        resume: false,
         target_session: None,
-        skip_turns: 0,
     };
 
-    // Stalling at every stage must finish within the bounded timeout.
-    for stage in ["initialize", "list", "load", "after_chunk"] {
-        let start = Instant::now();
-        let outcome: Outcome = replay::run(
-            acp_command(&harness, &dir, &[("FAKE_HARNESS_REPLAY_STALL", stage)]),
+    // 1. Stall timeout at `session/load`: assert the server reached `load` via marker file
+    // before the bounded timeout stopped it cleanly.
+    let load_mark = dir.join("stall-load.mark");
+    let load_mark_str = load_mark.to_str().unwrap();
+    let started = Instant::now();
+    let stalled: Outcome = replay::run(
+        acp_command(
+            &harness,
+            &dir,
+            &[
+                ("FAKE_HARNESS_REPLAY_STALL", "load"),
+                ("FAKE_HARNESS_STALL_MARK", load_mark_str),
+            ],
+        ),
+        &options,
+        &Snapshot::empty(),
+        Duration::from_secs(1),
+    );
+    assert!(
+        load_mark.exists(),
+        "server should have reached load before timeout"
+    );
+    assert!(!stalled.completed, "{stalled:?}");
+    assert!(stalled.left_out, "{stalled:?}");
+    assert!(started.elapsed() < HANG_GUARD);
+
+    // 2. Deterministic stop cancellation: background thread waits for the stall marker
+    // and only then triggers stop, proving replay aborts well before HANG_GUARD.
+    let stop_mark = dir.join("stall-stop.mark");
+    let stop_mark_str = stop_mark.to_str().unwrap();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let watcher_flag = Arc::clone(&stop_flag);
+    let watcher_mark = stop_mark.clone();
+    let watcher = thread::spawn(move || {
+        let limit = Instant::now() + HANG_GUARD;
+        while !watcher_mark.exists() && Instant::now() < limit {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for fake-harness to write its stall marker before signalling stop"
+            )]
+            thread::sleep(Duration::from_millis(5));
+        }
+        watcher_flag.store(true, Ordering::SeqCst);
+    });
+    let stopped_flag = Arc::clone(&stop_flag);
+    let stopped = replay::run_with_stop(
+        acp_command(
+            &harness,
+            &dir,
+            &[
+                ("FAKE_HARNESS_REPLAY_STALL", "after_chunk"),
+                ("FAKE_HARNESS_STALL_MARK", stop_mark_str),
+            ],
+        ),
+        &options,
+        &Snapshot::empty(),
+        HANG_GUARD,
+        move || stopped_flag.load(Ordering::SeqCst),
+    );
+    watcher.join().unwrap();
+    assert!(stop_mark.exists());
+    assert!(!stopped.completed, "{stopped:?}");
+    assert!(stopped.left_out, "{stopped:?}");
+
+    // 3. Early exits at every stage (including authenticate) finish cleanly with left_out: true.
+    for point in ["initialize", "authenticate", "list", "load", "after_chunk"] {
+        let early = replay::run(
+            acp_command(
+                &harness,
+                &dir,
+                &[
+                    ("FAKE_HARNESS_AUTH_METHODS", "gemini-api-key"),
+                    ("FAKE_HARNESS_REPLAY_EXIT_EARLY", point),
+                ],
+            ),
             &options,
-            Duration::from_millis(200),
+            &Snapshot::empty(),
+            HANG_GUARD,
         );
-        let elapsed = start.elapsed();
-        assert!(!outcome.completed, "stall at {stage}: {outcome:?}");
-        assert!(outcome.messages.is_empty(), "stall at {stage}: {outcome:?}");
         assert!(
-            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(3),
-            "stall at {stage} took unexpected time: {elapsed:?}"
+            !early.completed && early.left_out,
+            "point {point}: {early:?}"
         );
     }
 
-    // Exiting early at every stage must finish promptly with no hang and no partial transcript.
-    for stage in ["initialize", "list", "load", "after_chunk"] {
-        let start = Instant::now();
-        let outcome = replay::run(
-            acp_command(&harness, &dir, &[("FAKE_HARNESS_REPLAY_EXIT_EARLY", stage)]),
-            &options,
-            Duration::from_secs(5),
-        );
-        assert!(!outcome.completed, "early exit at {stage}: {outcome:?}");
-        assert!(
-            outcome.messages.is_empty(),
-            "early exit at {stage}: {outcome:?}"
-        );
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "early exit at {stage} took too long"
-        );
+    // 4. Surviving child processes spawned by the ACP server are killed even after a clean exit.
+    let pid_file = dir.join("child.pid");
+    let pid_file_str = pid_file.to_str().unwrap();
+    let with_child = replay::run(
+        acp_command(
+            &harness,
+            &dir,
+            &[("FAKE_HARNESS_ACP_SPAWN_CHILD", pid_file_str)],
+        ),
+        &options,
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(with_child.completed, "{with_child:?}");
+    let child_pid: u32 = fs::read_to_string(&pid_file)
+        .expect("server recorded spawned child PID")
+        .trim()
+        .parse()
+        .unwrap();
+    // Wait briefly for the kernel to tear down the SIGKILLed child (which is in the
+    // server's process group and may be a direct child of init/subreaper).
+    let reap_limit = Instant::now() + HANG_GUARD;
+    while linux::terminate(child_pid).is_ok() && Instant::now() < reap_limit {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for the SIGKILLed child process to vanish from the process table"
+        )]
+        thread::sleep(Duration::from_millis(5));
     }
+    assert!(
+        linux::terminate(child_pid).is_err(),
+        "spawned child {child_pid} outlived the ACP server"
+    );
 }

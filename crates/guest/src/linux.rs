@@ -827,25 +827,26 @@ pub fn resize(terminal: BorrowedFd, size: Size) -> io::Result<()> {
     Ok(())
 }
 
+const SIGKILL: c_int = 9;
+const SIGTERM: c_int = 15;
+
+fn send_signal(target: c_int, signal: c_int) -> io::Result<()> {
+    // SAFETY: `kill` takes no pointer.
+    checked(unsafe { kill(target, signal) })?;
+    Ok(())
+}
+
 /// Sends the process `pid` `SIGTERM`.
 pub fn terminate(pid: u32) -> io::Result<()> {
-    const SIGTERM: c_int = 15;
     let pid = c_int::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: `kill` takes no pointer.
-    checked(unsafe { kill(pid, SIGTERM) })?;
-    Ok(())
+    send_signal(pid, SIGTERM)
 }
 
 /// Sends every process in process group `group` `SIGTERM` (or `SIGKILL` when
 /// `force` is true).
 pub fn kill_group(group: u32, force: bool) -> io::Result<()> {
-    const SIGKILL: c_int = 9;
-    const SIGTERM: c_int = 15;
     let group = c_int::try_from(group).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let signal = if force { SIGKILL } else { SIGTERM };
-    // SAFETY: `kill` takes no pointer.
-    checked(unsafe { kill(-group, signal) })?;
-    Ok(())
+    send_signal(-group, if force { SIGKILL } else { SIGTERM })
 }
 
 /// Whether the process group `group` holds a process, which includes one

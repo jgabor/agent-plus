@@ -3,37 +3,51 @@
 //! turning replayed `user_message_chunk` updates into `session/prompt` turn
 //! boundaries for the host's run transcript.
 //!
-//! Each replay pass runs inside a bounded time limit ([`TIMEOUT`]) so a
-//! stalled or crashing ACP server can never hang a run's exit. On `--resume`,
-//! [`baseline`] runs before the harness starts to count the turns already in
-//! the session, and [`run`] skips that many turns after the harness exits so
-//! the transcript holds only newly added turns.
+//! Each replay pass runs inside a bounded time limit ([`TIMEOUT`]) and ends
+//! early on a stop signal so a stalled or crashing ACP server can never hang a
+//! run's exit. Whenever the guest may hold prior sessions (`PERSIST sessions`,
+//! `PERSIST home`, or `--resume`), [`snapshot`] records pre-run session IDs,
+//! timestamps, and (for `--resume`) the update stream position so [`run`] emits
+//! only sessions and turns created or added by the current run.
 
+use crate::agent;
 use crate::linux;
-use crate::session::Lines;
+use crate::session::{
+    Lines, authenticate_line, check_initialize_auth, encode_line, fallback_auth, initialize_line,
+    refuse_unexpected,
+};
 use acp::{
     Answer, ConfigOption, Content, Envelope, Error, Id, LoadSession, MAX_MESSAGE, Message, Method,
-    Notification, Refusal, Request, SessionUpdate, StopReason, TranscriptMeta, VERSION, Value,
+    Notification, Request, SessionUpdate, StopReason, ToolStatus, TranscriptMeta, VERSION, Value,
 };
 use extensions::json;
-use std::io::{ErrorKind, Read, Write};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Sender};
-use std::thread;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long one replay pass (`initialize` through `session/load`) may run
-/// before the guest stops the ACP server and finishes cleanly.
-pub const TIMEOUT: Duration = Duration::from_secs(15);
+/// before the guest stops the ACP server and finishes cleanly. Kept strictly
+/// below the host's 10-second `ap stop` grace window.
+pub const TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Maximum `poll` slice inside a replay loop so a stop signal aborts the
+/// replay promptly.
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// How long to wait for the ACP server to exit cleanly after closing its
 /// standard input before signaling its process group.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(200);
 
-/// Maximum buffered bytes of replayed transcript messages in guest memory.
-const MAX_REPLAY_BYTES: usize = 64 << 20;
+/// Maximum buffered bytes of replayed transcript messages in guest memory,
+/// matching SPEC.md's 256 MiB transcript limit.
+const MAX_REPLAY_BYTES: usize = 256 << 20;
+
+/// Maximum `session/list` pages to follow via `nextCursor` so a looping server
+/// cannot spin indefinitely.
+const MAX_LIST_PAGES: usize = 64;
 
 /// Read chunk size from the ACP server's standard output.
 const READ_CHUNK: usize = 64 << 10;
@@ -41,82 +55,131 @@ const READ_CHUNK: usize = 64 << 10;
 /// Options that steer one ACP replay pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Working directory passed to `session/list` and `session/load`.
+    /// Working directory passed to `session/load` when a session has no listed
+    /// directory of its own.
     pub cwd: String,
     /// Optional ACP authentication method ID to use in `authenticate`.
     pub auth_method: Option<String>,
     /// Whether to attach `ap/model` from `session/load`'s `configOptions`
     /// `model`-category entry to each emitted turn's answer.
     pub read_model: bool,
-    /// Specific session ID to load (e.g. from `--resume`), or `None` to pick
-    /// the newest non-child session from `session/list`.
+    /// Whether this run resumed an existing session (`--resume`).
+    pub resume: bool,
+    /// Specific session ID resolved on the host for `--resume`, if known.
     pub target_session: Option<String>,
-    /// Number of initial turns to skip (pre-run baseline on `--resume`).
-    pub skip_turns: usize,
 }
 
-/// The outcome of one ACP replay pass.
+/// Pre-run snapshot of non-child sessions present before the harness started.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Non-child sessions present before the run: `session_id -> updatedAt`.
+    pub prior: BTreeMap<String, Option<String>>,
+    /// For a resumed run, the resumed session's ID and the count of
+    /// `session/update` notifications belonging to it before the run started.
+    pub resumed: Option<(String, usize)>,
+}
+
+impl Snapshot {
+    /// An empty snapshot for a fresh VM with no persisted sessions.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+}
+
+/// The outcome of one post-exit ACP replay pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// The session ID that was loaded, if any session was found and loaded.
-    pub session_id: Option<String>,
-    /// Total number of turns present in the loaded session (before skipping).
-    pub total_turns: usize,
+    /// The session IDs that were loaded, in replay order.
+    pub session_ids: Vec<String>,
     /// Emitted ACP JSON-RPC messages (each without trailing newline) for the
     /// kept turns, ready to stream as `ToHost::Acp`.
     pub messages: Vec<Vec<u8>>,
-    /// Whether the replay completed cleanly (as opposed to timing out, exiting
-    /// early, or failing with an ACP error).
+    /// Whether the replay completed cleanly (as opposed to timing out, being
+    /// stopped, exiting early, overflowing, or failing with an ACP error).
     pub completed: bool,
+    /// Whether something was left out (error, timeout, stop, oversized message,
+    /// or transcript size cap).
+    pub left_out: bool,
 }
 
 impl Outcome {
     fn failed() -> Self {
         Outcome {
-            session_id: None,
-            total_turns: 0,
+            session_ids: Vec::new(),
             messages: Vec::new(),
             completed: false,
+            left_out: true,
         }
     }
 }
 
-/// Captures the pre-run baseline `(session_id, total_turns)` before a resumed
-/// run starts, running `command` with `options` within `timeout`. Returns
-/// `None` if no baseline could be established.
-pub fn baseline(command: Command, options: &Options, timeout: Duration) -> Option<(String, usize)> {
-    let mut base = options.clone();
-    base.read_model = false;
-    base.skip_turns = usize::MAX;
-    let outcome = run(command, &base, timeout);
-    if !outcome.completed {
-        return None;
-    }
-    Some((outcome.session_id?, outcome.total_turns))
+/// Captures the pre-run [`Snapshot`] before a run starts, running `command`
+/// with `options` within `timeout`. Returns `None` if the snapshot could not
+/// be completed cleanly.
+pub fn snapshot(command: Command, options: &Options, timeout: Duration) -> Option<Snapshot> {
+    snapshot_with_stop(command, options, timeout, || false)
+}
+
+/// Like [`snapshot`], aborting early if `stop()` becomes true.
+pub fn snapshot_with_stop(
+    command: Command,
+    options: &Options,
+    timeout: Duration,
+    stop: impl Fn() -> bool,
+) -> Option<Snapshot> {
+    let replayer = Replayer::new_snapshot(options.clone());
+    let finished = drive(command, replayer, timeout, stop)?;
+    finished.into_snapshot()
 }
 
 /// Runs `command` (the harness's ACP server) offline within `timeout`,
-/// authenticates when configured, lists and loads the session, converts
-/// `user_message_chunk` updates into `session/prompt` turns, and returns the
-/// emitted ACP messages.
-pub fn run(mut command: Command, options: &Options, timeout: Duration) -> Outcome {
+/// authenticates when configured, lists and loads every session created or
+/// changed since `snapshot`, converts `user_message_chunk` updates into
+/// `session/prompt` turns, and returns the emitted ACP messages.
+pub fn run(command: Command, options: &Options, snapshot: &Snapshot, timeout: Duration) -> Outcome {
+    run_with_stop(command, options, snapshot, timeout, || false)
+}
+
+/// Like [`run`], aborting early if `stop()` becomes true.
+pub fn run_with_stop(
+    command: Command,
+    options: &Options,
+    snapshot: &Snapshot,
+    timeout: Duration,
+    stop: impl Fn() -> bool,
+) -> Outcome {
+    let replayer = Replayer::new_replay(options.clone(), snapshot.clone());
+    match drive(command, replayer, timeout, stop) {
+        Some(finished) => finished.into_outcome(),
+        None => Outcome::failed(),
+    }
+}
+
+/// Drives `replayer` against a spawned ACP server process group until it
+/// finishes, times out, hits `stop()`, or exits, then terminates the server
+/// and any surviving processes in its process group.
+fn drive(
+    mut command: Command,
+    (mut replayer, initial): (Replayer, Vec<Vec<u8>>),
+    timeout: Duration,
+    stop: impl Fn() -> bool,
+) -> Option<Replayer> {
+    if stop() {
+        return None;
+    }
     command
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let (mut child, status) = match linux::spawn(&mut command) {
-        Ok(spawned) => spawned,
-        Err(_) => return Outcome::failed(),
-    };
+    let (mut child, status) = linux::spawn(&mut command).ok()?;
     let pid = child.id();
     let Some(mut stdout) = child.stdout.take() else {
         let _ = linux::kill_group(pid, true);
         let _ = status.recv_timeout(SHUTDOWN_GRACE);
-        return Outcome::failed();
+        return None;
     };
-    let writer = spawn_writer(child.stdin.take());
-    let (mut replayer, initial) = Replayer::new(options.clone());
+    let writer = agent::write_lines(child.stdin.take());
     for line in initial {
         let _ = writer.send(Some(line));
     }
@@ -124,13 +187,19 @@ pub fn run(mut command: Command, options: &Options, timeout: Duration) -> Outcom
     let deadline = Instant::now() + timeout;
     let mut buf = vec![0u8; READ_CHUNK];
     while !replayer.is_finished() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if stop() {
+            replayer.abort();
             break;
         }
-        let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            replayer.abort();
+            break;
+        }
+        let slice = remaining.min(STOP_POLL);
+        let wait_ms = slice.as_millis().clamp(1, i32::MAX as u128) as i32;
         match linux::readable_within(stdout.as_fd(), wait_ms) {
-            Ok(false) => break,
+            Ok(false) => continue,
             Ok(true) => match stdout.read(&mut buf) {
                 Ok(0) => break,
                 Ok(count) => {
@@ -145,40 +214,50 @@ pub fn run(mut command: Command, options: &Options, timeout: Duration) -> Outcom
         }
     }
 
-    // Close stdin and stop the ACP server's process group cleanly.
+    // Close stdin/stdout, reap the ACP server, and ensure no child processes
+    // (such as MCP servers spawned by the ACP server) outlive it.
     drop(writer);
     drop(stdout);
-    if replayer.is_completed() {
-        if status.recv_timeout(SHUTDOWN_GRACE).is_err() {
+    let completed = replayer.is_completed();
+    let mut exited = if completed {
+        status.recv_timeout(SHUTDOWN_GRACE).is_ok()
+    } else {
+        status.try_recv().is_ok()
+    };
+    if !exited {
+        if completed {
             let _ = linux::kill_group(pid, false);
-            if status.recv_timeout(Duration::from_millis(100)).is_err() {
-                let _ = linux::kill_group(pid, true);
-                let _ = status.recv_timeout(SHUTDOWN_GRACE);
-            }
+            exited = status.recv_timeout(Duration::from_millis(100)).is_ok();
         }
-    } else if status.try_recv().is_err() {
+        if !exited {
+            let _ = linux::kill_group(pid, true);
+            let _ = status.recv_timeout(SHUTDOWN_GRACE);
+        }
+    }
+    if linux::group_runs(pid) {
         let _ = linux::kill_group(pid, true);
-        let _ = status.recv_timeout(SHUTDOWN_GRACE);
     }
 
-    replayer.into_outcome()
+    Some(replayer)
 }
 
-/// Writes outgoing lines to the ACP server on a dedicated thread so a stalled
-/// server that stops reading stdin can never block the replay loop.
-fn spawn_writer(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
-    let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
-    thread::spawn(move || {
-        let Some(mut stdin) = stdin else {
-            return;
-        };
-        while let Ok(Some(line)) = rx.recv() {
-            if stdin.write_all(&line).is_err() || stdin.flush().is_err() {
-                return;
-            }
-        }
-    });
-    tx
+/// One non-child session returned by `session/list`.
+#[derive(Debug, Clone)]
+struct ListedSession {
+    id: String,
+    cwd: String,
+    updated_at: Option<String>,
+}
+
+/// One session queued for `session/load`.
+#[derive(Debug, Clone)]
+struct LoadTarget {
+    id: String,
+    cwd: String,
+    updated_at: Option<String>,
+    /// Number of initial `session/update` notifications belonging to this
+    /// session to skip before starting turn assembly.
+    skip_updates: usize,
 }
 
 /// Buffered turn accumulated from replayed `session/update` notifications.
@@ -188,55 +267,102 @@ struct Turn {
     /// True once any non-user update has been attached to this turn, so a
     /// subsequent `user_message_chunk` begins the next turn.
     has_updates: bool,
+    /// Tool call IDs still `pending` or `in_progress` in this turn.
+    open_tool_calls: BTreeSet<String>,
+}
+
+/// Mode of [`Replayer`].
+enum Mode {
+    /// Pre-run snapshot: list prior sessions and (when resuming) count updates
+    /// in the resumed session without buffering message bytes.
+    Snapshot,
+    /// Post-run replay: list and load every session created or changed since
+    /// the pre-run snapshot.
+    Replay { snapshot: Snapshot },
 }
 
 /// Pure ACP replay state machine: takes bytes from the ACP server's stdout
 /// and returns lines to send to its stdin until finished.
 struct Replayer {
     options: Options,
+    mode: Mode,
     stage: Stage,
     next_id: i64,
     authenticated: bool,
     terminal_auth: Vec<String>,
     lines: Lines,
+    /// Sessions accumulated across `session/list` pages.
+    listed: Vec<ListedSession>,
+    /// Pagination cursors already requested to guard against loops.
+    seen_cursors: BTreeSet<String>,
+    list_pages: usize,
+    /// Queue of sessions to load after `session/list` finishes.
+    queue: VecDeque<LoadTarget>,
+    /// Active `session/load` per-session buffers.
     preamble: Vec<Vec<u8>>,
     turns: Vec<Turn>,
+    seen_updates: usize,
+    /// Accumulated output across loaded sessions.
+    loaded_sessions: Vec<String>,
+    emitted_messages: Vec<Vec<u8>>,
+    emitted_turn_id: i64,
     buffered_bytes: usize,
     overflowed: bool,
+    left_out: bool,
+    /// Snapshot result when in [`Mode::Snapshot`].
+    snapshot_result: Option<Snapshot>,
 }
 
 enum Stage {
     Initializing { id: i64 },
-    Authenticating { id: i64 },
-    Listing { id: i64 },
-    Loading { id: i64, session_id: String },
-    Done(Outcome),
-    Failed,
+    Authenticating { id: i64, resume: AfterAuth },
+    Listing { id: i64, cursor: Option<String> },
+    Loading { id: i64, target: LoadTarget },
+    Done { completed: bool },
+}
+
+#[derive(Clone)]
+enum AfterAuth {
+    List { cursor: Option<String> },
+    Load(LoadTarget),
 }
 
 impl Replayer {
-    fn new(options: Options) -> (Self, Vec<Vec<u8>>) {
+    fn new_snapshot(options: Options) -> (Self, Vec<Vec<u8>>) {
+        Self::new(options, Mode::Snapshot)
+    }
+
+    fn new_replay(options: Options, snapshot: Snapshot) -> (Self, Vec<Vec<u8>>) {
+        Self::new(options, Mode::Replay { snapshot })
+    }
+
+    fn new(options: Options, mode: Mode) -> (Self, Vec<Vec<u8>>) {
         let mut replayer = Replayer {
             options,
-            stage: Stage::Failed,
-            next_id: 0,
+            mode,
+            stage: Stage::Done { completed: false },
+            next_id: 1,
             authenticated: false,
             terminal_auth: Vec::new(),
             lines: Lines::new(),
+            listed: Vec::new(),
+            seen_cursors: BTreeSet::new(),
+            list_pages: 0,
+            queue: VecDeque::new(),
             preamble: Vec::new(),
             turns: Vec::new(),
+            seen_updates: 0,
+            loaded_sessions: Vec::new(),
+            emitted_messages: Vec::new(),
+            emitted_turn_id: 0,
             buffered_bytes: 0,
             overflowed: false,
+            left_out: false,
+            snapshot_result: None,
         };
         let id = replayer.alloc_id();
         replayer.stage = Stage::Initializing { id };
-        let request = Message::Request {
-            id: Id::Number(id),
-            request: Request::Initialize {
-                protocol_version: VERSION,
-            },
-        };
-        let initial = encode_line(&request).into_iter().collect();
+        let initial = initialize_line(id).into_iter().collect();
         (replayer, initial)
     }
 
@@ -247,17 +373,35 @@ impl Replayer {
     }
 
     fn is_finished(&self) -> bool {
-        matches!(self.stage, Stage::Done(_) | Stage::Failed)
+        matches!(self.stage, Stage::Done { .. })
     }
 
     fn is_completed(&self) -> bool {
-        matches!(self.stage, Stage::Done(_))
+        matches!(self.stage, Stage::Done { completed: true })
+    }
+
+    fn abort(&mut self) {
+        if !self.is_finished() {
+            self.left_out = true;
+            self.stage = Stage::Done { completed: false };
+        }
+    }
+
+    fn into_snapshot(self) -> Option<Snapshot> {
+        match self.stage {
+            Stage::Done { completed: true } => self.snapshot_result,
+            _ => None,
+        }
     }
 
     fn into_outcome(self) -> Outcome {
-        match self.stage {
-            Stage::Done(outcome) => outcome,
-            _ => Outcome::failed(),
+        let completed = matches!(self.stage, Stage::Done { completed: true }) && !self.overflowed;
+        let left_out = self.left_out || !completed;
+        Outcome {
+            session_ids: self.loaded_sessions,
+            messages: self.emitted_messages,
+            completed,
+            left_out,
         }
     }
 
@@ -268,213 +412,360 @@ impl Replayer {
             if self.is_finished() {
                 break;
             }
-            out.extend(self.handle_line(&line));
+            out.extend(self.message(&line));
         }
         out
     }
 
-    fn handle_line(&mut self, line: &[u8]) -> Vec<Vec<u8>> {
-        match acp::read(line) {
-            Ok(Message::Response { id, result }) => self.handle_response(id, result),
-            Ok(Message::Notification(Notification::Update { update, .. })) => {
-                if let Stage::Loading { session_id, .. } = &self.stage {
-                    let session_id = session_id.clone();
-                    self.record_update(&session_id, update);
+    fn message(&mut self, line: &[u8]) -> Vec<Vec<u8>> {
+        let parsed = acp::read(line);
+        match parsed {
+            Ok(Message::Response { id, result }) => self.answered(id, result),
+            Ok(Message::Notification(Notification::Update { session_id, update })) => {
+                if let Stage::Loading { target, .. } = &self.stage
+                    && session_id == target.id
+                {
+                    let skip = target.skip_updates;
+                    let target_id = target.id.clone();
+                    self.record_update(&target_id, skip, update);
                 }
                 Vec::new()
             }
-            Ok(Message::Request { id, request }) => {
-                let why = format!("ap replay doesn't answer {}", request.method().name());
-                encode_line(&refusal(id, Error::METHOD_NOT_FOUND, &why))
-                    .into_iter()
-                    .collect()
-            }
-            Err(Refusal::UnknownMethod {
-                id: Some(id),
-                method,
-            }) => {
-                let why = format!("ap replay doesn't answer {method}");
-                encode_line(&refusal(id, Error::METHOD_NOT_FOUND, &why))
-                    .into_iter()
-                    .collect()
-            }
-            Err(Refusal::Invalid {
-                id: Some(id), why, ..
-            }) => encode_line(&refusal(id, Error::INVALID_PARAMS, &why.0))
+            Err(_) if self.try_record_session_info_update(line) => Vec::new(),
+            other => refuse_unexpected(other)
+                .and_then(|msg| encode_line(&msg))
                 .into_iter()
                 .collect(),
-            Err(Refusal::Invalid {
-                id: None,
-                method: Method::Update,
-                ..
-            }) => {
-                if let Stage::Loading { session_id, .. } = &self.stage
-                    && let Some(preserved) = parse_session_info_update(line, session_id)
-                {
-                    self.push_update_bytes(preserved);
-                }
-                Vec::new()
-            }
-            _ => Vec::new(),
         }
     }
 
-    fn handle_response(&mut self, id: Id, result: Result<Value, Error>) -> Vec<Vec<u8>> {
-        match (&self.stage, id) {
-            (Stage::Initializing { id: expected }, Id::Number(got)) if got == *expected => {
+    /// Preserves ACP `session_info_update` notifications belonging to the
+    /// currently loading session (which `crates/acp`'s `SessionUpdate` omits
+    /// for live control sessions, but OpenCode emits during compaction replay).
+    fn try_record_session_info_update(&mut self, line: &[u8]) -> bool {
+        let Stage::Loading { target, .. } = &self.stage else {
+            return false;
+        };
+        let target_id = target.id.clone();
+        let skip = target.skip_updates;
+        let Some(normalized) = parse_session_info_update(line, &target_id) else {
+            return false;
+        };
+        self.seen_updates += 1;
+        if matches!(self.mode, Mode::Snapshot) || self.seen_updates <= skip {
+            return true;
+        }
+        self.push_update_bytes(normalized);
+        true
+    }
+
+    fn answered(&mut self, id: Id, result: Result<Value, Error>) -> Vec<Vec<u8>> {
+        let stage = std::mem::replace(&mut self.stage, Stage::Done { completed: false });
+        match (stage, id) {
+            (Stage::Initializing { id: expected }, Id::Number(got)) if got == expected => {
                 match result.map(|val| Answer::read(Method::Initialize, &val)) {
                     Ok(Ok(Answer::Initialize {
                         protocol_version: VERSION,
                         auth_methods,
                         ..
                     })) => {
-                        self.terminal_auth = auth_methods
-                            .iter()
-                            .filter(|method| method.terminal)
-                            .map(|method| method.id.clone())
-                            .collect();
-                        if let Some(method_id) = self.options.auth_method.clone()
-                            && auth_methods
-                                .iter()
-                                .any(|method| !method.terminal && method.id == method_id)
-                        {
-                            self.send_authenticate(method_id)
+                        let (terminal_auth, authenticate) = check_initialize_auth(
+                            &auth_methods,
+                            self.options.auth_method.as_deref(),
+                        );
+                        self.terminal_auth = terminal_auth;
+                        if let Some(method_id) = authenticate {
+                            self.send_authenticate(method_id, AfterAuth::List { cursor: None })
                         } else {
-                            self.send_list()
+                            self.send_list(None)
                         }
                     }
                     _ => self.fail(),
                 }
             }
-            (Stage::Authenticating { id: expected }, Id::Number(got)) if got == *expected => {
+            (
+                Stage::Authenticating {
+                    id: expected,
+                    resume,
+                },
+                Id::Number(got),
+            ) if got == expected => {
                 match result.map(|val| Answer::read(Method::Authenticate, &val)) {
-                    Ok(Ok(Answer::Authenticate)) => self.send_list(),
-                    _ => self.fail(),
-                }
-            }
-            (Stage::Listing { id: expected }, Id::Number(got)) if got == *expected => {
-                match result {
-                    Ok(val) => {
-                        if Answer::read(Method::ListSessions, &val).is_err() {
-                            return self.fail();
+                    Ok(Ok(Answer::Authenticate)) => {
+                        self.authenticated = true;
+                        match resume {
+                            AfterAuth::List { cursor } => self.send_list(cursor),
+                            AfterAuth::Load(target) => self.send_load(target),
                         }
-                        match select_session(
-                            &val,
-                            &self.options.cwd,
-                            self.options.target_session.as_deref(),
-                        ) {
-                            Some(session_id) => self.send_load(session_id),
-                            None => {
-                                self.stage = Stage::Done(Outcome {
-                                    session_id: None,
-                                    total_turns: 0,
-                                    messages: Vec::new(),
-                                    completed: true,
-                                });
-                                Vec::new()
-                            }
-                        }
-                    }
-                    Err(error) if error.code == Error::AUTH_REQUIRED && !self.authenticated => {
-                        if let Some(method_id) = self.options.auth_method.clone()
-                            && !self.terminal_auth.iter().any(|id| id == &method_id)
-                        {
-                            self.send_authenticate(method_id)
-                        } else {
-                            self.fail()
-                        }
-                    }
-                    Err(_) => self.fail(),
-                }
-            }
-            (Stage::Loading { id: expected, .. }, Id::Number(got)) if got == *expected => {
-                let Stage::Loading { session_id, .. } =
-                    std::mem::replace(&mut self.stage, Stage::Failed)
-                else {
-                    unreachable!();
-                };
-                match result.map(|val| Answer::read(Method::LoadSession, &val)) {
-                    Ok(Ok(Answer::LoadSession { config_options, .. })) => {
-                        let model = if self.options.read_model {
-                            config_options
-                                .iter()
-                                .find_map(ConfigOption::model)
-                                .filter(|model| !model.is_empty())
-                                .map(str::to_owned)
-                        } else {
-                            None
-                        };
-                        self.finish(session_id, model);
-                        Vec::new()
                     }
                     _ => self.fail(),
                 }
             }
-            _ => Vec::new(),
-        }
-    }
-
-    fn send_authenticate(&mut self, method_id: String) -> Vec<Vec<u8>> {
-        self.authenticated = true;
-        let id = self.alloc_id();
-        let request = Message::Request {
-            id: Id::Number(id),
-            request: Request::Authenticate { method_id },
-        };
-        match encode_line(&request) {
-            Some(line) => {
-                self.stage = Stage::Authenticating { id };
-                vec![line]
-            }
-            None => self.fail(),
-        }
-    }
-
-    fn send_list(&mut self) -> Vec<Vec<u8>> {
-        let id = self.alloc_id();
-        let request = Message::Request {
-            id: Id::Number(id),
-            request: Request::ListSessions {
-                cwd: Some(self.options.cwd.clone()),
-                cursor: None,
+            (
+                Stage::Listing {
+                    id: expected,
+                    cursor,
+                },
+                Id::Number(got),
+            ) if got == expected => match result {
+                Ok(val) => self.handle_list_page(&val),
+                Err(error) => {
+                    if let Some(method_id) = fallback_auth(
+                        &error,
+                        self.authenticated,
+                        self.options.auth_method.as_deref(),
+                        &self.terminal_auth,
+                    ) {
+                        let method_id = method_id.to_owned();
+                        self.send_authenticate(method_id, AfterAuth::List { cursor })
+                    } else {
+                        self.fail()
+                    }
+                }
             },
-        };
-        match encode_line(&request) {
-            Some(line) => {
-                self.stage = Stage::Listing { id };
-                vec![line]
+            (
+                Stage::Loading {
+                    id: expected,
+                    target,
+                },
+                Id::Number(got),
+            ) if got == expected => match result {
+                Ok(val) => match Answer::read(Method::LoadSession, &val) {
+                    Ok(Answer::LoadSession { config_options, .. }) => {
+                        self.handle_loaded(target, &config_options)
+                    }
+                    _ => self.fail(),
+                },
+                Err(error) => {
+                    if let Some(method_id) = fallback_auth(
+                        &error,
+                        self.authenticated,
+                        self.options.auth_method.as_deref(),
+                        &self.terminal_auth,
+                    ) {
+                        let method_id = method_id.to_owned();
+                        self.reset_session_buffers();
+                        self.send_authenticate(method_id, AfterAuth::Load(target))
+                    } else {
+                        self.fail()
+                    }
+                }
+            },
+            (stage, _) => {
+                self.stage = stage;
+                Vec::new()
             }
-            None => self.fail(),
         }
     }
 
-    fn send_load(&mut self, session_id: String) -> Vec<Vec<u8>> {
+    fn fail(&mut self) -> Vec<Vec<u8>> {
+        self.left_out = true;
+        self.stage = Stage::Done { completed: false };
+        Vec::new()
+    }
+
+    fn send_authenticate(&mut self, method_id: String, resume: AfterAuth) -> Vec<Vec<u8>> {
+        let id = self.alloc_id();
+        let Some(line) = authenticate_line(id, method_id) else {
+            return self.fail();
+        };
+        self.stage = Stage::Authenticating { id, resume };
+        vec![line]
+    }
+
+    fn send_list(&mut self, cursor: Option<String>) -> Vec<Vec<u8>> {
+        let id = self.alloc_id();
+        let mut params = Vec::new();
+        if let Some(ref c) = cursor {
+            params.push(("cursor".to_owned(), Value::String(c.clone())));
+        }
+        let payload = Value::Object(vec![
+            ("jsonrpc".to_owned(), Value::String("2.0".to_owned())),
+            ("id".to_owned(), Value::Number(id.to_string())),
+            (
+                "method".to_owned(),
+                Value::String("session/list".to_owned()),
+            ),
+            ("params".to_owned(), Value::Object(params)),
+        ]);
+        let Some(mut text) = json::line(&payload) else {
+            return self.fail();
+        };
+        if text.len() > MAX_MESSAGE {
+            return self.fail();
+        }
+        text.push('\n');
+        self.stage = Stage::Listing { id, cursor };
+        vec![text.into_bytes()]
+    }
+
+    fn handle_list_page(&mut self, result: &Value) -> Vec<Vec<u8>> {
+        let Some(sessions) = result.get("sessions").and_then(Value::as_array) else {
+            return self.fail();
+        };
+        for entry in sessions {
+            if is_child_session(entry) {
+                continue;
+            }
+            let (Some(id), Some(cwd)) = (
+                entry.get("sessionId").and_then(Value::as_str),
+                entry.get("cwd").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let updated_at = entry
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if !self.listed.iter().any(|existing| existing.id == id) {
+                self.listed.push(ListedSession {
+                    id: id.to_owned(),
+                    cwd: cwd.to_owned(),
+                    updated_at,
+                });
+            }
+        }
+        self.list_pages += 1;
+        if let Some(next_cursor) = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            && self.list_pages < MAX_LIST_PAGES
+            && self.seen_cursors.insert(next_cursor.to_owned())
+        {
+            return self.send_list(Some(next_cursor.to_owned()));
+        }
+        self.after_list()
+    }
+
+    fn after_list(&mut self) -> Vec<Vec<u8>> {
+        match &self.mode {
+            Mode::Snapshot => {
+                let prior = self.prior_map();
+                if let Some(target_id) = self.options.target_session.clone() {
+                    let cwd = self
+                        .listed
+                        .iter()
+                        .find(|s| s.id == target_id)
+                        .map_or_else(|| self.options.cwd.clone(), |s| s.cwd.clone());
+                    let target = LoadTarget {
+                        id: target_id,
+                        cwd,
+                        updated_at: None,
+                        skip_updates: 0,
+                    };
+                    return self.send_load(target);
+                }
+                if self.options.resume
+                    && let Some(newest) = newest_session(&self.listed, &self.options.cwd)
+                {
+                    let target = LoadTarget {
+                        id: newest.id.clone(),
+                        cwd: newest.cwd.clone(),
+                        updated_at: newest.updated_at.clone(),
+                        skip_updates: 0,
+                    };
+                    return self.send_load(target);
+                }
+                self.snapshot_result = Some(Snapshot {
+                    prior,
+                    resumed: None,
+                });
+                self.stage = Stage::Done { completed: true };
+                Vec::new()
+            }
+            Mode::Replay { snapshot } => {
+                let targets = select_replay_targets(&self.listed, &self.options, snapshot);
+                self.queue = targets.into_iter().collect();
+                self.load_next()
+            }
+        }
+    }
+
+    fn prior_map(&self) -> BTreeMap<String, Option<String>> {
+        self.listed
+            .iter()
+            .map(|s| (s.id.clone(), s.updated_at.clone()))
+            .collect()
+    }
+
+    fn load_next(&mut self) -> Vec<Vec<u8>> {
+        if self.overflowed {
+            self.left_out = true;
+            self.stage = Stage::Done { completed: false };
+            return Vec::new();
+        }
+        match self.queue.pop_front() {
+            Some(target) => {
+                self.reset_session_buffers();
+                self.send_load(target)
+            }
+            None => {
+                self.stage = Stage::Done { completed: true };
+                Vec::new()
+            }
+        }
+    }
+
+    fn reset_session_buffers(&mut self) {
+        self.preamble.clear();
+        self.turns.clear();
+        self.seen_updates = 0;
+    }
+
+    fn send_load(&mut self, target: LoadTarget) -> Vec<Vec<u8>> {
         let id = self.alloc_id();
         let request = Message::Request {
             id: Id::Number(id),
             request: Request::LoadSession(LoadSession {
-                session_id: session_id.clone(),
-                cwd: self.options.cwd.clone(),
+                session_id: target.id.clone(),
+                cwd: target.cwd.clone(),
                 mcp_servers: Vec::new(),
                 additional_directories: Vec::new(),
                 system_prompt: None,
             }),
         };
-        match encode_line(&request) {
-            Some(line) => {
-                self.stage = Stage::Loading { id, session_id };
-                vec![line]
+        let Some(line) = encode_line(&request) else {
+            return self.fail();
+        };
+        self.stage = Stage::Loading { id, target };
+        vec![line]
+    }
+
+    fn handle_loaded(
+        &mut self,
+        target: LoadTarget,
+        config_options: &[ConfigOption],
+    ) -> Vec<Vec<u8>> {
+        match &self.mode {
+            Mode::Snapshot => {
+                let prior = self.prior_map();
+                self.snapshot_result = Some(Snapshot {
+                    prior,
+                    resumed: Some((target.id, self.seen_updates)),
+                });
+                self.stage = Stage::Done { completed: true };
+                Vec::new()
             }
-            None => self.fail(),
+            Mode::Replay { .. } => {
+                let model = self
+                    .options
+                    .read_model
+                    .then(|| config_options.iter().find_map(ConfigOption::model))
+                    .flatten()
+                    .map(str::to_owned);
+                self.emit_session_turns(&target, model);
+                self.loaded_sessions.push(target.id);
+                self.load_next()
+            }
         }
     }
 
-    fn fail(&mut self) -> Vec<Vec<u8>> {
-        self.stage = Stage::Failed;
-        Vec::new()
-    }
-
-    fn record_update(&mut self, session_id: &str, update: SessionUpdate) {
+    fn record_update(&mut self, session_id: &str, skip_updates: usize, update: SessionUpdate) {
+        self.seen_updates += 1;
+        if matches!(self.mode, Mode::Snapshot) || self.seen_updates <= skip_updates {
+            return;
+        }
         if self.overflowed {
             return;
         }
@@ -483,6 +774,7 @@ impl Replayer {
                 let size = content_size(&content);
                 if self.buffered_bytes.saturating_add(size) > MAX_REPLAY_BYTES {
                     self.overflowed = true;
+                    self.left_out = true;
                     return;
                 }
                 self.buffered_bytes += size;
@@ -501,15 +793,20 @@ impl Replayer {
                     prompt: vec![content],
                     updates: Vec::new(),
                     has_updates: false,
+                    open_tool_calls: BTreeSet::new(),
                 });
             }
             other => {
+                if let Some(turn) = self.turns.last_mut() {
+                    track_tool_status(&mut turn.open_tool_calls, &other);
+                }
                 let message = Message::Notification(Notification::Update {
                     session_id: session_id.to_owned(),
                     update: other,
                 });
-                if let Ok(line) = message.write() {
-                    self.push_update_bytes(line.into_bytes());
+                match message.write() {
+                    Ok(line) => self.push_update_bytes(line.into_bytes()),
+                    Err(_) => self.left_out = true,
                 }
             }
         }
@@ -521,6 +818,7 @@ impl Replayer {
         }
         if self.buffered_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
             self.overflowed = true;
+            self.left_out = true;
             return;
         }
         self.buffered_bytes += bytes.len();
@@ -533,114 +831,268 @@ impl Replayer {
         }
     }
 
-    fn finish(&mut self, session_id: String, model: Option<String>) {
-        let total_turns = self.turns.len();
-        let mut messages = Vec::new();
-        if self.options.skip_turns == 0 {
-            messages.extend(std::mem::take(&mut self.preamble));
+    fn emit_session_turns(&mut self, target: &LoadTarget, model: Option<String>) {
+        if target.skip_updates == 0 {
+            self.emitted_messages
+                .extend(std::mem::take(&mut self.preamble));
+        } else {
+            self.preamble.clear();
         }
         let meta = TranscriptMeta {
             time: None,
             usage: None,
             model,
         };
-        let mut emitted_id: i64 = 0;
-        for turn in std::mem::take(&mut self.turns)
-            .into_iter()
-            .skip(self.options.skip_turns)
-        {
-            emitted_id += 1;
-            let id = Id::Number(emitted_id);
+        let turns = std::mem::take(&mut self.turns);
+        let total = turns.len();
+        for (index, turn) in turns.into_iter().enumerate() {
+            let is_last = index + 1 == total;
+            self.emitted_turn_id += 1;
+            let id = Id::Number(self.emitted_turn_id);
             let prompt_msg = Message::Request {
                 id: id.clone(),
                 request: Request::Prompt {
-                    session_id: session_id.clone(),
+                    session_id: target.id.clone(),
                     prompt: turn.prompt,
                 },
             };
             let Ok(prompt_line) = prompt_msg.write() else {
+                self.left_out = true;
                 continue;
             };
-            messages.push(prompt_line.into_bytes());
-            messages.extend(turn.updates);
+            self.emitted_messages.push(prompt_line.into_bytes());
+            self.emitted_messages.extend(turn.updates);
+            let cut_short = is_last
+                && (self.overflowed || !turn.has_updates || !turn.open_tool_calls.is_empty());
+            if cut_short {
+                continue;
+            }
             let answer_result = Answer::Prompt {
                 stop_reason: StopReason::EndTurn,
             }
             .value_with_meta(&meta);
-            if let Ok(result) = answer_result
-                && let Ok(answer_line) = (Message::Response {
+            match answer_result.ok().and_then(|result| {
+                (Message::Response {
                     id,
                     result: Ok(result),
                 })
                 .write()
-            {
-                messages.push(answer_line.into_bytes());
+                .ok()
+            }) {
+                Some(answer_line) => self.emitted_messages.push(answer_line.into_bytes()),
+                None => self.left_out = true,
             }
         }
-        self.stage = Stage::Done(Outcome {
-            session_id: Some(session_id),
-            total_turns,
-            messages,
-            completed: true,
+    }
+}
+
+/// Tracks unfinished tool calls (`pending` or `in_progress`) within a turn.
+fn track_tool_status(open: &mut BTreeSet<String>, update: &SessionUpdate) {
+    match update {
+        SessionUpdate::ToolCall(call) => match call.status {
+            ToolStatus::Completed | ToolStatus::Failed => {
+                open.remove(&call.id);
+            }
+            ToolStatus::Pending | ToolStatus::InProgress => {
+                open.insert(call.id.clone());
+            }
+        },
+        SessionUpdate::ToolCallUpdate(update) => match update.status {
+            Some(ToolStatus::Completed | ToolStatus::Failed) => {
+                open.remove(&update.id);
+            }
+            Some(ToolStatus::Pending | ToolStatus::InProgress) => {
+                open.insert(update.id.clone());
+            }
+            None => {}
+        },
+        _ => {}
+    }
+}
+
+fn is_child_session(entry: &Value) -> bool {
+    entry
+        .get("_meta")
+        .and_then(|meta| meta.get("opencode/child-session"))
+        .is_some_and(|val| !matches!(val, Value::Null | Value::Bool(false)))
+}
+
+/// Picks the newest non-child session from `listed`, preferring `cwd` when at
+/// least one listed session matches it.
+fn newest_session<'a>(listed: &'a [ListedSession], cwd: &str) -> Option<&'a ListedSession> {
+    let mut matching = listed.iter().filter(|s| s.cwd == cwd).peekable();
+    let pool: Vec<&ListedSession> = if matching.peek().is_some() {
+        matching.collect()
+    } else {
+        listed.iter().collect()
+    };
+    pool.into_iter().max_by(|a, b| {
+        compare_updated_at(a.updated_at.as_deref(), b.updated_at.as_deref())
+            .then_with(|| a.id.cmp(&b.id))
+    })
+}
+
+/// Selects every session created or changed since `snapshot`, ordered
+/// chronologically (oldest `updatedAt` first) for replay.
+fn select_replay_targets(
+    listed: &[ListedSession],
+    options: &Options,
+    snapshot: &Snapshot,
+) -> Vec<LoadTarget> {
+    // Direct target with no pre-run snapshot (e.g. targeted crate test).
+    if snapshot.prior.is_empty()
+        && snapshot.resumed.is_none()
+        && let Some(target_id) = &options.target_session
+    {
+        let found = listed.iter().find(|s| s.id == *target_id);
+        return vec![LoadTarget {
+            id: target_id.clone(),
+            cwd: found.map_or_else(|| options.cwd.clone(), |s| s.cwd.clone()),
+            updated_at: found.and_then(|s| s.updated_at.clone()),
+            skip_updates: 0,
+        }];
+    }
+
+    let resumed_id = snapshot.resumed.as_ref().map(|(id, _)| id.as_str());
+    let resumed_skip = snapshot.resumed.as_ref().map_or(0, |(_, skip)| *skip);
+    let mut targets = Vec::new();
+    for session in listed {
+        let is_resumed = resumed_id == Some(session.id.as_str());
+        let is_new = !snapshot.prior.contains_key(&session.id);
+        let is_changed = snapshot
+            .prior
+            .get(&session.id)
+            .is_some_and(|before| *before != session.updated_at);
+        if is_new || is_changed || is_resumed {
+            targets.push(LoadTarget {
+                id: session.id.clone(),
+                cwd: session.cwd.clone(),
+                updated_at: session.updated_at.clone(),
+                skip_updates: if is_resumed { resumed_skip } else { 0 },
+            });
+        }
+    }
+    // Always load an explicitly resumed session directly even if `session/list`
+    // omitted it (for example when it ran in another working directory).
+    if let Some((id, skip)) = &snapshot.resumed
+        && !targets.iter().any(|t| t.id == *id)
+    {
+        targets.push(LoadTarget {
+            id: id.clone(),
+            cwd: options.cwd.clone(),
+            updated_at: None,
+            skip_updates: *skip,
         });
     }
+    targets.sort_by(|a, b| {
+        compare_updated_at(a.updated_at.as_deref(), b.updated_at.as_deref())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    targets
 }
 
-/// Picks the session to load from a validated `session/list` response,
-/// skipping child sessions marked with `_meta["opencode/child-session"]`.
-fn select_session(result: &Value, cwd: &str, target: Option<&str>) -> Option<String> {
-    let sessions = result.get("sessions")?.as_array()?;
-    let mut candidates: Vec<(&str, &str, Option<&str>)> = Vec::new();
-    for entry in sessions {
-        let is_child = entry
-            .get("_meta")
-            .and_then(|meta| meta.get("opencode/child-session"))
-            .is_some_and(|val| !matches!(val, Value::Null | Value::Bool(false)));
-        if is_child {
-            continue;
-        }
-        let (Some(id), Some(session_cwd)) = (
-            entry.get("sessionId").and_then(Value::as_str),
-            entry.get("cwd").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        let updated_at = entry.get("updatedAt").and_then(Value::as_str);
-        candidates.push((id, session_cwd, updated_at));
+/// Compares optional RFC 3339 timestamps by UTC instant, falling back to
+/// lexicographical comparison if either timestamp is not valid RFC 3339.
+fn compare_updated_at(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(a), Some(b)) => match (parse_rfc3339_utc(a), parse_rfc3339_utc(b)) {
+            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            _ => a.cmp(b),
+        },
     }
-    if let Some(wanted) = target {
-        return candidates
-            .into_iter()
-            .find(|(id, ..)| *id == wanted)
-            .map(|(id, ..)| id.to_owned());
+}
+
+/// Parses an RFC 3339 timestamp into `(utc_epoch_seconds, nanoseconds)`.
+fn parse_rfc3339_utc(input: &str) -> Option<(i64, u32)> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
     }
-    let matching_cwd: Vec<_> = candidates
-        .iter()
-        .copied()
-        .filter(|(_, session_cwd, _)| *session_cwd == cwd)
-        .collect();
-    let pool = if matching_cwd.is_empty() {
-        &candidates[..]
-    } else {
-        &matching_cwd[..]
+    let digit2 = |at: usize| -> Option<u32> {
+        let a = bytes[at].checked_sub(b'0')?;
+        let b = bytes[at + 1].checked_sub(b'0')?;
+        (a <= 9 && b <= 9).then_some((a as u32) * 10 + (b as u32))
     };
-    let mut best: Option<(&str, Option<&str>)> = None;
-    for &(id, _, updated_at) in pool {
-        best = match best {
-            None => Some((id, updated_at)),
-            Some((_, best_time)) if updated_at > best_time => Some((id, updated_at)),
-            other => other,
-        };
+    let year: i64 = input.get(0..4)?.parse().ok()?;
+    let month = digit2(5)?;
+    let day = digit2(8)?;
+    let hour = digit2(11)?;
+    let minute = digit2(14)?;
+    let second = digit2(17)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
     }
-    best.map(|(id, _)| id.to_owned())
+    let mut pos = 19;
+    let mut nanos: u32 = 0;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let start = pos;
+        let mut scale: u32 = 100_000_000;
+        while let Some(&b) = bytes.get(pos) {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            if scale > 0 {
+                nanos += u32::from(b - b'0') * scale;
+                scale /= 10;
+            }
+            pos += 1;
+        }
+        if pos == start {
+            return None;
+        }
+    }
+    let offset_secs: i64 = match bytes.get(pos) {
+        Some(b'Z' | b'z') if pos + 1 == bytes.len() => 0,
+        Some(sign @ (b'+' | b'-')) if pos + 6 == bytes.len() && bytes[pos + 3] == b':' => {
+            let oh = i64::from(digit2(pos + 1)?);
+            let om = i64::from(digit2(pos + 4)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let total = oh * 3600 + om * 60;
+            if *sign == b'+' { total } else { -total }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
+        - offset_secs;
+    Some((secs, nanos))
 }
 
-/// Validates and normalizes an ACP `session_info_update` notification (which
-/// `crates/acp`'s `SessionUpdate` leaves out for live control sessions, but
-/// OpenCode emits on compaction replay). Returns normalized JSON bytes
-/// compliant with ACP v1's `SessionInfoUpdate` schema, or `None` if `line` is
-/// not a valid `session_info_update`.
-fn parse_session_info_update(line: &[u8], session_id: &str) -> Option<Vec<u8>> {
+/// Days since 1970-01-01 (Howard Hinnant's civil-to-days algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Validates and normalizes an ACP `session_info_update` notification
+/// belonging to `expected_session_id` (which `crates/acp`'s `SessionUpdate`
+/// leaves out for live control sessions, but OpenCode emits on compaction
+/// replay). Returns normalized JSON bytes compliant with ACP v1's
+/// `SessionInfoUpdate` schema, or `None` if `line` is not a valid
+/// `session_info_update` for `expected_session_id`.
+fn parse_session_info_update(line: &[u8], expected_session_id: &str) -> Option<Vec<u8>> {
     let value = json::object(line, MAX_MESSAGE).ok()?;
     if value.repeated().is_some() {
         return None;
@@ -653,6 +1105,9 @@ fn parse_session_info_update(line: &[u8], session_id: &str) -> Option<Vec<u8>> {
         return None;
     };
     if method != Method::Update.name() {
+        return None;
+    }
+    if params.get("sessionId").and_then(Value::as_str) != Some(expected_session_id) {
         return None;
     }
     let update = params.get("update")?;
@@ -690,7 +1145,10 @@ fn parse_session_info_update(line: &[u8], session_id: &str) -> Option<Vec<u8>> {
         (
             "params".to_owned(),
             Value::Object(vec![
-                ("sessionId".to_owned(), Value::String(session_id.to_owned())),
+                (
+                    "sessionId".to_owned(),
+                    Value::String(expected_session_id.to_owned()),
+                ),
                 ("update".to_owned(), Value::Object(out_update)),
             ]),
         ),
@@ -708,19 +1166,33 @@ fn content_size(content: &Content) -> usize {
     }
 }
 
-fn encode_line(message: &Message) -> Option<Vec<u8>> {
-    let mut line = message.write().ok()?.into_bytes();
-    line.push(b'\n');
-    Some(line)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
 
-fn refusal(id: Id, code: i32, why: &str) -> Message {
-    Message::Response {
-        id,
-        result: Err(Error {
-            code,
-            message: why.to_owned(),
-            data: None,
-        }),
+    #[test]
+    fn rfc3339_comparison_handles_fractional_seconds_and_offsets() {
+        assert_eq!(
+            compare_updated_at(
+                Some("2026-06-01T00:00:05Z"),
+                Some("2026-06-01T00:00:05.123Z")
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_updated_at(
+                Some("2026-06-01T02:00:05+02:00"),
+                Some("2026-06-01T00:00:05Z")
+            ),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_updated_at(
+                Some("2026-06-01T02:00:04+02:00"),
+                Some("2026-06-01T00:00:05Z")
+            ),
+            Ordering::Less
+        );
     }
 }

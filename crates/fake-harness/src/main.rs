@@ -138,12 +138,22 @@ const SIG_IGN: usize = 1;
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn signal(signal: c_int, handler: usize) -> usize;
+    fn _exit(status: c_int) -> !;
+}
+
+extern "C" fn exit_on_term(_: c_int) {
+    // SAFETY: `_exit` is async-signal-safe and exits with status 0 without
+    // running any non-reentrant cleanup.
+    unsafe { _exit(0) };
 }
 
 fn main() -> ExitCode {
     if env::var_os("FAKE_HARNESS_IGNORE_TERM").is_some() {
         // SAFETY: ignoring a signal runs no code in this process.
         unsafe { signal(SIGTERM, SIG_IGN) };
+    } else if env::var_os("FAKE_HARNESS_EXIT_ON_TERM").is_some() {
+        // SAFETY: `exit_on_term` only calls async-signal-safe `_exit`.
+        unsafe { signal(SIGTERM, exit_on_term as *const () as usize) };
     }
     let arguments: Vec<String> = env::args_os()
         .skip(1)

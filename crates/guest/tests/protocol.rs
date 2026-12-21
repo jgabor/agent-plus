@@ -2027,6 +2027,7 @@ fn replay_round_trips_and_validates() {
             auth_method: Some("gemini-api-key".to_owned()),
             read_model: false,
             resume: true,
+            has_prior_sessions: true,
             resumed_session: Some("11111111-2222-3333-4444-555555555555".to_owned()),
         },
         Replay {
@@ -2035,6 +2036,16 @@ fn replay_round_trips_and_validates() {
             auth_method: None,
             read_model: true,
             resume: false,
+            has_prior_sessions: false,
+            resumed_session: None,
+        },
+        Replay {
+            argv: vec![b"/usr/local/bin/opencode".to_vec(), b"acp".to_vec()],
+            env: Vec::new(),
+            auth_method: None,
+            read_model: true,
+            resume: false,
+            has_prior_sessions: true,
             resumed_session: None,
         },
         Replay {
@@ -2043,6 +2054,7 @@ fn replay_round_trips_and_validates() {
             auth_method: None,
             read_model: true,
             resume: true,
+            has_prior_sessions: true,
             resumed_session: None,
         },
     ];
@@ -2065,6 +2077,7 @@ fn replay_round_trips_and_validates() {
                 auth_method: None,
                 read_model: false,
                 resume: false,
+                has_prior_sessions: false,
                 resumed_session: None,
             }),
             ..base.clone()
@@ -2078,6 +2091,7 @@ fn replay_round_trips_and_validates() {
                     auth_method: None,
                     read_model: false,
                     resume: false,
+                    has_prior_sessions: false,
                     resumed_session: None,
                 }),
                 ..base.clone()
@@ -2091,6 +2105,7 @@ fn replay_round_trips_and_validates() {
                 auth_method: None,
                 read_model: false,
                 resume: false,
+                has_prior_sessions: false,
                 resumed_session: None,
             }),
             ..base.clone()
@@ -2102,6 +2117,7 @@ fn replay_round_trips_and_validates() {
                 auth_method: None,
                 read_model: false,
                 resume: false,
+                has_prior_sessions: false,
                 resumed_session: None,
             }),
             ..base.clone()
@@ -2113,6 +2129,7 @@ fn replay_round_trips_and_validates() {
                 auth_method: None,
                 read_model: false,
                 resume: false,
+                has_prior_sessions: false,
                 resumed_session: Some("sess-1".to_owned()),
             }),
             ..base

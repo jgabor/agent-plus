@@ -1620,8 +1620,10 @@ struct ReplayRun {
     config: Replay,
     context: Arc<Context>,
     cwd: String,
-    target_session: Option<String>,
-    skip_turns: usize,
+    /// Pre-run session snapshot, or `None` if capturing the snapshot failed
+    /// (in which case post-exit replay reports `ToHost::LeftOut` instead of
+    /// guessing and duplicating older sessions).
+    snapshot: Option<replay::Snapshot>,
 }
 
 /// Builds the ACP server command for `replay` as `agent` in `context`.
@@ -1640,55 +1642,67 @@ fn replay_command(replay: &Replay, context: &Context) -> Command {
     command
 }
 
-/// Prepares ACP replay before the harness starts, capturing a pre-run baseline
-/// when resuming an existing session so only newly added turns are emitted.
+/// Prepares ACP replay before the harness starts, capturing a pre-run
+/// snapshot whenever the guest may already hold sessions (`PERSIST sessions`,
+/// `PERSIST home`, or `--resume`) so only sessions and turns added by this run
+/// are emitted.
 fn prepare_replay(config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
     let dir = Path::new(OsStr::from_bytes(&context.directory));
     let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let cwd = resolved.to_string_lossy().into_owned();
-    if !config.resume {
-        return Some(ReplayRun {
-            config,
-            context,
-            cwd,
-            target_session: None,
-            skip_turns: 0,
-        });
-    }
-    let options = replay::Options {
-        cwd: cwd.clone(),
-        auth_method: config.auth_method.clone(),
-        read_model: false,
-        target_session: config.resumed_session.clone(),
-        skip_turns: usize::MAX,
+    let snapshot = if config.has_prior_sessions || config.resume || config.resumed_session.is_some()
+    {
+        let options = replay::Options {
+            cwd: cwd.clone(),
+            auth_method: config.auth_method.clone(),
+            read_model: false,
+            resume: config.resume,
+            target_session: config.resumed_session.clone(),
+        };
+        replay::snapshot(replay_command(&config, &context), &options, replay::TIMEOUT)
+    } else {
+        Some(replay::Snapshot::empty())
     };
-    let (session_id, skip_turns) =
-        replay::baseline(replay_command(&config, &context), &options, replay::TIMEOUT)?;
     Some(ReplayRun {
         config,
         context,
         cwd,
-        target_session: Some(session_id),
-        skip_turns,
+        snapshot,
     })
 }
 
 /// Runs post-exit ACP replay and streams each emitted message to the host.
-fn emit_replay(replay_run: &ReplayRun, channel: &mut impl Write) -> Result<(), ProtocolError> {
+/// Stops promptly if `relays` records a stop request, and reports
+/// `ToHost::LeftOut` when the pre-run snapshot or post-exit replay failed,
+/// timed out, was interrupted, or left messages out.
+fn emit_replay(
+    replay_run: &ReplayRun,
+    relays: Option<&Relays>,
+    channel: &mut impl Write,
+) -> Result<(), ProtocolError> {
+    let Some(snapshot) = &replay_run.snapshot else {
+        ToHost::LeftOut.write(channel)?;
+        return Ok(());
+    };
     let options = replay::Options {
         cwd: replay_run.cwd.clone(),
         auth_method: replay_run.config.auth_method.clone(),
         read_model: replay_run.config.read_model,
-        target_session: replay_run.target_session.clone(),
-        skip_turns: replay_run.skip_turns,
+        resume: replay_run.config.resume,
+        target_session: replay_run.config.resumed_session.clone(),
     };
-    let outcome = replay::run(
+    let outcome = replay::run_with_stop(
         replay_command(&replay_run.config, &replay_run.context),
         &options,
+        snapshot,
         replay::TIMEOUT,
+        || relays.is_some_and(Relays::was_stopped),
     );
     for message in outcome.messages {
         ToHost::Acp(message).write(channel)?;
+    }
+    if !outcome.completed || outcome.left_out {
+        ToHost::LeftOut.write(channel)?;
     }
     Ok(())
 }
@@ -1798,7 +1812,7 @@ fn run(
 /// or nothing can, and then closes it. A line the program doesn't read yet
 /// waits in memory, so that the program's output, which the driver answers,
 /// never waits for its input.
-fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
+pub(crate) fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
     let (lines, received) = mpsc::channel::<Option<Vec<u8>>>();
     thread::spawn(move || {
         let Some(mut stdin) = stdin else {
@@ -2274,7 +2288,7 @@ fn report(
     }
     let killed = status.signal().is_some() || relays.is_some_and(Relays::was_stopped);
     if !killed && let Some(replay_run) = replay {
-        emit_replay(replay_run, channel)?;
+        emit_replay(replay_run, relays, channel)?;
     }
     if let Some(relays) = relays {
         relays.end();

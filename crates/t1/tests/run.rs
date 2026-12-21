@@ -4623,6 +4623,11 @@ fn a_turn_that_the_run_s_end_cut_short_has_no_answer() {
     printed(&scratch.ap(&["trace", &name]), cut_short);
 }
 
+// spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+// spec(ap trace): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path when the file is inside a share.
+// spec(ap trace): A guest path outside every share is never given as either.
+// spec(ap trace): A run that creates or changes no session leaves no replayed transcript, even when `PERSIST sessions` holds earlier sessions.
 #[test]
 fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
     let scratch = scratch("trace-replay-headless");
@@ -4672,6 +4677,20 @@ fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
         "{kept}"
     );
 
+    // A second non-resumed run that creates no session (e.g. an interactive run
+    // that exits before any prompt) gets no older run's transcript.
+    let mut empty = Interactive::start(&scratch, &["replayed", "--share", project], size(24, 80));
+    empty.wait_for_report();
+    empty.type_line("exit");
+    assert_eq!(empty.exit_status().code(), Some(STATUS));
+    assert_eq!(
+        trace_newest(&scratch, &mut seen),
+        (
+            "run: - in, - out, - total, cost -\n".to_owned(),
+            String::new()
+        )
+    );
+
     // Resuming keeps only newly added turns.
     run(&["--resume", "-p", "text Second reply."]);
     let (traced2, said2) = trace_newest(&scratch, &mut seen);
@@ -4682,12 +4701,14 @@ fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
          run: - in, - out, - total, cost -\n"
     );
     assert_eq!(said2, "");
-    let kept2 = scratch.ap(&["trace", "--json", &seen[1]]);
+    let kept2 = scratch.ap(&["trace", "--json", &seen[2]]);
+    assert_eq!(kept2.status.code(), Some(0), "{kept2:?}");
     let kept2 = String::from_utf8(kept2.stdout).unwrap();
     assert!(!kept2.contains("First reply."), "{kept2}");
     assert!(kept2.contains("Second reply."), "{kept2}");
 }
 
+// spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
 #[test]
 fn replay_interactive_run_produces_a_full_transcript_after_exit() {
     let scratch = scratch("trace-replay-interactive");
@@ -4723,13 +4744,36 @@ fn replay_interactive_run_produces_a_full_transcript_after_exit() {
     assert!(kept.contains("alpha") && kept.contains("beta"), "{kept}");
 }
 
+// spec(ap trace): When a replay fails or runs out of time, `ap trace` says on standard error that the transcript leaves something out, and the run still exits with the harness's status.
+// spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
+#[test]
+fn replay_failure_reports_left_out_and_keeps_harness_exit_status() {
+    let scratch = scratch("trace-replay-failed");
+    scratch.build(
+        "broken-replay",
+        &fake_antigravity("ENV FAKE_HARNESS_REPLAY_EXIT_EARLY load\n"),
+    );
+    let output = scratch.ap(&["run", "broken-replay", "-p", "text Hi."]);
+    assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    let mut seen = Vec::new();
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    assert_eq!(traced, "run: - in, - out, - total, cost -\n");
+    assert!(
+        said.contains(&format!(
+            "transcript of run {} leaves out something",
+            seen[0]
+        )),
+        "{said}"
+    );
+}
+
 #[test]
 fn replay_killed_run_leaves_no_transcript() {
     let scratch = scratch("trace-replay-killed");
+    // 1. Signal-killed run leaves no replay transcript.
     scratch.build("killed-replay", &fake_antigravity(""));
     let command = run_command(&scratch, "killed-replay", "text one\nawait never.txt", &[]);
     let (mut run, name, _) = start_run(&scratch, command);
-    // Wait until the harness has written its report and started waiting.
     let deadline = Instant::now() + SHOWN_WITHIN;
     loop {
         let logs = scratch.ap(&["logs", &name]);
@@ -4745,6 +4789,36 @@ fn replay_killed_run_leaves_no_transcript() {
     }
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
+    printed(
+        &scratch.ap(&["trace", &name]),
+        "run: - in, - out, - total, cost -\n",
+    );
+    printed(&scratch.ap(&["trace", "--json", &name]), "");
+
+    // 2. Stopped run whose harness catches SIGTERM and exits 0 (testing the
+    // `Relays::was_stopped` branch) also leaves no replay transcript.
+    scratch.build(
+        "stopped-clean",
+        &fake_antigravity("ENV FAKE_HARNESS_EXIT_ON_TERM 1\n"),
+    );
+    let command = run_command(&scratch, "stopped-clean", "text two\nawait never.txt", &[]);
+    let (mut run, name, _) = start_run(&scratch, command);
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    loop {
+        let logs = scratch.ap(&["logs", &name]);
+        if String::from_utf8_lossy(&logs.stdout).contains("two\n") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{logs:?}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+    printed(&scratch.ap(&["stop", &name]), "");
+    let status = wait_within(&mut run, Duration::from_secs(60));
+    assert_eq!(status.code(), Some(0), "{status:?}");
     printed(
         &scratch.ap(&["trace", &name]),
         "run: - in, - out, - total, cost -\n",

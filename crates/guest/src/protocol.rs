@@ -527,6 +527,10 @@ pub struct Replay {
     /// Whether this run resumed an existing session (`--resume`), so replay
     /// captures a pre-run baseline and keeps only newly added turns.
     pub resume: bool,
+    /// Whether the guest may already hold sessions from earlier runs (e.g.
+    /// `PERSIST sessions`, `PERSIST home`, or `--resume`), so replay takes a
+    /// pre-run snapshot of existing session IDs and timestamps.
+    pub has_prior_sessions: bool,
     /// The session ID the host resolved for `--resume`, if known on the host.
     pub resumed_session: Option<String>,
 }
@@ -1383,12 +1387,15 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
                 None => replay_strings.push(key.clone()),
             }
         }
-        let mut flags = Vec::with_capacity(2);
+        let mut flags = Vec::with_capacity(3);
         if replay.resume {
             flags.push(b'r');
         }
         if replay.read_model {
             flags.push(b'm');
+        }
+        if replay.has_prior_sessions {
+            flags.push(b'p');
         }
         replay_strings.push(flags);
         replay_strings.push(
@@ -1556,11 +1563,15 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
             return Err(ProtocolError::Malformed);
         }
         let flags = strings.next().ok_or(ProtocolError::Malformed)?;
-        let (resume, read_model) = match &flags[..] {
-            b"" => (false, false),
-            b"r" => (true, false),
-            b"m" => (false, true),
-            b"rm" => (true, true),
+        let (resume, read_model, has_prior_sessions) = match &flags[..] {
+            b"" => (false, false, false),
+            b"r" => (true, false, false),
+            b"m" => (false, true, false),
+            b"p" => (false, false, true),
+            b"rm" => (true, true, false),
+            b"rp" => (true, false, true),
+            b"mp" => (false, true, true),
+            b"rmp" => (true, true, true),
             _ => return Err(ProtocolError::Malformed),
         };
         let auth = strings.next().ok_or(ProtocolError::Malformed)?;
@@ -1578,6 +1589,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
             auth_method,
             read_model,
             resume,
+            has_prior_sessions,
             resumed_session,
         })
     };

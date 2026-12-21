@@ -63,6 +63,16 @@ pub fn serve(arguments: &[String]) {
             }
         }
     });
+    if let Some(pid_file) = env::var_os("FAKE_HARNESS_ACP_SPAWN_CHILD")
+        && let Ok(child) = process::Command::new("/bin/sleep")
+            .arg("300")
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .spawn()
+    {
+        let _ = fs::write(pid_file, child.id().to_string());
+    }
     let mut client = Client {
         received,
         sent: 0,
@@ -158,12 +168,7 @@ impl Client {
                 Answer::Authenticate
             }
             Request::NewSession(new) => {
-                if self.auth_required.is_some() && self.authenticated.is_none() {
-                    return Err(error(
-                        Error::AUTH_REQUIRED,
-                        "Authentication required".to_owned(),
-                    ));
-                }
+                self.require_auth()?;
                 env::set_current_dir(&new.cwd).map_err(|e| {
                     error(
                         Error::INVALID_PARAMS,
@@ -189,24 +194,14 @@ impl Client {
                     config_options,
                 }
             }
-            Request::ListSessions { cwd, .. } => {
+            Request::ListSessions { cwd, cursor } => {
                 maybe_fault("list");
-                if self.auth_required.is_some() && self.authenticated.is_none() {
-                    return Err(error(
-                        Error::AUTH_REQUIRED,
-                        "Authentication required".to_owned(),
-                    ));
-                }
-                return Ok(self.list_sessions(cwd.as_deref()));
+                self.require_auth()?;
+                return Ok(self.list_sessions(cwd.as_deref(), cursor.as_deref()));
             }
             Request::LoadSession(load) => {
                 maybe_fault("load");
-                if self.auth_required.is_some() && self.authenticated.is_none() {
-                    return Err(error(
-                        Error::AUTH_REQUIRED,
-                        "Authentication required".to_owned(),
-                    ));
-                }
+                self.require_auth()?;
                 return self.load_session(&load.session_id);
             }
             Request::SetMode {
@@ -297,6 +292,16 @@ impl Client {
         Ok(answer.value())
     }
 
+    fn require_auth(&self) -> Result<(), Error> {
+        if self.auth_required.is_some() && self.authenticated.is_none() {
+            return Err(error(
+                Error::AUTH_REQUIRED,
+                "Authentication required".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn session_modes(&self) -> Option<SessionModeState> {
         (!self.modes.is_empty()).then(|| SessionModeState {
             current_mode_id: self.modes[0].clone(),
@@ -313,8 +318,12 @@ impl Client {
     }
 
     /// Lists recorded replay sessions (from `steps::replay_dir()`) and open
-    /// sessions, filtered by `cwd` when given, newest first.
-    fn list_sessions(&self, cwd: Option<&str>) -> Value {
+    /// sessions, filtered by `cwd` (or `FAKE_HARNESS_LIST_FILTER_CWD`) when
+    /// given, newest first, optionally paginated by
+    /// `FAKE_HARNESS_LIST_PAGE_SIZE`.
+    fn list_sessions(&self, cwd: Option<&str>, cursor: Option<&str>) -> Value {
+        let env_filter = env::var("FAKE_HARNESS_LIST_FILTER_CWD").ok();
+        let cwd = cwd.or(env_filter.as_deref());
         let mut entries: Vec<(String, String, Value)> = Vec::new();
         if let Ok(read_dir) = fs::read_dir(steps::replay_dir()) {
             for entry in read_dir.flatten() {
@@ -365,8 +374,29 @@ impl Client {
         }
         // Newest first by updatedAt, then sessionId.
         entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        let sessions = entries.into_iter().map(|(_, _, value)| value).collect();
-        Value::Object(vec![("sessions".to_owned(), Value::Array(sessions))])
+        let all: Vec<Value> = entries.into_iter().map(|(_, _, value)| value).collect();
+        let page_size = env::var("FAKE_HARNESS_LIST_PAGE_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0);
+        let (sessions, next_cursor) = match page_size {
+            Some(size) => {
+                let start = cursor
+                    .and_then(|c| c.strip_prefix("page:"))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(all.len());
+                let end = (start + size).min(all.len());
+                let next = (end < all.len()).then(|| format!("page:{end}"));
+                (all[start..end].to_vec(), next)
+            }
+            None => (all, None),
+        };
+        let mut fields = vec![("sessions".to_owned(), Value::Array(sessions))];
+        if let Some(next) = next_cursor {
+            fields.push(("nextCursor".to_owned(), Value::String(next)));
+        }
+        Value::Object(fields)
     }
 
     /// Replays a recorded session's `session/update` notifications and returns
@@ -662,6 +692,9 @@ fn maybe_fault(point: &str) {
         process::exit(0);
     }
     if env::var("FAKE_HARNESS_REPLAY_STALL").ok().as_deref() == Some(point) {
+        if let Some(mark) = env::var_os("FAKE_HARNESS_STALL_MARK") {
+            let _ = fs::write(mark, point);
+        }
         let (hold, wait) = mpsc::channel::<()>();
         let _ = wait.recv();
         drop(hold);

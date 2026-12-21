@@ -309,11 +309,11 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
 }
 
 /// Reads `bytes` as one message together with its transcript `_meta`
-/// (`ap/time`, and on a turn's successful answer via [`Answer::read_with_meta`],
-/// `ap/usage` and `ap/model`).
+/// (`ap/time`, and on a turn's successful answer, `ap/usage` and `ap/model`).
 ///
-/// Refuses `ap/usage` and `ap/model` on requests and notifications, refuses
-/// invalid `ap/time` values, and refuses `_meta` on an error response.
+/// Refuses `ap/usage` and `ap/model` on requests, notifications, and non-turn
+/// answers, refuses invalid `ap/time` values, and refuses `_meta` on an error
+/// response.
 pub fn read_with_meta(bytes: &[u8]) -> Result<(Message, TranscriptMeta), Refusal> {
     read_inner(bytes, true)
 }

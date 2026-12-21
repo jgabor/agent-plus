@@ -599,7 +599,7 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
             input_tokens: Some(2),
             cached_read_tokens: None,
             cached_write_tokens: None,
-            output_tokens: Some(2),
+            output_tokens: Some(6),
             thought_tokens: None,
         }),
         "first turn ap/usage mismatch: {first_answer:?}\nfirst={first:?}"
@@ -646,7 +646,7 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
             input_tokens: Some(1),
             cached_read_tokens: None,
             cached_write_tokens: None,
-            output_tokens: Some(1),
+            output_tokens: Some(3),
             thought_tokens: None,
         }),
         "second turn ap/usage mismatch: {second_answer:?}\nsecond={second:?}"

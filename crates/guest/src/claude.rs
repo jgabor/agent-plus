@@ -87,29 +87,13 @@ pub struct Claude {
     init_seen: bool,
     /// The model reported by `system/init`, used to look up `contextWindow`.
     model: Option<String>,
-    /// Per-request token usages accumulated during the active turn.
-    requests: Vec<RequestUsage>,
-    /// Whether a main-agent `user` message separated the last assistant event
-    /// from any following one (so consecutive blocks of one API response
-    /// deduplicate without colliding across distinct requests).
-    request_boundary: bool,
-    /// Last seen context window size, for `usage_update.size`.
+    /// The size of the model's context window, or 0 until Claude Code says it.
     context_size: u64,
-    /// Last main-agent request's total input tokens in the active turn.
-    context_used: Option<u64>,
+    /// How much of it the main agent's last request took.
+    context_used: u64,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
-}
-
-/// One main-agent API request's usage during a turn, keyed so multiple
-/// content-block `assistant` lines for the same response count once.
-struct RequestUsage {
-    /// Request identifier (`requestRef` or `request_id`), unique across the turn.
-    request_key: Option<String>,
-    /// `message.id`, used to deduplicate consecutive blocks of one response.
-    message_id: Option<String>,
-    usage: Option<TurnUsage>,
 }
 
 /// A tool call that the model made.
@@ -141,10 +125,8 @@ impl Claude {
             tasks: Vec::new(),
             init_seen: false,
             model: None,
-            requests: Vec::new(),
-            request_boundary: false,
-            context_used: None,
             context_size: 0,
+            context_used: 0,
             ended: false,
             closing: Closing::default(),
         }
@@ -211,9 +193,6 @@ impl Claude {
         let mut sent = Vec::new();
         if let Some((id, line)) = self.queued.pop_front() {
             self.turn = Some((id, false));
-            self.requests.clear();
-            self.request_boundary = false;
-            self.context_used = None;
             sent.push(Out::Harness(line));
             if self.queued.is_empty() && self.ended {
                 sent.push(Out::End);
@@ -260,17 +239,14 @@ impl Claude {
                 // A subagent's text and thinking are its own, and only its
                 // tool calls are the turn's.
                 let main = matches!(message.get("parent_tool_use_id"), None | Some(Value::Null));
-                if main {
-                    self.record_assistant_usage(&message);
+                if main && let Some(used) = context_used(&message) {
+                    self.context_used = used;
                 }
                 (blocks().iter())
                     .filter_map(|block| self.said(block, main))
                     .collect()
             }
             Some("user") => {
-                if matches!(message.get("parent_tool_use_id"), None | Some(Value::Null)) {
-                    self.request_boundary = true;
-                }
                 let output = message.get("tool_use_result");
                 (blocks().iter())
                     .filter_map(|block| self.tool_result(block, output))
@@ -297,66 +273,6 @@ impl Claude {
         self.init_seen = true;
         self.model = string(message, "model").map(str::to_owned);
         self.model.clone().map(Out::Model).into_iter().collect()
-    }
-
-    /// Accumulates per-request token counts from a main-agent `assistant`
-    /// message, skipping `"<synthetic>"` messages and counting each API
-    /// request once across its content-block lines. Records requests that omit
-    /// `usage` as `None` so a partial turn never reports only a subset of its
-    /// requests.
-    fn record_assistant_usage(&mut self, message: &Value) {
-        if self.turn.is_none() {
-            return;
-        }
-        let Some(inner) = message.get("message") else {
-            return;
-        };
-        if string(inner, "model") == Some("<synthetic>") {
-            return;
-        }
-        let usage = inner.get("usage").and_then(claude_usage);
-        if let Some(input) = usage.and_then(|u| u.input_tokens) {
-            self.context_used = Some(input);
-        }
-        let request_key = string(message, "requestRef")
-            .or_else(|| string(message, "request_id"))
-            .or_else(|| string(message, "requestId"))
-            .filter(|key| !key.is_empty())
-            .map(str::to_owned);
-        let message_id = string(inner, "id")
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
-        if let Some(key) = &request_key
-            && let Some(existing) = self
-                .requests
-                .iter_mut()
-                .rev()
-                .find(|entry| entry.request_key.as_deref() == Some(key.as_str()))
-        {
-            if usage.is_some() {
-                existing.usage = usage;
-            }
-            self.request_boundary = false;
-            return;
-        }
-        if !self.request_boundary
-            && request_key.is_none()
-            && let Some(mid) = &message_id
-            && let Some(last) = self.requests.last_mut()
-            && last.request_key.is_none()
-            && last.message_id.as_deref() == Some(mid.as_str())
-        {
-            if usage.is_some() {
-                last.usage = usage;
-            }
-            return;
-        }
-        self.requests.push(RequestUsage {
-            request_key,
-            message_id,
-            usage,
-        });
-        self.request_boundary = false;
     }
 
     /// What one block of the model's message sends.
@@ -465,9 +381,6 @@ impl Claude {
     fn finished(&mut self, result: &Value) -> Vec<Out> {
         self.calls.clear();
         let signed_out = mem::take(&mut self.signed_out);
-        let requests = mem::take(&mut self.requests);
-        let turn_context_used = mem::take(&mut self.context_used);
-        self.request_boundary = false;
         let Some((id, cancelled)) = self.turn.take() else {
             return Vec::new();
         };
@@ -479,20 +392,14 @@ impl Claude {
             _ if failed => Err(failure(result, signed_out)),
             _ => Ok(StopReason::EndTurn),
         };
-        let reported_window = context_window(result, self.model.as_deref());
-        if let Some(size) = reported_window {
-            self.context_size = size;
-        }
-        let turn_usage = if !requests.is_empty() && requests.iter().all(|r| r.usage.is_some()) {
-            let usages: Vec<TurnUsage> = requests.into_iter().filter_map(|r| r.usage).collect();
-            TurnUsage::sum(&usages).and_then(omit_zero_breakdowns)
-        } else {
-            result
-                .get("usage")
-                .and_then(claude_usage)
-                .and_then(omit_zero_breakdowns)
-                .filter(has_nonzero_tokens)
-        };
+        let window = context_window(result, self.model.as_deref());
+        self.context_size = window.unwrap_or(self.context_size);
+        // An answer cut short is in no count of the `result`, so what is left
+        // is only a part of the turn's.
+        let cut_short = string(result, "terminal_reason") == Some("aborted_streaming");
+        let usage = (result.get("usage"))
+            .filter(|_| !cut_short)
+            .and_then(turn_usage);
         let mut sent = Vec::new();
         let cost = result
             .get("total_cost_usd")
@@ -503,17 +410,14 @@ impl Claude {
                 amount,
                 currency: "USD".to_owned(),
             });
-        if cost.is_some() || reported_window.is_some() {
-            let used = turn_context_used
-                .or_else(|| turn_usage.and_then(|u| u.input_tokens))
-                .unwrap_or(0);
+        if cost.is_some() || window.is_some() {
             sent.extend(update(SessionUpdate::UsageUpdate(UsageUpdate {
-                used,
-                size: reported_window.unwrap_or(self.context_size),
+                used: self.context_used,
+                size: self.context_size,
                 cost,
             })));
         }
-        sent.extend(answer_with_usage(id, stopped, turn_usage));
+        sent.extend(answer_with_usage(id, stopped, usage));
         sent.extend(self.next_turn());
         sent
     }
@@ -805,51 +709,42 @@ fn success(request_id: &Value, response: Value) -> Value {
     ])
 }
 
-/// Parses a Claude Code `usage` object into [`TurnUsage`] per
-/// `SPEC.md#ap-trace`.
-fn claude_usage(value: &Value) -> Option<TurnUsage> {
-    let input_raw = value.get("input_tokens").and_then(acp::uint);
-    let cache_read = value.get("cache_read_input_tokens").and_then(acp::uint);
-    let cache_write = value.get("cache_creation_input_tokens").and_then(acp::uint);
-    let output_raw = value.get("output_tokens").and_then(acp::uint);
-    let thinking = value
-        .get("output_tokens_details")
-        .and_then(|details| details.get("thinking_tokens"))
-        .and_then(acp::uint);
-    if input_raw.is_none()
-        && cache_read.is_none()
-        && cache_write.is_none()
-        && output_raw.is_none()
-        && thinking.is_none()
-    {
-        return None;
-    }
-    let input_tokens = input_raw.and_then(|input| {
-        input
-            .checked_add(cache_read.unwrap_or(0))?
-            .checked_add(cache_write.unwrap_or(0))
-    });
-    Some(TurnUsage {
-        input_tokens,
-        cached_read_tokens: Some(cache_read.unwrap_or(0)),
-        cached_write_tokens: Some(cache_write.unwrap_or(0)),
-        output_tokens: output_raw,
-        thought_tokens: Some(thinking.unwrap_or(0)),
-    })
+/// What the model read for one of Claude Code's `usage` objects: its
+/// `input_tokens` are only those that it neither read from its cache nor
+/// wrote to it.
+fn input_tokens(usage: &Value) -> Option<u64> {
+    let count = |name| usage.get(name).and_then(acp::uint);
+    count("input_tokens")?
+        .checked_add(count("cache_read_input_tokens").unwrap_or(0))?
+        .checked_add(count("cache_creation_input_tokens").unwrap_or(0))
 }
 
-/// Whether `usage` reports at least one non-zero token count.
-fn has_nonzero_tokens(usage: &TurnUsage) -> bool {
-    [
-        usage.input_tokens,
-        usage.cached_read_tokens,
-        usage.cached_write_tokens,
-        usage.output_tokens,
-        usage.thought_tokens,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|count| count > 0)
+/// The context that the request behind an `assistant` message took. Its
+/// `output_tokens` say nothing, because Claude Code writes the message before
+/// the API counts them. Claude Code's own messages had no request.
+fn context_used(message: &Value) -> Option<u64> {
+    let message = message.get("message")?;
+    if string(message, "model") == Some("<synthetic>") {
+        return None;
+    }
+    input_tokens(message.get("usage")?)
+}
+
+/// The turn's tokens, from the `usage` of its `result`, which leaves out
+/// subagents. They are all 0 when the turn asked the model nothing.
+fn turn_usage(usage: &Value) -> Option<TurnUsage> {
+    let count = |name| usage.get(name).and_then(acp::uint);
+    let details = usage.get("output_tokens_details");
+    omit_zero_breakdowns(TurnUsage {
+        input_tokens: input_tokens(usage),
+        cached_read_tokens: count("cache_read_input_tokens"),
+        cached_write_tokens: count("cache_creation_input_tokens"),
+        output_tokens: count("output_tokens"),
+        thought_tokens: details
+            .and_then(|details| details.get("thinking_tokens"))
+            .and_then(acp::uint),
+    })
+    .filter(|usage| usage.total_tokens() != Some(0))
 }
 
 /// The context window size from `result.modelUsage`, preferring `model` when

@@ -239,6 +239,45 @@ pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     }
 }
 
+/// The name `harness` shows for the subagent `agent` of the plugin `plugin`.
+pub fn shown_agent(harness: Harness, plugin: &str, agent: &extensions::plugin::Agent) -> String {
+    let name = match harness {
+        Harness::Antigravity => agent.own_name.as_str(),
+        Harness::Claude | Harness::Codex | Harness::OpenCode => agent.name.as_str(),
+    };
+    shown(harness, plugin, Kind::Agent, name)
+}
+
+/// The marketplace manifest formats `harness` reads, native format first.
+pub fn marketplace_formats(harness: Harness) -> [extensions::marketplace::Format; 2] {
+    use extensions::marketplace::Format;
+    match harness {
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => {
+            [Format::ClaudeCode, Format::Codex]
+        }
+        Harness::Codex => [Format::Codex, Format::ClaudeCode],
+    }
+}
+
+/// The JSON array of tool definitions that `ap`'s own MCP server returns from
+/// `tools/list` for `offered`, read through [`mcp::answer`] so `ap lint --cost`
+/// shares the server's single source of truth.
+pub fn offered_tools_json(offered: mcp::Offered) -> String {
+    const REQUEST: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    const PREFIX: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":"#;
+    const SUFFIX: &str = "}}";
+    let host = |_: &mcp::Tool| -> Result<mcp::Carried, String> {
+        Err("tools/list calls no tools".to_owned())
+    };
+    let answer = mcp::answer(REQUEST, offered, &host).expect("tools/list returns an answer");
+    answer
+        .json()
+        .strip_prefix(PREFIX)
+        .and_then(|rest| rest.strip_suffix(SUFFIX))
+        .expect("tools/list answer wraps the tools array")
+        .to_owned()
+}
+
 /// What a share of the agent's persisted state keeps, from SPEC.md's
 /// `AUTH` and `PERSIST` sections.
 #[derive(Clone, Debug, PartialEq, Eq)]

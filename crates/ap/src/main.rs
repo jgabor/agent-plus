@@ -41,7 +41,7 @@ mod commands {
 const USAGE: &str = "usage: ap --version
        ap init [dir]
        ap fmt [--check] [dir]
-       ap lint [--strict] [dir]
+       ap lint [--strict] [--cost] [dir]
        ap check [--strict] [dir]
        ap build [--strict] [--replace] [--approve=file] [-t name] [dir]
        ap update [--strict] [--replace] [--approve=file] [-t name] [dir]

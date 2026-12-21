@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cost;
 mod tokens;
 
 pub use tokens::{BYTES_PER_TOKEN, tokens};

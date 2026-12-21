@@ -449,6 +449,85 @@ pub struct Texts {
     pub errors: Vec<Finding>,
     /// Whether a `SYSTEM` value wasn't read.
     system_unread: bool,
+    /// Additional context parts and errors collected for `ap lint --cost`.
+    pub cost: CostData,
+}
+
+/// What `ap lint --cost` reads, populated alongside [`Texts`] when reading
+/// under [`Reach::Approved`].
+#[derive(Default)]
+pub struct CostData {
+    /// The OS tier that `OS` names.
+    pub os: agentfile::Os,
+    /// Whether `POLICY` allows calling any agent.
+    pub calls: bool,
+    /// Line of the first `SYSTEM` instruction, if any.
+    pub system_line: Option<usize>,
+    /// Whether any `SYSTEM` file was not checked (unapproved).
+    pub system_not_checked: bool,
+    /// The `PROMPT` instruction, if present and non-empty (or oversized / not
+    /// checked).
+    pub prompt: Option<PromptText>,
+    /// Each skill that the harness takes, with the name the harness shows and
+    /// up to `MAX_FILE + 1` bytes of its `SKILL.md`.
+    pub skills: Vec<SkillText>,
+    /// Each command that the harness takes.
+    pub commands: Vec<CostComponent>,
+    /// Each subagent that the harness takes.
+    pub subagents: Vec<CostComponent>,
+    /// Each MCP server that the harness registers, with the name it shows.
+    pub mcp_servers: Vec<CostServer>,
+    /// Each `SKILL`, `MCP`, or `PLUGIN` source that was not checked.
+    pub not_checked: Vec<NotCheckedSource>,
+    /// Additional errors that stop `ap lint --cost` (such as `POLICY`,
+    /// `PROMPT`, or `MCP` read errors), without changing plain `ap lint`.
+    pub errors: Vec<Finding>,
+}
+
+/// A `PROMPT` instruction as `ap lint --cost` reads it.
+pub struct PromptText {
+    pub line: usize,
+    pub state: PromptState,
+}
+
+/// Whether `PROMPT` was read, past [`lint::MAX_FILE`], or not checked.
+pub enum PromptState {
+    Read(Vec<u8>),
+    OverLimit,
+    NotChecked,
+}
+
+/// A plugin command or subagent that the harness takes, as `ap lint --cost`
+/// accounts for it.
+pub struct CostComponent {
+    pub line: usize,
+    pub name: String,
+    pub description: Option<String>,
+    pub body: ComponentBody,
+}
+
+/// Measured body size of a plugin command or subagent for `ap lint --cost`.
+pub enum ComponentBody {
+    /// Body byte length after front matter.
+    Bytes(usize),
+    /// The file exceeded [`lint::MAX_FILE`].
+    OverLimit,
+    /// The file could not be read.
+    Unreadable,
+}
+
+/// An MCP server that the harness registers, as `ap lint --cost` accounts for
+/// it.
+pub struct CostServer {
+    pub line: usize,
+    pub name: String,
+}
+
+/// A `SKILL`, `MCP`, or `PLUGIN` source that `ap lint` did not check.
+pub struct NotCheckedSource {
+    pub line: usize,
+    pub kind: &'static str,
+    pub source: String,
 }
 
 /// A `SYSTEM` value.
@@ -1218,18 +1297,8 @@ impl Resolved {
     /// lint` rule reads, each once, as two readers of one line can find the
     /// same error. Reading as `ap build` does keeps none.
     fn stopped(&mut self, found: &[Error]) {
-        if let Reach::All = self.reach {
-            return;
-        }
-        for error in found {
-            let finding = Finding {
-                line: error.line,
-                level: Level::Error,
-                message: error.message.clone(),
-            };
-            if !self.texts.errors.contains(&finding) {
-                self.texts.errors.push(finding);
-            }
+        if !matches!(self.reach, Reach::All) {
+            push_errors(&mut self.texts.errors, found);
         }
     }
 
@@ -1249,6 +1318,319 @@ impl Resolved {
             }
         }
     }
+
+    /// Keeps additional errors `found` that stop `ap lint --cost` (without
+    /// changing plain `ap lint`).
+    fn cost_stopped(&mut self, found: &[Error]) {
+        if !matches!(self.reach, Reach::All) {
+            push_errors(&mut self.texts.cost.errors, found);
+        }
+    }
+
+    /// Keeps standalone skills in `texts` from `line` that `harness` takes, for
+    /// `ap lint --cost`.
+    fn cost_skills(&mut self, line: usize, harness: Harness, texts: &[(String, Vec<u8>)]) {
+        if let Reach::All = self.reach {
+            return;
+        }
+        if !ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill) {
+            return;
+        }
+        for (name, text) in texts {
+            if ap::adapter::unloaded(harness, name).is_none() {
+                self.texts.cost.skills.push(SkillText {
+                    line,
+                    name: name.clone(),
+                    text: text.clone(),
+                });
+            }
+        }
+    }
+
+    /// Records a `SKILL`, `MCP`, or `PLUGIN` source that was not checked, for
+    /// `ap lint --cost`.
+    fn cost_not_checked(&mut self, line: usize, kind: &'static str, source: &str) {
+        if let Reach::All = self.reach {
+            return;
+        }
+        self.texts.cost.not_checked.push(NotCheckedSource {
+            line,
+            kind,
+            source: source.to_owned(),
+        });
+    }
+}
+
+fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
+    for error in found {
+        let finding = Finding {
+            line: error.line,
+            level: Level::Error,
+            message: error.message.clone(),
+        };
+        if !target.contains(&finding) {
+            target.push(finding);
+        }
+    }
+}
+
+/// Reads a plugin Markdown component file (`rel_file`) under `plugin_root` up
+/// to `limit`, without following symlinks or expanding `~/`.
+fn read_plugin_markdown(
+    plugin_root: Option<&Path>,
+    rel_file: &str,
+    limit: Option<usize>,
+) -> Option<Vec<u8>> {
+    let root = plugin_root?;
+    if !unignored_file(root, rel_file, None) {
+        return None;
+    }
+    let rel = format!("./{rel_file}");
+    let host = HostPath::resolve(&rel, root, root).ok()?;
+    if host.outside() {
+        return None;
+    }
+    read_bounded(&host, limit).ok()
+}
+
+/// Extracts `description` from Claude-compatible YAML front matter in `trimmed`
+/// (which starts after any BOM), handling non-strict YAML such as list-valued
+/// `allowed-tools`, unquoted colons in `description`, and `:\t` separators.
+fn command_description(trimmed: &[u8]) -> Option<String> {
+    if let Some(desc) = extensions::skill::description(trimmed) {
+        let desc = desc.trim();
+        return (!desc.is_empty()).then(|| desc.to_owned());
+    }
+    let body = extensions::skill::body(trimmed);
+    if body == 0 {
+        return None;
+    }
+    let front = std::str::from_utf8(&trimmed[..body]).ok()?;
+    let lines: Vec<&str> = front.lines().collect();
+    if lines.len() < 2 {
+        return None;
+    }
+    let inner = &lines[1..lines.len() - 1];
+    let mut found = None;
+    let mut i = 0;
+    while i < inner.len() {
+        let line = inner[i];
+        i += 1;
+        let Some(rest) = line.strip_prefix("description:") else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        let val = rest.trim();
+        let parsed = if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+            let folded = val.starts_with('>');
+            let mut block = Vec::new();
+            while i < inner.len() {
+                let next = inner[i];
+                if next.starts_with([' ', '\t']) || next.trim().is_empty() {
+                    block.push(next);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let min_indent = block
+                .iter()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    line.bytes()
+                        .take_while(|b| matches!(b, b' ' | b'\t'))
+                        .count()
+                })
+                .min()
+                .unwrap_or(0);
+            let lines: Vec<&str> = block
+                .iter()
+                .map(|line| {
+                    if line.trim().is_empty() {
+                        ""
+                    } else {
+                        &line[min_indent..]
+                    }
+                })
+                .collect();
+            let joined = if folded {
+                lines.join(" ")
+            } else {
+                lines.join("\n")
+            };
+            let trimmed = joined.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        } else if val.is_empty()
+            || matches!(val, "~" | "null" | "Null" | "NULL")
+            || val.starts_with(['[', '{'])
+        {
+            None
+        } else if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+            match extensions::json::parse(val) {
+                Some(extensions::json::Value::String(s)) => {
+                    let s = s.trim();
+                    (!s.is_empty()).then(|| s.to_owned())
+                }
+                _ => {
+                    let s = val[1..val.len() - 1].trim();
+                    (!s.is_empty()).then(|| s.to_owned())
+                }
+            }
+        } else if val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2 {
+            let unescaped = val[1..val.len() - 1].replace("''", "'");
+            let s = unescaped.trim();
+            (!s.is_empty()).then(|| s.to_owned())
+        } else {
+            Some(val.to_owned())
+        };
+        found = parsed;
+    }
+    found
+}
+
+/// Parses `(description, body_bytes)` from a command's Markdown bytes, keeping
+/// `manifest_desc` when set.
+fn parse_command_markdown(raw: &[u8], manifest_desc: Option<&str>) -> (Option<String>, usize) {
+    let trimmed = raw.strip_prefix("\u{feff}".as_bytes()).unwrap_or(raw);
+    let body = extensions::skill::body(trimmed);
+    let desc = manifest_desc
+        .map(str::to_owned)
+        .or_else(|| command_description(trimmed))
+        .filter(|d| !d.is_empty());
+    (desc, trimmed.len().saturating_sub(body))
+}
+
+/// Computes `(description, body)` for a plugin command.
+fn command_cost(
+    plugin_root: Option<&Path>,
+    command: &extensions::plugin::Command,
+    limit: Option<usize>,
+) -> (Option<String>, ComponentBody) {
+    let owned;
+    let raw = match &command.body {
+        extensions::plugin::Body::Inline(text) => text.as_bytes(),
+        extensions::plugin::Body::File(file, _) => {
+            let Some(bytes) = read_plugin_markdown(plugin_root, file, limit) else {
+                return (command.description.clone(), ComponentBody::Unreadable);
+            };
+            owned = bytes;
+            &owned
+        }
+    };
+    if limit.is_some_and(|max| raw.len() > max) {
+        return (command.description.clone(), ComponentBody::OverLimit);
+    }
+    let (desc, body_bytes) = parse_command_markdown(raw, command.description.as_deref());
+    (desc, ComponentBody::Bytes(body_bytes))
+}
+
+/// Computes the body byte length of a plugin subagent after its front matter.
+fn agent_body(
+    plugin_root: Option<&Path>,
+    agent: &extensions::plugin::Agent,
+    limit: Option<usize>,
+) -> ComponentBody {
+    let Some(bytes) = read_plugin_markdown(plugin_root, &agent.file, limit) else {
+        return ComponentBody::Unreadable;
+    };
+    if limit.is_some_and(|max| bytes.len() > max) {
+        return ComponentBody::OverLimit;
+    }
+    ComponentBody::Bytes(bytes.len().saturating_sub(agent.body))
+}
+
+/// Whether `rel` under `host` is a non-symlink regular file whose parent
+/// directories are not symlinks and that `ignore` does not ignore.
+fn unignored_file(host: &Path, rel: &str, ignore: Option<&ap::gitignore::Gitignore>) -> bool {
+    if ignore.is_some_and(|ignore| ignore.is_ignored(Path::new(rel), false)) {
+        return false;
+    }
+    let mut cur = host.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        cur.push(part);
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            return false;
+        };
+        let is_dir = idx + 1 < parts.len();
+        if (is_dir && !meta.is_dir()) || (!is_dir && !meta.is_file()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Resolves the root directories of marketplace entries named `entry_names`
+/// inside `host`, respecting `.gitignore` and refusing symlinks just as
+/// `add::Layer::plugins_limited` does.
+fn marketplace_plugin_roots(
+    host: &Path,
+    harness: Harness,
+    entry_names: &[String],
+    limit: Option<usize>,
+) -> Vec<Option<PathBuf>> {
+    use extensions::marketplace::{self, Source};
+    let ignore = ap::gitignore::Gitignore::load(host).ok();
+    for format in ap::adapter::marketplace_formats(harness) {
+        if !unignored_file(host, format.file(), ignore.as_ref()) {
+            continue;
+        }
+        let Ok(entries) = marketplace::read(format, |path| {
+            let file = HostPath::resolve(path, host, host)?;
+            if file.outside() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "outside"));
+            }
+            read_bounded(&file, limit)
+        }) else {
+            continue;
+        };
+        return entry_names
+            .iter()
+            .map(|name| {
+                let entry = entries.iter().find(|entry| entry.name == *name)?;
+                match &entry.source {
+                    Source::Path(dir) => Some(host.join(dir)),
+                    Source::Other(_) => None,
+                }
+            })
+            .collect();
+    }
+    vec![None; entry_names.len()]
+}
+
+/// Returns whether `root` holds an unignored, non-symlink oversized `SKILL.md`
+/// for skill `name` in standard skill locations (`skills/<name>/SKILL.md`,
+/// `<name>/SKILL.md`, or root `SKILL.md` when `root` itself is named `name`).
+fn has_oversized_skill(root: &Path, name: &str, max: usize) -> bool {
+    let ignore = ap::gitignore::Gitignore::load(root).ok();
+    let mut candidates = vec![
+        format!("skills/{name}/SKILL.md"),
+        format!("{name}/SKILL.md"),
+    ];
+    if root.file_name().and_then(|dir| dir.to_str()) == Some(name) {
+        candidates.push("SKILL.md".to_owned());
+    }
+    candidates.iter().any(|rel| {
+        unignored_file(root, rel, ignore.as_ref())
+            && fs::symlink_metadata(root.join(rel))
+                .is_ok_and(|meta| meta.is_file() && meta.len() > max as u64)
+    })
+}
+
+/// Formats a remote source for a `not checked` row in `ap lint --cost`.
+fn remote_source(remote: &agentfile::Remote) -> String {
+    let mut out = remote.repository.clone();
+    if let Some(sub) = &remote.subdirectory {
+        out.push('/');
+        out.push_str(sub);
+    }
+    if let Some(reference) = &remote.reference {
+        out.push('@');
+        out.push_str(reference);
+    }
+    out
 }
 
 /// Checks each `PERMISSIONS` rule against the guest paths of `shares`,
@@ -1382,9 +1764,22 @@ fn plan(
     );
     let secrets = take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
-    let policy = take(&mut errors, Policy::read(instructions));
+    let policy = match Policy::read(instructions) {
+        Ok(policy) => Some(policy),
+        Err(found) => {
+            resolved.cost_stopped(&found);
+            errors.extend(found);
+            None
+        }
+    };
     let guest = GuestPath::read(instructions, dir_name).inspect_err(&mut stops);
     let guest = take(&mut errors, guest);
+    if !matches!(resolved.reach, Reach::All) {
+        if let Some(settings) = &settings {
+            resolved.texts.cost.os = settings.os;
+        }
+        resolved.texts.cost.calls = policy.as_ref().is_some_and(Policy::allows_any);
+    }
 
     let mut warnings = Vec::new();
     let mut planned = Vec::new();
@@ -1408,11 +1803,22 @@ fn plan(
         };
         text_line.get_or_insert(line);
         let is_system = instruction.name == "SYSTEM";
+        if is_system && !matches!(resolved.reach, Reach::All) {
+            resolved.texts.cost.system_line.get_or_insert(line);
+        }
         let (value, file) = match text {
             Text::Literal(value) => (value.as_bytes().to_vec(), None),
             Text::Path(path) => {
                 let Some(host) = resolved.read(path, line) else {
-                    resolved.texts.system_unread |= is_system;
+                    if is_system {
+                        resolved.texts.system_unread = true;
+                        resolved.texts.cost.system_not_checked = true;
+                    } else if !matches!(resolved.reach, Reach::All) {
+                        resolved.texts.cost.prompt = Some(PromptText {
+                            line,
+                            state: PromptState::NotChecked,
+                        });
+                    }
                     continue;
                 };
                 match host.and_then(|host| read_text(&host, resolved.limit())) {
@@ -1422,6 +1828,8 @@ fn plan(
                         if is_system {
                             resolved.texts.system_unread = true;
                             resolved.stopped(std::slice::from_ref(&error));
+                        } else {
+                            resolved.cost_stopped(std::slice::from_ref(&error));
                         }
                         errors.push(error);
                         continue;
@@ -1444,7 +1852,17 @@ fn plan(
                 && value.len() > max
             {
                 resolved.unread(line, format!("not checked: {}", add::over_limit(path, max)));
+                resolved.texts.cost.prompt = Some(PromptText {
+                    line,
+                    state: PromptState::OverLimit,
+                });
                 continue;
+            }
+            if !value.is_empty() && !matches!(resolved.reach, Reach::All) {
+                resolved.texts.cost.prompt = Some(PromptText {
+                    line,
+                    state: PromptState::Read(value.clone()),
+                });
             }
             // An empty prompt is no prompt, which leaves runs interactive.
             prompt = (!value.is_empty()).then_some(value);
@@ -1579,6 +1997,7 @@ fn plan(
         let (content, found, key) = match &skill.source {
             Source::Local(path) => {
                 let Some(host) = resolved.read(path, skill.line) else {
+                    resolved.cost_not_checked(skill.line, "SKILL", path);
                     continue;
                 };
                 let layer = host.and_then(|host| {
@@ -1594,6 +2013,7 @@ fn plan(
                 match layer {
                     Ok((layer, found)) => {
                         resolved.skills(skill.line, settings.agent.harness, &layer.texts);
+                        resolved.cost_skills(skill.line, settings.agent.harness, &layer.texts);
                         let warned = layer.warnings.iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         let key = layer.key.clone();
@@ -1621,7 +2041,9 @@ fn plan(
                         (Content::Add(layer), found, key)
                     }
                     Err(error) => {
-                        if !resolved.past_size(skill.line, &error) {
+                        if resolved.past_size(skill.line, &error) {
+                            resolved.cost_not_checked(skill.line, "SKILL", path);
+                        } else {
                             let error = fail(skill.line, error.to_string());
                             resolved.stopped(std::slice::from_ref(&error));
                             errors.push(error);
@@ -1647,6 +2069,7 @@ fn plan(
                         ),
                     };
                     resolved.unread(skill.line, message);
+                    resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
                     continue;
                 };
                 if locked.credentials && !resolved.reach.credentials(repository) {
@@ -1656,6 +2079,7 @@ fn plan(
                             "not checked: {repository} needs your git credentials, and the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
                         ),
                     );
+                    resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
                     continue;
                 }
                 let credentials = match locked.credentials {
@@ -1676,6 +2100,7 @@ fn plan(
                                 "not checked: the download cache doesn't hold {repository} at {commit}. Run `ap build` to fetch it"
                             ),
                         );
+                        resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
                     }
                     continue;
                 };
@@ -1691,6 +2116,7 @@ fn plan(
                 match read {
                     Ok(read) => {
                         resolved.skills(skill.line, settings.agent.harness, read.texts());
+                        resolved.cost_skills(skill.line, settings.agent.harness, read.texts());
                         for (name, file, tools) in read.allowed_tools() {
                             if ap::adapter::unloaded(settings.agent.harness, name).is_none() {
                                 tool_checks.push(ToolCheck {
@@ -1707,7 +2133,9 @@ fn plan(
                         (Content::Skills(read), found, key)
                     }
                     Err(error) => {
-                        if !resolved.past_size(skill.line, &error) {
+                        if resolved.past_size(skill.line, &error) {
+                            resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
+                        } else {
                             let error = fail(skill.line, format!("{}: {error}", remote.repository));
                             resolved.stopped(std::slice::from_ref(&error));
                             errors.push(error);
@@ -1762,13 +2190,15 @@ fn plan(
                 line,
                 source: Source::Remote(remote),
             } => {
-                errors.push(fail(
+                let error = fail(
                     *line,
                     format!(
                         "`MCP` with a remote source, `{}`, is not built yet",
                         remote.repository
                     ),
-                ));
+                );
+                resolved.cost_stopped(std::slice::from_ref(&error));
+                errors.push(error);
                 continue;
             }
             Mcp::Declared {
@@ -1782,6 +2212,7 @@ fn plan(
                 let format = ap::adapter::mcp_format(harness);
                 let Some(host) = resolved.read(path, line) else {
                     unread_servers = true;
+                    resolved.cost_not_checked(line, "MCP", path);
                     continue;
                 };
                 let layer = host.and_then(|host| {
@@ -1792,8 +2223,11 @@ fn plan(
                     Err(error) => {
                         if resolved.past_size(line, &error) {
                             unread_servers = true;
+                            resolved.cost_not_checked(line, "MCP", path);
                         } else {
-                            errors.push(fail(line, error.to_string()));
+                            let error = fail(line, error.to_string());
+                            resolved.cost_stopped(std::slice::from_ref(&error));
+                            errors.push(error);
                         }
                         continue;
                     }
@@ -1808,13 +2242,17 @@ fn plan(
                             made.extend(starts_below(&server, &data));
                             kept.push(server);
                         }
-                        Err(problem) => errors.push(fail(
-                            line,
-                            format!(
-                                "the MCP server `{name}` in `{}` {problem}",
-                                agentfile::print_argument(path)
-                            ),
-                        )),
+                        Err(problem) => {
+                            let error = fail(
+                                line,
+                                format!(
+                                    "the MCP server `{name}` in `{}` {problem}",
+                                    agentfile::print_argument(path)
+                                ),
+                            );
+                            resolved.cost_stopped(std::slice::from_ref(&error));
+                            errors.push(error);
+                        }
                     }
                 }
                 placed.push(Planned {
@@ -1863,23 +2301,29 @@ fn plan(
         let first = plugins.len() + 1;
         let Some(host) = resolved.read(path, line) else {
             unread_servers = true;
+            resolved.cost_not_checked(line, "PLUGIN", path);
             continue;
         };
-        let layer = host.and_then(|host| {
-            add::Layer::plugins_limited(
-                path,
-                &plugin.names,
-                &host,
-                harness,
-                first,
-                resolved.limit(),
-            )
-        });
+        let layer = host
+            .as_ref()
+            .map_err(|e| io::Error::other(e.to_string()))
+            .and_then(|host| {
+                add::Layer::plugins_limited(
+                    path,
+                    &plugin.names,
+                    host,
+                    harness,
+                    first,
+                    resolved.limit(),
+                )
+            });
+        let host_root = host.as_ref().ok().map(|host| host.path().to_path_buf());
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
                 if resolved.past_size(line, &error) {
                     unread_servers = true;
+                    resolved.cost_not_checked(line, "PLUGIN", path);
                 } else {
                     let error = fail(line, error.to_string());
                     resolved.stopped(std::slice::from_ref(&error));
@@ -1889,8 +2333,118 @@ fn plan(
             }
         };
         resolved.skills(line, harness, &layer.texts);
+        let plugin_roots: Vec<Option<PathBuf>> = if !matches!(resolved.reach, Reach::All) {
+            if plugin.names.is_empty() {
+                vec![host_root.clone(); found.len()]
+            } else {
+                let needs_roots = layer.texts.iter().any(|(_, t)| t.len() > lint::MAX_FILE)
+                    || found.iter().any(|one| {
+                        (ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command)
+                            && ap::adapter::plugin::taken_commands(harness, one)
+                                .iter()
+                                .any(|c| matches!(c.body, extensions::plugin::Body::File(..))))
+                            || (ap::adapter::takes_part(
+                                harness,
+                                ap::adapter::ContextPart::Subagent,
+                            ) && !ap::adapter::plugin::taken_agents(harness, one).is_empty())
+                    });
+                if needs_roots {
+                    host_root
+                        .as_deref()
+                        .map(|root| {
+                            marketplace_plugin_roots(root, harness, &plugin.names, resolved.limit())
+                        })
+                        .unwrap_or_else(|| vec![None; found.len()])
+                } else {
+                    vec![None; found.len()]
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if !matches!(resolved.reach, Reach::All)
+            && ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill)
+        {
+            let mut non_oversized = found
+                .iter()
+                .enumerate()
+                .flat_map(|(idx, one)| one.skills.iter().map(move |skill| (idx, one, skill)));
+            let mut cur_plugin = 0usize;
+            let mut matched_oversized: BTreeSet<(usize, String)> = BTreeSet::new();
+            for (name, text) in &layer.texts {
+                let shown = if text.len() > lint::MAX_FILE {
+                    match found.as_slice() {
+                        [only] => ap::adapter::shown(harness, &only.name, Kind::Skill, name),
+                        _ => {
+                            let owner =
+                                (cur_plugin..found.len()).chain(0..cur_plugin).find(|&idx| {
+                                    !matched_oversized.contains(&(idx, name.clone()))
+                                        && plugin_roots
+                                            .get(idx)
+                                            .and_then(Option::as_deref)
+                                            .is_some_and(|root| {
+                                                has_oversized_skill(root, name, lint::MAX_FILE)
+                                            })
+                                });
+                            match owner {
+                                Some(idx) => {
+                                    cur_plugin = idx;
+                                    matched_oversized.insert((idx, name.clone()));
+                                    ap::adapter::shown(harness, &found[idx].name, Kind::Skill, name)
+                                }
+                                None => name.clone(),
+                            }
+                        }
+                    }
+                } else if let Some((idx, one, _)) = non_oversized.next() {
+                    cur_plugin = idx;
+                    ap::adapter::shown(harness, &one.name, Kind::Skill, name)
+                } else {
+                    name.clone()
+                };
+                resolved.texts.cost.skills.push(SkillText {
+                    line,
+                    name: shown,
+                    text: text.clone(),
+                });
+            }
+        }
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
-        for one in found {
+        for (index, one) in found.into_iter().enumerate() {
+            if !matches!(resolved.reach, Reach::All) {
+                let limit = resolved.limit();
+                let plugin_root = plugin_roots.get(index).and_then(Option::as_deref);
+                let commands =
+                    if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
+                        ap::adapter::plugin::taken_commands(harness, &one)
+                    } else {
+                        Vec::new()
+                    };
+                let subagents =
+                    if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
+                        ap::adapter::plugin::taken_agents(harness, &one)
+                    } else {
+                        Vec::new()
+                    };
+                for command in commands {
+                    let (description, body) = command_cost(plugin_root, command, limit);
+                    resolved.texts.cost.commands.push(CostComponent {
+                        line,
+                        name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
+                        description,
+                        body,
+                    });
+                }
+                for agent in subagents {
+                    let body = agent_body(plugin_root, agent, limit);
+                    resolved.texts.cost.subagents.push(CostComponent {
+                        line,
+                        name: ap::adapter::shown_agent(harness, &one.name, agent),
+                        description: agent.description.clone(),
+                        body,
+                    });
+                }
+            }
             let skills = (one.skills.iter()).map(|skill| (Kind::Skill, skill.name.as_str()));
             let commands =
                 (one.commands.iter()).map(|command| (Kind::Command, command.name.as_str()));
@@ -2020,6 +2574,21 @@ fn plan(
         }
         registered_servers.push((line, plugin, server.clone()));
         registered.push(server);
+    }
+    if !matches!(resolved.reach, Reach::All)
+        && ap::adapter::takes_part(harness, ap::adapter::ContextPart::McpServer)
+    {
+        for (line, plugin, server) in &registered_servers {
+            let name = match plugin {
+                Some(plugin) => ap::adapter::shown(harness, plugin, Kind::Server, &server.name),
+                None => server.name.clone(),
+            };
+            resolved
+                .texts
+                .cost
+                .mcp_servers
+                .push(CostServer { line: *line, name });
+        }
     }
     // The first of two components with one name is the one on the earlier
     // line.

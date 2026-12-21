@@ -75,8 +75,8 @@ work starts from this label, so treat it as the owner's written permission.
 - Only the owner adds these labels, with two exceptions. A sub-issue you file
   under a parent, or an open issue the Planner adopts under one, inherits the
   parent's label. The Planner may also label an open issue with no label and
-  no parent that the owner filed, when one or more open `auto:pr` or
-  `auto:merge` issues name it in `Blocked by`. It gets their narrowest
+  no parent that the owner's account filed, when one or more open `auto:pr`
+  or `auto:merge` issues name it in `Blocked by`. It gets their narrowest
   `auto:*` label (`auto:pr` if any has `auto:pr`, otherwise `auto:merge`),
   without a parent. Never widen a label.
 - Both labels let you push your own branch, force-push it with

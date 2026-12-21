@@ -1277,8 +1277,9 @@ fn worktree_readable(root: &Path) -> Option<&'static str> {
 /// keeps that proof's result: each test that it lists, and doesn't list as
 /// ignored, counts as passed, and it runs no job. Each other runs. One that
 /// declares paths runs under the plan's `confine`, which lets it read, in the
-/// tree, only those, what every test reads, the target, and git's files. It
-/// keeps no result without one, because nothing held it to them.
+/// tree, only those, what every test reads, `scripts/worktree-cargo.sh` when
+/// `.cargo/worktree.toml` is present, the target, and git's files. It keeps no
+/// result without one, because nothing held it to them.
 fn plan<'a>(
     root: &Path,
     built: &'a [(&'a Package, Artifacts)],

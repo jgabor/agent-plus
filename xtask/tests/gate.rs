@@ -1654,59 +1654,91 @@ fn two_t2_runs_at_once_stay_under_the_memory_ceiling() {
 #[cfg(target_os = "linux")]
 const LOCKFILE_CONFINED_TARGET: &str = "XTASK_LOCKFILE_CONFINED_TARGET";
 
-/// Sets up a minimal workspace at `root` holding the real `landlock` crate
-/// (for `confine`), `.cargo/config.toml`, `scripts/worktree-cargo.sh`, and
-/// `.cargo/worktree.toml` pointing at that script, returning the canonical
-/// root.
+/// Creates a scratch repository holding the real `landlock` crate (for
+/// `confine`), `.cargo/config.toml`, `scripts/setup-worktree.sh`, and
+/// `scripts/worktree-cargo.sh`, plus `extra` files, and returns the canonical
+/// main checkout path. When `as_worktree` is true, adds a git worktree and
+/// runs `scripts/setup-worktree.sh` there, returning that worktree's path.
 #[cfg(target_os = "linux")]
-fn worker_worktree_fixture(name: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    if root.exists() {
-        fs::remove_dir_all(&root).unwrap();
+fn landlock_workspace(name: &str, extra: &[(&str, &str)], as_worktree: bool) -> PathBuf {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if base.exists() {
+        fs::remove_dir_all(&base).unwrap();
     }
-    fs::create_dir_all(&root).unwrap();
-    let canon = fs::canonicalize(&root).unwrap();
+    let main = base.join("main");
+    fs::create_dir_all(&main).unwrap();
+    let main = fs::canonicalize(&main).unwrap();
     let ours = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     common::write(
-        &canon,
+        &main,
         "Cargo.toml",
         "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
     );
-    common::write(&canon, ".gitignore", "/target\n/.cargo/worktree.toml\n");
-    common::write(&canon, "SPEC.md", "# A\n");
+    common::write(&main, ".gitignore", "/target\n/.cargo/worktree.toml\n");
+    common::write(&main, "SPEC.md", "# A\n");
     common::write(
-        &canon,
+        &main,
         ".cargo/config.toml",
         &fs::read_to_string(ours.join(".cargo/config.toml")).unwrap(),
     );
-    fs::create_dir_all(canon.join("scripts")).unwrap();
-    common::write_tool(
-        &canon.join("scripts/worktree-cargo.sh"),
-        &fs::read_to_string(ours.join("scripts/worktree-cargo.sh")).unwrap(),
-    );
+    fs::create_dir_all(main.join("scripts")).unwrap();
+    for script in ["scripts/setup-worktree.sh", "scripts/worktree-cargo.sh"] {
+        common::write_tool(
+            &main.join(script),
+            &fs::read_to_string(ours.join(script)).unwrap(),
+        );
+    }
     common::write(
-        &canon,
+        &main,
         "crates/landlock/Cargo.toml",
         "[package]\nname = \"landlock\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"confine\"\npath = \"src/main.rs\"\n",
     );
     for file in ["crates/landlock/src/lib.rs", "crates/landlock/src/main.rs"] {
-        common::write(&canon, file, &fs::read_to_string(ours.join(file)).unwrap());
+        common::write(&main, file, &fs::read_to_string(ours.join(file)).unwrap());
     }
-    canon
-}
-
-#[cfg(target_os = "linux")]
-fn write_worktree_toml(canon: &Path) {
-    let wrapper = canon.join("scripts/worktree-cargo.sh");
-    common::write(
-        canon,
-        ".cargo/worktree.toml",
-        &format!(
-            "[build]\nrustc-wrapper = \"{}\"\n\n[target.'cfg(target_os = \"linux\")']\nrunner = [\"{}\"]\n",
-            wrapper.display(),
-            wrapper.display(),
-        ),
+    for (path, content) in extra {
+        common::write(&main, path, content);
+    }
+    common::lockfile(&main);
+    git_isolated(&main, &["init", "-q", "-b", "main"]);
+    git_isolated(&main, &["add", "-A"]);
+    git_isolated(
+        &main,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
     );
+    if !as_worktree {
+        return main;
+    }
+    let worktree = base.join("worktree");
+    git_isolated(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let setup = Command::new("sh")
+        .arg("scripts/setup-worktree.sh")
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(setup.success());
+    let worktree = fs::canonicalize(&worktree).unwrap();
+    assert!(worktree.join(".cargo/worktree.toml").is_file());
+    worktree
 }
 
 #[cfg(target_os = "linux")]
@@ -1717,9 +1749,7 @@ fn common_lockfile_succeeds_when_confine_blocks_worktree_cargo() {
         return;
     }
 
-    let canon = worker_worktree_fixture("lockfile-confine-worktree");
-    common::lockfile(&canon);
-    write_worktree_toml(&canon);
+    let canon = landlock_workspace("lockfile-confine-worktree", &[], true);
     fs::create_dir_all(common::cargo_home()).unwrap();
 
     let built = Command::new("cargo")
@@ -1759,19 +1789,29 @@ fn common_lockfile_succeeds_when_confine_blocks_worktree_cargo() {
     );
     common::write(&nested, "src/lib.rs", "");
 
+    // Runs `program` under `confine` allowing `.cargo`, `Cargo.toml`, and
+    // `target`, while leaving `scripts/worktree-cargo.sh` blocked.
+    let confined = |program: &std::ffi::OsStr| {
+        let mut command = Command::new(&confine);
+        command
+            .arg(&canon)
+            .arg(canon.join(".cargo"))
+            .arg(canon.join("Cargo.toml"))
+            .arg(canon.join("target"))
+            .arg("--")
+            .arg(program)
+            .env("XTASK_STARTED", "1")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("CARGO_BUILD_RUSTC_WRAPPER");
+        command
+    };
+
     // Confirm Landlock confinement actually blocks `scripts/worktree-cargo.sh`.
-    let blocked = Command::new(&confine)
-        .arg(&canon)
-        .arg(canon.join(".cargo"))
-        .arg(canon.join("Cargo.toml"))
-        .arg(canon.join("target"))
-        .args(["--", "cargo", "generate-lockfile"])
+    let blocked = confined(std::ffi::OsStr::new("cargo"))
+        .arg("generate-lockfile")
         .current_dir(&nested)
         .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[]))
-        .env("XTASK_STARTED", "1")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
         .output()
         .unwrap();
     assert!(
@@ -1787,13 +1827,8 @@ fn common_lockfile_succeeds_when_confine_blocks_worktree_cargo() {
 
     // Under the same confinement (with `scripts/worktree-cargo.sh` blocked),
     // `common::lockfile` still succeeds.
-    let child = Command::new(&confine)
-        .arg(&canon)
-        .arg(canon.join(".cargo"))
-        .arg(canon.join("Cargo.toml"))
-        .arg(canon.join("target"))
-        .arg("--")
-        .arg(env::current_exe().unwrap())
+    let exe = env::current_exe().unwrap();
+    let child = confined(exe.as_os_str())
         .args([
             "--exact",
             "common_lockfile_succeeds_when_confine_blocks_worktree_cargo",
@@ -1802,9 +1837,6 @@ fn common_lockfile_succeeds_when_confine_blocks_worktree_cargo() {
         ])
         .current_dir(&canon)
         .env(LOCKFILE_CONFINED_TARGET, &nested)
-        .env("XTASK_STARTED", "1")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
         .output()
         .unwrap();
     assert!(
@@ -1818,10 +1850,7 @@ fn common_lockfile_succeeds_when_confine_blocks_worktree_cargo() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn gate_passes_confined_cargo_tests_in_worker_worktree_and_still_confines_without_it() {
-    let canon = worker_worktree_fixture("gate-worker-worktree");
-    common::write(&canon, "crates/demo/Cargo.toml", &common::manifest("demo"));
-    common::write(&canon, "crates/demo/src/lib.rs", GOOD);
+fn gate_passes_confined_cargo_tests_in_worker_worktree() {
     // An integration test with no `Its tests read` declaration runs under
     // Landlock `confine`. Running `cargo test` inside `target/` exercises both
     // `build.rustc-wrapper` and `target.'cfg(target_os = "linux")'.runner`
@@ -1857,30 +1886,18 @@ fn runs_nested_cargo_inside_target() {
     );
 }
 "##;
-    common::write(
-        &canon,
-        "crates/demo/tests/nested_cargo.rs",
-        nested_cargo_test,
-    );
-    common::lockfile(&canon);
-    git_isolated(&canon, &["init", "-q", "-b", "main"]);
-    git_isolated(&canon, &["add", "-A"]);
-    git_isolated(
-        &canon,
+    let demo_manifest = common::manifest("demo");
+    let worktree = landlock_workspace(
+        "gate-worker-worktree",
         &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "base",
+            ("crates/demo/Cargo.toml", demo_manifest.as_str()),
+            ("crates/demo/src/lib.rs", GOOD),
+            ("crates/demo/tests/nested_cargo.rs", nested_cargo_test),
         ],
+        true,
     );
-    write_worktree_toml(&canon);
 
-    let output = xtask_with(&canon, &["gate"], &[("XTASK_STARTED", "1")]);
+    let output = xtask_with(&worktree, &["gate"], &[("XTASK_STARTED", "1")]);
     let (out, err) = (stdout(&output), stderr(&output));
     assert_eq!(
         output.status.code(),
@@ -1889,14 +1906,11 @@ fn runs_nested_cargo_inside_target() {
     );
     assert!(out.contains("pass tests\n"), "{out}");
     assert!(out.contains("gate: pass\n"), "{out}");
+}
 
-    if err.contains("`confine` can't hold a program here") {
-        return;
-    }
-
-    // Without `.cargo/worktree.toml`, `scripts/worktree-cargo.sh` stays blocked
-    // under Landlock `confine` unless declared.
-    fs::remove_file(canon.join(".cargo/worktree.toml")).unwrap();
+#[cfg(target_os = "linux")]
+#[test]
+fn gate_blocks_worktree_cargo_without_worktree_toml() {
     let reads_wrapper = r#"use std::fs;
 use std::path::PathBuf;
 
@@ -1907,14 +1921,30 @@ fn reads_worktree_wrapper_without_declaring_it() {
     let _ = fs::read_to_string(wrapper).unwrap();
 }
 "#;
-    common::write(&canon, "crates/demo/tests/nested_cargo.rs", reads_wrapper);
-    let output = xtask_with(&canon, &["gate"], &[("XTASK_STARTED", "1")]);
+    let demo_manifest = common::manifest("demo");
+    let main = landlock_workspace(
+        "gate-blocks-worktree-cargo",
+        &[
+            ("crates/demo/Cargo.toml", demo_manifest.as_str()),
+            ("crates/demo/src/lib.rs", GOOD),
+            ("crates/demo/tests/reads_wrapper.rs", reads_wrapper),
+        ],
+        false,
+    );
+    assert!(!main.join(".cargo/worktree.toml").exists());
+
+    let output = xtask_with(&main, &["gate"], &[("XTASK_STARTED", "1")]);
     let (out, err) = (stdout(&output), stderr(&output));
+    if err.contains("`confine` can't hold a program here") {
+        return;
+    }
     assert_ne!(
         output.status.code(),
         Some(0),
         "expected confine denial:\n{out}\n{err}"
     );
+    assert!(out.contains("fail tests\n"), "{out}");
+    assert!(out.contains("gate: fail\n"), "{out}");
     assert!(
         err.contains("PermissionDenied") || err.contains("Permission denied"),
         "{err}"

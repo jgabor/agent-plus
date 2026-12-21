@@ -385,9 +385,10 @@ pub fn write(root: &Path, path: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-/// Writes the lockfile of the workspace in `root`. Clears `rustc-wrapper` so
-/// a confined test creating a workspace inside `target/` doesn't inherit a
-/// worker worktree's `.cargo/worktree.toml` wrapper when Landlock blocks it.
+/// Writes the lockfile of the workspace in `root`. Clears `rustc-wrapper` as a
+/// second guard so a confined test creating a workspace inside `target/` works
+/// even when `.cargo/worktree.toml` is present and Landlock blocks
+/// `scripts/worktree-cargo.sh`.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn lockfile(root: &Path) {
     let output = Command::new("cargo")

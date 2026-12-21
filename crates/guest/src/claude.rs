@@ -35,13 +35,14 @@
 //! everything else that either side sends.
 
 use crate::session::{
-    Closing, Drive, Lines, Out, answer, ask, call_update, chosen, json_line as to_harness, object,
-    options, prompt_text, string, text, update,
+    Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
+    json_line as to_harness, object, omit_zero_breakdowns, options, prompt_text, string, text,
+    update,
 };
 use acp::{
-    Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
+    Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
     Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, Value,
+    ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -84,9 +85,31 @@ pub struct Claude {
     tasks: Vec<(String, PlanEntry)>,
     /// Whether the first `system/init` event of the session has been seen.
     init_seen: bool,
+    /// The model reported by `system/init`, used to look up `contextWindow`.
+    model: Option<String>,
+    /// Per-request token usages accumulated during the active turn.
+    requests: Vec<RequestUsage>,
+    /// Whether a main-agent `user` message separated the last assistant event
+    /// from any following one (so consecutive blocks of one API response
+    /// deduplicate without colliding across distinct requests).
+    request_boundary: bool,
+    /// Last main-agent request's total input tokens, for `usage_update.used`.
+    context_used: u64,
+    /// Last seen context window size, for `usage_update.size`.
+    context_size: u64,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
+}
+
+/// One main-agent API request's usage during a turn, keyed so multiple
+/// content-block `assistant` lines for the same response count once.
+struct RequestUsage {
+    /// Request identifier (`requestRef` or `request_id`), unique across the turn.
+    request_key: Option<String>,
+    /// `message.id`, used to deduplicate consecutive blocks of one response.
+    message_id: Option<String>,
+    usage: TurnUsage,
 }
 
 /// A tool call that the model made.
@@ -117,6 +140,11 @@ impl Claude {
             sent: 0,
             tasks: Vec::new(),
             init_seen: false,
+            model: None,
+            requests: Vec::new(),
+            request_boundary: false,
+            context_used: 0,
+            context_size: 0,
             ended: false,
             closing: Closing::default(),
         }
@@ -183,6 +211,8 @@ impl Claude {
         let mut sent = Vec::new();
         if let Some((id, line)) = self.queued.pop_front() {
             self.turn = Some((id, false));
+            self.requests.clear();
+            self.request_boundary = false;
             sent.push(Out::Harness(line));
             if self.queued.is_empty() && self.ended {
                 sent.push(Out::End);
@@ -229,11 +259,17 @@ impl Claude {
                 // A subagent's text and thinking are its own, and only its
                 // tool calls are the turn's.
                 let main = matches!(message.get("parent_tool_use_id"), None | Some(Value::Null));
+                if main {
+                    self.record_assistant_usage(&message);
+                }
                 (blocks().iter())
                     .filter_map(|block| self.said(block, main))
                     .collect()
             }
             Some("user") => {
+                if matches!(message.get("parent_tool_use_id"), None | Some(Value::Null)) {
+                    self.request_boundary = true;
+                }
                 let output = message.get("tool_use_result");
                 (blocks().iter())
                     .filter_map(|block| self.tool_result(block, output))
@@ -258,10 +294,65 @@ impl Claude {
             return Vec::new();
         }
         self.init_seen = true;
-        string(message, "model")
-            .map(|model| Out::Model(model.to_owned()))
+        self.model = string(message, "model").map(str::to_owned);
+        self.model
+            .clone()
+            .map(Out::Model)
             .into_iter()
             .collect()
+    }
+
+    /// Accumulates per-request token counts from a main-agent `assistant`
+    /// message, skipping `"<synthetic>"` messages and counting each API
+    /// request once across its content-block lines.
+    fn record_assistant_usage(&mut self, message: &Value) {
+        if self.turn.is_none() {
+            return;
+        }
+        let Some(inner) = message.get("message") else {
+            return;
+        };
+        if string(inner, "model") == Some("<synthetic>") {
+            return;
+        }
+        let Some(usage) = inner.get("usage").and_then(claude_usage) else {
+            return;
+        };
+        if let Some(input) = usage.input_tokens {
+            self.context_used = input;
+        }
+        let request_key = string(message, "requestRef")
+            .or_else(|| string(message, "request_id"))
+            .or_else(|| string(message, "requestId"))
+            .map(str::to_owned);
+        let message_id = string(inner, "id").map(str::to_owned);
+        if let Some(key) = &request_key
+            && let Some(existing) = self
+                .requests
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.request_key.as_deref() == Some(key.as_str()))
+        {
+            existing.usage = usage;
+            self.request_boundary = false;
+            return;
+        }
+        if !self.request_boundary
+            && request_key.is_none()
+            && let Some(mid) = &message_id
+            && let Some(last) = self.requests.last_mut()
+            && last.request_key.is_none()
+            && last.message_id.as_deref() == Some(mid.as_str())
+        {
+            last.usage = usage;
+            return;
+        }
+        self.requests.push(RequestUsage {
+            request_key,
+            message_id,
+            usage,
+        });
+        self.request_boundary = false;
     }
 
     /// What one block of the model's message sends.
@@ -364,11 +455,14 @@ impl Claude {
         self.tasks.iter().map(|(_, entry)| entry.clone()).collect()
     }
 
-    /// What a `result` sends: the answer to the prompt whose turn it ends,
-    /// and the next prompt.
+    /// What a `result` sends: a `usage_update` when cost or context window is
+    /// reported, the answer to the prompt whose turn it ends (carrying
+    /// `ap/usage` when tokens were reported), and the next prompt.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
         self.calls.clear();
         let signed_out = mem::take(&mut self.signed_out);
+        let requests = mem::take(&mut self.requests);
+        self.request_boundary = false;
         let Some((id, cancelled)) = self.turn.take() else {
             return Vec::new();
         };
@@ -380,7 +474,41 @@ impl Claude {
             _ if failed => Err(failure(result, signed_out)),
             _ => Ok(StopReason::EndTurn),
         };
-        let mut sent: Vec<Out> = answer(id, stopped).into_iter().collect();
+        if let Some(size) = context_window(result, self.model.as_deref()) {
+            self.context_size = size;
+        }
+        let turn_usage = if !requests.is_empty() {
+            let usages: Vec<TurnUsage> = requests.into_iter().map(|r| r.usage).collect();
+            TurnUsage::sum(&usages).and_then(omit_zero_breakdowns)
+        } else {
+            result
+                .get("usage")
+                .and_then(claude_usage)
+                .and_then(omit_zero_breakdowns)
+                .filter(has_nonzero_tokens)
+        };
+        let mut sent = Vec::new();
+        let cost = result
+            .get("total_cost_usd")
+            .and_then(acp::float)
+            .filter(|amount| amount.is_finite() && *amount >= 0.0)
+            .filter(|amount| !(failed && *amount == 0.0))
+            .map(|amount| Cost {
+                amount,
+                currency: "USD".to_owned(),
+            });
+        if cost.is_some() || self.context_size > 0 {
+            let used = match self.context_used {
+                0 => turn_usage.and_then(|u| u.input_tokens).unwrap_or(0),
+                used => used,
+            };
+            sent.extend(update(SessionUpdate::UsageUpdate(UsageUpdate {
+                used,
+                size: self.context_size,
+                cost,
+            })));
+        }
+        sent.extend(answer_with_usage(id, stopped, turn_usage));
         sent.extend(self.next_turn());
         sent
     }
@@ -670,4 +798,72 @@ fn success(request_id: &Value, response: Value) -> Value {
             ]),
         ),
     ])
+}
+
+/// Parses a Claude Code `usage` object into [`TurnUsage`] per
+/// `SPEC.md#ap-trace`.
+fn claude_usage(value: &Value) -> Option<TurnUsage> {
+    let input_raw = value.get("input_tokens").and_then(acp::uint);
+    let cache_read = value.get("cache_read_input_tokens").and_then(acp::uint);
+    let cache_write = value.get("cache_creation_input_tokens").and_then(acp::uint);
+    let output_raw = value.get("output_tokens").and_then(acp::uint);
+    let thinking = value
+        .get("output_tokens_details")
+        .and_then(|details| details.get("thinking_tokens"))
+        .and_then(acp::uint);
+    if input_raw.is_none()
+        && cache_read.is_none()
+        && cache_write.is_none()
+        && output_raw.is_none()
+        && thinking.is_none()
+    {
+        return None;
+    }
+    let input_tokens = input_raw.and_then(|input| {
+        input
+            .checked_add(cache_read.unwrap_or(0))?
+            .checked_add(cache_write.unwrap_or(0))
+    });
+    Some(TurnUsage {
+        input_tokens,
+        cached_read_tokens: Some(cache_read.unwrap_or(0)),
+        cached_write_tokens: Some(cache_write.unwrap_or(0)),
+        output_tokens: output_raw,
+        thought_tokens: Some(thinking.unwrap_or(0)),
+    })
+}
+
+/// Whether `usage` reports at least one non-zero token count.
+fn has_nonzero_tokens(usage: &TurnUsage) -> bool {
+    [
+        usage.input_tokens,
+        usage.cached_read_tokens,
+        usage.cached_write_tokens,
+        usage.output_tokens,
+        usage.thought_tokens,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|count| count > 0)
+}
+
+/// The context window size from `result.modelUsage`, preferring `model` when
+/// present.
+fn context_window(result: &Value, model: Option<&str>) -> Option<u64> {
+    let Value::Object(entries) = result.get("modelUsage")? else {
+        return None;
+    };
+    let window = |entry: &Value| {
+        entry
+            .get("contextWindow")
+            .and_then(acp::uint)
+            .filter(|size| *size > 0)
+    };
+    if let Some(model) = model
+        && let Some((_, entry)) = entries.iter().find(|(name, _)| name == model)
+        && let Some(size) = window(entry)
+    {
+        return Some(size);
+    }
+    entries.iter().find_map(|(_, entry)| window(entry))
 }

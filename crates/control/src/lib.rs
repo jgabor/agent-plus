@@ -35,7 +35,7 @@ pub mod calls;
 use acp::{
     AgentCapabilities, AgentInfo, Answer, Content, Error, Id, Location, Message, Method,
     NewSession, Notification, Outcome, Refusal, Request, RequestPermission, RunInfo, SessionInfo,
-    SessionUpdate, StopReason, ToolCallUpdate, ToolContent, Value,
+    SessionUpdate, StopReason, ToolCallUpdate, ToolContent, TranscriptMeta, Value,
 };
 use agentfile::Policy;
 use guest::protocol::Call;
@@ -669,13 +669,25 @@ impl<'a, R> Connection<'a, R> {
                     return Vec::new();
                 };
                 let answered = match (prompt.cancelled, result) {
-                    (true, _) => Ok(Answer::Prompt {
-                        stop_reason: StopReason::Cancelled,
-                    }),
-                    (false, Ok(result)) => Answer::read(Method::Prompt, &result).map_err(|why| {
-                        let why = format!("the agent's answer to the prompt is refused: {}", why.0);
-                        error(Error::INTERNAL, why)
-                    }),
+                    (true, result) => {
+                        let usage = result
+                            .ok()
+                            .and_then(|value| Answer::read_with_meta(Method::Prompt, &value).ok())
+                            .and_then(|(_, meta)| meta.usage);
+                        Ok(prompt_result(StopReason::Cancelled, usage))
+                    }
+                    (false, Ok(result)) => Answer::read_with_meta(Method::Prompt, &result)
+                        .map(|(answer, meta)| match answer {
+                            Answer::Prompt { stop_reason } => {
+                                prompt_result(stop_reason, meta.usage)
+                            }
+                            other => other.value(),
+                        })
+                        .map_err(|why| {
+                            let why =
+                                format!("the agent's answer to the prompt is refused: {}", why.0);
+                            error(Error::INTERNAL, why)
+                        }),
                     (false, Err(failed)) if failed.code == Error::AUTH_REQUIRED => {
                         // The turn ends once the run has.
                         let agent = &session.agent;
@@ -691,7 +703,7 @@ impl<'a, R> Connection<'a, R> {
                         format!("the agent's turn failed: {}", failed.message),
                     )),
                 };
-                vec![answer(prompt.id, answered)]
+                vec![answer_value(prompt.id, answered)]
             }
             _ => Vec::new(),
         }
@@ -743,20 +755,42 @@ fn error(code: i32, message: impl Into<String>) -> Error {
     }
 }
 
+/// The result of a `session/prompt` response, preserving only `ap/usage` in
+/// `_meta` when present.
+fn prompt_result(stop_reason: StopReason, usage: Option<acp::TurnUsage>) -> Value {
+    let answer = Answer::Prompt { stop_reason };
+    let meta = TranscriptMeta {
+        usage,
+        ..TranscriptMeta::default()
+    };
+    answer
+        .value_with_meta(&meta)
+        .unwrap_or_else(|_| answer.value())
+}
+
 /// The answer to the client's request with this ID.
 fn answer<R>(id: Id, answered: Result<Answer, Error>) -> Effect<R> {
-    Effect::Write(response(id, answered))
+    answer_value(id, answered.map(|answer| answer.value()))
+}
+
+/// The answer to the client's request with this ID, from an already encoded
+/// result value.
+fn answer_value<R>(id: Id, answered: Result<Value, Error>) -> Effect<R> {
+    Effect::Write(response_value(id, answered))
 }
 
 /// The line that answers the client's request with this ID. One too long to
 /// write is an error that says so, which has no ID if the client's own ID is
 /// too long for it.
 fn response(id: Id, answered: Result<Answer, Error>) -> String {
+    response_value(id, answered.map(|answer| answer.value()))
+}
+
+fn response_value(id: Id, result: Result<Value, Error>) -> String {
     let too_long = || {
         let why = format!("the answer is longer than {} bytes", acp::MAX_MESSAGE);
         Err(error(Error::INTERNAL, why))
     };
-    let result = answered.map(|answer| answer.value());
     let line = (Message::Response {
         id: id.clone(),
         result,

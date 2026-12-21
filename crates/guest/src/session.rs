@@ -50,7 +50,7 @@ use acp::{
     Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, Invalid,
     MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption,
     Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason, ToolCall,
-    ToolCallUpdate, VERSION, Value,
+    ToolCallUpdate, TranscriptMeta, TurnUsage, VERSION, Value,
 };
 use extensions::json;
 use extensions::plugin::{ANTIGRAVITY_SCHEMA, ROOT};
@@ -685,7 +685,7 @@ impl PassThrough {
             (Stage::Open(_), id) => match self.prompts.iter().position(|prompt| *prompt == id) {
                 Some(at) => {
                     self.prompts.remove(at);
-                    vec![Out::Host(bytes.to_vec())]
+                    self.prompt_answer(bytes, id, result)
                 }
                 None => Vec::new(),
             },
@@ -904,6 +904,92 @@ impl PassThrough {
         self.held.clear();
         vec![Out::Failed(why)]
     }
+
+    /// Forwards a `session/prompt` response, mapping top-level ACP `usage`
+    /// into `_meta["ap/usage"]` when `_meta["ap/usage"]` isn't already set.
+    fn prompt_answer(&self, bytes: &[u8], id: Id, result: Result<Value, Error>) -> Vec<Out> {
+        let Ok(value) = result else {
+            return vec![Out::Host(bytes.to_vec())];
+        };
+        let Ok((Answer::Prompt { stop_reason }, meta)) = Answer::read_with_meta(Method::Prompt, &value)
+        else {
+            return vec![Out::Host(bytes.to_vec())];
+        };
+        if meta.usage.is_some() {
+            return vec![Out::Host(bytes.to_vec())];
+        }
+        let Some(usage) = value.get("usage").and_then(acp_turn_usage) else {
+            return vec![Out::Host(bytes.to_vec())];
+        };
+        answer_with_usage(id, Ok(stop_reason), Some(usage))
+            .map_or_else(|| vec![Out::Host(bytes.to_vec())], |out| vec![out])
+    }
+}
+
+/// Maps an ACP `PromptResponse.usage` object into [`TurnUsage`] per
+/// `SPEC.md#ap-trace`. Handles both inclusive counts (`totalTokens ==
+/// inputTokens + outputTokens`) and exclusive counts (such as OpenCode, where
+/// `totalTokens` adds cached and thought tokens on top of `inputTokens` and
+/// `outputTokens`). Zero breakdown counts are omitted.
+fn acp_turn_usage(value: &Value) -> Option<TurnUsage> {
+    let input = value.get("inputTokens").and_then(acp::uint);
+    let cached_read = value.get("cachedReadTokens").and_then(acp::uint);
+    let cached_write = value.get("cachedWriteTokens").and_then(acp::uint);
+    let output = value.get("outputTokens").and_then(acp::uint);
+    let thought = value.get("thoughtTokens").and_then(acp::uint);
+    let total = value.get("totalTokens").and_then(acp::uint);
+    if input.is_none()
+        && cached_read.is_none()
+        && cached_write.is_none()
+        && output.is_none()
+        && thought.is_none()
+    {
+        return None;
+    }
+    let cr = cached_read.unwrap_or(0);
+    let cw = cached_write.unwrap_or(0);
+    let th = thought.unwrap_or(0);
+    let (input_tokens, output_tokens) = match (input, output, total) {
+        (Some(i), Some(o), Some(t)) if i.checked_add(o) == Some(t) => (Some(i), Some(o)),
+        (Some(i), Some(o), Some(t)) => {
+            let input_with_cache = i.checked_add(cr).and_then(|n| n.checked_add(cw));
+            let output_with_thought = o.checked_add(th);
+            if let (Some(ic), Some(ot)) = (input_with_cache, output_with_thought)
+                && ic.checked_add(ot) == Some(t)
+            {
+                (Some(ic), Some(ot))
+            } else if input_with_cache.and_then(|ic| ic.checked_add(o)) == Some(t) {
+                (input_with_cache, Some(o))
+            } else if output_with_thought.and_then(|ot| i.checked_add(ot)) == Some(t) {
+                (Some(i), output_with_thought)
+            } else {
+                (Some(i), Some(o))
+            }
+        }
+        _ => (input, output),
+    };
+    omit_zero_breakdowns(TurnUsage {
+        input_tokens,
+        cached_read_tokens: cached_read,
+        cached_write_tokens: cached_write,
+        output_tokens,
+        thought_tokens: thought,
+    })
+}
+
+/// Strips zero `cachedReadTokens`, `cachedWriteTokens`, and `thoughtTokens`
+/// per `SPEC.md#ap-trace`, returning `None` if no counts remain.
+pub(crate) fn omit_zero_breakdowns(mut usage: TurnUsage) -> Option<TurnUsage> {
+    if usage.cached_read_tokens == Some(0) {
+        usage.cached_read_tokens = None;
+    }
+    if usage.cached_write_tokens == Some(0) {
+        usage.cached_write_tokens = None;
+    }
+    if usage.thought_tokens == Some(0) {
+        usage.thought_tokens = None;
+    }
+    (!usage.is_empty()).then_some(usage)
 }
 
 /// Encodes an `AUTH_REQUIRED` refusal for the host, falling back to a short
@@ -1025,7 +1111,30 @@ pub(crate) fn prompt_text(content: &Content) -> String {
 
 /// The answer to the prompt `id`.
 pub(crate) fn answer(id: Id, stopped: Result<StopReason, Error>) -> Option<Out> {
-    let result = stopped.map(|stop_reason| Answer::Prompt { stop_reason }.value());
+    answer_with_usage(id, stopped, None)
+}
+
+/// The answer to the prompt `id`, carrying `usage` under `_meta["ap/usage"]`
+/// when `stopped` is `Ok` and `usage` has at least one token count.
+pub(crate) fn answer_with_usage(
+    id: Id,
+    stopped: Result<StopReason, Error>,
+    usage: Option<TurnUsage>,
+) -> Option<Out> {
+    let usage = usage.filter(|usage| !usage.is_empty());
+    let result = match stopped {
+        Ok(stop_reason) => {
+            let answer = Answer::Prompt { stop_reason };
+            let meta = TranscriptMeta {
+                usage,
+                ..TranscriptMeta::default()
+            };
+            Ok(answer
+                .value_with_meta(&meta)
+                .unwrap_or_else(|_| answer.value()))
+        }
+        Err(error) => Err(error),
+    };
     to_host(&Message::Response { id, result })
 }
 

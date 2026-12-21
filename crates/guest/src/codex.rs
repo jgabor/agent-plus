@@ -49,13 +49,14 @@
 //! driver drops everything else that either side sends.
 
 use crate::session::{
-    Closing, Drive, Lines, Out, answer, ask, call_update, chosen, json_line as to_codex, object,
-    options, prompt_text, string, text, update,
+    Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
+    json_line as to_codex, object, omit_zero_breakdowns, options, prompt_text, string, text,
+    update,
 };
 use acp::{
     Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
     Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, Value,
+    ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -89,9 +90,24 @@ pub struct Codex {
     asked: BTreeMap<i64, Asked>,
     /// The ID of the driver's last request, to either side.
     sent: i64,
+    /// Last thread-cumulative token breakdown reported in
+    /// `thread/tokenUsage/updated`, used to ignore duplicates and compute
+    /// per-response deltas when `last` is absent.
+    last_total: Option<Breakdown>,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
+}
+
+/// One Codex `TokenUsageBreakdown` payload.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Breakdown {
+    input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    cache_write_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    reasoning_output_tokens: Option<u64>,
+    total_tokens: Option<u64>,
 }
 
 enum Stage {
@@ -116,6 +132,8 @@ struct Turn {
     cancelled: bool,
     /// Whether the driver has asked Codex to interrupt it.
     interrupted: bool,
+    /// Per-response token usages accumulated during this turn.
+    requests: Vec<TurnUsage>,
 }
 
 /// A tool call that has started, as the host got it, with the last
@@ -160,6 +178,7 @@ impl Codex {
             streamed: BTreeSet::new(),
             asked: BTreeMap::new(),
             sent: THREAD_START,
+            last_total: None,
             ended: false,
             closing: Closing::default(),
         };
@@ -242,6 +261,7 @@ impl Codex {
                     id: None,
                     cancelled: false,
                     interrupted: false,
+                    requests: Vec::new(),
                 });
                 vec![sent]
             }
@@ -454,6 +474,7 @@ impl Codex {
                     .retain(|_, asked| Some(&asked.request) != request);
                 None
             }
+            "thread/tokenUsage/updated" => self.token_usage(params),
             _ => None,
         };
         sent.into_iter().collect()
@@ -494,9 +515,54 @@ impl Codex {
             }
             _ => Ok(StopReason::EndTurn),
         };
-        let mut sent: Vec<Out> = answer(turn.prompt, stopped).into_iter().collect();
+        let usage = TurnUsage::sum(&turn.requests).and_then(omit_zero_breakdowns);
+        let mut sent: Vec<Out> = answer_with_usage(turn.prompt, stopped, usage)
+            .into_iter()
+            .collect();
         sent.extend(self.next_turn());
         sent
+    }
+
+    /// Accumulates per-response token counts from `thread/tokenUsage/updated`
+    /// and emits a `usage_update` (with no cost) when Codex reports a context
+    /// window size.
+    fn token_usage(&mut self, params: &Value) -> Option<Out> {
+        let turn = self.turn.as_mut()?;
+        if let (Some(expected), Some(got)) = (turn.id.as_deref(), string(params, "turnId"))
+            && expected != got
+        {
+            return None;
+        }
+        let token_usage = params.get("tokenUsage")?;
+        let total = token_usage.get("total").and_then(Breakdown::read);
+        if total.is_some() && total == self.last_total {
+            return None;
+        }
+        let last = token_usage.get("last").and_then(Breakdown::read);
+        let response = match (last, total, self.last_total) {
+            (Some(last), _, _) => Some(last),
+            (None, Some(total), Some(prev)) => Some(total.delta(prev)),
+            (None, Some(total), None) => Some(total),
+            (None, None, _) => None,
+        };
+        if total.is_some() {
+            self.last_total = total;
+        }
+        if let Some(usage) = response.and_then(Breakdown::into_turn_usage) {
+            turn.requests.push(usage);
+        }
+        let size = token_usage
+            .get("modelContextWindow")
+            .and_then(acp::uint)
+            .filter(|size| *size > 0)?;
+        let used = last
+            .and_then(Breakdown::context_used)
+            .or_else(|| total.and_then(Breakdown::context_used))?;
+        update(SessionUpdate::UsageUpdate(UsageUpdate {
+            used,
+            size,
+            cost: None,
+        }))
     }
 
     /// What an item's start sends: a tool call's start.
@@ -1029,4 +1095,69 @@ fn hunks(diff: &str) -> Vec<(String, String)> {
     }
     hunks.extend(hunk);
     hunks
+}
+
+impl Breakdown {
+    fn read(value: &Value) -> Option<Breakdown> {
+        let breakdown = Breakdown {
+            input_tokens: value.get("inputTokens").and_then(acp::uint),
+            cached_input_tokens: value.get("cachedInputTokens").and_then(acp::uint),
+            cache_write_input_tokens: value.get("cacheWriteInputTokens").and_then(acp::uint),
+            output_tokens: value.get("outputTokens").and_then(acp::uint),
+            reasoning_output_tokens: value.get("reasoningOutputTokens").and_then(acp::uint),
+            total_tokens: value.get("totalTokens").and_then(acp::uint),
+        };
+        (breakdown.input_tokens.is_some()
+            || breakdown.cached_input_tokens.is_some()
+            || breakdown.cache_write_input_tokens.is_some()
+            || breakdown.output_tokens.is_some()
+            || breakdown.reasoning_output_tokens.is_some()
+            || breakdown.total_tokens.is_some())
+        .then_some(breakdown)
+    }
+
+    fn delta(self, prev: Breakdown) -> Breakdown {
+        let sub = |now: Option<u64>, old: Option<u64>| match (now, old) {
+            (Some(now), Some(old)) => now.checked_sub(old),
+            (Some(now), None) => Some(now),
+            (None, _) => None,
+        };
+        Breakdown {
+            input_tokens: sub(self.input_tokens, prev.input_tokens),
+            cached_input_tokens: sub(self.cached_input_tokens, prev.cached_input_tokens),
+            cache_write_input_tokens: sub(
+                self.cache_write_input_tokens,
+                prev.cache_write_input_tokens,
+            ),
+            output_tokens: sub(self.output_tokens, prev.output_tokens),
+            reasoning_output_tokens: sub(
+                self.reasoning_output_tokens,
+                prev.reasoning_output_tokens,
+            ),
+            total_tokens: sub(self.total_tokens, prev.total_tokens),
+        }
+    }
+
+    fn into_turn_usage(self) -> Option<TurnUsage> {
+        if self.input_tokens.is_none()
+            && self.cached_input_tokens.is_none()
+            && self.cache_write_input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.reasoning_output_tokens.is_none()
+        {
+            return None;
+        }
+        Some(TurnUsage {
+            input_tokens: self.input_tokens,
+            cached_read_tokens: Some(self.cached_input_tokens.unwrap_or(0)),
+            cached_write_tokens: Some(self.cache_write_input_tokens.unwrap_or(0)),
+            output_tokens: self.output_tokens,
+            thought_tokens: Some(self.reasoning_output_tokens.unwrap_or(0)),
+        })
+    }
+
+    fn context_used(self) -> Option<u64> {
+        self.total_tokens
+            .or_else(|| self.input_tokens?.checked_add(self.output_tokens?))
+    }
 }

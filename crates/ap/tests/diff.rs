@@ -1690,8 +1690,41 @@ fn your_files_are_never_read_through_a_symlink() {
     );
 }
 
-/// The share server's order for a rename: the tree first, then the
-/// records.
+/// Runs `ap diff` on `run` while its agent makes `change`, after `ap` reads
+/// the share's records and before it reads the tree. A FIFO stands in for the
+/// records meanwhile, so `ap` can't go on until the change is made.
+#[cfg(target_os = "linux")]
+fn diff_while(scratch: &Scratch, run: &str, pending: &Path, change: impl FnOnce()) -> Output {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let records = pending.join("records");
+    let aside = scratch.root.join("records");
+    fs::rename(&records, &aside).unwrap();
+    let made = Command::new("mkfifo").arg(&records).status().unwrap();
+    assert!(made.success(), "mkfifo {records:?}: {made}");
+    std::thread::scope(|scope| {
+        let diff = scope.spawn(|| scratch.ap(&["diff", run]));
+        // Opens once `ap` has it open to read, or never if `ap` ended first.
+        let mut fifo = None;
+        common::wait_until("ap diff's first read", || {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).custom_flags(libc::O_NONBLOCK);
+            match options.open(&records) {
+                Ok(file) => fifo = Some(file),
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+                Err(error) => panic!("{error}"),
+            }
+            fifo.is_some() || diff.is_finished()
+        });
+        let mut fifo = fifo.expect("ap diff reads the records");
+        fifo.write_all(&fs::read(&aside).unwrap()).unwrap();
+        fs::rename(&aside, &records).unwrap();
+        change();
+        drop(fifo);
+        diff.join().unwrap()
+    })
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_renames_files() {
@@ -1699,34 +1732,19 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
     let (run, pending) = scratch.run("notes", 1);
     write(&pending, "a", 0o644, b"x\n");
     let _held = scratch.runs().hold(&run).unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let renamer = {
-        let (pending, stop) = (pending.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let mut names = ("a", "b");
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let tree = pending.join("tree");
-                fs::rename(tree.join(names.0), tree.join(names.1)).unwrap();
-                record(&pending, &format!("FILE \"{}\" 644", names.1));
-                record(&pending, &format!("DELETE \"{}\"", names.0));
-                names = (names.1, names.0);
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "waits for a set time, until #2279 replaces it"
-                )]
-                std::thread::sleep(std::time::Duration::from_micros(200));
-            }
-        })
-    };
 
-    let outputs: Vec<Output> = (0..40).map(|_| scratch.ap(&["diff", &run])).collect();
+    let output = diff_while(&scratch, &run, &pending, || {
+        let tree = pending.join("tree");
+        fs::rename(tree.join("a"), tree.join("b")).unwrap();
+        record(&pending, "FILE \"b\" 644");
+        record(&pending, "DELETE \"a\"");
+    });
 
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    renamer.join().unwrap();
-    for output in outputs {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(stdout(&output).ends_with("+x\n"), "{}", stdout(&output));
-    }
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "diff --git a/b b/b\nnew file mode 100644\n--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+x\n"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1924,8 +1942,6 @@ fn a_file_you_add_beneath_nested_directories_the_agent_deleted_is_skipped() {
     );
 }
 
-/// The agent turns `a` from a file into a directory and back, in the
-/// share server's order: the tree first, then the records.
 #[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {
@@ -1934,42 +1950,20 @@ fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {
     write(&pending, "a", 0o644, b"x\n");
     write(&pending, "b", 0o644, b"y\n");
     let _held = scratch.runs().hold(&run).unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let replacer = {
-        let (pending, stop) = (pending.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let a = pending.join("tree/a");
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                fs::remove_file(&a).unwrap();
-                fs::create_dir(&a).unwrap();
-                record(&pending, "DELETE \"a\"");
-                record(&pending, "DIR \"a\" 755");
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "waits for a set time, until #2279 replaces it"
-                )]
-                std::thread::sleep(std::time::Duration::from_micros(200));
-                fs::remove_dir(&a).unwrap();
-                fs::write(&a, "x\n").unwrap();
-                record(&pending, "DELETE \"a\"");
-                record(&pending, "FILE \"a\" 644");
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "waits for a set time, until #2279 replaces it"
-                )]
-                std::thread::sleep(std::time::Duration::from_micros(200));
-            }
-        })
-    };
 
-    let outputs: Vec<Output> = (0..40).map(|_| scratch.ap(&["diff", &run])).collect();
+    let output = diff_while(&scratch, &run, &pending, || {
+        let a = pending.join("tree/a");
+        fs::remove_file(&a).unwrap();
+        fs::create_dir(&a).unwrap();
+        record(&pending, "DELETE \"a\"");
+        record(&pending, "DIR \"a\" 755");
+    });
 
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    replacer.join().unwrap();
-    for output in outputs {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(stdout(&output).ends_with("+y\n"), "{}", stdout(&output));
-    }
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "diff --git a/b b/b\nnew file mode 100644\n--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+y\n"
+    );
 }
 
 #[cfg(target_os = "linux")]

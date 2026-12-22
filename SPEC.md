@@ -2486,6 +2486,8 @@ lockfile records its commit.
 - An error in a plugin there names that repository.
 - An entry with any other kind of source, such as an npm package, is an error
   that names the plugin and the kind.
+- An entry whose repository is neither a URL nor `owner/repo`, or whose `path`
+  leaves the repository, is an error only when you name its plugin.
 - Your git credentials for that repository are a [grant](#grants) of its own,
   which the grant for the marketplace doesn't cover.
 
@@ -2497,8 +2499,13 @@ Code reads them.
 - When the plugin has no `.claude-plugin/plugin.json`, the entry is its
   manifest, so its hooks replace all of the plugin's own, and its
   `mcpServers`, `lspServers`, `userConfig`, and `channels` count too.
-- An entry that sets `strict` to false, and any of those keys, is an error
-  when its plugin has that manifest.
+- An entry that sets `strict` to false, and any of those first six keys, is an
+  error when its plugin has that manifest.
+- An entry that sets `agents` is an error when its plugin keeps a subagent in a
+  folder of `agents/`, and has no manifest that sets `agents`.
+- An entry's components count only when `ap` reads its plugin in Claude Code's
+  format, so under `AGENT codex`, a plugin with a Codex manifest gets none of
+  them.
 - An entry whose source is the marketplace's root, and that sets `skills`,
   gives its plugin only the skills that it lists.
 
@@ -2514,7 +2521,7 @@ that names the source.
 | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 
 For a `PLUGIN` whose names pick a plugin in another repository, the limits
-count that repository too.
+count that repository too, once `ap build` has read the marketplace.
 
 Recognized formats:
 

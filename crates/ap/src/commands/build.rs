@@ -2297,13 +2297,7 @@ fn plan(
                 (layer, remote_source(remote))
             }
         };
-        elsewhere.extend(others.into_iter().map(|remote| RemoteLine {
-            line,
-            remote,
-            history: false,
-            read: true,
-            names: Vec::new(),
-        }));
+        elsewhere.extend((others.into_iter()).map(|remote| RemoteLine::other(line, remote)));
         let (layer, found) = match layer {
             Ok(Some(read)) => read,
             // Another repository that it needs isn't fetched yet.
@@ -3021,6 +3015,19 @@ struct RemoteLine {
     names: Vec<String>,
 }
 
+impl RemoteLine {
+    /// Another repository that the marketplace of the `PLUGIN` on `line` names.
+    fn other(line: usize, remote: agentfile::Remote) -> RemoteLine {
+        RemoteLine {
+            line,
+            remote,
+            history: false,
+            read: true,
+            names: Vec::new(),
+        }
+    }
+}
+
 /// Each `REPO`, `SKILL`, and `PLUGIN` with a remote source, in line order.
 fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     let sources = Sources::read(instructions).unwrap_or_default();
@@ -3136,13 +3143,7 @@ fn settle_sources(
                 .map_err(failed)?;
             let others = add::Layer::elsewhere(&remote, &pinned, &names, &fetched, harness);
             for remote in others.into_iter().rev() {
-                lines.push_front(RemoteLine {
-                    line,
-                    remote,
-                    history: false,
-                    read: true,
-                    names: Vec::new(),
-                });
+                lines.push_front(RemoteLine::other(line, remote));
             }
         }
         if read {

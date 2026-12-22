@@ -163,7 +163,7 @@ fn an_entry_names_a_git_repository_by_any_kind_of_git_source() {
 }
 
 #[test]
-fn a_git_source_that_names_no_repository_or_leaves_it_fails() {
+fn a_git_source_that_names_no_repository_or_leaves_it_is_broken() {
     let repository = |raw: &str| EntryProblem::Repository(raw.to_string());
     let below = |raw: &str| EntryProblem::Subdirectory(raw.to_string());
     let cases = [
@@ -197,8 +197,8 @@ fn a_git_source_that_names_no_repository_or_leaves_it_fails() {
         for format in [Format::ClaudeCode, Format::Codex] {
             let text = one(&format!(r#"{{"source": {source}}}"#));
             assert_eq!(
-                problem(format, &text),
-                Problem::Entry("p".to_string(), expected.clone()),
+                entries(format, &text),
+                [("p".to_string(), Source::Broken(expected.clone()))],
                 "{source}"
             );
         }
@@ -206,8 +206,18 @@ fn a_git_source_that_names_no_repository_or_leaves_it_fails() {
 }
 
 /// What the entry `p` with the source `source` and the keys `keys` makes of
-/// the plugin whose files are `files`.
+/// the plugin whose files are `files`, for Claude Code.
 fn merge(
+    source: &str,
+    keys: &str,
+    files: &[(&str, &str)],
+) -> Result<Option<plugin::Merged>, plugin::Error> {
+    merge_for(Harness::Claude, source, keys, files)
+}
+
+/// As [`merge`], for `target`.
+fn merge_for(
+    target: Harness,
     source: &str,
     keys: &str,
     files: &[(&str, &str)],
@@ -220,7 +230,9 @@ fn merge(
         return Ok(None);
     };
     let files: BTreeMap<&str, &str> = files.iter().copied().collect();
-    components.merge(files.keys().copied(), |path| Ok(files[path].as_bytes()))
+    components.merge(target, files.keys().copied(), |path| {
+        Ok(files[path].as_bytes())
+    })
 }
 
 /// The manifest that [`merge`] makes, and the files that go.
@@ -301,6 +313,12 @@ fn an_entry_s_paths_add_to_the_plugin_s_own() {
         value(entry, &experimental, "experimental"),
         r#"{"themes":["./t","./x"]}"#
     );
+    let own =
+        r#"{"name": "own", "experimental": {"themes": "./t", "experimental": {"themes": "./u"}}}"#;
+    assert_eq!(
+        value(entry, &[(CLAUDE_CODE, own)], "experimental"),
+        r#"{"themes":["./t","./x"],"experimental":{"themes":"./u"}}"#
+    );
     // A plugin that is one skill keeps it, after those that the entry adds.
     let skill = [MANIFEST, ("SKILL.md", "S"), ("extra/SKILL.md", "E")];
     assert_eq!(
@@ -317,6 +335,39 @@ fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
         value(entry, &files, "commands"),
         r#"{"a":{"source":"./commands/a.md"},"x:b":{"source":"./commands/x/b.md"},"go":{"source":"./go.md"}}"#
     );
+    // A file is one command, whatever the entry calls it.
+    let entry =
+        r#""commands": {"a": {"source": "./commands/a.md"}, "c": {"source": "./commands/x/b.md"}}"#;
+    assert_eq!(
+        value(entry, &files, "commands"),
+        r#"{"a":{"source":"./commands/a.md"},"x:b":{"source":"./commands/x/b.md"}}"#
+    );
+    let twice = r#""commands": {"a": {"source": "./other.md"}}"#;
+    let error = merge("./p", twice, &files).unwrap_err().to_string();
+    assert!(error.contains("two components are named `a`"), "{error}");
+    assert!(error.contains("commands/a.md"), "{error}");
+    assert!(error.contains("other.md"), "{error}");
+}
+
+// spec(PLUGIN): An entry's components count only when `ap` reads its plugin in Claude Code's format, so under `AGENT codex`, a plugin with a Codex manifest gets none of them.
+#[test]
+fn an_entry_adds_nothing_to_a_plugin_that_is_read_in_another_format() {
+    let root = r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}"#;
+    let codex = [(plugin::CODEX, r#"{"name": "own"}"#)];
+    let both = [MANIFEST, codex[0]];
+    let agent = [MANIFEST, (plugin::ROOT, root)];
+    let keys = r#""hooks": {"Stop": [{"hooks": []}]}"#;
+    let adds = |files: &[(&str, &str)]| {
+        [Harness::Claude, Harness::Codex, Harness::OpenCode].map(|target| {
+            let merged = merge_for(target, "./p", keys, files);
+            merged.unwrap_or_else(|error| panic!("{error}")).is_some()
+        })
+    };
+    assert_eq!(adds(&[MANIFEST]), [true, true, true]);
+    assert_eq!(adds(&[]), [true, true, true]);
+    assert_eq!(adds(&codex), [true, false, true]);
+    assert_eq!(adds(&both), [true, false, true]);
+    assert_eq!(adds(&agent), [true, false, false]);
 }
 
 #[test]
@@ -347,6 +398,7 @@ fn an_entry_for_the_root_lists_all_of_its_skills() {
     assert!(gone("./p", r#""skills": ["./skills/a"]"#).is_empty());
 }
 
+// spec(PLUGIN): An entry that sets `agents` is an error when its plugin keeps a subagent in a folder of `agents/`, and has no manifest that sets `agents`.
 #[test]
 fn an_entry_that_cant_add_to_its_plugin_fails() {
     let problem = |keys: &str, files: &[(&str, &str)]| match merge("./p", keys, files) {
@@ -364,6 +416,14 @@ fn an_entry_that_cant_add_to_its_plugin_fails() {
     assert_eq!(
         problem(r#""agents": "./b.md""#, &folders),
         plugin::Problem::Folders
+    );
+    let listed = [
+        (CLAUDE_CODE, r#"{"name": "own", "agents": []}"#),
+        folders[1],
+    ];
+    assert_eq!(
+        value(r#""agents": "./b.md""#, &listed, "agents"),
+        r#"["./b.md"]"#
     );
     assert_eq!(
         problem(r#""hooks": {"Stop": 3}"#, &[MANIFEST]),

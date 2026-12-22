@@ -12,13 +12,20 @@
 //!   neither may both set components.
 //! - An entry for the marketplace's root that sets `skills` lists all the
 //!   skills of its plugin, so that several can share the root's `skills/`.
-//! - A command whose text is in the entry, under `content`, is left out.
+//! - A command whose text is in the entry, under `content`, is left out, and
+//!   so is one whose file the plugin has as a command already.
+//!
+//! An entry is part of a plugin's Claude Code format, so it adds nothing to a
+//! plugin that is read in another one.
 
 use std::io;
 
 use agentfile::Harness;
 
-use super::{CLAUDE_CODE, Error, HOOKS, Problem, Source, events, invalid, once, path, paths, stem};
+use super::{
+    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, events, invalid, once, path,
+    paths, stem,
+};
 use crate::json::{self, Layout, Value};
 
 /// The keys that add to the components a plugin has.
@@ -74,16 +81,20 @@ impl Components {
     }
 
     /// The plugin whose files are `paths`, relative to its root, and are
-    /// opened as [`super::read`] opens them, with these components. `None`
-    /// if they change nothing.
+    /// opened as [`super::read`] opens them for `target`, with these
+    /// components. `None` if they change nothing.
     pub fn merge<'a, R: io::Read>(
         &self,
+        target: Harness,
         paths: impl IntoIterator<Item = &'a str>,
         open: impl FnMut(&str) -> io::Result<R>,
     ) -> Result<Option<Merged>, Error> {
         let at = |problem| invalid(CLAUDE_CODE, problem);
-        let mut source = Source::new("", Harness::Claude, paths.into_iter().collect(), open);
-        let has_manifest = source.files.contains(CLAUDE_CODE);
+        let mut source = Source::new("", target, paths.into_iter().collect(), open);
+        let has_manifest = !source.files.insert(CLAUDE_CODE);
+        if source.manifests().found != Some(Format::ClaudeCode) {
+            return Ok(None);
+        }
         let added = || {
             let keys = ADDED.into_iter();
             keys.filter_map(|key| Some((key, self.entry.get(key)?)))
@@ -109,7 +120,7 @@ impl Components {
         for (key, value) in added() {
             let has = own(&manifest, key);
             let merged = match key {
-                "commands" => source.with_commands(has, value).map_err(at)?,
+                "commands" => source.with_commands(has, value)?,
                 "hooks" => {
                     if source.files.contains(HOOKS) {
                         removed.push(HOOKS.to_string());
@@ -147,13 +158,15 @@ fn set(manifest: &mut Value, key: &str, to: Value) {
     let Value::Object(members) = manifest else {
         return;
     };
-    let themes = |(name, value): &&mut (String, Value)| {
+    let members = match members.iter().position(|(name, value)| {
         key == "themes" && name == "experimental" && value.get(key).is_some()
+    }) {
+        Some(at) => match &mut members[at].1 {
+            Value::Object(experimental) => experimental,
+            _ => return,
+        },
+        None => members,
     };
-    if let Some((_, experimental)) = members.iter_mut().find(themes) {
-        // It holds no `experimental` of its own that sets `themes`.
-        return set(experimental, key, to);
-    }
     match members.iter_mut().find(|(name, _)| name == key) {
         Some((_, value)) => *value = to,
         None => members.push((key.to_string(), to)),
@@ -215,7 +228,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// The commands in `value`, an entry's, after the plugin's own, which
     /// `has` names, or else after those in `commands/`. They stay paths unless
     /// either names each command.
-    fn with_commands(&self, has: Option<&Value>, value: &Value) -> Result<Value, Problem> {
+    fn with_commands(&self, has: Option<&Value>, value: &Value) -> Result<Value, Error> {
+        let at = |problem| invalid(CLAUDE_CODE, problem);
         let mut added = value.clone();
         if let Value::Object(commands) = &mut added {
             commands.retain(|(_, command)| command.get("source").is_some());
@@ -228,13 +242,40 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             let mut all = Vec::new();
             for value in [has, &added] {
                 let what = "a path, a list of paths, or an object";
-                let paths = paths(value, "commands", what)?;
+                let paths = paths(value, "commands", what).map_err(at)?;
                 all.extend(paths.into_iter().map(|raw| Value::String(raw.to_string())));
             }
             return Ok(Value::Array(all));
         }
-        let mut all = self.named_commands(has)?;
-        all.extend(self.named_commands(&added)?);
+        // The file of each, which only one can have, as only one can have a
+        // name.
+        let mut files: Vec<String> = Vec::new();
+        let mut all: Members = Vec::new();
+        for value in [has, &added] {
+            for (name, command) in self.named_commands(value).map_err(at)? {
+                let source = command.get("source").and_then(Value::as_str);
+                let file = match source.map(|raw| path(raw, false)) {
+                    Some(file) => file.map_err(at)?,
+                    None => CLAUDE_CODE.to_string(),
+                };
+                if source.is_some() && files.contains(&file) {
+                    continue;
+                }
+                if let Some(first) = all.iter().position(|(other, _)| *other == name) {
+                    let origin = |file: &str| Origin {
+                        kind: Kind::Command,
+                        file: file.to_string(),
+                    };
+                    return Err(Error::Twice {
+                        name,
+                        first: origin(&files[first]),
+                        second: origin(&file),
+                    });
+                }
+                files.push(file);
+                all.push((name, command));
+            }
+        }
         Ok(Value::Object(all))
     }
 

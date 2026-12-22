@@ -665,10 +665,12 @@ fn read_plugins(
     let Some((picks, found)) = picked.map_err(|error| top.origin.about(error))? else {
         return Ok(None);
     };
+    for (remote, _, fetched) in &found {
+        (budget.indexes(fetched)).map_err(|error| about(&remote.repository, error))?;
+    }
+    let limit = top.origin.limit();
     let mut trees = Vec::new();
     for (remote, locked, fetched) in &found {
-        let limit = top.origin.limit();
-        (budget.indexes(fetched)).map_err(|error| about(&remote.repository, error))?;
         trees.push(remote_tree(remote, locked, fetched, limit, budget)?);
     }
     let mut plugins = Plugins::default();
@@ -812,6 +814,10 @@ fn pick_plugins<'l>(
                         }
                         (found_elsewhere.len().checked_sub(1), String::new())
                     }
+                    Source::Broken(problem) => {
+                        let problem = marketplace::Problem::Entry(name.clone(), problem.clone());
+                        return Err(io::Error::other(format!("{}: {problem}", at(found.file()))));
+                    }
                     Source::Other(kind) => {
                         return Err(fail(format!(
                             "the source of the plugin `{name}` is of the kind `{kind}`, and `ap` \
@@ -885,7 +891,7 @@ fn place_plugin(
     };
     let merged = match &pick.components {
         Some(components) => components
-            .merge(paths.iter().copied(), |path| {
+            .merge(harness, paths.iter().copied(), |path| {
                 reader.open(&inside(path), false)
             })
             .map_err(|error| plugin_error(error, |path| shown_at(path, true), &shown))?,

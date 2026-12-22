@@ -1242,7 +1242,10 @@ impl Tree {
     /// [`MAX_COMPONENTS`].
     pub(crate) fn whole(&self, id: &Id) -> io::Result<Vec<u8>> {
         let data = blob(&self.fetched.repository, id)?;
-        self.budget.components.borrow_mut().take(data.len() as u64)?;
+        self.budget
+            .components
+            .borrow_mut()
+            .take(data.len() as u64)?;
         Ok(data)
     }
 

@@ -5398,19 +5398,9 @@ fn oversize_pack_indexes(scratch: &Scratch, remote: &Remote, in_all: bool) -> St
         common::repo::run_with(&fetched, &args, head.as_bytes());
     }
     let pack = fetched.join("objects/pack");
-    let indexes = fs::read_dir(&pack)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|it| it == "idx"))
-        .collect::<Vec<_>>();
-    assert_eq!(indexes.len(), if in_all { 2 } else { 1 });
     let each = if in_all { 512 << 20 } else { (512 << 20) + 1 };
-    for idx in &indexes {
-        let writable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
-        fs::set_permissions(idx, writable).unwrap();
-        let idx = fs::OpenOptions::new().write(true).open(idx);
-        idx.unwrap().set_len(each).unwrap();
-    }
+    let indexes = grow_pack_indexes(&pack, each);
+    assert_eq!(indexes.len(), if in_all { 2 } else { 1 });
     match in_all {
         false => format!("{} is larger than the limit", indexes[0].display()),
         true => format!(
@@ -5418,6 +5408,24 @@ fn oversize_pack_indexes(scratch: &Scratch, remote: &Remote, in_all: bool) -> St
             pack.display()
         ),
     }
+}
+
+/// Makes each pack index in `pack` a sparse file of `size` bytes, and returns
+/// them.
+#[cfg(target_os = "linux")]
+fn grow_pack_indexes(pack: &Path, size: u64) -> Vec<PathBuf> {
+    let indexes = fs::read_dir(pack)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|it| it == "idx"))
+        .collect::<Vec<_>>();
+    for idx in &indexes {
+        let writable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+        fs::set_permissions(idx, writable).unwrap();
+        let idx = fs::OpenOptions::new().write(true).open(idx);
+        idx.unwrap().set_len(size).unwrap();
+    }
+    indexes
 }
 
 /// From #1424: as `a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it`,
@@ -8009,7 +8017,7 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
 // spec(PLUGIN): A source that is only a marketplace is an error that lists its plugins.
 // spec(PLUGIN): An entry with any other kind of source, such as an npm package, is an error that names the plugin and the kind.
-// spec(PLUGIN): An entry that sets `strict` to false, and any of those keys, is an error when its plugin has that manifest.
+// spec(PLUGIN): An entry that sets `strict` to false, and any of those first six keys, is an error when its plugin has that manifest.
 #[test]
 fn a_marketplace_without_names_or_names_without_one_fail() {
     let scratch = Scratch::new("plugin-marketplace-bad");
@@ -11594,7 +11602,9 @@ fn a_marketplace_entry_s_components_are_its_plugin_s() {
                  \"command\": \"entry\"}]}]}, \
                  \"mcpServers\": {\"entry\": {\"command\": \"./server.sh\"}}, \
                  \"lspServers\": {\"rust\": {\"command\": \"rust-analyzer\", \
-                 \"extensionToLanguage\": {\".rs\": \"rust\"}}}}";
+                 \"extensionToLanguage\": {\".rs\": \"rust\"}}}, \
+                 \"userConfig\": {\"team\": {\"type\": \"string\"}}, \
+                 \"channels\": [{\"server\": \"entry\"}]}";
     let fill = |market: &Path| {
         let tidy = market.join("plugins/tidy");
         listing(market, "claude", &[entry.to_string()]);
@@ -11629,6 +11639,8 @@ fn a_marketplace_entry_s_components_are_its_plugin_s() {
     );
     assert!(text("lspServers").contains("rust-analyzer"), "{manifest}");
     assert!(text("mcpServers").contains("\"entry\""), "{manifest}");
+    assert!(text("userConfig").contains("\"team\""), "{manifest}");
+    assert!(text("channels").contains("\"entry\""), "{manifest}");
     assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
     assert!(found.contains_key("commands/hello.md"), "{found:?}");
 
@@ -11707,7 +11719,7 @@ fn entries_that_share_the_marketplace_s_root_each_get_the_skills_they_list() {
 
 /// Each of two repositories has a plugin whose components take a little more
 /// than half of what one `PLUGIN` line may read.
-// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too.
+// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too, once `ap build` has read the marketplace.
 #[test]
 fn a_plugin_s_repositories_share_its_limits() {
     let scratch = Scratch::new("plugin-elsewhere-limits");
@@ -11736,6 +11748,80 @@ fn a_plugin_s_repositories_share_its_limits() {
     assert!(message.starts_with(&start), "{message}");
     let exceeded = ": the plugins' manifests and components would take more than 16 MiB\n";
     assert!(message.ends_with(exceeded), "{message}");
+}
+
+/// Each of two repositories has a pack index of 512 MiB, the most that one can
+/// have. The build fails before it reads either, which are no indexes.
+// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too, once `ap build` has read the marketplace.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugin_s_repositories_share_the_limit_on_pack_indexes() {
+    let scratch = Scratch::new("plugin-elsewhere-indexes");
+    let remotes = ["one", "two"].map(|name| {
+        plugin_remote(&scratch, &format!("plugged/{name}"), |work| {
+            claude_plugin(work, Some(name));
+        })
+    });
+    let entries: Vec<String> = (remotes.iter().zip(["one", "two"]))
+        .map(|(remote, name)| {
+            let source = format!("{{\"source\": \"url\", \"url\": \"{}\"}}", remote.url);
+            entry_from(name, &source)
+        })
+        .collect();
+    let dir = scratch.project("notes", &with_repo("PLUGIN ./market one two\n"));
+    listing(&dir.join("market"), "claude", &entries);
+    scratch.build(&dir, &[]);
+    for remote in &remotes {
+        let fetched = scratch.home.join(".cache/ap/git").join(remote.head());
+        let pack = fetched.join("objects/pack");
+        assert_eq!(grow_pack_indexes(&pack, 512 << 20).len(), 1);
+    }
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(
+        message.starts_with(&format!("Agentfile:3: {}: ", remotes[1].url)),
+        "{message}"
+    );
+    let exceeded = ": the plugins' pack indexes would take more than 512 MiB\n";
+    assert!(message.ends_with(exceeded), "{message}");
+}
+
+// spec(PLUGIN): An entry whose repository is neither a URL nor `owner/repo`, or whose `path` leaves the repository, is an error only when you name its plugin.
+#[test]
+fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
+    let scratch = Scratch::new("plugin-elsewhere-broken");
+    let dir = scratch.project("notes", &with_repo("PLUGIN ./market tidy\n"));
+    let market = dir.join("market");
+    claude_plugin(&market.join("tidy"), Some("tidy"));
+    let below = "{\"source\": \"git-subdir\", \"url\": \"me/tools\", \"path\": \"../x\"}";
+    let entries = [
+        entry_from("tidy", "\"./tidy\""),
+        entry_from("nowhere", "{\"source\": \"github\", \"repo\": \"tools\"}"),
+        entry_from("outside", below),
+    ];
+    listing(&market, "claude", &entries);
+    scratch.build(&dir, &[]);
+    scratch.write_agentfile(
+        &dir,
+        &with_repo("PLUGIN ./market nowhere\nPLUGIN ./market outside\n"),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(
+        lines[0].ends_with(
+            ".claude-plugin/marketplace.json: the entry `nowhere` has the repository `tools`, \
+             which must be a URL, or `owner/repo` on GitHub"
+        ),
+        "{message}"
+    );
+    assert!(
+        lines[1].contains("the entry `outside` has the path `../x`"),
+        "{message}"
+    );
 }
 
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.

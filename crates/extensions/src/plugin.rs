@@ -462,35 +462,12 @@ pub fn read<'a, R: io::Read>(
     open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Plugin, Error> {
     let mut source = Source::new(directory, target, paths.into_iter().collect(), open);
-    let root = match source.files.contains(ROOT) {
-        true => Some(source.json(ROOT)),
-        false => None,
-    };
-    let root_schema = match &root {
-        Some(Ok(manifest)) => schema(manifest),
-        _ => None,
-    };
-    // One that can't be opened could have Antigravity's `$schema` too, and
-    // fails the same way as either.
-    let agent_plugins =
-        root_schema == Some(SCHEMA) || matches!(root, Some(Err(Error::Read { .. })));
-    let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
-        .find(|file| source.files.contains(file))
-        .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
+    let Manifests {
+        found,
+        root,
+        antigravity,
+    } = source.manifests();
     use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
-    let order = match target {
-        Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],
-        Harness::Codex => [AgentPlugins, Codex, ClaudeCode, Antigravity],
-        Harness::Antigravity => [Antigravity, AgentPlugins, ClaudeCode, Codex],
-        // It has no format of its own.
-        Harness::OpenCode => [AgentPlugins, ClaudeCode, Codex, Antigravity],
-    };
-    let found = order.into_iter().find(|format| match format {
-        ClaudeCode => source.files.contains(CLAUDE_CODE),
-        AgentPlugins => agent_plugins,
-        Codex => source.files.contains(CODEX),
-        Antigravity => antigravity.is_some(),
-    });
     let name = match (found, root, antigravity) {
         (Some(AgentPlugins), Some(Ok(manifest)), _) => source.agent_plugins(&manifest)?,
         (Some(Antigravity), _, Some(file)) => {
@@ -514,6 +491,17 @@ pub fn read<'a, R: io::Read>(
     };
     let (name, version) = name;
     (source.parts).finish(name, version, found.unwrap_or(ClaudeCode))
+}
+
+/// Which of a plugin's manifests to read.
+struct Manifests {
+    /// The first format in the target's order that the plugin has a manifest
+    /// of.
+    found: Option<Format>,
+    /// What reading its [`ROOT`] gave, if it has one.
+    root: Option<Result<Value, Error>>,
+    /// Where its manifest in Antigravity's format is, if it has one.
+    antigravity: Option<&'static str>,
 }
 
 /// What a plugin's components are read from, and what has been read.
@@ -577,6 +565,44 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             named: BTreeSet::new(),
             taken: BTreeSet::new(),
             parts: Parts::default(),
+        }
+    }
+
+    /// Finds the format to read the plugin in for `self.target`.
+    fn manifests(&mut self) -> Manifests {
+        let root = match self.files.contains(ROOT) {
+            true => Some(self.json(ROOT)),
+            false => None,
+        };
+        let root_schema = match &root {
+            Some(Ok(manifest)) => schema(manifest),
+            _ => None,
+        };
+        // One that can't be opened could have Antigravity's `$schema` too, and
+        // fails the same way as either.
+        let agent_plugins =
+            root_schema == Some(SCHEMA) || matches!(root, Some(Err(Error::Read { .. })));
+        let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
+            .find(|file| self.files.contains(file))
+            .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
+        use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
+        let order = match self.target {
+            Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],
+            Harness::Codex => [AgentPlugins, Codex, ClaudeCode, Antigravity],
+            Harness::Antigravity => [Antigravity, AgentPlugins, ClaudeCode, Codex],
+            // It has no format of its own.
+            Harness::OpenCode => [AgentPlugins, ClaudeCode, Codex, Antigravity],
+        };
+        let found = order.into_iter().find(|format| match format {
+            ClaudeCode => self.files.contains(CLAUDE_CODE),
+            AgentPlugins => agent_plugins,
+            Codex => self.files.contains(CODEX),
+            Antigravity => antigravity.is_some(),
+        });
+        Manifests {
+            found,
+            root,
+            antigravity,
         }
     }
 

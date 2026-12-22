@@ -3764,6 +3764,10 @@ fn marketplace_input(input: &str) -> usize {
         too_long(read(long));
         if let Ok(entries) = read(input.as_bytes().to_vec()) {
             inside(&entries);
+            for components in entries.iter().filter_map(|entry| entry.components.as_ref()) {
+                let none = |_: &str| Err::<&[u8], _>(std::io::ErrorKind::NotFound.into());
+                let _ = components.merge(agentfile::Harness::Claude, [], none);
+            }
             took += 1;
         }
     }
@@ -3783,12 +3787,18 @@ fn too_long(read: Result<Vec<extensions::marketplace::Entry>, extensions::market
     }
 }
 
-/// Each directory in `entries` is inside the marketplace, as
-/// [`extensions::marketplace::Source::Path`] says: the root, which is empty,
-/// or parts below it, none of them empty, `.`, or `..`.
+/// Each directory in `entries` is inside the marketplace, or the git
+/// repository that the entry names, as [`extensions::marketplace::Source`]
+/// says: the root, which is empty, or parts below it, none of them empty, `.`,
+/// or `..`.
 fn inside(entries: &[extensions::marketplace::Entry]) {
     for entry in entries {
-        if let extensions::marketplace::Source::Path(dir) = &entry.source {
+        let dir = match &entry.source {
+            extensions::marketplace::Source::Path(dir) => Some(dir),
+            extensions::marketplace::Source::Git(remote) => remote.subdirectory.as_ref(),
+            _ => None,
+        };
+        if let Some(dir) = dir {
             let below = dir.split('/').all(|part| !matches!(part, "" | "." | ".."));
             let name = &entry.name;
             assert!(
@@ -10308,7 +10318,7 @@ mod tests {
         inside(&[Entry {
             name: "p".to_string(),
             source: Source::Path("plugins/../../x".to_string()),
-            component: None,
+            components: None,
         }]);
     }
 

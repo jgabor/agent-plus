@@ -62,6 +62,9 @@ pub enum Source {
     /// A directory in a git repository. The `sha` that an entry gives counts
     /// before its `ref`.
     Git(Remote),
+    /// One in a git repository that the entry doesn't name properly, which
+    /// matters only to who picks its plugin.
+    Broken(EntryProblem),
     /// Any other kind, as the entry names it, such as `npm`.
     Other(String),
 }
@@ -182,9 +185,9 @@ fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, E
                 }
             }
             Some(Value::String(kind)) => match kind.as_str() {
-                "github" => git(object, "repo", false).map(Source::Git),
-                "url" => git(object, "url", false).map(Source::Git),
-                "git-subdir" => git(object, "url", true).map(Source::Git),
+                "github" => Ok(git(object, "repo", false)),
+                "url" => Ok(git(object, "url", false)),
+                "git-subdir" => Ok(git(object, "url", true)),
                 _ => Ok(Source::Other(kind.clone())),
             },
             _ => Err(EntryProblem::Source),
@@ -197,7 +200,12 @@ fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, E
 /// its `sha`, or else its `ref`, or else the default branch. `below` says
 /// that it must have a `path`. As in Codex, text that is blank counts as none,
 /// and a path needs no `./`.
-fn git(source: &Value, key: &str, below: bool) -> Result<Remote, EntryProblem> {
+fn git(source: &Value, key: &str, below: bool) -> Source {
+    remote(source, key, below).map_or_else(Source::Broken, Source::Git)
+}
+
+/// The repository, directory, and ref for [`git`].
+fn remote(source: &Value, key: &str, below: bool) -> Result<Remote, EntryProblem> {
     let text = |key: &str| match source.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),

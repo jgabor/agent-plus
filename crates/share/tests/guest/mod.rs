@@ -592,6 +592,16 @@ impl Guest {
         self.call(SETATTR, node, &body).0
     }
 
+    /// Asks for the attributes of the file that `handle` of `node` has open,
+    /// as the kernel does before it reads: `struct fuse_getattr_in`, with
+    /// `FUSE_GETATTR_FH`.
+    pub fn getattr_open(&mut self, node: u64, handle: u64) -> Reply {
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend([0; 4]);
+        body.extend(handle.to_le_bytes());
+        self.call(GETATTR, node, &body)
+    }
+
     /// A lock request: `fuse_lk_in`, for the whole file.
     pub fn lock(&mut self, opcode: u32, handle: u64, owner: u64, kind: u32, flags: u32) -> Reply {
         let mut body = handle.to_le_bytes().to_vec();

@@ -8,7 +8,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -312,6 +312,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
 // spec(SHARE): A shared file is the agent's view of that one file.
 // spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 #[test]
@@ -364,12 +365,31 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
         "agent\nmore\nsaved\n",
     );
 
-    // A file your host puts in its place is another file.
+    // A file your host puts in its place is another file, and what the agent
+    // has open stays the one it opened.
+    let script = "exec 3< ~/stale.txt && echo open && read -r _ && cat <&3";
+    let mut reader = scratch
+        .command(&["exec", name, "sh", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut shown = BufReader::new(reader.stdout.take().unwrap());
+    let mut line = String::new();
+    shown.read_line(&mut line).unwrap();
+    assert_eq!(line, "open\n");
     fs::write(dir.join("replacement"), "replaced\n").unwrap();
     fs::rename(dir.join("replacement"), dir.join("stale.txt")).unwrap();
     for script in ["cat ~/stale.txt", "echo agent > ~/stale.txt"] {
         failed(&scratch.sh(name, script), "Stale file handle");
     }
+    reader.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let mut read = String::new();
+    shown.read_to_string(&mut read).unwrap();
+    let ended = reader.wait_with_output().unwrap();
+    assert_eq!(read, "your stale.txt\n", "{ended:?}");
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
     fs::write(dir.join("both.txt"), "yours, again\n").unwrap();
     let stopped = scratch.ap(&["stop", name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");

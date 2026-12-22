@@ -3145,7 +3145,8 @@ How it works:
 - The agent can't remove or rename a shared file, which fails with a
   `Device or resource busy` error.
 - In a copy-on-write share, once the agent has written a shared file, it
-  keeps its own copy, even if a program on your host replaces yours.
+  keeps its own copy, even if a program on your host replaces or removes
+  yours.
 - Files the agent has not written show your changes live. The exception is
   the `.git` directory at the root of a copy-on-write share: everything in
   it except objects is captured when the run starts, so commits you make

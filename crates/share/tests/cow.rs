@@ -181,21 +181,33 @@ fn a_shared_file_s_changes_land_in_pending_and_your_file_stays() {
 }
 
 // spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 #[test]
 fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     let tree = Tree::new("cow-file-replaced");
     let mut guest = Guest::cow_file(&tree.root, "hello.txt", &pending(&tree));
     let hello = guest.walk("hello.txt").unwrap();
     let reader = guest.open(hello, 0).unwrap();
-    fs::write(tree.base.join("new"), b"replaced").unwrap();
-    fs::rename(tree.base.join("new"), tree.root.join("hello.txt")).unwrap();
+    // You keep the file it opened under another name, and replace it.
+    let (path, opened) = (tree.root.join("hello.txt"), tree.base.join("opened"));
+    fs::rename(&path, &opened).unwrap();
+    fs::write(&path, b"replaced").unwrap();
     for flags in [0, O_WRONLY, O_RDWR] {
         assert_eq!(guest.open(hello, flags), Err(ESTALE), "{flags}");
     }
     assert_eq!(guest.lookup(1, b"hello.txt"), Err(ESTALE));
     assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
-    // What was open still reads the file it opened, and nothing is pending.
+    // What was open still shows, reads, and locks the file it opened, and
+    // nothing is pending.
+    assert_eq!(guest.call(GETATTR, hello, &[0; 16]).0, ESTALE);
+    let (error, attr) = guest.getattr_open(hello, reader);
+    assert_eq!(error, 0);
+    let size = u64::from_le_bytes(attr[24..32].try_into().unwrap());
+    assert_eq!(size, INSIDE.len() as u64);
     assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    assert!(host_locked(&opened, libc::F_WRLCK as i16));
+    assert!(!host_locked(&path, libc::F_WRLCK as i16));
     drop(guest);
     assert!(records(&pending(&tree)).is_empty());
 
@@ -203,9 +215,9 @@ fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     assert_eq!(guest.read_file("hello.txt").unwrap(), b"replaced");
 }
 
-// spec(SHARE): In a copy-on-write share, once the agent has written a shared file, it keeps its own copy, even if a program on your host replaces yours.
+// spec(SHARE): In a copy-on-write share, once the agent has written a shared file, it keeps its own copy, even if a program on your host replaces or removes yours.
 #[test]
-fn a_shared_file_the_agent_wrote_stays_its_own_when_you_replace_yours() {
+fn a_shared_file_the_agent_wrote_stays_its_own_when_you_replace_or_remove_yours() {
     let tree = Tree::new("cow-file-kept");
     let mut guest = Guest::cow_file(&tree.root, "hello.txt", &pending(&tree));
     guest.overwrite("hello.txt", b"the agent's").unwrap();
@@ -731,11 +743,7 @@ fn every_handle_of_a_removed_file_sees_its_mode() {
     assert_eq!(guest.setattr(file, FATTR_MODE, 0, 0o640), 0);
     assert_eq!(guest.remove(UNLINK, 1, b"temp"), 0);
     let mode_of = |guest: &mut Guest, handle: u64| {
-        // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH`.
-        let mut body = 1u32.to_le_bytes().to_vec();
-        body.extend([0; 4]);
-        body.extend(handle.to_le_bytes());
-        let (error, attr) = guest.call(GETATTR, file, &body);
+        let (error, attr) = guest.getattr_open(file, handle);
         assert_eq!(error, 0);
         u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
     };

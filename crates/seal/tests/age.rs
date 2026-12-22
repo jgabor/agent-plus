@@ -1,0 +1,253 @@
+//! What `crates/seal` writes and reads, checked against files that the
+//! reference `age` tool, v1.4.0, encrypted, and the age format's published
+//! test vectors. Every key is in `keys/`, so no test reads a real `~/.ssh`.
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use graviola::hashing::{Hash, Sha256};
+use seal::{
+    BadKey, PrivateKey, PublicKey, Unopened, open_with_key, open_with_passphrase, seal_to_keys,
+    seal_to_passphrase,
+};
+
+const PASSPHRASE: &str = "correct horse";
+
+fn data(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(name)
+}
+
+fn public(name: &str) -> Result<PublicKey, BadKey> {
+    PublicKey::parse(&fs::read_to_string(data(&format!("keys/{name}.pub"))).unwrap())
+}
+
+fn private(name: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
+    PrivateKey::parse(
+        &fs::read_to_string(data(&format!("keys/{name}"))).unwrap(),
+        passphrase,
+    )
+}
+
+fn reference(name: &str) -> Vec<u8> {
+    fs::read(data(&format!("reference/{name}"))).unwrap()
+}
+
+#[test]
+fn a_private_key_opens_what_the_reference_tool_sealed_to_it() {
+    for (name, passphrase) in [
+        ("ed25519", None),
+        ("rsa", None),
+        ("ed25519_locked", Some(PASSPHRASE)),
+    ] {
+        let key = private(name, passphrase).unwrap();
+        let sealed = reference(&format!("{name}.age"));
+        assert_eq!(
+            open_with_key(&sealed, &key),
+            Ok(reference("value")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_passphrase_opens_what_the_reference_tool_sealed_to_it() {
+    let sealed = reference("passphrase.age");
+    assert_eq!(
+        open_with_passphrase(&sealed, PASSPHRASE),
+        Ok(reference("value"))
+    );
+    assert_eq!(
+        open_with_passphrase(&sealed, "wrong"),
+        Err(Unopened::WrongKey)
+    );
+}
+
+#[test]
+fn each_key_a_value_is_sealed_to_opens_it_and_no_other_does() {
+    let sealed = seal_to_keys(
+        b"value",
+        &[public("ed25519").unwrap(), public("rsa").unwrap()],
+    )
+    .unwrap();
+    assert!(!sealed.windows(5).any(|bytes| bytes == b"value"));
+    for name in ["ed25519", "rsa"] {
+        let key = private(name, None).unwrap();
+        assert_eq!(
+            open_with_key(&sealed, &key),
+            Ok(b"value".to_vec()),
+            "{name}"
+        );
+    }
+    let other = private("ed25519_locked", Some(PASSPHRASE)).unwrap();
+    assert_eq!(open_with_key(&sealed, &other), Err(Unopened::WrongKey));
+    assert!(seal_to_keys(b"value", &[]).is_err());
+}
+
+#[test]
+fn a_passphrase_opens_what_was_sealed_to_it() {
+    let sealed = seal_to_passphrase(b"value", PASSPHRASE).unwrap();
+    assert_eq!(
+        open_with_passphrase(&sealed, PASSPHRASE),
+        Ok(b"value".to_vec())
+    );
+}
+
+#[test]
+fn a_value_that_changed_since_it_was_sealed_is_damaged() {
+    let key = private("ed25519", None).unwrap();
+    let mut sealed = seal_to_keys(b"value", &[public("ed25519").unwrap()]).unwrap();
+    *sealed.last_mut().unwrap() ^= 1;
+    assert_eq!(open_with_key(&sealed, &key), Err(Unopened::Damaged));
+    assert_eq!(open_with_key(b"value", &key), Err(Unopened::Damaged));
+}
+
+// spec(SEAL): The SSH keys that work are `ssh-ed25519` ones, and `ssh-rsa` ones of 2048 to 8192 bits.
+// spec(SEAL): For any other key, the error names its kind and the kinds that work, or the size that an `ssh-rsa` key needs.
+#[test]
+fn an_ssh_key_that_does_not_work_is_named_by_its_kind() {
+    for (name, kind) in [
+        ("ecdsa", "ecdsa-sha2-nistp256"),
+        ("ed25519_sk", "sk-ssh-ed25519@openssh.com"),
+    ] {
+        let error = public(name).err().unwrap();
+        assert_eq!(error, BadKey::Kind(kind.to_string()));
+        assert_eq!(
+            error.to_string(),
+            format!("`{kind}` keys don't work, only `ssh-ed25519` and `ssh-rsa` ones")
+        );
+    }
+    assert_eq!(
+        private("ecdsa", None).err(),
+        Some(BadKey::Kind("ecdsa-sha2-nistp256".to_string()))
+    );
+    let short = public("rsa_1024").err().unwrap();
+    assert_eq!(short, BadKey::Short);
+    assert_eq!(
+        short.to_string(),
+        "an `ssh-rsa` key needs at least 2048 bits"
+    );
+    assert!(public("ed25519").is_ok());
+    assert!(public("rsa").is_ok());
+}
+
+#[test]
+fn an_encrypted_private_key_needs_its_own_passphrase() {
+    assert_eq!(private("ed25519_locked", None).err(), Some(BadKey::Locked));
+    assert_eq!(
+        private("ed25519_locked", Some("wrong")).err(),
+        Some(BadKey::WrongPassphrase)
+    );
+    assert_eq!(PublicKey::parse("").err(), Some(BadKey::NotAKey));
+    assert_eq!(PrivateKey::parse("", None).err(), Some(BadKey::NotAKey));
+}
+
+/// A published test vector: what its header says, and its age file.
+struct Vector {
+    expect: String,
+    payload: Option<String>,
+    identities: Vec<String>,
+    passphrases: Vec<String>,
+    file: Vec<u8>,
+}
+
+fn vector(path: &Path) -> Vector {
+    let bytes = fs::read(path).unwrap();
+    let end = bytes.windows(2).position(|two| two == b"\n\n").unwrap();
+    let header = std::str::from_utf8(&bytes[..end]).unwrap();
+    let all = |key: &str| -> Vec<String> {
+        header
+            .lines()
+            .filter_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
+            .map(str::to_string)
+            .collect()
+    };
+    let mut file = bytes[end + 2..].to_vec();
+    if let [compression] = &all("compressed")[..] {
+        assert_eq!(compression, "zlib");
+        file = miniz_oxide::inflate::decompress_to_vec_zlib(&file).unwrap();
+    }
+    Vector {
+        expect: all("expect").remove(0),
+        payload: all("payload").pop(),
+        identities: all("identity"),
+        passphrases: all("passphrase"),
+        file,
+    }
+}
+
+/// Opens a vector as the `age` crate's own API does, because its identities
+/// aren't SSH keys. Returns what the vectors call the outcome, and the payload
+/// it read before that.
+fn read(vector: &Vector) -> (&'static str, Vec<u8>) {
+    let mut identities: Vec<Box<dyn age::Identity>> = Vec::new();
+    for identity in &vector.identities {
+        identities.push(if identity.starts_with("AGE-SECRET-KEY-PQ-") {
+            Box::new(identity.parse::<age::pq::Identity>().unwrap())
+        } else {
+            Box::new(identity.parse::<age::x25519::Identity>().unwrap())
+        });
+    }
+    let opened = age::Decryptor::new_buffered(&vector.file[..])
+        .and_then(|file| file.decrypt(identities.iter().map(|identity| &**identity)));
+    let mut payload = Vec::new();
+    let outcome = match opened {
+        Ok(mut stream) => match stream.read_to_end(&mut payload) {
+            Ok(_) => "success",
+            Err(_) => "payload failure",
+        },
+        Err(age::DecryptError::NoMatchingKeys | age::DecryptError::DecryptionFailed) => "no match",
+        Err(age::DecryptError::InvalidMac) => "HMAC failure",
+        // A payload too short for its nonce.
+        Err(age::DecryptError::Io(_)) => "payload failure",
+        Err(_) => "header failure",
+    };
+    (outcome, payload)
+}
+
+fn hash(payload: &[u8]) -> String {
+    Sha256::hash(payload)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The vectors are those of `c2sp.org/CCTV/age`, at
+/// `v0.0.0-20261101064804-b88c4b206254`, without the 37 `armor_*` ones,
+/// because a sealed value is never armored.
+#[test]
+fn the_published_test_vectors_give_their_outcomes() {
+    let mut wrong = Vec::new();
+    let (mut keys, mut passphrases) = (0, 0);
+    for entry in fs::read_dir(data("vectors")).unwrap() {
+        let path = entry.unwrap().path();
+        let vector = vector(&path);
+        let expected = vector.expect.as_str();
+        let is_right = if vector.identities.is_empty() {
+            passphrases += 1;
+            vector.passphrases.iter().all(|passphrase| {
+                match open_with_passphrase(&vector.file, passphrase) {
+                    Ok(value) => expected == "success" && vector.payload == Some(hash(&value)),
+                    Err(Unopened::WrongKey) => expected == "no match",
+                    Err(Unopened::Damaged) => expected.ends_with("failure"),
+                }
+            })
+        } else {
+            keys += 1;
+            let (outcome, payload) = read(&vector);
+            outcome == expected
+                && vector
+                    .payload
+                    .as_ref()
+                    .is_none_or(|expected| *expected == hash(&payload))
+        };
+        if !is_right {
+            wrong.push(path.file_name().unwrap().to_owned());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!((keys, passphrases), (0, 0));
+}

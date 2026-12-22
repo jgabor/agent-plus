@@ -182,6 +182,7 @@ fn a_shared_file_s_changes_land_in_pending_and_your_file_stays() {
 
 // spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
+// spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 #[test]
 fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     let tree = Tree::new("cow-file-replaced");
@@ -198,7 +199,7 @@ fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     assert_eq!(guest.lookup(1, b"hello.txt"), Err(ESTALE));
     assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
     // What was open still shows, reads, and locks the file it opened, and
-    // nothing is pending. An `fstat` names no handle.
+    // nothing is pending. A `stat` or an `fstat` names no handle.
     let (error, attr) = guest.call(GETATTR, hello, &[0; 16]);
     assert_eq!(error, 0);
     let size = u64::from_le_bytes(attr[24..32].try_into().unwrap());

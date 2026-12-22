@@ -313,6 +313,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(SHARE): A shared file is the agent's view of that one file.
 // spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
+// spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 #[test]
@@ -384,6 +385,7 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
     for script in ["cat ~/stale.txt", "echo agent > ~/stale.txt"] {
         failed(&scratch.sh(name, script), "Stale file handle");
     }
+    printed(&scratch.sh(name, "stat -c %s ~/stale.txt"), "15\n");
     reader.stdin.take().unwrap().write_all(b"\n").unwrap();
     let mut read = String::new();
     shown.read_to_string(&mut read).unwrap();

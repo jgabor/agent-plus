@@ -1197,26 +1197,9 @@ impl KeptRepo {
         let Some(layer) = self.layer() else {
             return;
         };
-        let digest = layer.file_name().unwrap().to_str().unwrap().to_owned();
-        let mut image = store::Layers::new(self.store()).open(&digest).unwrap();
-        let there = erofs::walk(&mut image, b"home/agent/git/tools", &mut |path, entry| {
-            let to = match path {
-                b"" => to.to_owned(),
-                _ => to.join(OsStr::from_bytes(path)),
-            };
-            match entry {
-                erofs::Entry::Dir { .. } => fs::create_dir_all(to)?,
-                erofs::Entry::Symlink { target } => {
-                    std::os::unix::fs::symlink(OsStr::from_bytes(&target), to)?;
-                }
-                erofs::Entry::File { mode, content, .. } => {
-                    std::io::copy(content, &mut File::create(&to)?)?;
-                    fs::set_permissions(&to, fs::Permissions::from_mode(mode.into()))?;
-                }
-            }
-            Ok(true)
-        });
-        assert!(there.unwrap());
+        let digest = layer.file_name().unwrap().to_str().unwrap();
+        let image = store::Layers::new(self.store()).get(digest).unwrap();
+        common::erofs::unpack(&image, "/home/agent/git/tools", to);
     }
 
     /// What the home's records say of each path of the repository: the
@@ -1319,10 +1302,7 @@ impl KeptRepo {
             lines += &format!("XATTR \"{UPPER}\" \"trusted.overlay.opaque\" \"y\"\n");
         }
         upper_of(&to, &layer, &tree, UPPER, &mut lines);
-        let records = File::options()
-            .append(true)
-            .open(self.home().join("records"));
-        records.unwrap().write_all(lines.as_bytes()).unwrap();
+        self.record(&lines);
         assert_eq!(
             listing(&self.seen()),
             listing(&{
@@ -1332,6 +1312,14 @@ impl KeptRepo {
                 copy
             })
         );
+    }
+
+    /// Adds `lines` to the home's records.
+    fn record(&self, lines: &str) {
+        let records = File::options()
+            .append(true)
+            .open(self.home().join("records"));
+        records.unwrap().write_all(lines.as_bytes()).unwrap();
     }
 
     /// The commit that the agent's `HEAD` names, in a repository with no
@@ -1401,7 +1389,8 @@ fn upper_of(merged: &Path, lower: &Path, tree: &Path, path: &str, lines: &mut St
     differs
 }
 
-/// Each path beneath `dir`, with its mode, and what it holds.
+/// Each path beneath `dir`, with its mode, or 0 for a directory, and what it
+/// holds.
 fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_owned()];
@@ -1422,7 +1411,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
                 fs::read(&path).unwrap()
             };
             let mode = match metadata.is_dir() {
-                true => libc::S_IFDIR,
+                true => 0,
                 false => metadata.permissions().mode(),
             };
             found.push((path.strip_prefix(dir).unwrap().to_owned(), mode, held));
@@ -1453,6 +1442,8 @@ fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
         fs::write(repo.join(".git/info/exclude"), "/target/\n").unwrap();
         fs::create_dir(repo.join("target")).unwrap();
         fs::write(repo.join("target/tool"), "tool\n").unwrap();
+        fs::write(repo.join("src/main.c~"), "one\n").unwrap();
+        fs::create_dir(repo.join("empty")).unwrap();
         // A git that reads this repository would run these.
         let program = repo.join(".git/hooks/program");
         fs::create_dir_all(program.parent().unwrap()).unwrap();
@@ -1470,6 +1461,14 @@ fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
         file.write_all(config.as_bytes()).unwrap();
         fs::write(repo.join(".git/info/attributes"), "* filter=run\n").unwrap();
     });
+    // The agent's own git ignores this everywhere.
+    let ignore = "upper/.config/git/ignore";
+    let tree = kept.home().join("tree");
+    fs::create_dir_all(tree.join(ignore).parent().unwrap()).unwrap();
+    fs::write(tree.join(ignore), "*~\n").unwrap();
+    kept.record(&format!(
+        "DIR \"upper/.config\" 755\nDIR \"upper/.config/git\" 755\nFILE \"{ignore}\" 644\n"
+    ));
     assert!(!kept.records().is_empty());
     let commit = kept.rebuild();
     assert!(old.exists(), "the home still shows the old layer");
@@ -1596,6 +1595,15 @@ fn each_kind_of_work_keeps_the_agent_s_repository() {
                 "?? src/new.c",
             ),
             (
+                "a file that a deeper .gitignore takes back",
+                |repo| {
+                    fs::create_dir(repo.join("logs")).unwrap();
+                    fs::write(repo.join("logs/.gitignore"), "!*.log\n.gitignore\n").unwrap();
+                    fs::write(repo.join("logs/run.log"), "log\n").unwrap();
+                },
+                "?? logs/",
+            ),
+            (
                 "an ignored file that git was told to add",
                 |repo| {
                     fs::write(repo.join("kept.log"), "log\n").unwrap();
@@ -1608,7 +1616,7 @@ fn each_kind_of_work_keeps_the_agent_s_repository() {
 }
 
 // spec(REPO): Commits that the agent only fetched count as new commits.
-// spec(REPO): A repository that `ap` can't read counts as one with work, and so does one with files in a submodule.
+// spec(REPO): A repository that `ap` can't read counts as one with work, and so does one with files in a submodule or with a linked worktree.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_that_may_hold_work_is_kept() {
@@ -1627,6 +1635,45 @@ fn a_repository_that_may_hold_work_is_kept() {
             (
                 "a file in a submodule",
                 |repo| fs::write(repo.join("sub/file"), "file\n").unwrap(),
+                "unreadable",
+            ),
+            (
+                "a linked worktree that git ignores",
+                |repo| in_repo(repo, &["worktree", "add", "-q", "--detach", "wt.log"]),
+                "",
+            ),
+            (
+                "a branch that names no commit",
+                |repo| fs::write(repo.join(".git/refs/heads/wip"), "").unwrap(),
+                "unreadable",
+            ),
+            (
+                "a branch whose name isn't UTF-8, in packed-refs",
+                |repo| {
+                    let head = common::repo::run(repo, &["rev-parse", "HEAD"]);
+                    let packed = [head.as_bytes(), b" refs/heads/w\xffp\n"].concat();
+                    fs::write(repo.join(".git/packed-refs"), packed).unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "more patterns than `ap` reads",
+                |repo| {
+                    let long = "*.o\n".repeat((4 << 20) / 4 + 1);
+                    fs::write(repo.join(".git/info/exclude"), long).unwrap();
+                    fs::write(repo.join("new.log"), "log\n").unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "a pattern that never ends",
+                |repo| {
+                    let pattern = format!("/{}x\n", "**/d/".repeat(40));
+                    fs::write(repo.join(".git/info/exclude"), pattern).unwrap();
+                    let deep = repo.join("d/".repeat(90));
+                    fs::create_dir_all(&deep).unwrap();
+                    fs::write(deep.join("new.log"), "log\n").unwrap();
+                },
                 "unreadable",
             ),
             (
@@ -1687,7 +1734,27 @@ fn a_kept_repository_stays_until_the_agent_pulls_or_a_reset() {
     assert_eq!(kept.head(""), last);
 }
 
+// spec(REPO): A repository that the agent deleted stays deleted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_that_the_agent_deleted_stays_deleted() {
+    let kept = KeptRepo::new("repo-deleted");
+    let old = kept.layer().unwrap();
+    let copy = kept.home().join("tree").join(UPPER);
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "").unwrap();
+    kept.record(&format!(
+        "DIR \"upper\" 755\nDIR \"upper/git\" 755\nCHAR \"{UPPER}\" 0 0 0\n"
+    ));
+    let deleted = kept.records();
+    kept.rebuild();
+    kept.run();
+    assert_eq!(kept.records(), deleted);
+    assert!(!old.exists());
+}
+
 // spec(REPO): When a rebuild removes a `REPO`, its repository leaves the persisted home too, unless the agent left work in it.
+// spec(REPO): What the agent itself made at a new `REPO`'s path stays in the repository's place.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_rebuild_with_no_repo_removes_a_repository_with_no_work() {

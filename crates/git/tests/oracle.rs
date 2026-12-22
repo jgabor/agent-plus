@@ -10,7 +10,7 @@
 //! before any check when the `git` on `PATH` is older.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -657,6 +657,34 @@ fn a_broken_loose_ref_is_left_out_as_git_leaves_it_out() {
     assert_refs_match(&root);
 }
 
+#[test]
+fn stored_refs_name_what_leads_nowhere_and_refuse_a_broken_one() {
+    let root = init("stored");
+    commit(&root, "a", b"a\n");
+    run(&root, &["tag", "packed"]);
+    run(&root, &["pack-refs", "--all"]);
+    for (name, target) in [("one", "two"), ("two", "one"), ("gone", "missing")] {
+        let target = format!("ref: refs/heads/{target}\n");
+        fs::write(root.join(".git/refs/heads").join(name), target).unwrap();
+    }
+    let repo = Repository::at(root.join(".git"));
+    let head = Target::Object(id(&text(&root, &["rev-parse", "HEAD"])));
+    let symbolic = |name: &str| Target::Symbolic(format!("refs/heads/{name}"));
+    let expected = [
+        ("refs/heads/gone", symbolic("missing")),
+        ("refs/heads/main", head.clone()),
+        ("refs/heads/one", symbolic("two")),
+        ("refs/heads/two", symbolic("one")),
+        ("refs/tags/packed", head),
+    ];
+    let expected = expected.map(|(name, target)| (name.to_string(), target));
+    assert_eq!(repo.stored_refs().unwrap(), BTreeMap::from(expected));
+    for broken in ["", "not a ref\n"] {
+        fs::write(root.join(".git/refs/heads/broken"), broken).unwrap();
+        assert!(matches!(repo.stored_refs(), Err(Error::Corrupt(_))));
+    }
+}
+
 /// APFS refuses a file name that isn't UTF-8, so only Linux has such a
 /// loose ref.
 #[cfg(target_os = "linux")]
@@ -788,7 +816,7 @@ fn assert_index_matches(root: &Path) -> usize {
         .map(|line| line.escape_ascii().to_string())
         .collect();
     let contents = fs::read(root.join(".git/index")).unwrap();
-    let ours: Vec<String> = (git::index(&contents).unwrap().iter())
+    let ours: Vec<String> = (git::index(&contents, usize::MAX).unwrap().iter())
         .map(|entry| {
             let line = format!("{:06o} {} {}\t", entry.mode, entry.id, entry.stage);
             let mut line = line.into_bytes();
@@ -799,7 +827,7 @@ fn assert_index_matches(root: &Path) -> usize {
     assert_eq!(ours, theirs);
     // Cut anywhere, it is refused, or has the same entries.
     for end in 0..contents.len() {
-        if let Ok(entries) = git::index(&contents[..end]) {
+        if let Ok(entries) = git::index(&contents[..end], usize::MAX) {
             assert_eq!(entries.len(), ours.len(), "{end}");
         }
     }
@@ -844,6 +872,27 @@ fn an_index_of_each_version_reads_as_git_reads_it() {
     }
 }
 
+// A small index of version 4 can say far more than it holds.
+#[test]
+fn an_index_whose_paths_are_longer_than_the_limit_is_refused() {
+    let root = init("index-limit");
+    let dir = "d".repeat(200);
+    fs::create_dir(root.join(&dir)).unwrap();
+    for n in 10..60 {
+        fs::write(root.join(&dir).join(n.to_string()), "").unwrap();
+    }
+    run(&root, &["add", "."]);
+    for version in ["2", "4"] {
+        run(&root, &["update-index", "--index-version", version]);
+        let contents = fs::read(root.join(".git/index")).unwrap();
+        let all = 50 * (dir.len() + "/10".len());
+        assert_eq!(contents.len() < all, version == "4");
+        assert_eq!(git::index(&contents, all).unwrap().len(), 50);
+        let refused = git::index(&contents, all - 1);
+        assert!(matches!(refused, Err(Error::Corrupt(_))), "{version}");
+    }
+}
+
 #[test]
 fn an_index_with_a_conflict_reads_as_git_reads_it() {
     let root = init("index-conflict");
@@ -860,7 +909,7 @@ fn an_index_with_a_conflict_reads_as_git_reads_it() {
 fn an_index_that_keeps_entries_elsewhere_is_refused() {
     let root = init("index-split");
     commit(&root, "file", b"file\n");
-    let index = |root: &Path| git::index(&fs::read(root.join(".git/index")).unwrap());
+    let index = |root: &Path| git::index(&fs::read(root.join(".git/index")).unwrap(), usize::MAX);
     assert_eq!(index(&root).unwrap().len(), 1);
     run(&root, &["update-index", "--split-index"]);
     assert!(matches!(index(&root), Err(Error::Corrupt(_))));
@@ -880,7 +929,7 @@ fn an_index_that_keeps_entries_elsewhere_is_refused() {
         let mut changed = contents.clone();
         changed[at] = byte;
         assert!(
-            matches!(git::index(&changed), Err(Error::Corrupt(_))),
+            matches!(git::index(&changed, usize::MAX), Err(Error::Corrupt(_))),
             "{at}"
         );
     }

@@ -6,20 +6,29 @@
 //! `.git/info/exclude`, `core.excludesFile`, or files above the directory.
 //! Names are compared as bytes, and case matters.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Component, Path};
 
 /// The `.gitignore` files under one directory.
-#[derive(Default)]
 pub struct Gitignore {
     /// Each `.gitignore` that was read, by the directory that holds it. A
     /// directory is its path relative to the root, as bytes, with a trailing
     /// `/`, and the root is empty.
     files: Vec<(Vec<u8>, Vec<Pattern>)>,
+    /// How many more steps matching may take. A few short patterns can take
+    /// longer than anyone waits.
+    steps: Cell<u64>,
     /// How many paths `matches` has checked.
     #[cfg(test)]
-    matched: std::cell::Cell<usize>,
+    matched: Cell<usize>,
+}
+
+impl Default for Gitignore {
+    fn default() -> Self {
+        Gitignore::within(u64::MAX)
+    }
 }
 
 struct Pattern {
@@ -33,6 +42,23 @@ struct Pattern {
 }
 
 impl Gitignore {
+    /// One that takes at most this many steps to match paths, for patterns
+    /// that an agent wrote.
+    pub fn within(steps: u64) -> Self {
+        Gitignore {
+            files: Vec::new(),
+            steps: Cell::new(steps),
+            #[cfg(test)]
+            matched: Cell::default(),
+        }
+    }
+
+    /// Whether matching took more steps than it may, so that what this says
+    /// of a path means nothing.
+    pub fn is_spent(&self) -> bool {
+        self.steps.get() == 0
+    }
+
     /// Reads every `.gitignore` under `root`. Like git, it doesn't look
     /// inside an ignored directory or `.git`, and doesn't follow symlinks,
     /// including a `.gitignore` that is one.
@@ -123,18 +149,20 @@ impl Gitignore {
             Some(slash) => &path[slash + 1..],
             None => path,
         };
+        spend(&self.steps, self.files.len());
         let applies = self
             .files
             .iter()
             .rev()
             .filter(|(dir, _)| path.len() > dir.len() && path.starts_with(dir));
         for (dir, patterns) in applies {
+            spend(&self.steps, patterns.len());
             let below = &path[dir.len()..];
             let hit = patterns.iter().rev().find(|p| {
                 // A name holds no `/`, and neither does a pattern that
                 // matches anywhere, so it matches the name as a path.
                 let text = if p.anywhere { name } else { below };
-                (is_dir || !p.dir_only) && wildmatch(&p.glob, text) == Match::Yes
+                (is_dir || !p.dir_only) && wildmatch(&p.glob, text, &self.steps) == Match::Yes
             });
             if let Some(p) = hit {
                 return !p.negated;
@@ -222,10 +250,14 @@ enum Match {
 }
 
 /// Git's `wildmatch` with `WM_PATHNAME`: `*`, `?`, and brackets don't match
-/// `/`, and `**` between slashes matches any number of directories.
-fn wildmatch(glob: &[u8], text: &[u8]) -> Match {
+/// `/`, and `**` between slashes matches any number of directories. It
+/// matches nothing once it has spent `steps`.
+fn wildmatch(glob: &[u8], text: &[u8], steps: &Cell<u64>) -> Match {
     let (mut p, mut t) = (0, 0);
     while p < glob.len() {
+        if !spend(steps, 1) {
+            return Match::AbortAll;
+        }
         let mut pc = glob[p];
         let tc = text.get(t).copied();
         if tc.is_none() && pc != b'*' {
@@ -238,10 +270,15 @@ fn wildmatch(glob: &[u8], text: &[u8]) -> Match {
                     return Match::No;
                 }
             }
-            b'*' => return star(glob, p, text, t),
+            b'*' => return star(glob, p, text, t, steps),
             b'[' => match bracket(glob, p, tc) {
-                Some((true, end)) => p = end,
-                Some((false, _)) => return Match::No,
+                Some((matched, end)) => {
+                    spend(steps, end - p);
+                    if !matched {
+                        return Match::No;
+                    }
+                    p = end;
+                }
                 None => return Match::AbortAll,
             },
             _ => {
@@ -264,8 +301,14 @@ fn wildmatch(glob: &[u8], text: &[u8]) -> Match {
     }
 }
 
+/// Takes `count` from `steps`, and returns whether any are left.
+fn spend(steps: &Cell<u64>, count: usize) -> bool {
+    steps.set(steps.get().saturating_sub(count as u64));
+    steps.get() > 0
+}
+
 /// Matches a run of `*` at `glob[p]` and the rest of the glob.
-fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize) -> Match {
+fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize, steps: &Cell<u64>) -> Match {
     let start = p;
     while glob.get(p) == Some(&b'*') {
         p += 1;
@@ -277,7 +320,9 @@ fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize) -> Match {
         let before_slash = rest.is_empty() || rest[0] == b'/' || rest.starts_with(b"\\/");
         if after_slash && before_slash {
             // `/**/` also matches no directory at all.
-            if rest.first() == Some(&b'/') && wildmatch(&glob[p + 1..], &text[t..]) == Match::Yes {
+            if rest.first() == Some(&b'/')
+                && wildmatch(&glob[p + 1..], &text[t..], steps) == Match::Yes
+            {
                 return Match::Yes;
             }
             any_depth = true;
@@ -291,12 +336,12 @@ fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize) -> Match {
     }
     if !any_depth && glob[p] == b'/' {
         return match text[t..].iter().position(|&b| b == b'/') {
-            Some(slash) => wildmatch(&glob[p..], &text[t + slash..]),
+            Some(slash) => wildmatch(&glob[p..], &text[t + slash..], steps),
             None => Match::No,
         };
     }
     while t < text.len() {
-        let m = wildmatch(&glob[p..], &text[t..]);
+        let m = wildmatch(&glob[p..], &text[t..], steps);
         if m != Match::No && (!any_depth || m != Match::AbortToStarStar) {
             return m;
         }

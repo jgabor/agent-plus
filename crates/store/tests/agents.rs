@@ -877,6 +877,14 @@ fn a_layer_that_a_repository_in_a_home_depends_on_is_not_freed() {
         .record(&agent("b", "/work/b", vec![both[1].clone()]), false)
         .unwrap();
     repositories(&root, "a", &[&new[0]], &[&old[0], &both[1]]);
+    // While what an agent needs can't be read, it frees none, and still
+    // knows them.
+    let bad = root.join("agents/bad");
+    fs::write(&bad, "bad").unwrap();
+    agents.free_left("a").unwrap();
+    assert!(has_layer(&root, &old[0].digest));
+    assert_eq!(Repositories::read(&state).unwrap().left.len(), 2);
+    fs::remove_file(&bad).unwrap();
     agents.free_left("a").unwrap();
     assert!(!has_layer(&root, &old[0].digest));
     assert!(has_layer(&root, &both[1].digest));

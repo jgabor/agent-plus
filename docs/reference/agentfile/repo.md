@@ -60,13 +60,15 @@ It is replaced or kept whole, never file by file.
   from the new commit, unless the agent left work in its copy.
 - Work means a moved `HEAD`, new commits, branches, tags, or stashes, or
   files that differ from `HEAD` and that git doesn't ignore. Commits that
-  the agent only fetched count too, and so do files in a submodule.
+  the agent only fetched count too, and so do files in a submodule and a
+  linked worktree.
 - With work, the agent keeps its copy, at the old commit. To move it to
   the new commit, have the agent pull, or delete all of the agent's
   persisted state with `ap reset <agent>`. Until then, it stays the agent's
-  copy through every rebuild.
+  copy through every rebuild. A copy that the agent deleted stays deleted.
 - When a rebuild removes the `REPO`, the repository goes too, unless the
-  agent left work in it.
+  agent left work in it. What the agent itself made at a new `REPO`'s path
+  stays in the repository's place.
 - `ap` reads the agent's repository with its own code. It never runs the
   repository's hooks, or uses its config or attributes. A repository that
   it can't read counts as one with work.

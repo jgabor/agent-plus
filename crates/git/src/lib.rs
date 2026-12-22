@@ -1,6 +1,6 @@
 //! Reads a git repository the way `git` does: loose and packed objects,
-//! refs with `packed-refs`, and the index. It writes loose objects. It reads and writes only
-//! SHA-1 repositories.
+//! refs with `packed-refs`, and the index. It writes loose objects. It reads
+//! and writes only SHA-1 repositories.
 
 #![forbid(unsafe_code)]
 
@@ -710,7 +710,7 @@ impl Repository {
         let refs = Refs::open(&files, self.limit)?;
         let found = match &refs.tables {
             Some(tables) => tables.refs()?,
-            None => self.refs_in_files(&refs)?,
+            None => self.refs_in_files(&refs, false)?,
         };
         // A ref that leads nowhere, or to the null id, is left out, as git
         // leaves it out.
@@ -731,9 +731,21 @@ impl Repository {
         Ok(listed)
     }
 
-    /// Every ref that `refs` finds under `refs/`, loose and packed, by name,
-    /// but for a broken one.
-    fn refs_in_files(&self, refs: &Refs) -> Result<BTreeMap<String, Target>, Error> {
+    /// Every ref under `refs/`, by name, as [`Repository::refs`] finds them,
+    /// with those that lead nowhere too. It follows none, so it reads each
+    /// file once, and a broken loose ref is an error.
+    pub fn stored_refs(&self) -> Result<BTreeMap<String, Target>, Error> {
+        let files = |path: &str| self.file(path);
+        let refs = Refs::open(&files, self.limit)?;
+        match &refs.tables {
+            Some(tables) => tables.refs(),
+            None => self.refs_in_files(&refs, true),
+        }
+    }
+
+    /// Every ref that `refs` finds under `refs/`, loose and packed, by name.
+    /// A broken loose one is an error if `strict`, and left out otherwise.
+    fn refs_in_files(&self, refs: &Refs, strict: bool) -> Result<BTreeMap<String, Target>, Error> {
         let mut found: BTreeMap<String, Target> = (refs.packed()?.into_iter())
             .map(|(name, id)| (name, Target::Object(id)))
             .collect();
@@ -744,6 +756,7 @@ impl Repository {
                 Ok(Some(target)) => {
                     found.insert(name, target);
                 }
+                Err(error) if strict => return Err(error),
                 // A broken loose ref still hides the packed one.
                 Ok(None) | Err(Error::Corrupt(_)) => {
                     found.remove(&name);

@@ -473,3 +473,27 @@ fn random_trees_agree_with_git() {
         agrees(&format!("random-{seed}"), &tree);
     }
 }
+
+/// An agent can write a pattern that would take longer than anyone waits.
+#[test]
+fn patterns_that_take_too_many_steps_are_given_up_on() {
+    let ignore = |steps: u64, pattern: &str| {
+        let mut ignore = Gitignore::within(steps);
+        ignore.add(Path::new(""), pattern.as_bytes());
+        ignore
+    };
+    let few = ignore(100, "*.log\n");
+    assert!(few.is_ignored_below(b"a/b.log", false));
+    assert!(!few.is_ignored_below(b"a/b.c", false));
+    assert!(!few.is_spent());
+    let deep = "d/".repeat(90);
+    for pattern in [
+        format!("/{}x\n", "**/d/".repeat(40)),
+        format!("/{}x\n", "**/".repeat(40)),
+        "*[abcdefghijklmnopqrstuvwxyz]x\n".repeat(1_000),
+    ] {
+        let many = ignore(100_000, &pattern);
+        assert!(!many.is_ignored_below(format!("{deep}{deep}dddd").as_bytes(), false));
+        assert!(many.is_spent(), "{pattern:.20}");
+    }
+}

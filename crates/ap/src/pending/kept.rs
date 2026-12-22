@@ -12,8 +12,11 @@
 //! layer. The store's [`Repositories`] says which layer that was.
 //!
 //! Like `ap diff`, this runs no git, follows no symlink of the agent's, and
-//! reads no file of the agent's past [`MAX_OBJECT`].
+//! bounds what it reads. It reads at most [`MAX_OBJECT`] of the agent's
+//! files in a copy, but for the objects, and for a file as long as the
+//! layer's.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
@@ -29,6 +32,13 @@ use super::*;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
+/// How long what a copy ignores may be in all. The patterns take far more
+/// than that in memory.
+const MAX_IGNORE: usize = 4 << 20;
+/// How long a pattern may be. No path is longer.
+const MAX_PATTERN: usize = 4096;
+/// How many steps matching the patterns may take, which is about a second.
+const MAX_STEPS: u64 = 1 << 28;
 
 /// Makes the home that the store at `root` keeps for `agent` ready for a run
 /// that shows each repository of `shown`, a guest path, from the layer with
@@ -43,19 +53,19 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         return Ok(());
     }
     let home = crate::store::home(root, agent)?;
-    let records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
-    let paths: BTreeSet<&String> = kept.shown.keys().chain(shown.keys()).collect();
-    for path in paths {
+    // A new repository can be above the last one's path, or beneath it, so
+    // the last ones are settled first, and each sees what the others left.
+    let new = shown.keys().filter(|path| !kept.shown.contains_key(*path));
+    for path in kept.shown.keys().chain(new) {
         let last = kept.shown.get(path);
         if last == shown.get(path) {
             continue;
         }
+        let records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
         let upper = [UPPER.as_bytes(), &path.as_bytes()[HOME.len()..]].concat();
-        let above =
-            parents(&upper).fold(Above::Open, |above, dir| records.view_under(above, dir).1);
         // Any other copy shows nothing of a layer already, and with no entry
         // it shows the layer alone.
-        let (View::Agent(_), Above::Open) = records.view_under(above, &upper) else {
+        let (View::Agent(_), Above::Open) = view(&records, &upper) else {
             continue;
         };
         let layer = match last {
@@ -68,6 +78,7 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
             records: &records,
             path: upper,
             layer,
+            left: Cell::new(MAX_OBJECT),
         };
         copy.settle()?;
         step()?;
@@ -78,6 +89,12 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         .retain(|digest| !kept.shown.values().any(|shown| shown == digest));
     kept.write(&state)?;
     step()
+}
+
+/// What the agent sees at `path`, and what is said of the paths beneath it.
+fn view<'a>(records: &'a Records, path: &[u8]) -> (View<'a>, Above) {
+    let above = parents(path).fold(Above::Open, |above, dir| records.view_under(above, dir).1);
+    records.view_under(above, path)
 }
 
 /// Reads `text`, the records of a home. An overlay's upper layer says with
@@ -202,6 +219,8 @@ struct Copy<'a> {
     /// `None` if the last run showed no repository here, so the agent made
     /// the directory itself.
     layer: Option<Layer>,
+    /// How much more of the agent's files `contents` may read.
+    left: Cell<usize>,
 }
 
 impl Copy<'_> {
@@ -211,7 +230,8 @@ impl Copy<'_> {
         let work = match &self.layer {
             // What can't be read could be work, and keeping it loses nothing.
             Some(layer) => self.has_work(layer, &seen).unwrap_or(true),
-            None => !seen.is_empty(),
+            // Git makes nothing of a directory with no file in it either.
+            None => seen.values().any(|seen| !is_dir(*seen)),
         };
         match work {
             true => self.keep(&seen),
@@ -279,6 +299,11 @@ impl Copy<'_> {
             Some(Seen::Agent(Entry::Dir { .. })) => {}
             _ => return Ok(true),
         }
+        // A worktree elsewhere can hold files that this doesn't look at.
+        let worktree = |path: &[u8], seen: Seen| beneath(path, b".git/worktrees") && !is_dir(seen);
+        if seen.iter().any(|(path, seen)| worktree(path, *seen)) {
+            return Ok(true);
+        }
         let scratch = Quarantine::new(self.state)?;
         let (ours, base) = (scratch.0.join("agent"), scratch.0.join("layer"));
         self.copy_refs(layer, seen.iter().map(|(path, seen)| (*path, *seen)), &ours)?;
@@ -293,17 +318,18 @@ impl Copy<'_> {
         if head(&ours)? != head(&base)? {
             return Ok(true);
         }
-        let had: BTreeMap<_, _> = base.refs()?.into_iter().collect();
-        let new = |(name, target): &(String, git::Target)| {
+        let had = base.stored_refs()?;
+        let new = |(name, target): (&String, &git::Target)| {
             !name.starts_with("refs/remotes/") && had.get(name) != Some(target)
         };
-        if ours.refs()?.iter().any(new) {
+        if ours.stored_refs()?.iter().any(new) {
             return Ok(true);
         }
 
         const INDEX: &[u8] = b".git/index";
         let index = |seen: Option<Seen>| -> Result<Option<Vec<IndexEntry>>, git::Error> {
-            let index = seen.map(|seen| git::index(&self.contents(layer, INDEX, seen)?));
+            let index =
+                seen.map(|seen| git::index(&self.contents(layer, INDEX, seen)?, MAX_OBJECT));
             index.transpose()
         };
         let theirs = seen.get(INDEX).copied();
@@ -352,7 +378,8 @@ impl Copy<'_> {
     }
 
     /// Copies the files of `.git` that say what its refs are to `to`, from
-    /// the ones `found` gives.
+    /// the ones `found` gives. A name of the agent's that isn't UTF-8 is
+    /// refused, because `crates/git` leaves such a ref out.
     fn copy_refs<'s>(
         &self,
         layer: &Layer,
@@ -368,9 +395,18 @@ impl Copy<'_> {
                 || beneath(name, b"reftable");
             let special = matches!(seen, Seen::Agent(Entry::Special { .. }));
             if refs && !is_dir(seen) && !special {
+                let contents = self.contents(layer, path, seen)?;
+                let names = match name {
+                    b"packed-refs" => &contents,
+                    name => name,
+                };
+                if matches!(seen, Seen::Agent(_)) && std::str::from_utf8(names).is_err() {
+                    let why = "a ref's name isn't UTF-8";
+                    return Err(git::Error::Corrupt(why.to_owned()));
+                }
                 let to = to.join(bytes_path(name));
                 fs::create_dir_all(to.parent().expect("it is beneath `to`"))?;
-                fs::write(to, self.contents(layer, path, seen)?)?;
+                fs::write(to, contents)?;
             }
         }
         Ok(())
@@ -394,13 +430,11 @@ impl Copy<'_> {
                     Held::Symlink { target },
                     Some(Seen::Agent(Entry::Symlink { target: theirs })),
                 ) => target == theirs,
-                (
-                    Held::File { mode, size },
-                    Some(Seen::Agent(entry @ Entry::File { mode: theirs })),
-                ) => {
+                (Held::File { mode, size }, Some(Seen::Agent(Entry::File { mode: theirs }))) => {
+                    let ours = File::open(self.tree(path))?;
                     git_mode(u32::from(*mode)) == git_mode(*theirs)
-                        && fs::symlink_metadata(self.tree(path))?.len() == u64::from(*size)
-                        && self.contents(layer, path, Seen::Agent(entry))?
+                        && ours.metadata()?.len() == u64::from(*size)
+                        && read_at_most(ours, *size as usize)?
                             == self.contents(layer, path, Seen::Layer(held))?
                 }
                 _ => false,
@@ -409,60 +443,57 @@ impl Copy<'_> {
                 return Ok(true);
             }
         }
-        let new = (seen.iter()).filter(|(path, seen)| {
+        let is_new = |path: &[u8], seen: Seen| {
             let file = matches!(
                 seen,
                 Seen::Agent(Entry::File { .. } | Entry::Symlink { .. })
             );
-            file && !in_git(path) && !layer.held.contains_key(**path)
-        });
-        let mut ignore = None;
-        for (path, _) in new {
-            let (ignore, dirs) = match &mut ignore {
-                Some(ignore) => ignore,
-                none => none.insert((self.gitignore(layer, seen)?, HashMap::new())),
-            };
-            let above = parents(path).any(|dir| {
-                *(dirs.entry(dir)).or_insert_with(|| ignore.is_ignored_below(dir, true))
-            });
-            if !above && !ignore.is_ignored_below(path, false) {
+            file && !in_git(path) && !layer.held.contains_key(path)
+        };
+        if !seen.iter().any(|(path, seen)| is_new(path, *seen)) {
+            return Ok(false);
+        }
+        let mut ignore = Ignore::default();
+        // What the agent's own git ignores everywhere, then in this
+        // repository, and then beneath each directory. The last decides.
+        let upper = [UPPER.as_bytes(), b"/.config/git/ignore"].concat();
+        if let (View::Agent(Entry::File { .. }), _) = view(self.records, &upper) {
+            ignore.add(
+                b"",
+                &self.read(&self.home.join("tree").join(bytes_path(&upper)))?,
+            )?;
+        }
+        let mut add = |ignore: &mut Ignore, dir: &[u8], path: &[u8]| {
+            match seen.get(path) {
+                // Git follows no symlink here either.
+                Some(file @ (Seen::Layer(Held::File { .. }) | Seen::Agent(Entry::File { .. }))) => {
+                    ignore.add(dir, &self.contents(layer, path, *file)?)
+                }
+                _ => Ok(()),
+            }
+        };
+        add(&mut ignore, b"", b".git/info/exclude")?;
+        add(&mut ignore, b"", b".gitignore")?;
+        // Whether git ignores each directory. It looks at nothing in one
+        // that it does.
+        let mut dirs = HashMap::from([(&b""[..], false)]);
+        for (path, seen) in seen.iter().filter(|(path, _)| !in_git(path)) {
+            let (dir, _) = split(path);
+            let above = dirs.get(dir).copied().unwrap_or(false);
+            if is_dir(*seen) {
+                let ignored = above || ignore.found.is_ignored_below(path, true);
+                if !ignored {
+                    add(&mut ignore, path, &[*path, b"/.gitignore"].concat())?;
+                }
+                dirs.insert(path, ignored);
+            } else if is_new(path, *seen) && !above && !ignore.found.is_ignored_below(path, false) {
+                return Ok(true);
+            }
+            if ignore.found.is_spent() {
                 return Ok(true);
             }
         }
         Ok(false)
-    }
-
-    /// What git ignores, from the repository's own files.
-    fn gitignore(
-        &self,
-        layer: &Layer,
-        seen: &BTreeMap<&[u8], Seen>,
-    ) -> Result<Gitignore, git::Error> {
-        const EXCLUDE: &[u8] = b".git/info/exclude";
-        let mut ignore = Gitignore::default();
-        let mut add = |dir: &[u8], path: &[u8], seen: Seen| -> Result<(), git::Error> {
-            // Git follows no symlink here either.
-            if matches!(
-                seen,
-                Seen::Layer(Held::File { .. }) | Seen::Agent(Entry::File { .. })
-            ) {
-                ignore.add(bytes_path(dir), &self.contents(layer, path, seen)?);
-            }
-            Ok(())
-        };
-        if let Some(seen) = seen.get(EXCLUDE) {
-            add(b"", EXCLUDE, *seen)?;
-        }
-        let mut files: Vec<_> = (seen.iter())
-            .map(|(path, seen)| (split(path), path, seen))
-            .filter(|((_, name), path, _)| *name == b".gitignore" && !in_git(path))
-            .collect();
-        // A deeper file overrides one above it.
-        files.sort_by_key(|(_, path, _)| parents(path).count());
-        for ((dir, _), path, seen) in files {
-            add(dir, path, *seen)?;
-        }
-        Ok(ignore)
     }
 
     /// What the file at `path`, which `seen` says is there, holds. Anything
@@ -470,12 +501,20 @@ impl Copy<'_> {
     fn contents(&self, layer: &Layer, path: &[u8], seen: Seen) -> Result<Vec<u8>, git::Error> {
         let refused = || git::Error::Corrupt(format!("{} isn't a file", path.escape_ascii()));
         match seen {
-            Seen::Agent(Entry::File { .. }) => Ok(read_at_most(File::open(self.tree(path))?)?),
+            Seen::Agent(Entry::File { .. }) => Ok(self.read(&self.tree(path))?),
             Seen::Layer(Held::File { .. }) => {
                 erofs::read_file(&mut &layer.image, &layer.at(path))?.ok_or_else(refused)
             }
             _ => Err(refused()),
         }
+    }
+
+    /// What the file at `path`, in the home's tree, holds, if that is no
+    /// more than may still be read.
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let contents = read_at_most(File::open(path)?, self.left.get())?;
+        self.left.set(self.left.get() - contents.len());
+        Ok(contents)
     }
 
     /// Moves what the agent still sees of the layer into the home, and makes
@@ -571,6 +610,36 @@ impl Copy<'_> {
     }
 }
 
+/// The patterns for what git ignores in a copy.
+struct Ignore {
+    found: Gitignore,
+    /// How much longer they may be.
+    left: usize,
+}
+
+impl Default for Ignore {
+    fn default() -> Ignore {
+        Ignore {
+            found: Gitignore::within(MAX_STEPS),
+            left: MAX_IGNORE,
+        }
+    }
+}
+
+impl Ignore {
+    /// Adds the patterns in `contents`, for what is beneath `dir`.
+    fn add(&mut self, dir: &[u8], contents: &[u8]) -> Result<(), git::Error> {
+        let long = || git::Error::Corrupt("what git ignores is too long".to_owned());
+        self.left = self.left.checked_sub(contents.len()).ok_or_else(long)?;
+        // A match goes as deep as its pattern is long.
+        if (contents.split(|&byte| byte == b'\n')).any(|line| line.len() > MAX_PATTERN) {
+            return Err(long());
+        }
+        self.found.add(bytes_path(dir), contents);
+        Ok(())
+    }
+}
+
 /// Whether `path`, beneath a repository, is its `.git` or beneath it.
 fn in_git(path: &[u8]) -> bool {
     path == b".git" || beneath(path, b".git")
@@ -635,7 +704,11 @@ mod tests {
                 "init.defaultBranch=main",
             ])
             .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .env("HOME", "/dev/null")
+            .env("XDG_CONFIG_HOME", "/dev/null")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "A")
@@ -679,10 +752,10 @@ mod tests {
     }
 
     /// Puts a layer in the store at `root` that holds the repository `repo`
-    /// at `PATH`, and returns its digest.
-    fn layer(root: &Path, repo: &Path) -> String {
+    /// at `path`, and returns its digest.
+    fn layer(root: &Path, repo: &Path, path: &str) -> String {
         let mut held = directory(repo);
-        for name in PATH.rsplit('/').filter(|name| !name.is_empty()) {
+        for name in path.rsplit('/').filter(|name| !name.is_empty()) {
             held = erofs::Dir {
                 mode: 0o755,
                 entries: BTreeMap::from([(name.into(), erofs::Node::Dir(held))]),
@@ -747,6 +820,7 @@ mod tests {
             records: &records,
             path: b"upper/git/tools".to_vec(),
             layer: Some(Layer::open(root, digest, PATH).unwrap()),
+            left: Cell::new(MAX_OBJECT),
         };
         let layer = copy.layer.as_ref().unwrap();
         (copy.seen().into_iter())
@@ -807,9 +881,9 @@ mod tests {
         git(&repo, &["init", "-q"]);
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "one"]);
-        let old = layer(&root, &repo);
+        let old = layer(&root, &repo, PATH);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
-        let new = layer(&root, &repo);
+        let new = layer(&root, &repo, PATH);
 
         // With work, the agent sees the same files wherever it stops.
         home(&root, &old, "new", true);
@@ -842,6 +916,61 @@ mod tests {
                 }
             }
         });
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A destination can move above the last one, or beneath it, where the
+    /// agent's files are in the way of the new repository.
+    #[test]
+    fn a_repository_whose_destination_moved_leaves_the_last_one() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-moved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let (above, below) = ("/home/agent/src", "/home/agent/src/tools");
+        for (old, new) in [(above, below), (below, above)] {
+            for work in [false, true] {
+                let digest = layer(&root, &repo, old);
+                let state = store::state(&root, AGENT);
+                let _ = fs::remove_dir_all(&state);
+                let home = crate::store::home(&root, AGENT).unwrap();
+                let upper = old.replace("/home/agent", "upper");
+                let mut records = String::new();
+                for dir in parents(upper.as_bytes()).chain([upper.as_bytes()]) {
+                    records += &format!("DIR \"{}\" 755\n", str::from_utf8(dir).unwrap());
+                }
+                fs::create_dir_all(home.join("tree").join(&upper)).unwrap();
+                let file = format!("{upper}/{}", if work { "new" } else { "new.log" });
+                fs::write(home.join("tree").join(&file), "new").unwrap();
+                records += &format!("FILE \"{file}\" 644\n");
+                fs::write(home.join("records"), records).unwrap();
+                let at = |path: &str| BTreeMap::from([(path.to_owned(), digest.clone())]);
+                let kept = Repositories {
+                    shown: at(old),
+                    left: BTreeSet::new(),
+                };
+                kept.write(&state).unwrap();
+
+                settle(&root, AGENT, at(new)).unwrap();
+                let records = read_upper(&records::read(&home).unwrap()).unwrap();
+                let is_opaque = |path: &str| {
+                    let path = path.replace("/home/agent", "upper");
+                    let entry = records.entries.get(path.as_bytes());
+                    entry.map(|entry| matches!(entry, Entry::Dir { opaque: true, .. }))
+                };
+                // With no work, nothing of the agent's is at the new path or
+                // the last one. With work, the last one is the home's alone,
+                // and hides the new one.
+                let there = work.then_some(true);
+                assert_eq!(is_opaque(old), there, "{old} {new} {work}");
+                let hides = (new == above).then_some(there).flatten();
+                assert_eq!(is_opaque(new), hides, "{old} {new} {work}");
+            }
+        }
         fs::remove_dir_all(&scratch).unwrap();
     }
 

@@ -262,7 +262,8 @@ fn sync_filesystem(file: &File) -> io::Result<()> {
     {
         crate::sys::syncfs(file.as_fd())
     }
-    // macOS has no call for one filesystem.
+    // macOS has no call for one filesystem. Its `sync` may return before the
+    // files are on the disk, so there a power cut can still lose them.
     #[cfg(not(target_os = "linux"))]
     {
         let _ = file;

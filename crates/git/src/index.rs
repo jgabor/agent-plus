@@ -27,9 +27,12 @@ pub struct IndexEntry {
 
 /// The entries of the index file that holds `contents`, in its order. Its
 /// checksum isn't computed. One that keeps entries in another file, or a
-/// directory as one entry, is refused as corrupt.
-pub fn index(contents: &[u8]) -> Result<Vec<IndexEntry>, Error> {
+/// directory as one entry, is refused as corrupt. So is one whose paths are
+/// longer than `limit` bytes in all, each in full, because version 4 holds
+/// only what a path doesn't share with the one before it.
+pub fn index(contents: &[u8], limit: usize) -> Result<Vec<IndexEntry>, Error> {
     let bad = || corrupt("the index is cut short");
+    let long = || corrupt("the index holds paths longer than the limit");
     let end = contents.len().checked_sub(CHECKSUM).ok_or_else(bad)?;
     let contents = &contents[..end];
     if contents.len() < HEADER || !contents.starts_with(b"DIRC") {
@@ -41,6 +44,7 @@ pub fn index(contents: &[u8]) -> Result<Vec<IndexEntry>, Error> {
     }
     let mut entries: Vec<IndexEntry> = Vec::new();
     let mut at = HEADER;
+    let mut left = limit;
     for _ in 0..be32(contents, 8) {
         let entry = &contents[at..];
         let fixed = entry.get(..FLAGS + 2).ok_or_else(bad)?;
@@ -59,10 +63,13 @@ pub fn index(contents: &[u8]) -> Result<Vec<IndexEntry>, Error> {
             let last = entries.last().map_or(&[][..], |last| &last.path);
             let kept = usize::try_from(off).ok();
             let kept = kept.and_then(|off| last.len().checked_sub(off));
-            path.extend(&last[..kept.ok_or_else(bad)?]);
+            let kept = kept.ok_or_else(bad)?;
+            left = left.checked_sub(kept).ok_or_else(long)?;
+            path.extend(&last[..kept]);
         }
         let name = entry.get(start..).ok_or_else(bad)?;
         let len = name.iter().position(|&b| b == 0).ok_or_else(bad)?;
+        left = left.checked_sub(len).ok_or_else(long)?;
         path.extend(&name[..len]);
         entries.push(IndexEntry {
             path,

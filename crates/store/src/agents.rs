@@ -329,8 +329,11 @@ impl Agents {
         if kept.left.is_empty() {
             return Ok(());
         }
-        self.free(std::mem::take(&mut kept.left))?;
-        kept.write(&state)
+        // What wasn't freed is tried again after the next run.
+        if self.free(std::mem::take(&mut kept.left))? {
+            kept.write(&state)?;
+        }
+        Ok(())
     }
 
     /// Calls `then` with the lock on the store's agents held, as
@@ -385,15 +388,16 @@ impl Agents {
     /// repository in a persisted home depends on. The caller holds
     /// the lock. When any valid-named agent record in the store is
     /// unreadable, or what a home depends on is, freeing is skipped so no
-    /// layer it may still use is removed; stray files with invalid names
-    /// can't be agent records and don't block freeing.
-    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<()> {
+    /// layer it may still use is removed, and this returns `false`; stray
+    /// files with invalid names can't be agent records and don't block
+    /// freeing.
+    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
-            return Ok(());
+            return Ok(false);
         }
         let Ok(kept) = self.kept_layers() else {
-            return Ok(());
+            return Ok(false);
         };
         let used: HashSet<String> = (listed.agents.into_iter())
             .flat_map(|agent| digests(agent.layers))
@@ -410,7 +414,7 @@ impl Agents {
             }
             self.layers.remove_copy(&digest)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The digest of each layer that a repository in a persisted home

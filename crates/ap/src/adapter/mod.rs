@@ -1323,7 +1323,8 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
 pub fn session_files(harness: Harness, directory: &str) -> Option<guest::protocol::SessionFiles> {
     match harness {
         Harness::Claude => Some(claude::session_files(directory)),
-        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
+        Harness::Codex => Some(codex::session_files()),
+        Harness::Antigravity | Harness::OpenCode => None,
     }
 }
 
@@ -1982,6 +1983,24 @@ mod tests {
 
     fn claude_line(id: &str, directory: &str) -> String {
         format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{directory}\"}}\n")
+    }
+
+    #[test]
+    fn the_guest_reads_a_runs_turns_where_its_harness_keeps_them() {
+        use guest::protocol::SessionFormat;
+        let claude = "/home/agent/.claude/projects/-home-agent-project";
+        let codex = "/home/agent/.codex/sessions";
+        for (harness, directory, format) in [
+            (Harness::Claude, claude, SessionFormat::Claude),
+            (Harness::Codex, codex, SessionFormat::Codex),
+        ] {
+            let files = session_files(harness, "/home/agent/project").unwrap();
+            assert_eq!(String::from_utf8(files.directory).unwrap(), directory);
+            assert_eq!(files.format, format);
+        }
+        for harness in [Harness::Antigravity, Harness::OpenCode] {
+            assert!(session_files(harness, "/home/agent/project").is_none());
+        }
     }
 
     // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.

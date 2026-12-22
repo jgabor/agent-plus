@@ -10,19 +10,27 @@
 //! so only this run's files are read. A file that was there before the run,
 //! such as that of a session it resumes, is read from where it ended then.
 //!
-//! What a line means is up to the harness's reader. A line of a file whose
+//! Codex keeps its files in a directory for each day, below the one that the
+//! host names, so each of those is watched too, and one that the harness makes
+//! is watched as soon as it is there.
+//!
+//! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
 //! the fake harness, which the tests run, writes one. The host trusts none
 //! of it, and reads each message again.
 
 use crate::agent::{ID, open_unfollowed};
-use crate::claude_trace;
-use crate::linux::{Changes, Watch, program_has_ended};
+use crate::linux::{Changes, MADE, WRITTEN, Watch, program_has_ended};
 use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
-use acp::{Message, Notification, Request};
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
-use std::io::{self, PipeReader, Read, Seek, SeekFrom};
+use crate::session::{Out, call_update, reported};
+use crate::{claude_trace, codex_trace};
+use acp::{
+    Answer, Content, Error, Id, Message, Notification, Request, SessionUpdate, StopReason,
+    TranscriptMeta, TurnUsage,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, lchown};
@@ -38,40 +46,129 @@ const PART: usize = 64 << 10;
 /// How much of its files a run can have read, where each file counts as one
 /// part more: twice what a transcript holds. The harness's user can make a
 /// file of any length at no cost, and any number of files, and neither may
-/// hold up the run's end or fill the guest's memory.
+/// hold up the run's end or fill the guest's memory. A directory, which holds
+/// a name here and a watch in the kernel, isn't counted.
 const MOST_READ: u64 = 512 << 20;
 
-/// The files in the directory that a harness keeps its session in, and how
-/// much of each is read.
+/// One item that a [`Reader`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// One ACP JSON-RPC transcript message, with no trailing line feed.
+    Acp(Vec<u8>),
+    /// Something in the session file was malformed or unknown and left out.
+    LeftOut,
+}
+
+/// Translates the lines of one of a harness's session files into the ACP
+/// messages of a transcript.
+pub trait Reader: Send {
+    /// Translates one line. It takes the ID of each turn from `next_id`, so
+    /// that the turns of a run's files never share one.
+    fn feed(&mut self, line: &[u8], next_id: &mut i64) -> Vec<Event>;
+
+    /// Translates what the lines so far leave to say once the harness ended.
+    fn finish(&mut self) -> Vec<Event>;
+
+    /// Whether it has to read the file's first line before any other, even
+    /// one that is older than the run.
+    fn wants_first_line(&self) -> bool {
+        false
+    }
+}
+
+/// The reader of the file named `name` under `format`, or `None` for a file
+/// whose lines are messages already.
+fn reader(name: &OsStr, format: SessionFormat) -> Option<Box<dyn Reader>> {
+    if name.as_bytes().ends_with(PASSED.as_bytes()) {
+        return None;
+    }
+    match format {
+        SessionFormat::PassThrough => None,
+        SessionFormat::Claude => Some(Box::new(claude_trace::Reader::default())),
+        SessionFormat::Codex => Some(Box::new(codex_trace::Reader::default())),
+    }
+}
+
+/// How many directories below the one that the host names hold a session file
+/// under `format`.
+fn depth(format: SessionFormat) -> usize {
+    match format {
+        SessionFormat::PassThrough | SessionFormat::Claude => 0,
+        SessionFormat::Codex => codex_trace::DEPTH,
+    }
+}
+
+/// The prompt that starts the turn `id`.
+pub(crate) fn asked(id: &Id, prompt: Vec<Content>) -> Option<Event> {
+    let request = Message::Request {
+        id: id.clone(),
+        request: Request::Prompt {
+            session_id: String::new(),
+            prompt,
+        },
+    };
+    Some(Event::Acp(request.write().ok()?.into_bytes()))
+}
+
+/// An update of a turn.
+pub(crate) fn updated(sent: SessionUpdate) -> Event {
+    match call_update(sent) {
+        Some(Out::Host(bytes)) => Event::Acp(bytes),
+        _ => Event::LeftOut,
+    }
+}
+
+/// The answer that ends the turn `id`, with the tokens of its `requests`, and
+/// its model.
+pub(crate) fn answered(
+    id: &Id,
+    outcome: Result<StopReason, Error>,
+    requests: &[TurnUsage],
+    model: Option<String>,
+) -> Vec<Event> {
+    let usage = TurnUsage::sum(requests).and_then(reported).filter(|usage| {
+        usage.input_tokens.is_none()
+            || usage.output_tokens.is_none()
+            || usage.total_tokens().is_some()
+    });
+    let meta = TranscriptMeta {
+        time: None,
+        usage,
+        model,
+    };
+    let answer = |result| {
+        let id = id.clone();
+        let line = Message::Response { id, result }.write().ok()?;
+        Some(Event::Acp(line.into_bytes()))
+    };
+    let full = outcome.clone().map(|stop_reason| {
+        let prompt = Answer::Prompt { stop_reason };
+        let value = prompt.value_with_meta(&meta);
+        value.unwrap_or_else(|_| prompt.value())
+    });
+    if let Some(event) = answer(full) {
+        return vec![event];
+    }
+    // A model's name that makes the answer too long is left out of it.
+    let bare = outcome.map(|stop_reason| Answer::Prompt { stop_reason }.value());
+    answer(bare).into_iter().chain([Event::LeftOut]).collect()
+}
+
+/// The files in the directories that a harness keeps its sessions in, and how
+/// much of each is read. Each path is below the one directory held open.
 pub struct Follower {
     /// Held open, so that its files are read there whatever its path leads to
     /// by then.
     directory: fs::File,
     watch: Watch,
+    /// The directories that the watch is on, by the number it gives each.
+    watched: BTreeMap<i32, PathBuf>,
     format: SessionFormat,
-    files: BTreeMap<OsString, Followed>,
+    files: BTreeMap<PathBuf, Followed>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
     /// How much more can be read.
     left: u64,
-}
-
-/// How lines of one followed file are translated into ACP transcript messages.
-enum Parser {
-    PassThrough,
-    Claude(Box<claude_trace::Reader>),
-}
-
-impl Parser {
-    fn for_name(name: &OsStr, format: SessionFormat) -> Parser {
-        if name.as_bytes().ends_with(PASSED.as_bytes()) {
-            return Parser::PassThrough;
-        }
-        match format {
-            SessionFormat::PassThrough => Parser::PassThrough,
-            SessionFormat::Claude => Parser::Claude(Box::default()),
-        }
-    }
 }
 
 /// A file of the run's.
@@ -85,18 +182,18 @@ struct Followed {
     too_long: bool,
     /// Whether the run wrote in it.
     written: bool,
-    /// Per-file line translator.
-    parser: Parser,
+    /// What translates its lines, unless they are messages already.
+    reader: Option<Box<dyn Reader>>,
 }
 
 impl Followed {
-    fn new(read: u64, parser: Parser) -> Followed {
+    fn new(read: u64, reader: Option<Box<dyn Reader>>) -> Followed {
         Followed {
             read,
             line: Vec::new(),
             too_long: false,
             written: false,
-            parser,
+            reader,
         }
     }
 }
@@ -120,32 +217,71 @@ impl Follower {
         // The dot refuses what another run puts there instead, such as a FIFO,
         // whose opening would wait.
         let directory = fs::File::open(directory.join("."))?;
-        let watch = Watch::new(&path_of(&directory))?;
-        let mut files = BTreeMap::new();
-        for entry in fs::read_dir(path_of(&directory))? {
+        let mut follower = Follower {
+            directory,
+            watch: Watch::new()?,
+            watched: BTreeMap::new(),
+            format,
+            files: BTreeMap::new(),
+            next_id: 0,
+            left: MOST_READ,
+        };
+        for (path, length) in follower.look(PathBuf::new())? {
+            let file = Followed::new(length, reader(name_of(&path), format));
+            follower.files.insert(path, file);
+        }
+        Ok(follower)
+    }
+
+    /// Watches the directory at `path`, and each one below it that can hold a
+    /// session file. Returns the session files there, and their lengths.
+    fn look(&mut self, path: PathBuf) -> io::Result<BTreeMap<PathBuf, u64>> {
+        let mut found = BTreeMap::new();
+        let above = path.components().count() < depth(self.format);
+        let directory = self.open(&path)?;
+        let at = path_of(&directory);
+        let number = self.watch.add(&at, if above { MADE } else { WRITTEN })?;
+        self.watched.insert(number, path.clone());
+        for entry in fs::read_dir(at)? {
             let entry = entry?;
-            let name = entry.file_name();
-            if !is_followed(&name, format) {
-                continue;
-            }
+            let below = path.join(entry.file_name());
+            // Another run that shares the directory can take one away.
             let metadata = match entry.metadata() {
-                // Another run that shares the directory took it away.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 metadata => metadata?,
             };
-            if metadata.is_file() {
-                let parser = Parser::for_name(&name, format);
-                files.insert(name, Followed::new(metadata.len(), parser));
+            if above && metadata.is_dir() {
+                match self.look(below) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    deeper => found.extend(deeper?),
+                }
+            } else if metadata.is_file() && self.is_followed(&below) {
+                found.insert(below, metadata.len());
             }
         }
-        Ok(Follower {
-            directory,
-            watch,
-            format,
-            files,
-            next_id: 0,
-            left: MOST_READ,
-        })
+        Ok(found)
+    }
+
+    /// Opens what is at `path` below the directory held open, through no
+    /// symlink.
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        let mut opened = self.directory.try_clone()?;
+        for name in path {
+            opened = open_unfollowed(&path_of(&opened).join(name))?;
+        }
+        Ok(opened)
+    }
+
+    /// Whether the file at `path` is one of the harness's session files.
+    fn is_followed(&self, path: &Path) -> bool {
+        let name = name_of(path);
+        path.components().count() == depth(self.format) + 1
+            && (name.as_bytes().ends_with(PASSED.as_bytes())
+                || match self.format {
+                    SessionFormat::PassThrough => false,
+                    SessionFormat::Claude => claude_trace::is_session_file(name),
+                    SessionFormat::Codex => codex_trace::is_session_file(name),
+                })
     }
 
     /// Passes to `send` what the harness writes, as it writes it, on a thread
@@ -175,38 +311,72 @@ impl Follower {
     /// harness exits. A file of the run's that is gone was moved elsewhere,
     /// with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
-        for (name, file) in &mut self.files {
-            let path = path_of(&self.directory).join(name);
-            if file.written && fs::symlink_metadata(path).is_err() {
+        let mut files = mem::take(&mut self.files);
+        for (path, file) in &mut files {
+            if file.written && self.open(path).is_err() {
                 taker.left_out()?;
             }
-            if let Parser::Claude(reader) = &mut file.parser {
-                emit_claude_events(reader.finish(), taker)?;
+            if let Some(reader) = &mut file.reader {
+                taker.take(reader.finish())?;
+            }
+        }
+        // The kernel doesn't tell of a directory that another run made on a
+        // share, so nothing the harness writes there is seen.
+        if depth(self.format) > 0 && !files.values().any(|file| file.written) {
+            let watched: BTreeSet<PathBuf> = self.watched.values().cloned().collect();
+            let found = self.look(PathBuf::new()).unwrap_or_default();
+            let unseen = |path: &PathBuf| path.parent().is_some_and(|at| !watched.contains(at));
+            if found.keys().any(unseen) {
+                taker.left_out()?;
             }
         }
         Ok(())
     }
 
-    /// Reads on in each file that `changes` name.
+    /// Reads on in each file that `changes` name, and in each that is in a
+    /// directory that they name.
     fn read<F: FnMut(ToHost) -> bool>(
         &mut self,
-        Changes { mut names, lost }: Changes,
+        Changes { names, lost }: Changes,
         taker: &mut Taker<F>,
     ) -> Result<(), Gone> {
+        let mut paths = BTreeSet::new();
         if lost {
             // A file that the harness made meanwhile isn't known.
-            names.extend(self.files.keys().cloned());
+            paths.extend(self.files.keys().cloned());
             taker.left_out()?;
         }
-        let format = self.format;
-        for name in names.into_iter().filter(|name| is_followed(name, format)) {
-            let path = path_of(&self.directory).join(&name);
-            let file = self.files.entry(name.clone()).or_insert_with(|| {
+        for (number, name) in names {
+            let Some(directory) = self.watched.get(&number) else {
+                continue;
+            };
+            let path = directory.join(name);
+            if self.is_followed(&path) {
+                paths.insert(path);
+            } else if path.components().count() <= depth(self.format) {
+                match self.look(path) {
+                    Ok(found) => paths.extend(found.into_keys()),
+                    // It is gone again, or it is a file, which holds no
+                    // session there.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(_) => taker.left_out()?,
+                }
+            }
+        }
+        for path in paths {
+            let opened = self.open(&path);
+            let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::new(0, Parser::for_name(&name, format))
+                Followed::new(0, reader(name_of(path), self.format))
             });
             // A file that is gone, or can't be read, has no more turns.
-            let _ = file.read(&path, &mut self.left, &mut self.next_id, taker)?;
+            if let Ok(opened) = opened {
+                file.read(opened, &mut self.left, &mut self.next_id, taker)?;
+            }
             if self.left == 0 {
                 taker.left_out()?;
                 return Err(Gone);
@@ -217,21 +387,19 @@ impl Follower {
 }
 
 impl Followed {
-    /// Passes on each whole line that the file at `path` has beyond what is
+    /// Passes on each whole line that the file, `opened`, has beyond what is
     /// read, of which `left` can be. A session's file only grows, so if this
     /// one shrank, what it held isn't known.
     fn read<F: FnMut(ToHost) -> bool>(
         &mut self,
-        path: &Path,
+        mut opened: fs::File,
         left: &mut u64,
         next_id: &mut i64,
         taker: &mut Taker<F>,
-    ) -> Result<io::Result<()>, Gone> {
-        let opened = open_unfollowed(path).and_then(|file| Ok((file.metadata()?, file)));
-        let (length, mut file) = match opened {
-            Ok((metadata, file)) if metadata.is_file() => (metadata.len(), file),
-            Ok(_) => return Ok(Ok(())),
-            Err(error) => return Ok(Err(error)),
+    ) -> Result<(), Gone> {
+        let length = match opened.metadata() {
+            Ok(metadata) if metadata.is_file() => metadata.len(),
+            _ => return Ok(()),
         };
         if length < self.read {
             self.read = length;
@@ -239,17 +407,31 @@ impl Followed {
             self.too_long = false;
             taker.left_out()?;
         }
-        if let Err(error) = file.seek(SeekFrom::Start(self.read)) {
-            return Ok(Err(error));
+        // Of a file that is older than the run, what is read already never
+        // reached the reader.
+        if let Some(reader) = &mut self.reader
+            && !self.written
+            && self.read > 0
+            && reader.wants_first_line()
+        {
+            let mut first = Vec::new();
+            let start = (&opened).take(MAX_ACP as u64);
+            if BufReader::new(start).read_until(b'\n', &mut first).is_err() {
+                return Ok(());
+            }
+            taker.take(reader.feed(first.trim_ascii_end(), next_id))?;
         }
-        let mut more = file.take((length - self.read).min(*left));
+        if opened.seek(SeekFrom::Start(self.read)).is_err() {
+            return Ok(());
+        }
+        let mut more = opened.take((length - self.read).min(*left));
         let mut part = vec![0; PART];
         loop {
             let count = match more.read(&mut part) {
-                Ok(0) => return Ok(Ok(())),
+                Ok(0) => return Ok(()),
                 Ok(count) => count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Ok(Err(error)),
+                Err(_) => return Ok(()),
             };
             self.written |= count > 0;
             self.read += count as u64;
@@ -280,27 +462,12 @@ impl Followed {
         if mem::take(&mut self.too_long) {
             return taker.left_out();
         }
-        match &mut self.parser {
-            Parser::PassThrough => match !is_of_a_turn(&line) {
-                true => taker.left_out(),
-                false => taker.send(ToHost::Acp(line)),
-            },
-            Parser::Claude(reader) => emit_claude_events(reader.feed(&line, next_id), taker),
+        match &mut self.reader {
+            Some(reader) => taker.take(reader.feed(&line, next_id)),
+            None if is_of_a_turn(&line) => taker.send(ToHost::Acp(line)),
+            None => taker.left_out(),
         }
     }
-}
-
-fn emit_claude_events<F: FnMut(ToHost) -> bool>(
-    events: Vec<claude_trace::Event>,
-    taker: &mut Taker<F>,
-) -> Result<(), Gone> {
-    for event in events {
-        match event {
-            claude_trace::Event::Acp(line) => taker.send(ToHost::Acp(line))?,
-            claude_trace::Event::LeftOut => taker.left_out()?,
-        }
-    }
-    Ok(())
 }
 
 impl<F: FnMut(ToHost) -> bool> Taker<F> {
@@ -309,6 +476,17 @@ impl<F: FnMut(ToHost) -> bool> Taker<F> {
             true => Ok(()),
             false => Err(Gone),
         }
+    }
+
+    /// Sends what a reader gave.
+    fn take(&mut self, events: Vec<Event>) -> Result<(), Gone> {
+        for event in events {
+            match event {
+                Event::Acp(line) => self.send(ToHost::Acp(line))?,
+                Event::LeftOut => self.left_out()?,
+            }
+        }
+        Ok(())
     }
 
     /// Tells the host, once, that something was left out.
@@ -325,15 +503,9 @@ fn path_of(directory: &fs::File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-/// Whether the file named `name` is followed under `format`.
-fn is_followed(name: &OsStr, format: SessionFormat) -> bool {
-    if name.as_bytes().ends_with(PASSED.as_bytes()) {
-        return true;
-    }
-    match format {
-        SessionFormat::PassThrough => false,
-        SessionFormat::Claude => claude_trace::is_session_file(name),
-    }
+/// The name of the file at `path`.
+fn name_of(path: &Path) -> &OsStr {
+    path.file_name().unwrap_or_default()
 }
 
 /// Whether `line` is a message that a transcript holds: a turn's prompt, an
@@ -568,6 +740,102 @@ mod tests {
         fs::create_dir(sessions.0.join("directory")).unwrap();
         fs::rename(sessions.0.join("directory"), sessions.0.join("d.acp.jsonl")).unwrap();
         assert_eq!(end(run), []);
+    }
+
+    /// A name that Codex gives a session file.
+    const ROLLOUT: &str =
+        "rollout-2026-12-22T11-42-46-01a29d8f-a657-7a42-bf1e-b1ed5ff646c5.acp.jsonl";
+
+    /// What `follower` sends of the changes that wait.
+    fn sent(follower: &mut Follower) -> Vec<ToHost> {
+        let mut sent = Vec::new();
+        let send = |message| {
+            sent.push(message);
+            true
+        };
+        let changes = follower.watch.changes().unwrap();
+        let read = follower.read(changes, &mut Taker { send, said: false });
+        assert!(read.is_ok());
+        sent
+    }
+
+    #[test]
+    fn a_session_in_a_new_directory_is_read_whenever_the_guest_looks() {
+        // The guest looks once everything is there, and then after each step.
+        for each in [false, true] {
+            let sessions = Sessions::new("days");
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+            let mut got = Vec::new();
+            let mut look = |follower: &mut Follower, last: bool| {
+                if each || last {
+                    got.extend(sent(follower));
+                }
+            };
+            for directory in ["2026", "2026/12", "2026/12/22"] {
+                fs::create_dir(sessions.0.join(directory)).unwrap();
+                look(&mut follower, false);
+            }
+            // A file above a day's directory is no session.
+            sessions.add(&format!("2026/{ROLLOUT}"), format!("{SAID}\n"));
+            sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
+            look(&mut follower, false);
+            sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{ANSWER}\n"));
+            look(&mut follower, true);
+            assert_eq!(got, [acp(PROMPT), acp(ANSWER)], "{each}");
+        }
+    }
+
+    #[test]
+    fn a_first_line_that_comes_in_parts_says_whose_session_it_is() {
+        let sessions = Sessions::new("parts");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        let name = ROLLOUT.replace(".acp", "");
+        let message = r#"{"type":"UserMessage","content":[{"type":"text","text":"Go"}]}"#;
+        let asked = format!(
+            r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{message}}}}}"#
+        );
+        let mut got = Vec::new();
+        // The guest looks after each part.
+        for part in [
+            r#"{"type":"session"#,
+            r#"_meta","payl"#,
+            "oad\":{}}\n",
+            &asked,
+            "\n",
+        ] {
+            sessions.add(&format!("2026/12/22/{name}"), part);
+            got.extend(sent(&mut follower));
+        }
+        assert!(matches!(&got[..], [ToHost::Acp(_)]), "{got:?}");
+    }
+
+    #[test]
+    fn a_link_to_a_directory_is_left_out() {
+        let sessions = Sessions::new("linked-day");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        let other = Sessions::new("linked-day-other");
+        fs::create_dir_all(other.0.join("12/22")).unwrap();
+        other.add(&format!("12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
+        symlink(&other.0, sessions.0.join("2026")).unwrap();
+        assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
+    }
+
+    // spec(ap trace): Codex keeps a session in a directory for the day.
+    // spec(ap trace): When another run that shares the sessions made that directory after this run started, `ap` doesn't see the session.
+    // spec(ap trace): If it saw no other of the run's, `ap trace` says on standard error that the transcript leaves something out.
+    #[test]
+    fn a_session_in_a_directory_that_another_run_made_is_left_out() {
+        let sessions = Sessions::new("shared-day");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        // The kernel tells of nothing that another machine does on a share.
+        follower.watch = Watch::new().unwrap();
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        let (ended, running) = io::pipe().unwrap();
+        let (send, received) = channel();
+        sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
+        follower.follow(ended, move |message| send.send(message).is_ok());
+        assert_eq!(end((running, received)), [ToHost::LeftOut]);
     }
 
     #[test]

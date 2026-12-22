@@ -18,24 +18,15 @@
 //! its file grows. A turn cut short before a terminal `stop_reason` has no
 //! answer.
 
-use crate::claude::{Blocks, encode, input_tokens};
-use crate::session::{Out, reported, string};
+use crate::claude::{Blocks, input_tokens};
+use crate::session::string;
+use crate::transcript::{Event, answered, asked, updated};
 use acp::{
-    Answer, Content, Cost, Error, Id, MAX_MESSAGE, Message, Request, SessionUpdate, StopReason,
-    TranscriptMeta, TurnUsage, UsageUpdate, Value,
+    Content, Cost, Error, Id, MAX_MESSAGE, SessionUpdate, StopReason, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-
-/// One item emitted by [`Reader`] while translating a Claude Code session file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
-    /// One ACP JSON-RPC transcript message, with no trailing line feed.
-    Acp(Vec<u8>),
-    /// Something in the session file was malformed or unknown and left out.
-    LeftOut,
-}
 
 /// The longest name of a [`session_directory`] that Claude Code keeps whole.
 pub const SESSION_DIRECTORY: usize = 200;
@@ -98,7 +89,7 @@ pub fn is_session_file(name: &OsStr) -> bool {
 
 /// The types of the entries that Claude Code keeps for itself, which hold no
 /// part of a turn: each one that Claude Code 2.1.323 lists for its session
-/// files and that [`Reader::feed`] doesn't read.
+/// files and that [`Reader`] doesn't read.
 const IGNORED_TYPES: &[&str] = &[
     "agent-color",
     "agent-name",
@@ -172,10 +163,8 @@ impl Turn {
     }
 }
 
-impl Reader {
-    /// Translates one JSONL line, allocating new turn IDs from `next_id` so
-    /// multiple files in one run never collide on turn IDs.
-    pub fn feed(&mut self, line: &[u8], next_id: &mut i64) -> Vec<Event> {
+impl crate::transcript::Reader for Reader {
+    fn feed(&mut self, line: &[u8], next_id: &mut i64) -> Vec<Event> {
         let Ok(entry) = json::object(line, MAX_MESSAGE) else {
             return vec![Event::LeftOut];
         };
@@ -215,12 +204,14 @@ impl Reader {
         }
     }
 
-    /// Flushes a completed turn when the harness process exits. A turn that
-    /// was cut short before a terminal `stop_reason` is left without an answer.
-    pub fn finish(&mut self) -> Vec<Event> {
+    /// Flushes a completed turn. A turn that was cut short before a terminal
+    /// `stop_reason` is left without an answer.
+    fn finish(&mut self) -> Vec<Event> {
         self.close_if_finished()
     }
+}
 
+impl Reader {
     fn user(&mut self, entry: &Value, next_id: &mut i64) -> Vec<Event> {
         if is_internal(entry) {
             return Vec::new();
@@ -245,7 +236,7 @@ impl Reader {
             return results
                 .into_iter()
                 .filter_map(|block| self.blocks.tool_result(block, output))
-                .map(encode_update)
+                .map(updated)
                 .collect();
         }
         // The run's end cut the turn short, so it has no answer.
@@ -331,16 +322,9 @@ impl Reader {
         self.blocks.clear_calls();
         *next_id += 1;
         let id = Id::Number(*next_id);
-        let request = Message::Request {
-            id: id.clone(),
-            request: Request::Prompt {
-                session_id: String::new(),
-                prompt,
-            },
-        };
-        match request.write() {
-            Ok(line) => {
-                out.push(Event::Acp(line.into_bytes()));
+        match asked(&id, prompt) {
+            Some(event) => {
+                out.push(event);
                 self.turn = Some(Turn {
                     id,
                     requests: Vec::new(),
@@ -349,7 +333,7 @@ impl Reader {
                     api_error: None,
                 });
             }
-            Err(_) => out.push(Event::LeftOut),
+            None => out.push(Event::LeftOut),
         }
         out
     }
@@ -369,7 +353,7 @@ impl Reader {
                     if string(block, "type") == Some("text")
                         && let Some(sent) = self.blocks.assistant_block(block, true)
                     {
-                        out.push(encode_update(sent));
+                        out.push(updated(sent));
                     }
                 }
             }
@@ -398,7 +382,7 @@ impl Reader {
                     match string(block, "type") {
                         Some("text" | "thinking" | "tool_use") => {
                             if let Some(sent) = self.blocks.assistant_block(block, true) {
-                                out.push(encode_update(sent));
+                                out.push(updated(sent));
                             }
                         }
                         Some("redacted_thinking") => {}
@@ -458,7 +442,7 @@ impl Reader {
             None | Some(Value::Null) => {}
             Some(value) => match acp::float(value).filter(|amount| *amount >= 0.0) {
                 Some(amount) => {
-                    out.push(encode_update(SessionUpdate::UsageUpdate(UsageUpdate {
+                    out.push(updated(SessionUpdate::UsageUpdate(UsageUpdate {
                         used: self.context_used,
                         // The file doesn't say how much the model can read.
                         size: 0,
@@ -487,41 +471,11 @@ impl Reader {
         };
         self.blocks.clear_calls();
         let counts: Vec<TurnUsage> = turn.requests.into_iter().map(|(_, u)| u).collect();
-        let usage = TurnUsage::sum(&counts).and_then(reported).filter(|u| {
-            u.input_tokens.is_none() || u.output_tokens.is_none() || u.total_tokens().is_some()
-        });
-        let meta = TranscriptMeta {
-            time: None,
-            usage,
-            model: turn.model,
-        };
-        let answer = |result| {
-            let id = turn.id.clone();
-            let line = Message::Response { id, result }.write().ok()?;
-            Some(Event::Acp(line.into_bytes()))
-        };
-        let full = outcome.clone().map(|stop_reason| {
-            let prompt = Answer::Prompt { stop_reason };
-            let value = prompt.value_with_meta(&meta);
-            value.unwrap_or_else(|_| prompt.value())
-        });
-        if let Some(event) = answer(full) {
-            return vec![event];
-        }
-        // A model's name that makes the answer too long is left out of it.
-        let bare = outcome.map(|stop_reason| Answer::Prompt { stop_reason }.value());
-        answer(bare).into_iter().chain([Event::LeftOut]).collect()
+        answered(&turn.id, outcome, &counts, turn.model)
     }
 
     fn cancel_open_turn(&mut self) -> Vec<Event> {
         self.close_turn(Ok(StopReason::Cancelled))
-    }
-}
-
-fn encode_update(sent: SessionUpdate) -> Event {
-    match encode(sent) {
-        Some(Out::Host(bytes)) => Event::Acp(bytes),
-        _ => Event::LeftOut,
     }
 }
 

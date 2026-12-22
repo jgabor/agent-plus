@@ -2189,25 +2189,31 @@ fn replay_round_trips_and_validates() {
         );
     }
 
+    let translated = |format| {
+        ToGuest::Start(Start {
+            argv: vec![b"h".to_vec()],
+            env: Vec::new(),
+            directory: b"/d".to_vec(),
+            shares: Vec::new(),
+            files: Vec::new(),
+            absent_files: Vec::new(),
+            authority: Vec::new(),
+            transcripts: None,
+            session_files: Some(SessionFiles {
+                directory: b"/n".to_vec(),
+                format,
+            }),
+            replay: None,
+            prompt: None,
+            terminal: None,
+        })
+    };
+    for format in [SessionFormat::Claude, SessionFormat::Codex] {
+        let start = translated(format);
+        assert_eq!(to_guest(wire_of(start.clone())).unwrap(), Some(start));
+    }
+
     // An unknown or missing `session_files` format tag is refused on read.
-    let claude = ToGuest::Start(Start {
-        argv: vec![b"h".to_vec()],
-        env: Vec::new(),
-        directory: b"/d".to_vec(),
-        shares: Vec::new(),
-        files: Vec::new(),
-        absent_files: Vec::new(),
-        authority: Vec::new(),
-        transcripts: None,
-        session_files: Some(SessionFiles {
-            directory: b"/n".to_vec(),
-            format: SessionFormat::Claude,
-        }),
-        replay: None,
-        prompt: None,
-        terminal: None,
-    });
-    assert_eq!(to_guest(wire_of(claude.clone())).unwrap(), Some(claude));
     let mut bad_format = [
         &[START][..],
         &1u32.to_le_bytes(),

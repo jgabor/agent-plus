@@ -27,8 +27,8 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    UPSTREAM_LINES, extensions, listed, native_hook, padded_system, pin, plugin, requests,
-    run_with_upstream, start_upstream,
+    TracedTurn, UPSTREAM_LINES, extensions, listed, native_hook, next_run, padded_system, pin,
+    plugin, rendered, requests, run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -1008,11 +1008,11 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(
         first_meta.usage,
         Some(acp::TurnUsage {
-            input_tokens: Some(2),
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-            output_tokens: Some(2),
-            thought_tokens: None,
+            input_tokens: Some(34),
+            cached_read_tokens: Some(10),
+            cached_write_tokens: Some(6),
+            output_tokens: Some(22),
+            thought_tokens: Some(4),
         }),
         "first turn ap/usage mismatch: {first_meta:?}\nfirst={first:?}"
     );
@@ -1076,11 +1076,11 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(
         second_meta.usage,
         Some(acp::TurnUsage {
-            input_tokens: Some(1),
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-            output_tokens: Some(1),
-            thought_tokens: None,
+            input_tokens: Some(17),
+            cached_read_tokens: Some(5),
+            cached_write_tokens: Some(3),
+            output_tokens: Some(11),
+            thought_tokens: Some(2),
         }),
         "second turn ap/usage mismatch: {second_meta:?}\nsecond={second:?}"
     );
@@ -1423,4 +1423,105 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
             "missing {expected} in Codex listed tools {listed:?}\n{shown}"
         );
     }
+}
+
+/// Not a key. The fake upstream takes any.
+const FAKE_KEY: &str = "sk-not-a-real-key-5c0e";
+
+// spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn codex_headless_and_resumed_runs_have_transcripts() {
+    const MODEL: &str = "gpt-6.2-sol";
+    let scratch = Scratch::new("codex-trace");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    // Codex takes the address of OpenAI's API from nothing that an Agentfile
+    // sets, so its proxy is the fake upstream, which answers as that API. An
+    // address rule lets Codex ask for the tunnel, and the image holds the
+    // authority that signs the fake's certificate for the API's name.
+    let pin = pin("codex");
+    let context = scratch.root.join("codex");
+    fs::create_dir_all(&context).unwrap();
+    fs::copy(upstream.join("ca.pem"), context.join("ca.pem")).unwrap();
+    scratch.build(
+        "codex",
+        &format!(
+            "AGENT codex:{}\nOS minimal\nMODEL {MODEL}\nMODE full\nPERSIST sessions\nAUTH key\n\
+             NETWORK -\nNETWORK +{}\nADD ./ca.pem /opt/ca.pem\n\
+             ENV HTTPS_PROXY http://{proxy}\nENV CODEX_CA_CERTIFICATE /opt/ca.pem\n",
+            pin.version,
+            proxy.ip(),
+        ),
+        &pin.lock,
+    );
+    let mut seen = Vec::new();
+    let mut run_headless = |arguments: &[&str]| -> String {
+        let ran = (scratch.ap_command(arguments))
+            .env("CODEX_API_KEY", FAKE_KEY)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert_eq!(ran.stdout, b"done\n", "{ran:?}");
+        next_run(&scratch, "codex", &mut seen)
+    };
+    let done = SessionUpdate::AgentMessage(Content::Text("done".to_owned()));
+    let ended = Answer::Prompt {
+        stop_reason: StopReason::EndTurn,
+    };
+
+    // The model calls a tool, and then answers: two responses, whose tokens
+    // the turn adds up.
+    let run = run_headless(&["run", "codex", "-p", "Run the tool."]);
+    let turn = TracedTurn::read(&scratch, &run);
+    let json = &turn.json;
+    assert_eq!(turn.prompt, [Content::Text("Run the tool.".to_owned())]);
+    let [SessionUpdate::ToolCall(call), said] = &turn.updates[..] else {
+        panic!("{json}");
+    };
+    assert_eq!(call.title, "echo the tool ran > tool-ran", "{json}");
+    assert_eq!(call.status, ToolStatus::Completed, "{json}");
+    assert_eq!(said, &done, "{json}");
+    assert_eq!(turn.answer, ended, "{json}");
+    assert_eq!(turn.meta.model.as_deref(), Some(MODEL), "{json}");
+    assert_eq!(
+        turn.meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(34),
+            cached_read_tokens: Some(10),
+            cached_write_tokens: Some(6),
+            output_tokens: Some(22),
+            thought_tokens: Some(4),
+        }),
+        "{json}"
+    );
+    assert_eq!(
+        rendered(&scratch, &run),
+        format!(
+            "> Run the tool.\ntool: echo the tool ran > tool-ran (completed)\ndone\n\
+             turn: 34 in, 22 out, 56 total, model {MODEL}\n\
+             run: 34 in, 22 out, 56 total, cost -\n"
+        )
+    );
+
+    // Codex appends the resumed turn to the same file, and the fake model
+    // answers it at once.
+    let run = run_headless(&["run", "--resume", "codex", "-p", "Say that it's done."]);
+    let turn = TracedTurn::read(&scratch, &run);
+    let json = &turn.json;
+    assert_eq!(
+        turn.prompt,
+        [Content::Text("Say that it's done.".to_owned())]
+    );
+    assert_eq!(turn.updates, [done], "{json}");
+    assert_eq!(turn.answer, ended, "{json}");
+    assert_eq!(
+        rendered(&scratch, &run),
+        format!(
+            "> Say that it's done.\ndone\n\
+             turn: 17 in, 11 out, 28 total, model {MODEL}\n\
+             run: 17 in, 11 out, 28 total, cost -\n"
+        )
+    );
 }

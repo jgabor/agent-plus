@@ -16,7 +16,13 @@
 //! - `address` is plain TCP on your host's IPv4 address on its route out,
 //!   which an IP rule can allow, as it can't allow a loopback address.
 //!
-//! Plain TCP answers a connection's first line with `upstream:<line>`.
+//! Plain TCP answers a connection's first line with `upstream:<line>`. When
+//! that line asks `address` to `CONNECT` to a host, it stands in for the host
+//! instead, as an HTTP proxy that answers the tunnel's HTTPS itself, with a
+//! certificate for the host's name from the same authority. So a harness whose
+//! API's address nothing in an Agentfile changes still reaches the fake model,
+//! through `HTTPS_PROXY`. Only `address` does, because `ap`'s own proxy refuses
+//! a `CONNECT` on a connection that a host rule allows.
 //! HTTPS answers every request with a 404, except a `POST` to a path that
 //! ends in `/responses`, `/v1/messages`, `:streamGenerateContent`, or
 //! `:generateContent`, which it answers as a fake model.
@@ -39,7 +45,8 @@
 //! subagent instead: a call of `spawn_agent` with the file's text as its
 //! arguments, then, if the subagent started, a call of `wait_agent`, and
 //! then a message. It answers a subagent's request, which Codex marks with
-//! `x-openai-subagent`, with a message.
+//! `x-openai-subagent`, with a message. It refuses a WebSocket there, so Codex
+//! asks over HTTPS. The token counts it reports differ from each other.
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
 //! call of Claude Code's `Bash` tool while the latest turn holds no tool's
@@ -155,14 +162,7 @@ fn serve(directory: &Path) -> io::Result<()> {
     ));
     let now = SystemTime::now();
     let authority = Authority::generate(now)?;
-    let leaf = authority.issue(HOST, now)?;
-    let provider = Arc::new(rustls_graviola::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf.certificate], leaf.key)
-        .map_err(io::Error::other)?;
+    let config = tls_config(&authority, HOST)?;
     fs::write(directory.join("ca.pem"), authority.certificate_pem())?;
     let requests = Arc::new(Requests {
         directory: directory.join("requests"),
@@ -191,17 +191,40 @@ fn serve(directory: &Path) -> io::Result<()> {
     )?;
     stdout.flush()?;
 
-    let config = Arc::new(config);
+    let kept = Arc::clone(&requests);
     accept(tls, &seen, move |stream, seen| {
-        https(stream, &config, seen, &requests)
+        https(stream, Arc::clone(&config), seen, &kept)
     });
-    accept(address, &seen, |stream, seen| echo(stream, "address", seen));
+    accept(address, &seen, move |stream, seen| {
+        let (reader, line) = first_line(stream, "address", seen)?;
+        match line.strip_prefix("CONNECT ") {
+            Some(target) => tunnel(reader, target, &authority, seen, &requests),
+            None => echo(reader, &line),
+        }
+    });
     let seen = Arc::clone(&seen);
     for stream in plain.incoming() {
         let seen = Arc::clone(&seen);
-        thread::spawn(move || echo(stream?, "plain", &seen));
+        thread::spawn(move || {
+            let (reader, line) = first_line(stream?, "plain", &seen)?;
+            echo(reader, &line)
+        });
     }
     Ok(())
+}
+
+/// What a server for `name` answers TLS with: a certificate that `authority`
+/// signs.
+fn tls_config(authority: &Authority, name: &str) -> io::Result<Arc<ServerConfig>> {
+    let leaf = authority.issue(name, SystemTime::now())?;
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.certificate], leaf.key)
+        .map_err(io::Error::other)?;
+    Ok(Arc::new(config))
 }
 
 /// Serves each connection to `listener` with `serve`, on a thread of its
@@ -226,28 +249,58 @@ fn note(seen: &Seen, line: &str) {
     let _ = file.write_all(format!("{line}\n").as_bytes());
 }
 
-/// Answers the connection's first line, then reads it to its end.
-fn echo(stream: TcpStream, label: &str, seen: &Seen) -> io::Result<()> {
+/// The connection, and its first line, which it notes after `label`.
+fn first_line(
+    stream: TcpStream,
+    label: &str,
+    seen: &Seen,
+) -> io::Result<(BufReader<TcpStream>, String)> {
     stream.set_read_timeout(Some(QUIET))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let line = line.trim_end();
+    line.truncate(line.trim_end().len());
     note(seen, &format!("{label} {line}"));
-    (&stream).write_all(format!("upstream:{line}\n").as_bytes())?;
+    Ok((reader, line))
+}
+
+/// Answers the connection's first line, then reads it to its end.
+fn echo(mut reader: BufReader<TcpStream>, line: &str) -> io::Result<()> {
+    (reader.get_mut()).write_all(format!("upstream:{line}\n").as_bytes())?;
     io::copy(&mut reader, &mut io::sink())?;
     Ok(())
+}
+
+/// Opens the tunnel that a client asked for with `CONNECT <target>`, and
+/// answers HTTPS in it as the target's host. The client sends nothing after
+/// its request's head until the tunnel is open.
+fn tunnel(
+    mut reader: BufReader<TcpStream>,
+    target: &str,
+    authority: &Authority,
+    seen: &Seen,
+    requests: &Requests,
+) -> io::Result<()> {
+    let mut header = String::new();
+    while reader.read_line(&mut header)? > 0 && header != "\r\n" {
+        header.clear();
+    }
+    let host = target.split(':').next().unwrap_or_default();
+    let config = tls_config(authority, host)?;
+    let mut stream = reader.into_inner();
+    stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+    https(stream, config, seen, requests)
 }
 
 /// Answers each HTTPS request on the connection, and keeps it.
 fn https(
     stream: TcpStream,
-    config: &Arc<ServerConfig>,
+    config: Arc<ServerConfig>,
     seen: &Seen,
     requests: &Requests,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(QUIET))?;
-    let server = ServerConnection::new(Arc::clone(config)).map_err(io::Error::other)?;
+    let server = ServerConnection::new(config).map_err(io::Error::other)?;
     let mut stream = BufReader::new(StreamOwned::new(server, stream));
     loop {
         let mut line = String::new();
@@ -257,6 +310,7 @@ fn https(
         let target = line.split(' ').nth(1).unwrap_or_default();
         note(seen, &format!("tls {target}"));
         let path = target.split('?').next().unwrap_or_default();
+        let websocket = line.starts_with("GET ") && path.ends_with("/responses");
         let api = match line.starts_with("POST ") {
             true if path.ends_with("/responses") => Some(Api::Responses),
             true if path.ends_with("/v1/messages") => Some(Api::Messages),
@@ -306,6 +360,10 @@ fn https(
             Some(Api::Gemini { stream }) => {
                 let tool = read(&requests.tool)?;
                 gemini_answer(body, &requests.command()?, tool.as_deref(), stream)
+            }
+            // The status at which Codex 0.171.0 falls back to HTTPS at once.
+            None if websocket => {
+                b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n".to_vec()
             }
             None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
         };
@@ -390,7 +448,7 @@ fn spawn_item(body: &[u8], arguments: &str) -> String {
 
 /// The fake model's answer with `item`, as a stream of server-sent events.
 fn model_answer(item: &str) -> Vec<u8> {
-    let usage = r#"{"input_tokens":1,"output_tokens":1,"total_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}"#;
+    let usage = r#"{"input_tokens":17,"output_tokens":11,"total_tokens":28,"input_tokens_details":{"cached_tokens":5,"cache_write_tokens":3},"output_tokens_details":{"reasoning_tokens":2}}"#;
     let events = [
         (
             "response.created",

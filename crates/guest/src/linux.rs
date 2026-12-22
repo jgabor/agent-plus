@@ -36,6 +36,7 @@ const FIONREAD: c_ulong = 0x541B;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
 const IN_MODIFY: u32 = 0x2;
 const IN_MOVED_TO: u32 = 0x80;
+const IN_CREATE: u32 = 0x100;
 const IN_Q_OVERFLOW: u32 = 0x4000;
 const IN_ONLYDIR: u32 = 0x0100_0000;
 /// A poll's timeout that never ends.
@@ -518,34 +519,46 @@ pub fn readable_within(fd: BorrowedFd, milliseconds: c_int) -> io::Result<bool> 
     }
 }
 
-/// A watch on what programs in the guest write to the files of a directory.
-/// The kernel tells of no write that another machine makes there.
+/// A watch on what programs in the guest do to the files of some directories.
+/// The kernel tells of nothing that another machine does there.
 pub struct Watch(File);
+
+/// What a [`Watch`] tells of in a directory: what is written to or moved
+/// there, or what is made or moved there.
+pub const WRITTEN: u32 = IN_MODIFY | IN_MOVED_TO;
+pub const MADE: u32 = IN_CREATE | IN_MOVED_TO;
 
 /// What a [`Watch`] saw since it was last read.
 pub struct Changes {
-    /// The names of the files that were written to, or moved there.
-    pub names: BTreeSet<OsString>,
+    /// The names of what changed, each with the number of its directory.
+    pub names: BTreeSet<(i32, OsString)>,
     /// Whether the kernel had more to tell than it keeps.
     pub lost: bool,
 }
 
 impl Watch {
-    pub fn new(directory: &Path) -> io::Result<Watch> {
-        // `inotify_init1`'s and `inotify_add_watch`'s numbers on x86_64.
+    /// A watch on no directory yet.
+    pub fn new() -> io::Result<Watch> {
+        // `inotify_init1`'s number on x86_64.
         const INOTIFY_INIT1: c_long = 294;
-        const INOTIFY_ADD_WATCH: c_long = 254;
-        let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
         // SAFETY: this call takes no pointers.
         let fd = unsafe { syscall(INOTIFY_INIT1, O_CLOEXEC | O_NONBLOCK) };
         let fd = checked(fd as c_int)?;
         // SAFETY: the call returned a new descriptor that nothing else owns.
-        let watch = unsafe { File::from_raw_fd(fd) };
-        let events = IN_MODIFY | IN_MOVED_TO | IN_ONLYDIR;
+        Ok(Watch(unsafe { File::from_raw_fd(fd) }))
+    }
+
+    /// Watches `directory` too, for `events`, which is [`WRITTEN`] or
+    /// [`MADE`]. Returns the number that its changes have, which is the one
+    /// it had if it is watched already.
+    pub fn add(&self, directory: &Path, events: u32) -> io::Result<i32> {
+        // `inotify_add_watch`'s number on x86_64.
+        const INOTIFY_ADD_WATCH: c_long = 254;
+        let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        let (fd, events) = (self.0.as_raw_fd(), events | IN_ONLYDIR);
         // SAFETY: the path is a `CString` that outlives the call.
         let added = unsafe { syscall(INOTIFY_ADD_WATCH, fd, directory.as_ptr(), events) };
-        checked(added as c_int)?;
-        Ok(Watch(watch))
+        checked(added as c_int)
     }
 
     /// What the watch has seen, without waiting for more.
@@ -571,7 +584,8 @@ impl Watch {
             let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
             changes.lost |= word(4) & IN_Q_OVERFLOW != 0;
             if !name.is_empty() {
-                changes.names.insert(OsStr::from_bytes(name).to_owned());
+                let name = OsStr::from_bytes(name).to_owned();
+                changes.names.insert((word(0) as i32, name));
             }
             rest = after;
         }

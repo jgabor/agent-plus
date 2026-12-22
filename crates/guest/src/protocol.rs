@@ -515,6 +515,9 @@ pub enum SessionFormat {
     PassThrough,
     /// Claude Code `<session-id>.jsonl` files (and `.acp.jsonl`).
     Claude,
+    /// Codex `rollout-<time>-<id>.jsonl` files (and `.acp.jsonl`), in a
+    /// directory for each day.
+    Codex,
 }
 
 impl SessionFormat {
@@ -522,6 +525,7 @@ impl SessionFormat {
         match self {
             SessionFormat::PassThrough => b"passthrough",
             SessionFormat::Claude => b"claude",
+            SessionFormat::Codex => b"codex",
         }
     }
 
@@ -529,6 +533,7 @@ impl SessionFormat {
         match tag {
             b"passthrough" => Ok(SessionFormat::PassThrough),
             b"claude" => Ok(SessionFormat::Claude),
+            b"codex" => Ok(SessionFormat::Codex),
             _ => Err(ProtocolError::Malformed),
         }
     }

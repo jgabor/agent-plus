@@ -46,6 +46,16 @@ fn message_of(line: &str) -> String {
     message
 }
 
+/// Checks that the one error of each line says that its destination is
+/// reserved, and names the reserved path that it overlaps.
+fn assert_reserved(cases: &[(&str, &str)]) {
+    for (line, expected) in cases {
+        let message = message_of(line);
+        assert!(message.contains("reserved"), "{line}: {message}");
+        assert!(message.contains(expected), "{line}: {message}");
+    }
+}
+
 fn owned(found: &[(usize, &str)]) -> Vec<(usize, String)> {
     found
         .iter()
@@ -353,7 +363,7 @@ fn harness_configuration_directories_are_reserved() {
 // spec(Paths): The directories of OpenCode's configuration and data: `~/.config/opencode` and `~/.local/share/opencode`
 #[test]
 fn opencode_directories_are_reserved() {
-    for (line, expected) in [
+    assert_reserved(&[
         ("ADD ./a ~/.config/opencode", "`~/.config/opencode`"),
         ("ADD ./.config/opencode", "`~/.config/opencode`"),
         (
@@ -380,11 +390,7 @@ fn opencode_directories_are_reserved() {
         ),
         ("ADD ./a ~/.local/share", "`~/.local/share/opencode`"),
         ("ADD ./a ~/.local", "`~/.local/share/opencode`"),
-    ] {
-        let message = message_of(line);
-        assert!(message.contains("reserved"), "{line}: {message}");
-        assert!(message.contains(expected), "{line}: {message}");
-    }
+    ]);
     for (name, expected) in [
         (".config", "`~/.config/opencode`"),
         (".local", "`~/.local/share/opencode`"),
@@ -393,6 +399,50 @@ fn opencode_directories_are_reserved() {
         assert!(message.contains("reserved"), "{name}: {message}");
         assert!(message.contains(expected), "{name}: {message}");
     }
+}
+
+// spec(Paths): These guest paths are reserved.
+// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): The directory of Antigravity's sign-in scope: `~/.config/antigravity`
+#[test]
+fn antigravity_sign_in_scope_directory_is_reserved() {
+    assert_reserved(&[
+        ("ADD ./a ~/.config/antigravity", "`~/.config/antigravity`"),
+        ("ADD ./.config/antigravity", "`~/.config/antigravity`"),
+        (
+            "SHARE ./a ~/.config/antigravity/credential-user-scope ro",
+            "`~/.config/antigravity`",
+        ),
+        ("SHARE ~/.config/antigravity", "`~/.config/antigravity`"),
+        (
+            "REPO org/repo ~/.config/antigravity/repo",
+            "`~/.config/antigravity`",
+        ),
+        // It contains OpenCode's directory too, and the message names one.
+        ("SHARE ./a ~/.config", "`~/.config/"),
+    ]);
+}
+
+// spec(Paths): These guest paths are reserved.
+// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): The directory of the data that `MCP` and `PLUGIN` servers keep: `~/.local/share/ap`
+#[test]
+fn server_data_directory_is_reserved() {
+    assert_reserved(&[
+        ("ADD ./a ~/.local/share/ap", "`~/.local/share/ap`"),
+        ("ADD ./x ~/.local/share/ap/mcp/x", "`~/.local/share/ap`"),
+        (
+            "SHARE ./a /home/agent/.local/share/ap/plugins ro",
+            "`~/.local/share/ap`",
+        ),
+        ("SHARE ~/.local/share/ap", "`~/.local/share/ap`"),
+        (
+            "REPO org/repo ~/.local/share/ap/repo",
+            "`~/.local/share/ap`",
+        ),
+        // It contains OpenCode's directory too, and the message names one.
+        ("SHARE ./a ~/.local/share", "`~/.local/share/"),
+    ]);
 }
 
 // spec(Guest environment): `~/.claude.json` is reserved, like the harness configuration directories (see [Paths](#paths)).
@@ -422,9 +472,11 @@ fn paths_beside_harness_directories_are_free() {
         "ADD ./a ~/.claude-notes",
         "ADD ./a ~/.claude.json.bak",
         "ADD ./a ~/.agents/notes",
+        "ADD ./a ~/.config/antigravity-notes",
         "ADD ./a ~/.config/git",
         "ADD ./a ~/.config/opencode-notes",
         "ADD ./a ~/.local/bin",
+        "ADD ./a ~/.local/share/apps",
         "ADD ./a ~/.local/share/notes",
         "ADD ./a ~/.local/share/opencode-notes",
         "ADD ./a ~/claude",

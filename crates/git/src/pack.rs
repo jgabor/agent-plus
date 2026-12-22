@@ -231,7 +231,9 @@ impl Opened<'_> {
     }
 
     /// The name of each commit in the pack. It inflates nothing, and reads
-    /// each entry's header once, however long the chains of deltas are.
+    /// each entry's header once, however long the chains of deltas are. A
+    /// pack with more entries than its index names is refused, because only
+    /// the index's length is bounded.
     pub(crate) fn commits(&self) -> Result<Vec<Id>, Error> {
         let mut commits = Vec::new();
         let mut kinds: HashMap<u64, Kind> = HashMap::new();
@@ -242,8 +244,9 @@ impl Opened<'_> {
                 if let Some(&kind) = kinds.get(&offset) {
                     break kind;
                 }
-                if chain.len() > self.pack.count {
-                    return Err(self.bad("has a delta chain that loops"));
+                if kinds.len() + chain.len() >= self.pack.count {
+                    let why = "has a delta chain that loops, or leaves its index";
+                    return Err(self.bad(why));
                 }
                 chain.push(offset);
                 match self.entry(offset)?.0 {

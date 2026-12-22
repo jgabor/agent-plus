@@ -48,6 +48,9 @@ const MAX_STEPS: u64 = 1 << 28;
 pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> io::Result<()> {
     shown.retain(|path, _| beneath(path.as_bytes(), HOME.as_bytes()));
     let state = store::state(root, agent);
+    // A call that was killed can have left it, with links to the agent's
+    // files.
+    drop(Quarantine::new(&state)?);
     let mut kept = Repositories::read(&state)?;
     if kept.shown == shown {
         return Ok(());
@@ -299,9 +302,12 @@ impl Copy<'_> {
             Some(Seen::Agent(Entry::Dir { .. })) => {}
             _ => return Ok(true),
         }
-        // A worktree elsewhere can hold files that this doesn't look at.
-        let worktree = |path: &[u8], seen: Seen| beneath(path, b".git/worktrees") && !is_dir(seen);
-        if seen.iter().any(|(path, seen)| worktree(path, *seen)) {
+        // The files of a linked worktree can be anywhere, and those of a
+        // submodule can be where git ignores the rest. Each has a `HEAD` of
+        // its own here.
+        let other =
+            |path: &[u8]| beneath(path, b".git/worktrees") || beneath(path, b".git/modules");
+        if (seen.iter()).any(|(path, seen)| other(path) && !is_dir(*seen)) {
             return Ok(true);
         }
         let scratch = Quarantine::new(self.state)?;
@@ -483,6 +489,11 @@ impl Copy<'_> {
             if is_dir(*seen) {
                 let ignored = above || ignore.found.is_ignored_below(path, true);
                 if !ignored {
+                    // Git shows a repository in this one as untracked,
+                    // whatever that one's own files ignore.
+                    if seen.contains_key(&[*path, b"/.git"].concat()[..]) {
+                        return Ok(true);
+                    }
                     add(&mut ignore, path, &[*path, b"/.gitignore"].concat())?;
                 }
                 dirs.insert(path, ignored);
@@ -919,8 +930,9 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
-    /// A destination can move above the last one, or beneath it, where the
-    /// agent's files are in the way of the new repository.
+    // A destination can move above the last one, or beneath it, where the
+    // agent's files are in the way of the new repository.
+    // spec(REPO): A repository that the agent keeps hides a new one beneath it.
     #[test]
     fn a_repository_whose_destination_moved_leaves_the_last_one() {
         let scratch = std::env::temp_dir().join(format!("ap-kept-moved-{}", std::process::id()));
@@ -969,6 +981,10 @@ mod tests {
                 assert_eq!(is_opaque(old), there, "{old} {new} {work}");
                 let hides = (new == above).then_some(there).flatten();
                 assert_eq!(is_opaque(new), hides, "{old} {new} {work}");
+                if work && new == below {
+                    let (seen, _) = view(&records, b"upper/src/tools");
+                    assert!(matches!(seen, View::Absent));
+                }
             }
         }
         fs::remove_dir_all(&scratch).unwrap();

@@ -1423,6 +1423,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
 
 // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
 // spec(REPO): `ap` checks for work the way it reads any repository an agent wrote (see [SHARE](#share)).
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files and `~/.config/git/ignore` name, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
@@ -1479,6 +1480,12 @@ fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
     assert!(!old.exists(), "nothing needs the old layer");
     assert!(kept.layer().unwrap().exists());
     assert!(!ran.exists(), "`ap` ran a program of the agent's");
+
+    // A check that was killed can leave this, which the next run removes.
+    let left = kept.store().join("state/kept/quarantine");
+    fs::create_dir(&left).unwrap();
+    kept.run();
+    assert!(!left.exists());
 
     // With no change of the agent's, the home has nothing to say.
     let commit = kept.rebuild();
@@ -1617,6 +1624,7 @@ fn each_kind_of_work_keeps_the_agent_s_repository() {
 
 // spec(REPO): Commits that the agent only fetched count as new commits.
 // spec(REPO): A repository that `ap` can't read counts as one with work, and so does one with files in a submodule or with a linked worktree.
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files and `~/.config/git/ignore` name, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_that_may_hold_work_is_kept() {
@@ -1640,6 +1648,33 @@ fn a_repository_that_may_hold_work_is_kept() {
             (
                 "a linked worktree that git ignores",
                 |repo| in_repo(repo, &["worktree", "add", "-q", "--detach", "wt.log"]),
+                "",
+            ),
+            (
+                "a submodule in a directory that git ignores",
+                |repo| {
+                    in_repo(repo, &["init", "-q", "--bare", ".git/modules/sub"]);
+                },
+                "",
+            ),
+            (
+                "a repository of its own that ignores all it holds",
+                |repo| {
+                    in_repo(repo, &["init", "-q", "inner"]);
+                    fs::write(repo.join("inner/.gitignore"), "*\n").unwrap();
+                    fs::write(repo.join("inner/new.c"), "new\n").unwrap();
+                },
+                "?? inner/",
+            ),
+            (
+                "a file that only git's config says to ignore",
+                |repo| {
+                    let ignore = repo.join(".git/mine");
+                    fs::write(&ignore, "*.o\n").unwrap();
+                    let ignore = ignore.to_str().unwrap();
+                    in_repo(repo, &["config", "core.excludesFile", ignore]);
+                    fs::write(repo.join("new.o"), "new\n").unwrap();
+                },
                 "",
             ),
             (

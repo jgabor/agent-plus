@@ -62,10 +62,14 @@ It is replaced or kept whole, never file by file.
   files that differ from `HEAD` and that git doesn't ignore. Commits that
   the agent only fetched count too, and so do files in a submodule and a
   linked worktree.
+- `ap` reads what git ignores from the repository's `.gitignore` and
+  `.git/info/exclude` files and from `~/.config/git/ignore`, and from no git
+  config.
 - With work, the agent keeps its copy, at the old commit. To move it to
   the new commit, have the agent pull, or delete all of the agent's
   persisted state with `ap reset <agent>`. Until then, it stays the agent's
-  copy through every rebuild. A copy that the agent deleted stays deleted.
+  copy through every rebuild. It hides a new repository beneath it. A copy
+  that the agent deleted stays deleted.
 - When a rebuild removes the `REPO`, the repository goes too, unless the
   agent left work in it. Files that the agent itself made at a new `REPO`'s
   path stay in the repository's place.

@@ -807,6 +807,32 @@ fn a_loose_object_that_can_t_be_read_fails_the_list_of_commits() {
     assert!(matches!(refused, Err(Error::Corrupt(_))), "{refused:?}");
 }
 
+/// A delta's base can be an entry that the index doesn't name. A pack can
+/// hold far more of those than its index is long.
+#[test]
+fn a_pack_with_more_entries_than_its_index_names_fails_the_list_of_commits() {
+    let offset_delta = |back: usize| {
+        let mut entry = plant::entry_header(6, 0);
+        entry.push(u8::try_from(back).unwrap());
+        assert!(back < 0x80);
+        entry.extend(miniz_oxide::deflate::compress_to_vec_zlib(b"", 6));
+        entry
+    };
+    let ids = ["a", "b"].map(|digit| id(&digit.repeat(40)));
+    let commit = plant::whole(1, b"commit");
+    let unnamed = offset_delta(commit.len());
+    let first = [commit.clone(), unnamed.clone()].concat();
+    let root = init("unnamed-entries");
+    let commits = |base: usize| {
+        let entries = [(ids[0], first.clone()), (ids[1], offset_delta(base))];
+        plant::plant_pack(&root, &entries);
+        Repository::at(root.join(".git")).commits()
+    };
+    assert_eq!(commits(first.len()).unwrap(), BTreeSet::from(ids));
+    let refused = commits(unnamed.len());
+    assert!(matches!(refused, Err(Error::Corrupt(_))), "{refused:?}");
+}
+
 /// The entries of the repository's index must be the ones `git ls-files`
 /// lists. Returns how many there are.
 fn assert_index_matches(root: &Path) -> usize {

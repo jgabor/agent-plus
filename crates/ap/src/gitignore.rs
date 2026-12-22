@@ -279,7 +279,10 @@ fn wildmatch(glob: &[u8], text: &[u8], steps: &Cell<u64>) -> Match {
                     }
                     p = end;
                 }
-                None => return Match::AbortAll,
+                None => {
+                    spend(steps, glob.len() - p);
+                    return Match::AbortAll;
+                }
             },
             _ => {
                 if pc == b'\\' {
@@ -313,6 +316,7 @@ fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize, steps: &Cell<u64>)
     while glob.get(p) == Some(&b'*') {
         p += 1;
     }
+    spend(steps, p - start);
     let mut any_depth = false;
     if p - start >= 2 {
         let after_slash = start == 0 || glob[start - 1] == b'/';

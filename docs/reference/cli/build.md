@@ -29,7 +29,8 @@ ap build [options] [path]
 | `--replace` | Take over a name that was built from another directory, such as after you moved the Agentfile |
 | `--strict` | Make every warning an error |
 | `--approve=<file>` | Approve exactly the grants listed in `<file>`, and ask nothing |
-| `--exe` | Export the agent as a standalone executable |
+| `--exe` | Export the agent as a standalone executable, in the current directory and under the agent's name |
+| `--exe=<path>` | Export it to `<path>` instead |
 | `--include-proprietary` | With `--exe`, embed proprietary harness layers too |
 
 ## Names
@@ -91,13 +92,75 @@ change it.
 
 ## Executables
 
-`--exe` exports the agent as a standalone executable. It leaves
-proprietary harness layers, such as Claude Code, out, and the executable
-downloads them the first time it runs. It keeps sealed layers, so an
+`--exe` builds the agent, and then exports it as one file that runs it, for
+someone who has no `ap`:
+
+```sh
+ap build --exe -t reviewer ./agents/review
+./reviewer
+```
+
+The file goes to your current directory, under the agent's name.
+`--exe=<path>` writes it somewhere else. The path resolves against your
+current directory, and a `~` in it isn't expanded. An earlier export there is
+replaced. If anything else is there, such as a directory with the agent's
+name, the build fails and changes nothing.
+
+### What is in it
+
+The file holds `ap` and the image's layers. It keeps sealed layers, so an
 executable you hand over keeps its `SEAL` secrets.
 
-`--include-proprietary` embeds the proprietary layers, for your own use
-offline, with a notice that the file must not be shared.
+It leaves proprietary harness layers, such as Claude Code, out. It downloads
+them the first time it runs, and checks them against the digests in the
+image. `--include-proprietary` embeds them, for your own use offline, with a
+notice that the file must not be shared.
+
+### Running it
+
+The file runs on the kind of host that made it, with the same operating
+system and CPU architecture. That host has to meet the
+[host requirements](../host-requirements.md), and needs no `ap`.
+
+It takes the options that [`ap run`](run.md#options) takes with an agent's
+name, which is all of them but `-t`. Anything else on its command line is an
+error. The first run asks you to approve the image's grants, and shows the
+image's digest.
+
+A browser drops the permission to run a file, so a downloaded copy needs
+`chmod +x` first.
+
+On a Mac, the file has an ad hoc signature, and no Apple account behind it.
+So macOS refuses to start a copy that a browser downloaded. If you trust
+where it came from, clear its quarantine mark, and start it from a terminal:
+
+```sh
+xattr -d com.apple.quarantine ./reviewer
+```
+
+A copy that `curl` or `scp` made has no such mark, and starts as it is.
+
+### What it keeps
+
+The file keeps its approval, its persisted state, its runs' logs and pending
+changes, and an uncompressed copy of each layer in the local store. That is
+`$XDG_DATA_HOME/ap`, or `~/.local/share/ap` when the variable isn't set to an
+absolute path. An `ap` on the same machine uses the same store, so
+[`ap reset <digest>`](reset.md) deletes the state.
+
+The file can't bring pending changes back itself. That takes an `ap` on the
+machine, with [`ap apply`](apply.md).
+
+On a machine with no `ap`, delete the store once no exported agent runs. This
+deletes what every exported agent kept there:
+
+```sh
+chmod -R u+rwX ~/.local/share/ap
+rm -rf ~/.local/share/ap
+```
+
+The `chmod` is for a directory that an agent made read-only, which `rm` can't
+empty.
 
 ## Output
 
@@ -126,12 +189,15 @@ host mcp.example.com
 
 `ap build` never adds a rule itself.
 
+With `--exe`, `ap build` also prints `image <digest>` on standard output. The
+digest is 64 lowercase hexadecimal digits, and `ap reset` takes it.
+
 ## Exit status
 
 | Status | When |
 |---|---|
 | 0 | It built the image |
-| other than 0 | It failed, such as on an error in the Agentfile, a warning under `--strict`, a missing share source, or a grant that you didn't approve |
+| other than 0 | It failed, such as on an error in the Agentfile, a warning under `--strict`, a missing share source, a grant that you didn't approve, or a file in the way of `--exe` |
 
 ## Examples
 

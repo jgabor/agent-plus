@@ -398,7 +398,8 @@ How approval works:
   in the local store under the image's digest, never under a local agent's
   name, so such an image never sees a local agent's sign-in. A new version
   of the image starts with empty state. `ap reset` also takes a digest, so
-  you can delete an old version's state.
+  you can delete an old version's state. The question about such an
+  image's grants shows its digest.
 
 ## Build
 
@@ -718,6 +719,36 @@ writes.
 <!-- waived: pointer -->
 [Build](#build) specifies `ap build`. `ap build --exe` exports an agent as a
 standalone executable.
+
+- **Path.** `ap build --exe` builds the agent as `ap build` does, and then
+  writes the executable to your current directory, under the agent's name.
+  `--exe=<path>` writes it to `<path>` instead, which resolves against your
+  current directory, with no `~` expansion. An executable that an earlier
+  `ap build --exe` wrote there is replaced. If anything else is there,
+  including a directory or a symlink, the build fails and changes nothing.
+- **Digest.** On success, `ap build --exe` prints `image <digest>` on
+  standard output, with the image's digest as 64 lowercase hexadecimal
+  digits, so it is never an agent's name.
+- **Host.** The executable is for the kind of host that wrote it, with the
+  same operating system and CPU architecture. It needs no `ap` and no local
+  store on the machine that runs it. It downloads no layer but a proprietary
+  one that it leaves out (see [AGENT](#agent)), and a run fails if that
+  layer doesn't match its digest in the image.
+- **Options.** The executable runs its image as `ap run` runs an agent. It
+  takes the options that `ap run` takes with an agent's name, and any other
+  argument is bad usage.
+- **What it keeps.** The executable keeps its approval, its persisted state,
+  its runs' logs and pending changes, and an uncompressed copy of each layer
+  in the local store, and makes the store if there is none. The local store
+  is `$XDG_DATA_HOME/ap`, or `~/.local/share/ap` when that variable isn't an
+  absolute path. Once its run ends, the executable keeps nothing else on
+  your disk, apart from what the run wrote to a share or a recording.
+- **Deleting it.** On a machine with no `ap`, `chmod -R u+rwX` and then
+  `rm -rf` on the local store, while no exported agent runs, delete what
+  every exported agent kept there.
+- **On a Mac.** The executable's signature is ad hoc, so macOS refuses to
+  start a copy that a browser downloaded, until you clear its quarantine
+  mark with `xattr -d com.apple.quarantine <file>`.
 
 ### ap update
 

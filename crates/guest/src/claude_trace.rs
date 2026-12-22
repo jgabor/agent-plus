@@ -35,9 +35,14 @@ pub enum Event {
     LeftOut,
 }
 
+/// The longest name of a [`session_directory`] that Claude Code keeps whole.
+pub const SESSION_DIRECTORY: usize = 200;
+
 /// The directory name below `~/.claude/projects/` where Claude Code keeps
 /// sessions started in `directory`: each character that isn't an ASCII letter
-/// or digit becomes `-`, once per UTF-16 unit.
+/// or digit becomes `-`, once per UTF-16 unit. A name longer than
+/// [`SESSION_DIRECTORY`] is cut to that many characters, and ends in `-` and
+/// the path's hash in base 36.
 pub fn session_directory(directory: &str) -> String {
     let mut name = String::new();
     for c in directory.chars() {
@@ -46,7 +51,32 @@ pub fn session_directory(directory: &str) -> String {
             false => name.extend(std::iter::repeat_n('-', c.len_utf16())),
         }
     }
+    if name.len() > SESSION_DIRECTORY {
+        name.truncate(SESSION_DIRECTORY);
+        name.push('-');
+        name.push_str(&hash(directory));
+    }
     name
+}
+
+/// The hash that Claude Code ends a shortened [`session_directory`] with, in
+/// base 36: 31 times the last value, plus the next UTF-16 unit, in a signed
+/// 32-bit integer whose sign is dropped.
+fn hash(directory: &str) -> String {
+    let mut left = directory
+        .encode_utf16()
+        .fold(0i32, |hash, unit| {
+            hash.wrapping_mul(31).wrapping_add(unit.into())
+        })
+        .unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.extend(char::from_digit(left % 36, 36));
+        left /= 36;
+        if left == 0 {
+            return digits.iter().rev().collect();
+        }
+    }
 }
 
 /// Whether `text` is a 36-byte UUID (`8-4-4-4-12` ASCII hex digits with
@@ -64,35 +94,52 @@ pub fn is_session_file(name: &OsStr) -> bool {
     name.as_bytes().strip_suffix(b".jsonl").is_some_and(is_uuid)
 }
 
-/// Known Claude Code session-file entry types that carry internal metadata or
-/// request diagnostics rather than transcript turns.
+/// The types of the entries that Claude Code keeps for itself, which hold no
+/// part of a turn: each one that Claude Code 2.1.323 lists for its session
+/// files and that [`Reader::feed`] doesn't read.
 const IGNORED_TYPES: &[&str] = &[
-    "queue-operation",
-    "attachment",
-    "atis-latch",
-    "api-request-shape",
-    "api-request-blob",
-    "api-request",
-    "tools-used",
-    "progress",
-    "file-history-snapshot",
-    "summary",
-    "custom-title",
-    "agent-name",
     "agent-color",
+    "agent-name",
     "agent-setting",
+    "ai-title",
+    "api-request",
+    "api-request-blob",
+    "api-request-shape",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "atis-latch",
+    "attachment",
+    "attribution-snapshot",
+    "bridge-session",
+    "content-replacement",
+    "continued-in",
+    "custom-title",
+    "data-flow-incomplete",
+    "data-flow-records",
+    "derived-from",
+    "dev-mods",
+    "ended-by-model",
+    "file-history-delta",
+    "file-history-snapshot",
+    "fork-context-ref",
+    "frame-link",
+    "history-suppression",
+    "isolation-latch",
+    "memory-mode",
+    "mode",
+    "observer-ref",
     "permission-mode",
     "pr-link",
+    "progress",
+    "queue-operation",
+    "relocated",
+    "repl-mode",
+    "resume-head-vouch",
+    "session-owner",
+    "summary",
     "tag",
-    "mode",
-    "attribution-snapshot",
-    "content-replacement",
+    "tools-used",
     "worktree-state",
-    "task-summary",
-    "session-metadata",
-    "rate-limit",
-    "rate_limit_event",
-    "result",
 ];
 
 /// Stateful line-by-line translator for one Claude Code `<session-id>.jsonl`
@@ -114,6 +161,15 @@ struct Turn {
     model: Option<String>,
     pending_stop: Option<StopReason>,
     api_error: Option<Error>,
+}
+
+impl Turn {
+    /// How the turn ended, once Claude Code has kept its last answer.
+    fn outcome(&self) -> Option<Result<StopReason, Error>> {
+        self.pending_stop
+            .map(Ok)
+            .or_else(|| self.api_error.clone().map(Err))
+    }
 }
 
 impl Reader {
@@ -247,12 +303,8 @@ impl Reader {
     fn open_turn(&mut self, prompt: Vec<Content>, next_id: &mut i64) -> Vec<Event> {
         let mut out = Vec::new();
         if let Some(previous) = self.turn.as_ref() {
-            let result = match (previous.pending_stop, previous.api_error.clone()) {
-                (Some(stop), _) => Ok(stop),
-                (None, Some(error)) => Err(error),
-                (None, None) => Ok(StopReason::Cancelled),
-            };
-            out.extend(self.close_turn(result));
+            let outcome = previous.outcome().unwrap_or(Ok(StopReason::Cancelled));
+            out.extend(self.close_turn(outcome));
         }
         self.blocks.clear_calls();
         *next_id += 1;
@@ -394,90 +446,46 @@ impl Reader {
     }
 
     fn close_if_finished(&mut self) -> Vec<Event> {
-        let Some(turn) = self.turn.as_ref() else {
-            return Vec::new();
-        };
-        let result = match (turn.pending_stop, turn.api_error.clone()) {
-            (Some(stop), _) => Ok(stop),
-            (None, Some(error)) => Err(error),
-            (None, None) => return Vec::new(),
-        };
-        self.close_turn(result)
-    }
-
-    fn cancel_open_turn(&mut self) -> Vec<Event> {
-        if self.turn.is_none() {
-            return Vec::new();
+        match self.turn.as_ref().and_then(Turn::outcome) {
+            Some(outcome) => self.close_turn(outcome),
+            None => Vec::new(),
         }
-        self.close_turn(Ok(StopReason::Cancelled))
     }
 
-    fn close_turn(&mut self, result: Result<StopReason, Error>) -> Vec<Event> {
+    fn close_turn(&mut self, outcome: Result<StopReason, Error>) -> Vec<Event> {
         let Some(turn) = self.turn.take() else {
             return Vec::new();
         };
         self.blocks.clear_calls();
-        let response = match result {
-            Ok(stop_reason) => {
-                let counts: Vec<TurnUsage> = turn.requests.into_iter().map(|(_, u)| u).collect();
-                let usage = TurnUsage::sum(&counts).and_then(reported).filter(|u| {
-                    !(u.input_tokens.is_some()
-                        && u.output_tokens.is_some()
-                        && u.total_tokens().is_none())
-                });
-                let meta = TranscriptMeta {
-                    time: None,
-                    usage,
-                    model: turn.model.filter(|m| !m.is_empty()),
-                };
-                let answer = Answer::Prompt { stop_reason };
-                let value = answer
-                    .value_with_meta(&meta)
-                    .unwrap_or_else(|_| answer.value());
-                Message::Response {
-                    id: turn.id.clone(),
-                    result: Ok(value),
-                }
-            }
-            Err(error) => Message::Response {
-                id: turn.id.clone(),
-                result: Err(error),
-            },
+        let counts: Vec<TurnUsage> = turn.requests.into_iter().map(|(_, u)| u).collect();
+        let usage = TurnUsage::sum(&counts).and_then(reported).filter(|u| {
+            u.input_tokens.is_none() || u.output_tokens.is_none() || u.total_tokens().is_some()
+        });
+        let meta = TranscriptMeta {
+            time: None,
+            usage,
+            model: turn.model,
         };
-        match response.write() {
-            Ok(line) => vec![Event::Acp(line.into_bytes())],
-            Err(_) => {
-                // If an oversized model string prevented encoding, fall back to
-                // the bare response and signal LeftOut.
-                let bare = match response {
-                    Message::Response {
-                        id,
-                        result: Ok(ref val),
-                    } => {
-                        let stop = Answer::read(acp::Method::Prompt, val)
-                            .ok()
-                            .and_then(|a| match a {
-                                Answer::Prompt { stop_reason } => Some(stop_reason),
-                                _ => None,
-                            })
-                            .unwrap_or(StopReason::EndTurn);
-                        Message::Response {
-                            id,
-                            result: Ok(Answer::Prompt { stop_reason: stop }.value()),
-                        }
-                        .write()
-                        .ok()
-                    }
-                    _ => None,
-                };
-                let mut out = Vec::new();
-                if let Some(line) = bare {
-                    out.push(Event::Acp(line.into_bytes()));
-                }
-                out.push(Event::LeftOut);
-                out
-            }
+        let answer = |result| {
+            let id = turn.id.clone();
+            let line = Message::Response { id, result }.write().ok()?;
+            Some(Event::Acp(line.into_bytes()))
+        };
+        let full = outcome.clone().map(|stop_reason| {
+            let prompt = Answer::Prompt { stop_reason };
+            let value = prompt.value_with_meta(&meta);
+            value.unwrap_or_else(|_| prompt.value())
+        });
+        if let Some(event) = answer(full) {
+            return vec![event];
         }
+        // A model's name that makes the answer too long is left out of it.
+        let bare = outcome.map(|stop_reason| Answer::Prompt { stop_reason }.value());
+        answer(bare).into_iter().chain([Event::LeftOut]).collect()
+    }
+
+    fn cancel_open_turn(&mut self) -> Vec<Event> {
+        self.close_turn(Ok(StopReason::Cancelled))
     }
 }
 

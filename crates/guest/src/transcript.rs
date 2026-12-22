@@ -59,7 +59,7 @@ pub struct Follower {
 /// How lines of one followed file are translated into ACP transcript messages.
 enum Parser {
     PassThrough,
-    Claude(claude_trace::Reader),
+    Claude(Box<claude_trace::Reader>),
 }
 
 impl Parser {
@@ -69,14 +69,14 @@ impl Parser {
         }
         match format {
             SessionFormat::PassThrough => Parser::PassThrough,
-            SessionFormat::Claude => Parser::Claude(claude_trace::Reader::new()),
+            SessionFormat::Claude => Parser::Claude(Box::default()),
         }
     }
 
     fn reset(&mut self) {
         match self {
             Parser::PassThrough => {}
-            Parser::Claude(reader) => *reader = claude_trace::Reader::new(),
+            Parser::Claude(reader) => **reader = claude_trace::Reader::new(),
         }
     }
 }

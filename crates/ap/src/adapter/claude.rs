@@ -65,13 +65,8 @@ pub const SYNCED: &str = "synced";
 /// working directory, appended in place, from SPEC.md's `PERSIST` table.
 pub const SESSIONS: &str = "/home/agent/.claude/projects";
 /// The directory below [`SESSIONS`] where Claude Code keeps the sessions
-/// it starts in `directory`: its path, with each character that isn't an
-/// ASCII letter or digit as `-`, once for each UTF-16 unit, as Claude Code
-/// 2.1.333 names it. Claude Code shortens a name longer than
-/// [`SESSION_DIRECTORY`] to that many characters, then `-` and a hash.
-pub fn session_directory(directory: &str) -> String {
-    guest::claude_trace::session_directory(directory)
-}
+/// it starts in a directory, and the longest name that it keeps whole.
+pub use guest::claude_trace::{SESSION_DIRECTORY, session_directory};
 
 /// The guest directory and format for following Claude Code's session files in
 /// `directory`.
@@ -82,9 +77,6 @@ pub(super) fn session_files(directory: &str) -> guest::protocol::SessionFiles {
         format: guest::protocol::SessionFormat::Claude,
     }
 }
-
-/// The longest name of a [`session_directory`] that Claude Code keeps whole.
-pub const SESSION_DIRECTORY: usize = 200;
 
 /// The ID of the session in the file named `name` in
 /// [`session_directory`], whose first bytes are `head`, if Claude Code can

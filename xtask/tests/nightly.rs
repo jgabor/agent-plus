@@ -1877,6 +1877,8 @@ fn the_nightly_runs_the_readme_s_cargo_install_command() {
         assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
         let comment = repo.comment();
         assert_eq!(check_state(&comment, "cargo-install"), state, "{comment}");
+        let calls = fs::read_to_string(repo.bin.join("systemd-calls")).unwrap();
+        assert!(calls.contains("RuntimeMaxSec=900 "), "{calls}");
     }
 }
 

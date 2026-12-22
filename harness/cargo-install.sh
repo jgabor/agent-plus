@@ -31,8 +31,15 @@ case $command in
     exit 1
     ;;
 esac
+case $command in
+  *" --locked "*) ;;
+  *)
+    echo "the README's command doesn't have --locked: $command" >&2
+    exit 1
+    ;;
+esac
 
-work=$(mktemp -d)
+work=$(mktemp -d /tmp/cargo-install.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/home" "$work/steps"

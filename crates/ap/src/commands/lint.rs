@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::build::{self, ComponentBody, Finding, Level, Located, PromptState, Reach};
 use ap::adapter::{ContextPart, Loading};
@@ -28,27 +28,51 @@ pub struct Args {
 /// most once, in any order. `--cost` with `--strict` or any other flag is bad
 /// usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
-    let mut strict = false;
-    let mut cost = false;
-    let mut dir = None;
-    for arg in args {
-        if arg == "--strict" && !strict {
-            strict = true;
-        } else if arg == "--cost" && !cost {
-            cost = true;
-        } else if arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
-            return None;
-        } else {
-            dir = Some(PathBuf::from(arg));
-        }
-    }
+    let ([strict, cost], dir) = flags_and_dir(args, ["--strict", "--cost"])?;
     if strict && cost {
         return None;
     }
     Some(Args { strict, cost, dir })
 }
 
-fn print_findings(shown: &impl Display, findings: &[Finding]) {
+/// Reads which of `flags` are in `args`, and a directory, each at most once,
+/// in any order. Any other flag is bad usage.
+pub fn flags_and_dir<const N: usize>(
+    args: &[OsString],
+    flags: [&str; N],
+) -> Option<([bool; N], Option<PathBuf>)> {
+    let mut given = [false; N];
+    let mut dir = None;
+    for arg in args {
+        if let Some(flag) = flags.iter().position(|flag| arg == flag)
+            && !given[flag]
+        {
+            given[flag] = true;
+        } else if arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
+            return None;
+        } else {
+            dir = Some(PathBuf::from(arg));
+        }
+    }
+    Some((given, dir))
+}
+
+/// The agent in `dir`, or in the current directory. An Agentfile past
+/// [`lint::MAX_FILE`] gives `None`, once it printed that it isn't checked.
+pub fn locate(dir: Option<&Path>, shown: &impl Display) -> Result<Option<Located>, String> {
+    let located = build::locate_limited(dir, lint::MAX_FILE)?;
+    if located.is_none() {
+        let message = format!(
+            "warning: not checked: {}",
+            ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
+        );
+        output::eprintln(ap::diagnostic_at(shown, 1, message));
+    }
+    Ok(located)
+}
+
+/// Prints each of `findings` on standard error, as one line.
+pub fn print_findings(shown: &impl Display, findings: &[Finding]) {
     for finding in findings {
         let message = match finding.level {
             Level::Error => finding.message.clone(),
@@ -58,9 +82,10 @@ fn print_findings(shown: &impl Display, findings: &[Finding]) {
     }
 }
 
-/// Reads `located` as `ap lint` and `ap lint --cost` read it: through
-/// [`build::read`], bounded by the Agentfile's stored approvals.
-fn read_agent(located: &Located) -> Result<build::Reading, String> {
+/// Reads `located` as `ap lint` and `ap check` read it: as `ap build` does,
+/// through [`build::read`], outside the build context only what your approval
+/// of the Agentfile covers, and a remote source only from the download cache.
+pub fn read_agent(located: &Located) -> Result<build::Reading, String> {
     let places = build::Places::read()?;
     let cache = places.cache()?;
     let approved = ::store::Approvals::new(&places.root)
@@ -78,14 +103,9 @@ pub fn run(args: &Args) -> u8 {
     // path of the file that a linked Agentfile leads to.
     let path = super::fmt::shown(args.dir.as_deref());
     let shown = path.display();
-    let located = match build::locate_limited(args.dir.as_deref(), lint::MAX_FILE) {
+    let located = match locate(args.dir.as_deref(), &shown) {
         Ok(Some(located)) => located,
         Ok(None) => {
-            let message = format!(
-                "warning: not checked: {}",
-                ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
-            );
-            output::eprintln(ap::diagnostic_at(&shown, 1, message));
             if args.cost {
                 let table =
                     lint::cost::table(&[lint::cost::Row::not_checked(1, &shown.to_string())], None);
@@ -105,14 +125,15 @@ pub fn run(args: &Args) -> u8 {
         }
         return 1;
     }
+    let reading = match read_agent(&located) {
+        Ok(reading) => reading,
+        Err(message) => {
+            output::eprintln(message);
+            return 1;
+        }
+    };
     if args.cost {
-        let (findings, table) = match cost(&located) {
-            Ok(result) => result,
-            Err(message) => {
-                output::eprintln(message);
-                return 1;
-            }
-        };
+        let (findings, table) = cost(reading);
         print_findings(&shown, &findings);
         if let Some(table) = table {
             output::print(table);
@@ -120,13 +141,7 @@ pub fn run(args: &Args) -> u8 {
         }
         return 1;
     }
-    let findings = match find(&located) {
-        Ok(findings) => findings,
-        Err(message) => {
-            output::eprintln(message);
-            return 1;
-        }
-    };
+    let findings = find(reading);
     print_findings(&shown, &findings);
     let error = findings.iter().any(|finding| finding.level == Level::Error);
     u8::from(error || (args.strict && !findings.is_empty()))
@@ -182,10 +197,9 @@ fn push_component_rows(
 }
 
 /// Computes the `ap lint --cost` table and stderr findings (errors and `not
-/// checked` warnings, with no rule findings) for `located`. Returns `None` for
+/// checked` warnings, with no rule findings) for `reading`. Returns `None` for
 /// the table when an error stopped reading.
-fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
-    let reading = read_agent(located)?;
+fn cost(reading: build::Reading) -> (Vec<Finding>, Option<String>) {
     let texts = reading.texts;
     let mut cost_data = texts.cost;
     let mut findings = texts.errors;
@@ -199,10 +213,10 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
 
     let has_error = findings.iter().any(|finding| finding.level == Level::Error);
     let Some(harness) = texts.harness else {
-        return Ok((findings, None));
+        return (findings, None);
     };
     if has_error {
-        return Ok((findings, None));
+        return (findings, None);
     }
 
     let mut rows = Vec::new();
@@ -325,18 +339,14 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
         .any()
         .then(|| ap::adapter::offered_tools_json(offered));
     let table = lint::cost::table(&rows, ap_tools.as_deref().map(str::as_bytes));
-    Ok((findings, Some(table)))
+    (findings, Some(table))
 }
 
-/// What `ap lint` finds in the agent that `located` holds, in the order it
-/// prints them: by line, then by message. These are the errors that
+/// What `ap lint` finds in `reading`, which [`read_agent`] gave, in the order
+/// it prints them: by line, then by message. These are the errors that
 /// stopped it from reading what a rule reads, a `not checked` warning for
-/// each thing it didn't read, and each rule's warnings. It reads as `ap
-/// build` does, through [`build::read`], outside the build context only
-/// what your approval of the Agentfile covers, and a remote source only
-/// from the download cache.
-pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
-    let reading = read_agent(located)?;
+/// each thing it didn't read, and each rule's warnings.
+pub fn find(reading: build::Reading) -> Vec<Finding> {
     let texts = reading.texts;
     let system: Vec<lint::Value> = (texts.system.iter())
         .map(|value| lint::Value {
@@ -400,5 +410,5 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
         message: finding.message,
     }));
     findings.sort_by(|a, b| (a.line, &a.message).cmp(&(b.line, &b.message)));
-    Ok(findings)
+    findings
 }

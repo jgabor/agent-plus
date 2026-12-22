@@ -1,7 +1,7 @@
 ---
 title: ap api
 description: Serve the control API for agents on a local socket.
-weight: 20
+weight: 21
 params:
   spec: [variables, grants, run, ap-api, the-socket, messages, sessions,
     turns, questions, what-ap-leaves-out-of-acp, mode, share,

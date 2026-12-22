@@ -245,6 +245,9 @@ Destination rules:
     and `PERSIST` instead.
   - The directories of OpenCode's configuration and data: `~/.config/opencode`
     and `~/.local/share/opencode`
+  - The directory of Antigravity's sign-in scope: `~/.config/antigravity`
+  - The directory of the data that `MCP` and `PLUGIN` servers keep:
+    `~/.local/share/ap`
 
 ### Variables
 

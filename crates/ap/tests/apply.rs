@@ -721,6 +721,63 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+// spec(SHARE): That counts what you have there and what the agent made there, with the agent's names matched case-insensitively, so nothing the agent wrote becomes a bare repository.
+#[test]
+fn a_bare_repository_under_two_spellings_of_a_directory_isn_t_applied() {
+    let scratch = Scratch::new("bare-spellings");
+    let (run, pending) = scratch.run("notes", 1);
+    write(&pending, "x/HEAD", 0o644, b"ref: refs/heads/main\n");
+    write(&pending, "x/config", 0o644, b"[core]\n");
+    write(&pending, "X/objects/a", 0o644, b"a\n");
+    write(&pending, "X/refs/a", 0o644, b"0000\n");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "skipped X/objects/a: it is in a bare repository\n",
+            "skipped X/refs/a: it is in a bare repository\n",
+            "skipped x/HEAD: it is in a bare repository\n",
+            "skipped x/config: it is in a bare repository\n",
+        )
+    );
+    assert!(scratch.names("").is_empty());
+}
+
+/// A directory along the way can have two spellings too, and one named only
+/// with dots isn't the share's root.
+// spec(SHARE): The names of the directories above one of those entries match the same way, so what the agent made in `x` and in `X.` counts as in one directory.
+#[test]
+fn a_directory_s_name_matches_as_a_bare_repository_s_entries_do() {
+    let scratch = Scratch::new("bare-directories");
+    let (run, pending) = scratch.run("notes", 1);
+    write(&pending, ".../HEAD", 0o644, b"0000\n");
+    write(&pending, ".../commondir", 0o644, b"..\n");
+    write(&pending, "lib/x/HEAD", 0o644, b"0000\n");
+    write(&pending, "LIB./X./objects/a", 0o644, b"a\n");
+    write(&pending, "li\u{200c}b/\u{200c}x/refs/a", 0o644, b"0000\n");
+    write(&pending, "lib/y/refs/a", 0o644, b"a\n");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "skipped .../HEAD: it is in a bare repository\n",
+            "skipped .../commondir: it is in a bare repository\n",
+            "skipped LIB./X./objects/a: it is in a bare repository\n",
+            "skipped lib/x/HEAD: it is in a bare repository\n",
+            "skipped \"li\\342\\200\\214b/\\342\\200\\214x/refs/a\": it is in a bare repository\n",
+        )
+    );
+    assert_eq!(scratch.names(""), ["lib"]);
+    assert_eq!(scratch.names("lib"), ["y"]);
+    assert_eq!(scratch.read("lib/y/refs/a"), "a\n");
+}
+
 // spec(SHARE): That counts the names along the share's own path on your host, so nothing is applied to your files in a share at or beneath a `.git` directory.
 #[test]
 fn nothing_is_applied_in_a_share_that_is_git() {

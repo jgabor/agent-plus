@@ -17,26 +17,32 @@ use std::process::{self, Command, Stdio};
 use std::rc::Rc;
 use std::{env, fs, io};
 
-/// A lint of the whole workspace, for this machine or for `target`. It needn't
-/// link, so Linux can lint what only another host builds.
+/// A lint of the whole workspace but the package `without`, for this machine
+/// or for `target`. It needn't link, so Linux can lint what only another host
+/// builds.
 struct Lint {
     name: &'static str,
     target: Option<&'static str>,
+    without: Option<&'static str>,
 }
 
 const LINTS: [Lint; 3] = [
     Lint {
         name: "lint",
         target: None,
+        without: None,
     },
     Lint {
         name: "lint-macos",
         target: Some("aarch64-apple-darwin"),
+        without: None,
     },
-    // The init of a Mac's guest.
+    // The init of a Mac's guest. The T1 checks run on a host, and don't build
+    // for musl.
     Lint {
         name: "lint-arm64",
         target: Some("aarch64-unknown-linux-musl"),
+        without: Some(T1_PACKAGE),
     },
 ];
 
@@ -45,6 +51,9 @@ impl Lint {
         let mut args = vec!["clippy", "--workspace", "--all-targets", "--locked"];
         if let Some(target) = self.target {
             args.extend(["--target", target]);
+        }
+        if let Some(package) = self.without {
+            args.extend(["--exclude", package]);
         }
         args.extend(["--", "-D", "warnings"]);
         cargo_passes(root, &args)

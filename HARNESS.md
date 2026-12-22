@@ -429,7 +429,8 @@ runs on Claude Code's model, as `anthropic/claude-haiku-5-5`.
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
 T0 lints the whole workspace three times: for Linux, for
 `aarch64-apple-darwin`, and for `aarch64-unknown-linux-musl`, which the init
-of a Mac's guest is built for. Linux can't link or run a macOS build, but it
+of a Mac's guest is built for. The last leaves out `t1`, whose checks run on a
+host and don't build for musl. Linux can't link or run a macOS build, but it
 can compile and lint one, so the code that only macOS builds stays checked. A
 change can affect a budget that the bench measures when its diff touches
 `.cargo/`, `guest/kernel/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,

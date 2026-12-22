@@ -1225,11 +1225,8 @@ mod oracle {
             metric rt_metric device rt_dev mtu rt_mtu window rt_window irtt rt_irtt
         }
         Ipv6Request in6_ifreq { address ifr6_addr prefix ifr6_prefixlen index ifr6_ifindex }
-        Ipv6Route in6_rtmsg {
-            destination rtmsg_dst source rtmsg_src gateway rtmsg_gateway kind rtmsg_type
-            destination_len rtmsg_dst_len source_len rtmsg_src_len metric rtmsg_metric
-            info rtmsg_info flags rtmsg_flags index rtmsg_ifindex
-        }
+        // `libc` keeps the fields of this one private.
+        Ipv6Route in6_rtmsg {}
         VsockAddress sockaddr_vm { family svm_family port svm_port cid svm_cid }
         WindowSize winsize { rows ws_row columns ws_col x_pixels ws_xpixel y_pixels ws_ypixel }
         PollFd pollfd { fd fd events events revents revents }

@@ -57,7 +57,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 pub use namespace::spawn as spawn_read_write;
-pub use root::{Mode, Names, Root, Rule, bare, bare_entry, is_dot_git};
+pub use root::{Mode, Names, Root, Rule, bare, bare_entry, fold_dir, is_dot_git};
 pub use server::Server;
 #[doc(hidden)]
 pub use server::{

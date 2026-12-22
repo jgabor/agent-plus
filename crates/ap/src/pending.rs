@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use share::records::{self, Words, mode, number, valid_path};
-use share::{bare, bare_entry, is_dot_git};
+use share::{bare, bare_entry, fold_dir, is_dot_git};
 
 use crate::gitignore::Gitignore;
 use crate::output::chosen;
@@ -294,10 +294,11 @@ pub(crate) fn join(path: &mut Vec<u8>, name: &[u8]) {
 /// made, matched folded as the share server matches it, so that nothing the
 /// agent wrote completes one. It also says whether the share's root is in a
 /// `.git` directory.
-struct Bare<'a> {
+struct Bare {
     /// The entries git finds a bare repository by that the agent made in
-    /// each directory, with each directory its records put a path beneath.
-    made: BTreeMap<&'a [u8], BTreeSet<&'static str>>,
+    /// each directory, by its folded path, with each directory its records
+    /// put a path beneath.
+    made: BTreeMap<Vec<u8>, BTreeSet<&'static str>>,
     /// Whether a directory above the share's root is one.
     above: bool,
     /// Whether a name along the share's path on your host matches `.git`,
@@ -307,8 +308,8 @@ struct Bare<'a> {
     found: std::cell::RefCell<BTreeMap<Vec<u8>, bool>>,
 }
 
-impl<'a> Bare<'a> {
-    fn new(root: &Path, records: &'a Records) -> Bare<'a> {
+impl Bare {
+    fn new(root: &Path, records: &Records) -> Bare {
         let mut made: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for (path, entry) in &records.entries {
             if let Entry::Deleted = entry {
@@ -317,7 +318,7 @@ impl<'a> Bare<'a> {
             for made_here in parents(path).chain([path.as_slice()]) {
                 let (dir, name) = split(made_here);
                 if let Some(entry) = bare_entry(name) {
-                    made.entry(dir).or_default().insert(entry);
+                    made.entry(fold_dir(dir)).or_default().insert(entry);
                 }
             }
         }
@@ -343,7 +344,7 @@ impl<'a> Bare<'a> {
         if let Some(&found) = self.found.borrow().get(dir) {
             return Ok(found);
         }
-        let made = self.made.get(dir);
+        let made = self.made.get(&fold_dir(dir));
         let mut failed = None;
         let found = bare(|entry| {
             let entry = entry.to_bytes();
@@ -380,7 +381,7 @@ impl<'a> Bare<'a> {
             }
         }
         // Only a directory can be one.
-        if self.made.contains_key(path) || host.stat(path)?.is_some_and(|m| m.is_dir()) {
+        if self.made.contains_key(&fold_dir(path)) || host.stat(path)?.is_some_and(|m| m.is_dir()) {
             return self.is(host, path);
         }
         Ok(false)
@@ -1535,7 +1536,7 @@ enum Landing<'a> {
     /// stay.
     Branch(&'a Replacing),
     /// Your files, out of the bare repositories this finds.
-    Files(&'a Bare<'a>),
+    Files(&'a Bare),
 }
 
 /// What becomes of the agent's change at `path`, which lands as `landing`

@@ -30,6 +30,7 @@ mod commands {
     pub mod lint;
     pub mod logs;
     pub mod ls;
+    pub mod mcp;
     pub mod ps;
     pub mod reset;
     pub mod rm;
@@ -66,6 +67,7 @@ const USAGE: &str = "usage: ap --version
        ap secret ls
        ap api
        ap acp agent
+       ap mcp run
        ap boot [--timeout N] [-- COMMAND...]";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
@@ -241,6 +243,11 @@ fn main() -> ExitCode {
         && let Some(agent) = commands::acp::parse(&args[1..])
     {
         return ExitCode::from(commands::acp::run(&agent));
+    }
+    if args.first().is_some_and(|command| command == "mcp")
+        && let Some(run) = commands::mcp::parse(&args[1..])
+    {
+        return ExitCode::from(commands::mcp::run(&run));
     }
     if args.first().is_some_and(|command| command == "boot")
         && let Some((timeout, command)) = parse_boot(&args[1..])

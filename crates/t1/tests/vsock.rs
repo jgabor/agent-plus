@@ -8,27 +8,26 @@
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
+use vmm::boot::Device;
 use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::vsock::{Connection, Vsock};
-use vmm::{GuestMemory, Interrupt, Ports, Stop, Vm, boot};
+use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, boot};
 
 const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const DEVICE_ADDRESS: u64 = 0xd000_0000;
 const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
-const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";
 const GUEST_CID: u64 = 3;
 const PORT: u32 = 1024;
 /// Larger than the guest's receive buffer and socket buffer, so the bytes only
 /// arrive if credit keeps flowing in both directions.
 const PAYLOAD: usize = 1 << 20;
 
-/// The serial port, the device, and a host that sends the payload and checks
-/// what comes back. It all runs on the vCPU thread, during the guest's exits.
+/// The device, and a host that sends the payload and checks what comes back.
+/// It all runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm> {
-    serial: Serial,
     vsock: Vsock,
     memory: &'vm GuestMemory,
     interrupt: Interrupt<'vm>,
@@ -61,15 +60,7 @@ impl Machine<'_> {
     }
 }
 
-impl Ports for Machine<'_> {
-    fn write(&mut self, port: u16, data: &[u8]) {
-        self.serial.write(port, data);
-    }
-
-    fn read(&mut self, port: u16, data: &mut [u8]) -> bool {
-        self.serial.read(port, data)
-    }
-
+impl Bus for Machine<'_> {
     fn mmio_write(&mut self, address: u64, data: &[u8]) {
         let Some(offset) = device_offset(address) else {
             return;
@@ -109,7 +100,11 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, COMMAND_LINE).unwrap();
+    let device = Device {
+        address: DEVICE_ADDRESS,
+        line: LINE,
+    };
+    let entry = boot::load(vm.memory(), &image, "", &[device]).unwrap();
     boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
@@ -117,7 +112,6 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
 
     let payload: Vec<u8> = (0..PAYLOAD).map(|i| (i % 251) as u8).collect();
     let mut machine = Machine {
-        serial: Serial::new(),
         vsock: Vsock::new(GUEST_CID, &[PORT]),
         memory: vm.memory(),
         interrupt: vm.interrupt(LINE),
@@ -126,9 +120,10 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
         sent: 0,
         echoed: Vec::new(),
     };
-    let stop = vcpu.run_ports(TIMEOUT, &mut machine).unwrap();
+    let mut serial = Serial::new();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
 
-    let output = String::from_utf8_lossy(machine.serial.output()).into_owned();
+    let output = String::from_utf8_lossy(serial.output()).into_owned();
     assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");
     assert!(
         output.contains(&format!("vsock-echo: Ok({PAYLOAD})")),

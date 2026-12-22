@@ -19,7 +19,6 @@ const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A guard against a hang, far past the seconds a minimal `ap run` takes.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
-const COMMAND_LINE: &str = "console=ttyS0 reboot=t";
 const NEEDED: [&str; 13] = [
     "erofs",
     "overlay",
@@ -50,14 +49,14 @@ fn the_guest_kernel_has_what_runs_shares_and_harnesses_need() {
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, COMMAND_LINE).unwrap();
+    let entry = boot::load(vm.memory(), &image, "", &[]).unwrap();
     boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
     let mut serial = Serial::new();
-    let stop = vcpu.run_ports(TIMEOUT, &mut serial).unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut ()).unwrap();
 
     let output = String::from_utf8_lossy(serial.output());
     assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");

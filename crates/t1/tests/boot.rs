@@ -12,7 +12,7 @@ const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// With no init to run the kernel panics, and `panic=-1` ends the VM at once
 /// instead of leaving it to the timeout.
-const COMMAND_LINE: &str = "console=ttyS0 panic=-1 reboot=t";
+const ARGUMENTS: &str = "panic=-1";
 
 /// Boots the kernel until it panics and ends the VM, and returns what it
 /// printed.
@@ -21,13 +21,13 @@ fn boot() -> String {
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, COMMAND_LINE).unwrap();
+    let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[]).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
     let mut serial = Serial::new();
-    let stop = vcpu.run_ports(TIMEOUT, &mut serial).unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut ()).unwrap();
     let output = String::from_utf8_lossy(serial.output()).into_owned();
     assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");
     output

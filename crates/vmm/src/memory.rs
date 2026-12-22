@@ -34,8 +34,8 @@ pub struct GuestMemory {
 }
 
 impl GuestMemory {
-    /// Allocates `size` bytes of zeroed memory. KVM needs a multiple of the
-    /// page size.
+    /// Allocates `size` bytes of zeroed memory. A hypervisor needs a multiple
+    /// of the host's page size.
     pub fn new(size: usize) -> io::Result<Self> {
         Self::growable(size, size)
     }

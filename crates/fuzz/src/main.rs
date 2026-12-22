@@ -10377,7 +10377,7 @@ mod tests {
         let read: Vec<_> = (target.corpus.iter())
             .map(|input| session_files_input(input))
             .collect();
-        assert_eq!(read, []);
+        assert_eq!(read, [[(10, 0), (0, 1)]]);
     }
 
     #[test]
@@ -10386,7 +10386,7 @@ mod tests {
         let replayed: Vec<_> = (target.corpus.iter())
             .map(|input| replay_input(input))
             .collect();
-        assert_eq!(replayed, []);
+        assert_eq!(replayed, [(9, false)]);
     }
 
     #[test]
@@ -10395,7 +10395,7 @@ mod tests {
         let kept: Vec<_> = (target.corpus.iter())
             .map(|input| run_transcript_input(input))
             .collect();
-        assert_eq!(kept, []);
+        assert_eq!(kept, [[(8, false), (8, false)]]);
     }
 
     #[test]

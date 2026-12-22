@@ -18,8 +18,8 @@
 //! its file grows. A turn cut short before a terminal `stop_reason` has no
 //! answer.
 
-use crate::claude::{Blocks, input_tokens};
-use crate::session::{Out, call_update, reported, string, update};
+use crate::claude::{Blocks, encode, input_tokens};
+use crate::session::{Out, reported, string};
 use acp::{
     Answer, Content, Cost, Error, Id, MAX_MESSAGE, Message, Request, SessionUpdate, StopReason,
     TranscriptMeta, TurnUsage, UsageUpdate, Value,
@@ -200,9 +200,13 @@ impl Reader {
                 let over = string(&entry, "subtype") == Some("turn_duration")
                     && !pending("pendingBackgroundAgentCount")
                     && !pending("pendingWorkflowCount");
-                match over {
-                    true => self.close_if_finished(),
-                    false => Vec::new(),
+                match self.turn.as_ref().filter(|_| over) {
+                    // A hook or a tool can end a turn with no last answer.
+                    Some(turn) => {
+                        let outcome = turn.outcome().unwrap_or(Ok(StopReason::EndTurn));
+                        self.close_turn(outcome)
+                    }
+                    None => Vec::new(),
                 }
             }
             kind if IGNORED_TYPES.contains(&kind) => Vec::new(),
@@ -227,6 +231,13 @@ impl Reader {
             .filter(|block| string(block, "type") == Some("tool_result"))
             .collect();
         if !results.is_empty() {
+            let ends = is_true(entry, "toolEndsTurn")
+                || is_true(entry, "toolDenialEndsTurn")
+                || (entry.get("mcpMeta").and_then(|meta| meta.get("_meta")))
+                    .is_some_and(|meta| is_true(meta, "claude/endTurn"));
+            if ends {
+                self.stops(StopReason::EndTurn);
+            }
             let output = entry.get("toolUseResult");
             return results
                 .into_iter()
@@ -258,12 +269,22 @@ impl Reader {
                 }
             }
             Some("max_turns_reached") => {
-                if let Some(turn) = &mut self.turn {
-                    turn.pending_stop = Some(StopReason::MaxTurnRequests);
-                }
+                self.stops(StopReason::MaxTurnRequests);
+                Vec::new()
+            }
+            Some("hook_stopped_continuation") => {
+                self.stops(StopReason::EndTurn);
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Notes why Claude Code ends a turn whose last answer called a tool. An
+    /// answer that comes all the same says for itself.
+    fn stops(&mut self, reason: StopReason) {
+        if let Some(turn) = &mut self.turn {
+            turn.pending_stop.get_or_insert(reason);
         }
     }
 
@@ -410,6 +431,10 @@ impl Reader {
                     out.push(Event::LeftOut);
                 }
             }
+        } else if message.get("usage").is_some() {
+            // Claude Code answered a notice of its own after the turn, so no
+            // turn counts these tokens.
+            out.push(Event::LeftOut);
         }
         out
     }
@@ -481,11 +506,7 @@ impl Reader {
 }
 
 fn encode_update(sent: SessionUpdate) -> Event {
-    let encoded = match sent {
-        SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => call_update(sent),
-        other => update(other),
-    };
-    match encoded {
+    match encode(sent) {
         Some(Out::Host(bytes)) => Event::Acp(bytes),
         _ => Event::LeftOut,
     }

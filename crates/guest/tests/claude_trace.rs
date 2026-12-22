@@ -220,8 +220,12 @@ fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
 
 // spec(ap trace): Each prompt that Claude Code takes starts a turn, even one that it takes while it works.
 // spec(ap trace): A turn that such a prompt cuts short, or that you interrupt, has stop reason `cancelled`.
-// spec(ap trace): A slash command that Claude Code runs itself, such as `/compact`, what a `!` command prints, and a notice that Claude Code writes itself start no turn.
-// spec(ap trace): A turn that leaves Claude Code's agents running in the background goes on until they end, and holds what Claude Code answers then.
+// spec(ap trace): A `!` command that you give Claude Code starts a turn.
+// spec(ap trace): What the command prints, a slash command that Claude Code runs itself, such as `/compact`, and a notice that Claude Code writes itself start none.
+// spec(ap trace): A turn that leaves Claude Code's agents running in the background goes on until they end or the next prompt comes, and holds what Claude Code answers until then.
+// spec(ap trace): What Claude Code answers when no turn is open, as when a command that it left in the background ends, is part of no turn.
+// spec(ap trace): No total counts its tokens, and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace): A turn that a hook or a tool ends in Claude Code, with no answer from the model after it, has stop reason `end_turn`.
 // spec(ap trace): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
 // spec(ap trace): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
 // spec(ap trace): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
@@ -247,6 +251,12 @@ fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
             Ok(StopReason::MaxTurnRequests),
             Err("API Error: 500".to_owned()),
             Ok(StopReason::MaxTokens),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
             Ok(StopReason::EndTurn),
         ]
     );

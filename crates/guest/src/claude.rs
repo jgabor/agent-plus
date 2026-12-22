@@ -223,6 +223,14 @@ impl Blocks {
     }
 }
 
+/// What an update from [`Blocks`] sends to the host.
+pub(crate) fn encode(sent: SessionUpdate) -> Option<Out> {
+    match sent {
+        SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => call_update(sent),
+        other => update(other),
+    }
+}
+
 /// A question of Claude Code's about a tool call.
 struct Asked {
     /// The ID of Claude Code's request.
@@ -397,21 +405,13 @@ impl Claude {
 
     /// What one block of the model's message sends.
     fn said(&mut self, block: &Value, main: bool) -> Option<Out> {
-        let sent = self.blocks.assistant_block(block, main)?;
-        match sent {
-            SessionUpdate::ToolCall(_) => call_update(sent),
-            other => update(other),
-        }
+        encode(self.blocks.assistant_block(block, main)?)
     }
 
     /// What the result of a tool call sends. `output` is what Claude Code
     /// gives beside it, such as a file's content before `Write`.
     fn tool_result(&mut self, block: &Value, output: Option<&Value>) -> Option<Out> {
-        let sent = self.blocks.tool_result(block, output)?;
-        match sent {
-            SessionUpdate::ToolCallUpdate(_) => call_update(sent),
-            other => update(other),
-        }
+        encode(self.blocks.tool_result(block, output)?)
     }
 
     /// What a `result` sends: a `usage_update` when cost or context window is

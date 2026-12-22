@@ -4,7 +4,9 @@ CONFIG_LOCALVERSION="-ap.1"
 
 # A device tree declares the memory and every device, PSCI turns the VM off,
 # and the interrupts come from a GICv3 and the CPU's own timer. arm64 always has
-# these, so the lines only have build.sh check them.
+# these, so the lines only have build.sh check them. The device tree also has to
+# carry an `rng-seed`, because the CPU may have no instruction for random
+# numbers, and without either the first read of them waits.
 CONFIG_OF=y
 CONFIG_ARM_PSCI_FW=y
 CONFIG_ARM_GIC_V3=y
@@ -14,8 +16,8 @@ CONFIG_ARM_ARCH_TIMER=y
 CONFIG_ARM64_4K_PAGES=y
 CONFIG_ARM64_VA_BITS_48=y
 
-# A run's VM has one CPU. arm64 has no single-CPU build, and 2 is the fewest that
-# Kconfig takes.
+# A run's VM has one CPU. arm64 has no single-CPU build, and 2 is the fewest
+# that Kconfig takes.
 CONFIG_NR_CPUS=2
 
 # Finds the serial port in the device tree. It is the 8250 that x86_64 has, at

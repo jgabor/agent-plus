@@ -471,14 +471,19 @@ impl Copy<'_> {
         }
         let add = |ignore: &mut Ignore, dir: &[u8], path: &[u8]| {
             match seen.get(path) {
-                // Git follows no symlink here either.
+                // Git follows no symlink to a `.gitignore` either.
                 Some(file @ (Seen::Layer(Held::File { .. }) | Seen::Agent(Entry::File { .. }))) => {
                     ignore.add(dir, &self.contents(layer, path, *file)?)
                 }
                 _ => Ok(()),
             }
         };
-        add(&mut ignore, b"", b".git/info/exclude")?;
+        const EXCLUDE: &[u8] = b".git/info/exclude";
+        // Git follows this one, and it can take back what others ignore.
+        if let Some(Seen::Agent(Entry::Symlink { .. })) = seen.get(EXCLUDE) {
+            return Ok(true);
+        }
+        add(&mut ignore, b"", EXCLUDE)?;
         add(&mut ignore, b"", b".gitignore")?;
         // Whether git ignores each directory. It looks at nothing in one
         // that it does.

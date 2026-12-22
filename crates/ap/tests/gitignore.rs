@@ -493,6 +493,7 @@ fn patterns_that_take_too_many_steps_are_given_up_on() {
         "*[abcdefghijklmnopqrstuvwxyz]x\n".repeat(1_000),
         format!("*[{}\n", "a".repeat(1_000)).repeat(100),
         format!("{}x\n", "*".repeat(1_000)).repeat(100),
+        format!("*[{}x]y\n", "[:".repeat(1_000)),
     ] {
         let many = ignore(100_000, &pattern);
         assert!(!many.is_ignored_below(format!("{deep}{deep}dddd").as_bytes(), false));

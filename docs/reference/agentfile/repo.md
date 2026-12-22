@@ -63,8 +63,8 @@ It is replaced or kept whole, never file by file.
   the agent only fetched count too, and so do files in a submodule and a
   linked worktree.
 - `ap` reads what git ignores from the repository's `.gitignore` and
-  `.git/info/exclude` files and from `~/.config/git/ignore`, and from no git
-  config.
+  `.git/info/exclude` files, and from a `~/.config/git/ignore` that the
+  agent wrote. It reads no git config.
 - With work, the agent keeps its copy, at the old commit. To move it to
   the new commit, have the agent pull, or delete all of the agent's
   persisted state with `ap reset <agent>`. Until then, it stays the agent's
@@ -75,7 +75,7 @@ It is replaced or kept whole, never file by file.
   path stay in the repository's place.
 - `ap` reads the agent's repository with its own code. It never runs the
   repository's hooks, or uses its config or attributes. A repository that
-  it can't read counts as one with work.
+  it can't read within its limits counts as one with work.
 
 ## Defaults
 

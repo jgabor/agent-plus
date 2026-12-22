@@ -2434,17 +2434,17 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   move to the new commit, have the agent pull it, or delete all persisted
   state with `ap reset <agent>`. `ap` checks for work the way it reads any
   repository an agent wrote (see [SHARE](#share)). What git ignores here is
-  what the repository's `.gitignore` and `.git/info/exclude` files and
-  `~/.config/git/ignore` name, because `ap` reads no git config. Commits that
-  the agent only fetched count as new commits. A repository that `ap` can't
-  read counts as one with work, and so does one with files in a submodule or
-  with a linked worktree. Once `ap` has moved a repository into the persisted
-  home, it stays the agent's copy through every later rebuild. A repository
-  that the agent keeps hides a new one beneath it. A repository that the
-  agent deleted stays deleted. When a rebuild removes a `REPO`, its
-  repository leaves the persisted home too, unless the agent left work in it.
-  Files that the agent itself made at a new `REPO`'s path stay in the
-  repository's place.
+  what the repository's `.gitignore` and `.git/info/exclude` files name, and
+  a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git
+  config. Commits that the agent only fetched count as new commits. A
+  repository that `ap` can't read within its limits counts as one with work,
+  and so does one with files in a submodule or with a linked worktree. Once
+  `ap` has moved a repository into the persisted home, it stays the agent's
+  copy through every later rebuild. A repository that the agent keeps hides a
+  new one beneath it. A repository that the agent deleted stays deleted. When
+  a rebuild removes a `REPO`, its repository leaves the persisted home too,
+  unless the agent left work in it. Files that the agent itself made at a new
+  `REPO`'s path stay in the repository's place.
 
 ### PLUGIN
 

@@ -271,7 +271,7 @@ fn wildmatch(glob: &[u8], text: &[u8], steps: &Cell<u64>) -> Match {
                 }
             }
             b'*' => return star(glob, p, text, t, steps),
-            b'[' => match bracket(glob, p, tc) {
+            b'[' => match bracket(glob, p, tc, steps) {
                 Some((matched, end)) => {
                     spend(steps, end - p);
                     if !matched {
@@ -360,7 +360,7 @@ fn star(glob: &[u8], mut p: usize, text: &[u8], mut t: usize, steps: &Cell<u64>)
 /// Matches `c` against the bracket expression at `glob[p]`. It returns
 /// whether it matched and the index of the closing `]`, or nothing when the
 /// expression is malformed.
-fn bracket(glob: &[u8], mut p: usize, c: u8) -> Option<(bool, usize)> {
+fn bracket(glob: &[u8], mut p: usize, c: u8, steps: &Cell<u64>) -> Option<(bool, usize)> {
     let at = |i: usize| glob.get(i).copied().unwrap_or(0);
     p += 1;
     let mut pc = at(p);
@@ -400,6 +400,7 @@ fn bracket(glob: &[u8], mut p: usize, c: u8) -> Option<(bool, usize)> {
             while at(e) != 0 && at(e) != b']' {
                 e += 1;
             }
+            spend(steps, e - s);
             if at(e) == 0 {
                 return None;
             }

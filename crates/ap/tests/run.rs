@@ -1423,7 +1423,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
 
 // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
 // spec(REPO): `ap` checks for work the way it reads any repository an agent wrote (see [SHARE](#share)).
-// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files and `~/.config/git/ignore` name, because `ap` reads no git config.
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
@@ -1623,8 +1623,8 @@ fn each_kind_of_work_keeps_the_agent_s_repository() {
 }
 
 // spec(REPO): Commits that the agent only fetched count as new commits.
-// spec(REPO): A repository that `ap` can't read counts as one with work, and so does one with files in a submodule or with a linked worktree.
-// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files and `~/.config/git/ignore` name, because `ap` reads no git config.
+// spec(REPO): A repository that `ap` can't read within its limits counts as one with work, and so does one with files in a submodule or with a linked worktree.
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_that_may_hold_work_is_kept() {
@@ -1690,6 +1690,17 @@ fn a_repository_that_may_hold_work_is_kept() {
                     fs::write(repo.join(".git/packed-refs"), packed).unwrap();
                 },
                 "unreadable",
+            ),
+            (
+                "a link that can take back what another file ignores",
+                |repo| {
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
+                    let exclude = repo.join(".git/info/exclude");
+                    std::os::unix::fs::symlink("../mine", exclude).unwrap();
+                    fs::write(repo.join(".git/mine"), "!*.log\n").unwrap();
+                    fs::write(repo.join("new.log"), "log\n").unwrap();
+                },
+                "",
             ),
             (
                 "more patterns than `ap` reads",

@@ -3,9 +3,10 @@
 //! The structs mirror `linux/kvm.h` for x86_64. Their layouts are asserted
 //! below, and each ioctl number encodes the size of the struct it takes.
 
-use crate::GuestMemory;
 use crate::deadline::Deadline;
+use crate::serial::Serial;
 use crate::sys::{self, Mapping};
+use crate::{Bus, GuestMemory, Stop};
 use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -45,8 +46,6 @@ const KVM_SET_CPUID2: c_ulong = 0x4008_AE90;
 const KVM_SET_USER_MEMORY_REGION: c_ulong = 0x4020_AE46;
 // _IO(0xAE, 0x80)
 pub(crate) const KVM_RUN: c_ulong = 0xAE80;
-// _IOR(0xAE, 0x81, struct kvm_regs)
-const KVM_GET_REGS: c_ulong = 0x8090_AE81;
 // _IOW(0xAE, 0x82, struct kvm_regs)
 const KVM_SET_REGS: c_ulong = 0x4090_AE82;
 // _IOR(0xAE, 0x83, struct kvm_sregs)
@@ -143,7 +142,7 @@ fn fit_to_vcpu(entry: &mut CpuidEntry) {
 /// `struct kvm_regs`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Regs {
+pub(crate) struct Regs {
     pub rax: u64,
     pub rbx: u64,
     pub rcx: u64,
@@ -167,7 +166,7 @@ pub struct Regs {
 /// `struct kvm_segment`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Segment {
+pub(crate) struct Segment {
     pub base: u64,
     pub limit: u32,
     pub selector: u16,
@@ -186,7 +185,7 @@ pub struct Segment {
 /// `struct kvm_dtable`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Dtable {
+pub(crate) struct Dtable {
     pub base: u64,
     pub limit: u16,
     pub padding: [u16; 3],
@@ -195,7 +194,7 @@ pub struct Dtable {
 /// `struct kvm_sregs`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Sregs {
+pub(crate) struct Sregs {
     pub cs: Segment,
     pub ds: Segment,
     pub es: Segment,
@@ -288,44 +287,8 @@ const _: () = {
     assert!(offset_of!(KvmRun, exit) == 32);
 };
 
-/// Why a vCPU stopped running.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Stop {
-    /// The guest ran `hlt`.
-    Halted,
-    /// The guest triple-faulted. The kernel has no ACPI to power off with, so
-    /// this is how it ends a VM: it restarts, and `reboot=t` on its command
-    /// line makes that a triple fault at once.
-    Shutdown,
-    /// The timeout passed first.
-    TimedOut,
-    /// KVM exited with a `KVM_EXIT_*` reason the VMM doesn't handle.
-    Unhandled(u32),
-}
-
-/// The devices behind a vCPU's I/O ports.
-pub trait Ports {
-    /// The guest wrote `data` to `port`.
-    fn write(&mut self, port: u16, data: &[u8]);
-    /// The guest reads `data` from `port`. Returns false if nothing answers,
-    /// which stops the vCPU with [`Stop::Unhandled`].
-    fn read(&mut self, port: u16, data: &mut [u8]) -> bool;
-    /// The guest wrote `data` to a physical address outside its RAM. With no
-    /// device there, the write goes nowhere.
-    fn mmio_write(&mut self, _address: u64, _data: &[u8]) {}
-    /// The guest reads `data` from a physical address outside its RAM. An
-    /// empty bus reads as all ones, like a port with no device, and Linux
-    /// probes such addresses.
-    fn mmio_read(&mut self, _address: u64, data: &mut [u8]) {
-        data.fill(0xff);
-    }
-    /// A [`Waker`] woke the vCPU. It runs on the vCPU's thread, between the
-    /// guest's exits, so it can do what the guest's own accesses do.
-    fn woken(&mut self) {}
-}
-
 /// Wakes a vCPU that [`Vcpu::run_waking`] runs, from any thread, so that
-/// [`Ports::woken`] runs on the vCPU's thread soon after. Wakes coalesce, and
+/// [`Bus::woken`] runs on the vCPU's thread soon after. Wakes coalesce, and
 /// one that comes before the run starts is handled when it does.
 #[derive(Default)]
 pub struct Waker {
@@ -337,7 +300,7 @@ pub struct Waker {
 }
 
 impl Waker {
-    /// Asks the vCPU's thread to call [`Ports::woken`].
+    /// Asks the vCPU's thread to call [`Bus::woken`].
     pub fn wake(&self) {
         self.pending.store(true, Ordering::SeqCst);
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
@@ -373,19 +336,6 @@ impl Drop for Running<'_> {
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-    }
-}
-
-/// Port writes go to a callback, and reads have no answer.
-struct WritesOnly<F>(F);
-
-impl<F: FnMut(u16, &[u8])> Ports for WritesOnly<F> {
-    fn write(&mut self, port: u16, data: &[u8]) {
-        (self.0)(port, data);
-    }
-
-    fn read(&mut self, _: u16, _: &mut [u8]) -> bool {
-        false
     }
 }
 
@@ -566,52 +516,45 @@ pub struct Vcpu {
 }
 
 impl Vcpu {
-    pub fn regs(&self) -> io::Result<Regs> {
-        let mut regs = Regs::default();
-        // SAFETY: `regs` is the struct this request writes.
-        unsafe { ioctl_pointer(self.fd.as_raw_fd(), KVM_GET_REGS, &raw mut regs)? };
-        Ok(regs)
-    }
-
-    pub fn set_regs(&self, regs: &Regs) -> io::Result<()> {
+    pub(crate) fn set_regs(&self, regs: &Regs) -> io::Result<()> {
         let mut regs = *regs;
         // SAFETY: `regs` is the struct this request reads.
         unsafe { ioctl_pointer(self.fd.as_raw_fd(), KVM_SET_REGS, &raw mut regs) }
     }
 
-    pub fn sregs(&self) -> io::Result<Sregs> {
+    pub(crate) fn sregs(&self) -> io::Result<Sregs> {
         let mut sregs = Sregs::default();
         // SAFETY: `sregs` is the struct this request writes.
         unsafe { ioctl_pointer(self.fd.as_raw_fd(), KVM_GET_SREGS, &raw mut sregs)? };
         Ok(sregs)
     }
 
-    pub fn set_sregs(&self, sregs: &Sregs) -> io::Result<()> {
+    pub(crate) fn set_sregs(&self, sregs: &Sregs) -> io::Result<()> {
         let mut sregs = *sregs;
         // SAFETY: `sregs` is the struct this request reads.
         unsafe { ioctl_pointer(self.fd.as_raw_fd(), KVM_SET_SREGS, &raw mut sregs) }
     }
 
-    /// Runs the guest on this thread until it halts, it does something the
-    /// VMM doesn't handle, or `timeout` passes. `out` receives each port
-    /// write as a port number and its bytes.
-    pub fn run(&mut self, timeout: Duration, out: impl FnMut(u16, &[u8])) -> io::Result<Stop> {
-        self.run_ports(timeout, &mut WritesOnly(out))
+    /// Runs the guest on this thread until it stops, or `timeout` passes. The
+    /// guest reaches `serial` as its serial port, and `bus` at every address
+    /// outside its RAM.
+    pub fn run(
+        &mut self,
+        timeout: Duration,
+        serial: &mut Serial,
+        bus: &mut impl Bus,
+    ) -> io::Result<Stop> {
+        self.run_waking(&Deadline::after(timeout), serial, bus, &Waker::default())
     }
 
-    /// Runs the guest as [`Vcpu::run`] does, with `ports` answering port
-    /// reads as well as taking port writes.
-    pub fn run_ports(&mut self, timeout: Duration, ports: &mut impl Ports) -> io::Result<Stop> {
-        self.run_waking(&Deadline::after(timeout), ports, &Waker::default())
-    }
-
-    /// Runs the guest as [`Vcpu::run_ports`] does, until `deadline` in
-    /// place of a timeout, and calls [`Ports::woken`] on this thread
-    /// whenever `waker` wakes it.
+    /// Runs the guest as [`Vcpu::run`] does, until `deadline` in place of a
+    /// timeout, and calls [`Bus::woken`] on this thread whenever `waker`
+    /// wakes it.
     pub fn run_waking(
         &mut self,
         deadline: &Deadline,
-        ports: &mut impl Ports,
+        serial: &mut Serial,
+        bus: &mut impl Bus,
         waker: &Waker,
     ) -> io::Result<Stop> {
         ignore_kick_signal()?;
@@ -634,7 +577,7 @@ impl Vcpu {
                 done: &done,
                 watchdog: watchdog.thread(),
             };
-            this.run_until_stop(kick, &timed_out, waker, ports)
+            this.run_until_stop(kick, &timed_out, waker, serial, bus)
         })
     }
 
@@ -643,16 +586,17 @@ impl Vcpu {
         kick: &AtomicU8,
         timed_out: &AtomicBool,
         waker: &Waker,
-        ports: &mut impl Ports,
+        serial: &mut Serial,
+        bus: &mut impl Bus,
     ) -> io::Result<Stop> {
         loop {
             if waker.pending.swap(false, Ordering::SeqCst) {
-                ports.woken();
+                bus.woken();
             }
             // SAFETY: KVM_RUN takes no argument. It writes only to the run
             // area, which this value owns, and to guest memory.
             let stop = match unsafe { ioctl_value(self.fd.as_raw_fd(), KVM_RUN, 0) } {
-                Ok(_) => self.handle_exit(ports)?,
+                Ok(_) => self.handle_exit(serial, bus)?,
                 Err(error) => interrupted(error, kick, timed_out)?,
             };
             if let Some(stop) = stop {
@@ -663,27 +607,27 @@ impl Vcpu {
 
     /// Handles the exit that KVM wrote to the run area. Returns why the vCPU
     /// stops, or `None` if the guest can go on.
-    fn handle_exit(&self, ports: &mut impl Ports) -> io::Result<Option<Stop>> {
+    fn handle_exit(&self, serial: &mut Serial, bus: &mut impl Bus) -> io::Result<Option<Stop>> {
         let run = self.run.start().cast::<KvmRun>();
         // SAFETY: the mapping holds at least a `KvmRun`, which `Vm::new`
         // checked. The kernel wrote it before KVM_RUN returned.
         let reason = unsafe { ptr::read_volatile(&raw const (*run).exit_reason) };
         match reason {
             KVM_EXIT_HLT => Ok(Some(Stop::Halted)),
+            // A triple fault, which is also how the kernel ends its VM. It
+            // has no ACPI to power off with, so it restarts, and the loader's
+            // `reboot=t` makes that a triple fault at once.
             KVM_EXIT_SHUTDOWN => Ok(Some(Stop::Shutdown)),
             KVM_EXIT_IO => {
                 // SAFETY: as above, and KVM_EXIT_IO selects this arm.
                 let io = unsafe { ptr::read_volatile(&raw const (*run).exit.io) };
                 let data = self.io_data(&io)?;
-                let handled = match io.direction {
-                    KVM_EXIT_IO_OUT => {
-                        ports.write(io.port, data);
-                        true
-                    }
-                    KVM_EXIT_IO_IN => ports.read(io.port, data),
-                    _ => false,
-                };
-                Ok((!handled).then_some(Stop::Unhandled(reason)))
+                match io.direction {
+                    KVM_EXIT_IO_OUT => serial.write_port(io.port, data),
+                    KVM_EXIT_IO_IN => serial.read_port(io.port, data),
+                    _ => return Ok(Some(Stop::Unhandled(reason))),
+                }
+                Ok(None)
             }
             KVM_EXIT_MMIO => {
                 // SAFETY: as above, and KVM_EXIT_MMIO selects this arm.
@@ -691,9 +635,9 @@ impl Vcpu {
                 let mut data = mmio.data;
                 let len = (mmio.len as usize).min(data.len());
                 if mmio.is_write != 0 {
-                    ports.mmio_write(mmio.phys_addr, &data[..len]);
+                    bus.mmio_write(mmio.phys_addr, &data[..len]);
                 } else {
-                    ports.mmio_read(mmio.phys_addr, &mut data[..len]);
+                    bus.mmio_read(mmio.phys_addr, &mut data[..len]);
                     // SAFETY: as above. KVM reads these bytes when the vCPU
                     // re-enters the guest.
                     unsafe { ptr::write_volatile(&raw mut (*run).exit.mmio.data, data) };
@@ -753,8 +697,8 @@ fn interrupted(
     Ok(timed_out.load(Ordering::SeqCst).then_some(Stop::TimedOut))
 }
 
-/// Ends the watchdog on drop, so that a panic in the port callback doesn't
-/// wait out the timeout.
+/// Ends the watchdog on drop, so that a panic in a device doesn't wait
+/// out the timeout.
 struct CancelWatchdog<'a> {
     done: &'a AtomicBool,
     watchdog: &'a Thread,
@@ -875,30 +819,25 @@ mod tests {
 
     const RUN_SIZE: usize = 4096;
     const DATA_OFFSET: u64 = 512;
+    /// The serial port's data register, and its line status register.
     const PORT: u16 = 0x3f8;
+    const STATUS_PORT: u16 = PORT + 5;
     const ADDRESS: u64 = 0xd000_0000;
     const TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// Records what the guest does, and answers port reads with `answer`.
+    /// Records what the guest writes.
     #[derive(Default)]
-    struct Recorder {
-        writes: Vec<(u16, Vec<u8>)>,
-        mmio_writes: Vec<(u64, Vec<u8>)>,
-        answer: Option<u8>,
+    struct Recorder(Vec<(u64, Vec<u8>)>);
+
+    impl Bus for Recorder {
+        fn mmio_write(&mut self, address: u64, data: &[u8]) {
+            self.0.push((address, data.to_vec()));
+        }
     }
 
-    impl Ports for Recorder {
-        fn write(&mut self, port: u16, data: &[u8]) {
-            self.writes.push((port, data.to_vec()));
-        }
-
-        fn read(&mut self, _: u16, data: &mut [u8]) -> bool {
-            self.answer.map(|byte| data.fill(byte)).is_some()
-        }
-
-        fn mmio_write(&mut self, address: u64, data: &[u8]) {
-            self.mmio_writes.push((address, data.to_vec()));
-        }
+    /// Handles the exit in the run area, with no device but `serial`.
+    fn handle(vcpu: &Vcpu, serial: &mut Serial) -> io::Result<Option<Stop>> {
+        vcpu.handle_exit(serial, &mut ())
     }
 
     fn run_area(vcpu: &Vcpu) -> *mut KvmRun {
@@ -929,11 +868,11 @@ mod tests {
         }
     }
 
-    fn port_exit(vcpu: &Vcpu, direction: u8, count: u32) {
+    fn port_exit(vcpu: &Vcpu, port: u16, direction: u8, count: u32) {
         let io = IoExit {
             direction,
             size: 2,
-            port: PORT,
+            port,
             count,
             data_offset: DATA_OFFSET,
         };
@@ -958,14 +897,14 @@ mod tests {
     #[test]
     fn a_halt_or_a_shutdown_stops_the_vcpu() {
         let vcpu = Vcpu::fake(RUN_SIZE);
-        let mut ports = Recorder::default();
+        let mut serial = Serial::new();
         exit(&vcpu, KVM_EXIT_HLT, Exit { io: port_io() });
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), Some(Stop::Halted));
+        assert_eq!(handle(&vcpu, &mut serial).unwrap(), Some(Stop::Halted));
         exit(&vcpu, KVM_EXIT_SHUTDOWN, Exit { io: port_io() });
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), Some(Stop::Shutdown));
+        assert_eq!(handle(&vcpu, &mut serial).unwrap(), Some(Stop::Shutdown));
         exit(&vcpu, 99, Exit { io: port_io() });
         assert_eq!(
-            vcpu.handle_exit(&mut ports).unwrap(),
+            handle(&vcpu, &mut serial).unwrap(),
             Some(Stop::Unhandled(99))
         );
     }
@@ -981,43 +920,35 @@ mod tests {
     }
 
     #[test]
-    fn a_port_write_reaches_the_ports_and_the_guest_goes_on() {
+    fn a_port_write_reaches_the_serial_port_and_the_guest_goes_on() {
         let vcpu = Vcpu::fake(RUN_SIZE);
         write_bytes(&vcpu, DATA_OFFSET, &[1, 2, 3, 4]);
-        port_exit(&vcpu, KVM_EXIT_IO_OUT, 2);
-        let mut ports = Recorder::default();
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), None);
-        assert_eq!(ports.writes, [(PORT, vec![1, 2, 3, 4])]);
+        port_exit(&vcpu, PORT, KVM_EXIT_IO_OUT, 2);
+        let mut serial = Serial::new();
+        assert_eq!(handle(&vcpu, &mut serial).unwrap(), None);
+        assert_eq!(serial.output(), [1, 2, 3, 4]);
     }
 
     #[test]
-    fn an_answered_port_read_goes_back_to_the_guest() {
-        let vcpu = Vcpu::fake(RUN_SIZE);
-        port_exit(&vcpu, KVM_EXIT_IO_IN, 2);
-        let mut ports = Recorder {
-            answer: Some(7),
-            ..Recorder::default()
-        };
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), None);
-        assert_eq!(read_bytes(&vcpu, DATA_OFFSET, 5), [7, 7, 7, 7, 0]);
-    }
-
-    #[test]
-    fn an_unanswered_port_read_stops_the_vcpu() {
-        let vcpu = Vcpu::fake(RUN_SIZE);
-        port_exit(&vcpu, KVM_EXIT_IO_IN, 1);
-        let stop = vcpu.handle_exit(&mut Recorder::default()).unwrap();
-        assert_eq!(stop, Some(Stop::Unhandled(KVM_EXIT_IO)));
+    fn what_a_port_reads_goes_back_to_the_guest() {
+        // The transmitter is empty, and a port with no device is all ones.
+        for (port, byte) in [(STATUS_PORT, 0x60), (0x80, 0xff)] {
+            let vcpu = Vcpu::fake(RUN_SIZE);
+            port_exit(&vcpu, port, KVM_EXIT_IO_IN, 2);
+            assert_eq!(handle(&vcpu, &mut Serial::new()).unwrap(), None);
+            let expected = [byte, byte, byte, byte, 0];
+            assert_eq!(read_bytes(&vcpu, DATA_OFFSET, 5), expected);
+        }
     }
 
     #[test]
     fn a_port_access_with_an_unknown_direction_stops_the_vcpu() {
         let vcpu = Vcpu::fake(RUN_SIZE);
-        port_exit(&vcpu, 2, 1);
-        let mut ports = Recorder::default();
-        let stop = vcpu.handle_exit(&mut ports).unwrap();
+        port_exit(&vcpu, PORT, 2, 1);
+        let mut serial = Serial::new();
+        let stop = handle(&vcpu, &mut serial).unwrap();
         assert_eq!(stop, Some(Stop::Unhandled(KVM_EXIT_IO)));
-        assert!(ports.writes.is_empty());
+        assert!(serial.output().is_empty());
     }
 
     #[test]
@@ -1047,17 +978,18 @@ mod tests {
     #[test]
     fn port_data_outside_the_run_area_is_an_error() {
         let vcpu = Vcpu::fake(RUN_SIZE);
-        port_exit(&vcpu, KVM_EXIT_IO_OUT, RUN_SIZE as u32);
-        assert!(vcpu.handle_exit(&mut Recorder::default()).is_err());
+        port_exit(&vcpu, PORT, KVM_EXIT_IO_OUT, RUN_SIZE as u32);
+        assert!(handle(&vcpu, &mut Serial::new()).is_err());
     }
 
     #[test]
-    fn an_mmio_write_reaches_the_ports() {
+    fn an_mmio_write_reaches_the_bus() {
         let vcpu = Vcpu::fake(RUN_SIZE);
         mmio_exit(&vcpu, 1);
-        let mut ports = Recorder::default();
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), None);
-        assert_eq!(ports.mmio_writes, [(ADDRESS, vec![1, 2, 3, 4])]);
+        let mut bus = Recorder::default();
+        let stop = vcpu.handle_exit(&mut Serial::new(), &mut bus).unwrap();
+        assert_eq!(stop, None);
+        assert_eq!(bus.0, [(ADDRESS, vec![1, 2, 3, 4])]);
         assert_eq!(mmio_data(&vcpu), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
@@ -1065,19 +997,11 @@ mod tests {
     fn an_mmio_read_with_no_device_reads_as_all_ones() {
         let vcpu = Vcpu::fake(RUN_SIZE);
         mmio_exit(&vcpu, 0);
-        let mut ports = Recorder::default();
-        assert_eq!(vcpu.handle_exit(&mut ports).unwrap(), None);
-        assert!(ports.mmio_writes.is_empty());
+        let mut bus = Recorder::default();
+        let stop = vcpu.handle_exit(&mut Serial::new(), &mut bus).unwrap();
+        assert_eq!(stop, None);
+        assert!(bus.0.is_empty());
         assert_eq!(mmio_data(&vcpu), [0xff, 0xff, 0xff, 0xff, 5, 6, 7, 8]);
-    }
-
-    #[test]
-    fn writes_only_passes_writes_on_and_answers_no_read() {
-        let mut writes = Vec::new();
-        let mut ports = WritesOnly(|port, data: &[u8]| writes.push((port, data.to_vec())));
-        ports.write(PORT, &[1]);
-        assert!(!ports.read(PORT, &mut [0]));
-        assert_eq!(writes, [(PORT, vec![1])]);
     }
 
     #[test]
@@ -1090,7 +1014,6 @@ mod tests {
     #[test]
     fn a_failed_ioctl_is_an_error() {
         let vcpu = Vcpu::fake(RUN_SIZE);
-        assert!(vcpu.regs().is_err());
         assert!(vcpu.set_regs(&Regs::default()).is_err());
         assert!(vcpu.sregs().is_err());
         assert!(vcpu.set_sregs(&Sregs::default()).is_err());

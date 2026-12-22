@@ -1,6 +1,7 @@
 //! Loads an uncompressed `vmlinux` and enters it through PVH.
 
-use crate::{GuestMemory, OutOfBounds, Regs, Segment, Sregs, Vcpu};
+use crate::kvm::{Regs, Segment, Sregs};
+use crate::{GuestMemory, OutOfBounds, Vcpu};
 use std::fmt;
 use std::io;
 
@@ -28,6 +29,9 @@ const MODULE_LIST_ADDRESS: u64 = 0x8000;
 pub const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
 /// `COMMAND_LINE_SIZE` on x86, which counts the final NUL.
 const COMMAND_LINE_SIZE: usize = 2048;
+/// How every command line starts: with the serial port as the console, and
+/// with a restart that ends the VM, because it is a triple fault.
+const CONSOLE_AND_RESTART: &str = "console=ttyS0 reboot=t";
 const PAGE_SIZE: u64 = 4096;
 
 /// The end of conventional memory. The PC reserves what follows, up to 1 MiB.
@@ -37,9 +41,9 @@ const HIGH_MEMORY: u64 = 0x10_0000;
 /// Where the MP table goes: the last KiB of conventional memory, one of the
 /// places a kernel looks for one, and outside its RAM.
 const MP_TABLE_ADDRESS: u64 = LOW_MEMORY_END;
-/// The interrupt lines the MP table routes, which are the pins of KVM's
-/// IOAPIC. Without the table, a kernel without ACPI uses the legacy PIC,
-/// whose lines end at 15.
+/// How many interrupt lines the kernel has. They are the ones the MP table
+/// routes, which are the pins of KVM's IOAPIC. Without the table, a kernel
+/// without ACPI uses the legacy PIC, whose lines end at 15.
 pub const LINES: u8 = 24;
 const LOCAL_APIC_ADDRESS: u32 = 0xfee0_0000;
 const IOAPIC_ADDRESS: u32 = 0xfec0_0000;
@@ -93,6 +97,14 @@ impl From<OutOfBounds> for Error {
     fn from(error: OutOfBounds) -> Self {
         Self::Memory(error)
     }
+}
+
+/// A virtio device on the bus, for the kernel to probe: the address of its
+/// 4 KiB of registers, and the interrupt line it raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub address: u64,
+    pub line: u32,
 }
 
 /// A loaded kernel, ready to be entered.
@@ -219,6 +231,20 @@ fn load_segment(memory: &GuestMemory, file: &[u8], header: &[u8]) -> Result<Load
     })
 }
 
+/// The kernel's command line: what this VMM needs of the kernel, each of
+/// `devices`, which a kernel without ACPI can't find, and `arguments`.
+fn command_line(arguments: &str, devices: &[Device]) -> String {
+    let mut line = CONSOLE_AND_RESTART.to_owned();
+    for Device { address, line: irq } in devices {
+        line.push_str(&format!(" virtio_mmio.device=4K@{address:#x}:{irq}"));
+    }
+    if !arguments.is_empty() {
+        line.push(' ');
+        line.push_str(arguments);
+    }
+    line
+}
+
 /// Writes the structures a PVH kernel reads when it starts.
 fn write_boot_data(memory: &GuestMemory, command_line: &str) -> Result<(), Error> {
     if command_line.len() >= COMMAND_LINE_SIZE || command_line.contains('\0') {
@@ -328,8 +354,15 @@ fn checksum(bytes: &[u8]) -> u8 {
 
 /// Loads the ELF `file` and its boot data into `memory`, which must be
 /// zeroed, as a new [`GuestMemory`] is. Nothing clears a segment's tail. The
-/// kernel and its memory map hold only the memory the guest boots with.
-pub fn load(memory: &GuestMemory, file: &[u8], command_line: &str) -> Result<Entry, Error> {
+/// kernel and its memory map hold only the memory the guest boots with. The
+/// kernel is told of the serial port and of `devices`, and `arguments` end
+/// its command line.
+pub fn load(
+    memory: &GuestMemory,
+    file: &[u8],
+    arguments: &str,
+    devices: &[Device],
+) -> Result<Entry, Error> {
     let header = file
         .get(..ELF_HEADER_SIZE)
         .ok_or(Error::Malformed("shorter than an ELF header"))?;
@@ -361,7 +394,7 @@ pub fn load(memory: &GuestMemory, file: &[u8], command_line: &str) -> Result<Ent
     {
         return Err(Error::Malformed("the PVH entry point isn't in a segment"));
     }
-    write_boot_data(memory, command_line)?;
+    write_boot_data(memory, &command_line(arguments, devices))?;
     let kernel_end = loaded.iter().map(|segment| segment.memory_end).max();
     Ok(Entry {
         address,
@@ -417,6 +450,20 @@ pub fn enter(vcpu: &Vcpu, entry: &Entry) -> io::Result<()> {
     enter_protected_mode(&mut sregs);
     vcpu.set_sregs(&sregs)?;
     vcpu.set_regs(&start_regs(entry))
+}
+
+/// Has `vcpu` start at `address`, in the 16-bit real mode that a CPU resets
+/// to. It is for a guest that is a few instructions, and no kernel.
+pub fn enter_code(vcpu: &Vcpu, address: u64) -> io::Result<()> {
+    let mut sregs = vcpu.sregs()?;
+    sregs.cs.base = 0;
+    sregs.cs.selector = 0;
+    vcpu.set_sregs(&sregs)?;
+    vcpu.set_regs(&Regs {
+        rip: address,
+        rflags: RFLAGS_RESERVED,
+        ..Regs::default()
+    })
 }
 
 fn enter_protected_mode(sregs: &mut Sregs) {
@@ -552,7 +599,7 @@ mod tests {
     }
 
     fn load_with(file: &[u8]) -> Result<Entry, Error> {
-        load(&memory(), file, "console=ttyS0")
+        load(&memory(), file, "quiet", &[])
     }
 
     fn read_u32(memory: &GuestMemory, address: u64) -> u32 {
@@ -574,7 +621,7 @@ mod tests {
     #[test]
     fn a_segment_lands_at_its_physical_address() {
         let memory = memory();
-        load(&memory, &valid(), "").unwrap();
+        load(&memory, &valid(), "", &[]).unwrap();
         let mut bytes = vec![0; CODE.len()];
         memory.read(ADDRESS, &mut bytes).unwrap();
         assert_eq!(bytes, CODE);
@@ -608,7 +655,9 @@ mod tests {
     #[test]
     fn start_info_describes_the_command_line_and_memory() {
         let memory = memory();
-        load(&memory, &valid(), "console=ttyS0").unwrap();
+        let devices = [(0xd000_0000, 5), (0xd000_1000, 6)];
+        let devices = devices.map(|(address, line)| Device { address, line });
+        load(&memory, &valid(), "quiet ap.calls", &devices).unwrap();
 
         assert_eq!(read_u32(&memory, START_INFO_ADDRESS), START_INFO_MAGIC);
         assert_eq!(
@@ -625,9 +674,11 @@ mod tests {
         );
         assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 48), 2);
 
-        let mut line = [0xaa; 14];
+        let expected = b"console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5 \
+                         virtio_mmio.device=4K@0xd0001000:6 quiet ap.calls\0";
+        let mut line = [0xaa; 108];
         memory.read(COMMAND_LINE_ADDRESS, &mut line).unwrap();
-        assert_eq!(&line, b"console=ttyS0\0");
+        assert_eq!(&line, expected);
 
         assert_eq!(read_u64(&memory, MEMORY_MAP_ADDRESS), 0);
         assert_eq!(read_u64(&memory, MEMORY_MAP_ADDRESS + 8), LOW_MEMORY_END);
@@ -643,7 +694,7 @@ mod tests {
     #[test]
     fn the_mp_table_routes_each_line_to_the_ioapic_pin_of_its_number() {
         let memory = memory();
-        load(&memory, &valid(), "").unwrap();
+        load(&memory, &valid(), "", &[]).unwrap();
         let sum = |bytes: &[u8]| bytes.iter().fold(0_u8, |sum, byte| sum.wrapping_add(*byte));
 
         let mut floating = [0; 16];
@@ -686,7 +737,7 @@ mod tests {
     #[test]
     fn the_gdt_is_in_guest_memory() {
         let memory = memory();
-        load(&memory, &valid(), "").unwrap();
+        load(&memory, &valid(), "", &[]).unwrap();
         for (index, descriptor) in GDT.iter().enumerate() {
             assert_eq!(
                 read_u64(&memory, GDT_ADDRESS + 8 * index as u64),
@@ -697,11 +748,13 @@ mod tests {
 
     #[test]
     fn a_command_line_must_fit_and_hold_no_nul() {
-        let longest = "a".repeat(COMMAND_LINE_SIZE - 1);
-        assert!(load(&memory(), &valid(), &longest).is_ok());
-        let long = "a".repeat(COMMAND_LINE_SIZE);
-        assert_eq!(load(&memory(), &valid(), &long), Err(Error::CommandLine));
-        assert_eq!(load(&memory(), &valid(), "a\0b"), Err(Error::CommandLine));
+        assert_eq!(command_line("", &[]), CONSOLE_AND_RESTART);
+        let load = |arguments: &str| load(&memory(), &valid(), arguments, &[]);
+        // After a space, and with a NUL at the end.
+        let longest = COMMAND_LINE_SIZE - CONSOLE_AND_RESTART.len() - 2;
+        assert!(load(&"a".repeat(longest)).is_ok());
+        assert_eq!(load(&"a".repeat(longest + 1)), Err(Error::CommandLine));
+        assert_eq!(load("a\0b"), Err(Error::CommandLine));
     }
 
     #[test]
@@ -889,7 +942,9 @@ mod tests {
 
     #[test]
     fn entering_reports_a_vcpu_that_fails() {
-        assert!(enter(&Vcpu::fake(PAGE_SIZE as usize), &entry_at(ENTRY)).is_err());
+        let vcpu = Vcpu::fake(PAGE_SIZE as usize);
+        assert!(enter(&vcpu, &entry_at(ENTRY)).is_err());
+        assert!(enter_code(&vcpu, ADDRESS).is_err());
     }
 
     #[test]
@@ -960,7 +1015,7 @@ mod tests {
     #[test]
     fn the_initramfs_sits_page_aligned_at_the_top_of_memory() {
         let memory = memory();
-        let entry = load(&memory, &valid(), "").unwrap();
+        let entry = load(&memory, &valid(), "", &[]).unwrap();
         let image = [0x5a; 5000];
         load_initramfs(&memory, &entry, &image).unwrap();
 
@@ -982,14 +1037,14 @@ mod tests {
     #[test]
     fn with_no_initramfs_the_kernel_is_told_of_no_modules() {
         let memory = memory();
-        load(&memory, &valid(), "").unwrap();
+        load(&memory, &valid(), "", &[]).unwrap();
         assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 12), 0);
     }
 
     #[test]
     fn an_initramfs_may_reach_down_to_the_kernel_but_not_over_it() {
         let memory = memory();
-        let entry = load(&memory, &valid(), "").unwrap();
+        let entry = load(&memory, &valid(), "", &[]).unwrap();
         let room = (SIZE as u64 - entry.kernel_end) & !(PAGE_SIZE - 1);
         let fits = vec![1; room as usize];
         assert_eq!(load_initramfs(&memory, &entry, &fits), Ok(()));
@@ -1013,7 +1068,7 @@ mod tests {
     #[test]
     fn the_memory_map_gives_only_what_the_guest_boots_with() {
         let memory = growable();
-        load(&memory, &valid(), "").unwrap();
+        load(&memory, &valid(), "", &[]).unwrap();
         assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 48), 2);
         assert_eq!(read_u64(&memory, MEMORY_MAP_ADDRESS + 24), HIGH_MEMORY);
         assert_eq!(
@@ -1025,7 +1080,7 @@ mod tests {
     #[test]
     fn the_initramfs_sits_at_the_top_of_what_the_guest_boots_with() {
         let memory = growable();
-        let entry = load(&memory, &valid(), "").unwrap();
+        let entry = load(&memory, &valid(), "", &[]).unwrap();
         load_initramfs(&memory, &entry, &[0x5a; 5000]).unwrap();
         assert_eq!(
             read_u64(&memory, MODULE_LIST_ADDRESS),
@@ -1040,7 +1095,7 @@ mod tests {
         let notes = entry_note(SIZE as u64 + 4);
         let file = elf(&[past, note_segment(notes.len())], &notes);
         assert!(matches!(
-            load(&growable(), &file, ""),
+            load(&growable(), &file, "", &[]),
             Err(Error::Memory(_))
         ));
     }
@@ -1048,6 +1103,9 @@ mod tests {
     #[test]
     fn memory_too_small_for_the_boot_data_is_refused() {
         let memory = GuestMemory::new(4096).unwrap();
-        assert!(matches!(load(&memory, &valid(), ""), Err(Error::Memory(_))));
+        assert!(matches!(
+            load(&memory, &valid(), "", &[]),
+            Err(Error::Memory(_))
+        ));
     }
 }

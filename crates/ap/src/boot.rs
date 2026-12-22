@@ -36,7 +36,7 @@ use vmm::input::{
 use vmm::net::Net;
 use vmm::serial::Serial;
 use vmm::vsock::{Connection, Vsock};
-use vmm::{GuestMemory, Interrupt, Ports, Stop, Vm, Waker, boot as loader};
+use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, Waker, boot as loader};
 
 use crate::fetch::{self, Client};
 use crate::filter::Filter;
@@ -64,16 +64,15 @@ const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
 /// share's device after those, then the network device and the desktop's
 /// display, keyboard, and pointer, if there are any, each with the next
-/// interrupt line, up to the last that the loader's MP table routes.
+/// interrupt line, up to the last that the kernel has.
 const LAST_LINE: u32 = loader::LINES as u32 - 1;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
-/// The kernel's command line. `initramfs_async=0` has the kernel unpack the
-/// initramfs, and free it, before it probes the devices. When the two
-/// overlap, what the probes allocate reuses the freed initramfs in some runs,
-/// and touches fresh pages in others, which the host then holds too. So one
-/// idle run held 1.8 MiB more than another of the same build.
-const COMMAND_LINE: &str =
-    "console=ttyS0 reboot=t initramfs_async=0 virtio_mmio.device=4K@0xd0000000:5";
+/// What `ap` tells the kernel of every machine. `initramfs_async=0` has the
+/// kernel unpack the initramfs, and free it, before it probes the devices.
+/// When the two overlap, what the probes allocate reuses the freed initramfs
+/// in some runs, and touches fresh pages in others, which the host then holds
+/// too. So one idle run held 1.8 MiB more than another of the same build.
+const ARGUMENTS: &str = "initramfs_async=0";
 const GUEST_CID: u64 = 3;
 #[cfg(target_os = "linux")]
 const RELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
@@ -937,7 +936,7 @@ fn boot_machine(
         return Err(Error::Failed("a share has no share server".to_owned()));
     }
     let share_count = serving.len();
-    let command_line = command_line(
+    let (arguments, devices) = kernel_arguments(
         &guest.layers,
         share_count,
         link.is_some(),
@@ -961,7 +960,8 @@ fn boot_machine(
     let vm = Vm::new(memory.map_err(vm_failed)?).map_err(vm_failed)?;
     vm.add_interrupt_controllers().map_err(vm_failed)?;
     let bad_kernel = |error: loader::Error| Error::Failed(format!("bad kernel: {error:?}"));
-    let entry = loader::load(vm.memory(), &guest.kernel, &command_line).map_err(bad_kernel)?;
+    let entry =
+        loader::load(vm.memory(), &guest.kernel, &arguments, &devices).map_err(bad_kernel)?;
     loader::load_initramfs(vm.memory(), &entry, &archive).map_err(bad_kernel)?;
     // The guest has its own copies now, and a run lasts long.
     drop(entries);
@@ -1041,7 +1041,9 @@ fn boot_machine(
             .collect();
         confine(&readable).map_err(|error| failed("can't confine ap", error))?;
     }
-    let stop = vcpu.run_waking(&guest.deadline, &mut machine, &waker);
+    // The kernel's log goes nowhere yet.
+    let mut serial = Serial::new();
+    let stop = vcpu.run_waking(&guest.deadline, &mut serial, &mut machine, &waker);
     if let (Some(screen), Some((display, _))) = (screen, &machine.display) {
         *screen = display.screen().map(<[u8]>::to_vec);
     }
@@ -1067,18 +1069,18 @@ fn mapped_memory(desktop: bool) -> usize {
     if desktop { DESKTOP_MEMORY } else { MEMORY }
 }
 
-/// The kernel command line: a slot for each layer's disk after the vsock
-/// device's, then one for each of the other devices, the order to stack the
-/// layers in, with a desktop, how much memory the guest can grow to, and
-/// where its compositor is, and if `calls`, that the agent may call an
-/// agent.
-fn command_line(
+/// What to tell the kernel: the order to stack the layers in, with a
+/// desktop, how much memory the guest can grow to, and where its compositor
+/// is, and if `calls`, that the agent may call an agent. Also the devices to
+/// tell it of: the vsock device, each layer's disk, and then each of the
+/// others.
+fn kernel_arguments(
     layers: &[Layer],
     shares: usize,
     network: bool,
     desktop: bool,
     calls: bool,
-) -> Result<String, Error> {
+) -> Result<(String, Vec<loader::Device>), Error> {
     // The network device takes a slot, and the desktop one for each of its
     // display, keyboard, and pointer.
     let others = usize::from(network) + 3 * usize::from(desktop);
@@ -1089,8 +1091,7 @@ fn command_line(
             layers.len() + shares
         )));
     }
-    let devices = shares + others;
-    let mut line = COMMAND_LINE.to_owned();
+    let mut arguments = ARGUMENTS.to_owned();
     let mut names = Vec::new();
     for layer in layers {
         let name = root::name(&layer.digest);
@@ -1102,26 +1103,27 @@ fn command_line(
         }
         names.push(name);
     }
-    for slot in 1..=(layers.len() + devices) as u64 {
-        let address = DEVICE_ADDRESS + slot * DEVICE_SIZE;
-        let irq = LINE as u64 + slot;
-        line.push_str(&format!(" virtio_mmio.device=4K@{address:#x}:{irq}"));
-    }
+    let devices = (0..=(layers.len() + shares + others) as u32)
+        .map(|slot| loader::Device {
+            address: DEVICE_ADDRESS + u64::from(slot) * DEVICE_SIZE,
+            line: LINE + slot,
+        })
+        .collect();
     if !names.is_empty() {
-        line.push(' ');
-        line.push_str(&root::parameter(&names));
+        arguments.push(' ');
+        arguments.push_str(&root::parameter(&names));
     }
     if desktop {
-        line.push(' ');
-        line.push_str(&root::memory_parameter(DESKTOP_MEMORY));
-        line.push(' ');
-        line.push_str(&root::compositor_parameter(COMPOSITOR));
+        arguments.push(' ');
+        arguments.push_str(&root::memory_parameter(DESKTOP_MEMORY));
+        arguments.push(' ');
+        arguments.push_str(&root::compositor_parameter(COMPOSITOR));
     }
     if calls {
-        line.push(' ');
-        line.push_str(&root::calls_parameter());
+        arguments.push(' ');
+        arguments.push_str(&root::calls_parameter());
     }
-    Ok(line)
+    Ok((arguments, devices))
 }
 
 fn request_frame(request: &ToGuest) -> Result<Vec<u8>, Error> {
@@ -1136,11 +1138,10 @@ fn failed(context: &str, error: io::Error) -> Error {
     Error::Failed(format!("{context}: {error}"))
 }
 
-/// The serial port, the vsock device, the layers' disks, the shares'
-/// devices, the network device, the desktop's devices, and the host's end of
-/// the channel. It all runs on the vCPU thread, during the guest's exits.
+/// The vsock device, the layers' disks, the shares' devices, the network
+/// device, the desktop's devices, and the host's end of the channel. It all
+/// runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm, F, I> {
-    serial: Serial,
     vsock: Vsock,
     /// Each layer's disk, bottom first, and its interrupt.
     disks: Vec<(Block, I)>,
@@ -1203,7 +1204,7 @@ struct Machine<'vm, F, I> {
 /// nothing.
 trait Clock {
     fn now(&self) -> Instant;
-    /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
+    /// Has [`Bus::woken`] run at `at`, or soon after, in place of any
     /// time set before, or at no time for `None`.
     fn wake_at(&self, at: Option<Instant>);
 }
@@ -1383,7 +1384,6 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             (None, None) => &[PORT],
         };
         Machine {
-            serial: Serial::new(),
             vsock: Vsock::new(GUEST_CID, ports),
             disks,
             shares,
@@ -2117,15 +2117,7 @@ fn printable(release: &[u8]) -> Option<String> {
         .then(|| String::from_utf8_lossy(release).into_owned())
 }
 
-impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
-    fn write(&mut self, port: u16, data: &[u8]) {
-        self.serial.write(port, data);
-    }
-
-    fn read(&mut self, port: u16, data: &mut [u8]) -> bool {
-        self.serial.read(port, data)
-    }
-
+impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
     fn mmio_write(&mut self, address: u64, data: &[u8]) {
         let Some((slot, offset)) = device_offset(address) else {
             return;
@@ -2327,22 +2319,37 @@ mod tests {
         }
     }
 
+    /// The devices at the first `count` slots, each with its address and
+    /// line written out.
+    fn slots(count: usize) -> Vec<loader::Device> {
+        [
+            (0xd000_0000, 5),
+            (0xd000_1000, 6),
+            (0xd000_2000, 7),
+            (0xd000_3000, 8),
+        ][..count]
+            .iter()
+            .map(|&(address, line)| loader::Device { address, line })
+            .collect()
+    }
+
     #[test]
-    fn a_machine_without_layers_keeps_its_command_line() {
+    fn a_machine_without_layers_has_only_the_vsock_device() {
         assert_eq!(
-            command_line(&[], 0, false, false, false).unwrap(),
-            COMMAND_LINE
+            kernel_arguments(&[], 0, false, false, false).unwrap(),
+            (ARGUMENTS.to_owned(), slots(1))
         );
     }
 
     #[test]
     fn the_kernel_unpacks_the_initramfs_before_it_probes_devices() {
         for desktop in [false, true] {
-            let line = command_line(&[], 0, true, desktop, false).unwrap();
+            let (arguments, _) = kernel_arguments(&[], 0, true, desktop, false).unwrap();
             assert!(
-                line.split(' ')
+                arguments
+                    .split(' ')
                     .any(|parameter| parameter == "initramfs_async=0"),
-                "{line}"
+                "{arguments}"
             );
         }
     }
@@ -2350,73 +2357,69 @@ mod tests {
     #[test]
     fn each_layer_gets_the_next_slot_and_line_and_keeps_its_place() {
         let top = "b".repeat(64);
-        let line = command_line(&[layer("a1"), layer(&top)], 0, false, false, false).unwrap();
-        assert_eq!(
-            line,
-            format!(
-                "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
-                 virtio_mmio.device=4K@0xd0002000:7 ap.layers=a1,{}",
-                &top[..root::NAME_LEN]
-            )
-        );
-        assert_eq!(root::order(&line), ["a1", &top[..root::NAME_LEN]]);
+        let layers = [layer("a1"), layer(&top)];
+        let (arguments, devices) = kernel_arguments(&layers, 0, false, false, false).unwrap();
+        let name = &top[..root::NAME_LEN];
+        assert_eq!(arguments, format!("{ARGUMENTS} ap.layers=a1,{name}"));
+        assert_eq!(devices, slots(3));
+        assert_eq!(root::order(&arguments), ["a1", name]);
     }
 
     #[test]
-    fn the_last_line_is_the_ioapic_s_last() {
+    fn the_last_device_takes_the_kernel_s_last_line() {
         let most: Vec<Layer> = (0..MAX_DEVICES).map(|_| layer("ab")).collect();
         let stack = |count: usize| vec!["ab"; count].join(",");
-        assert!(
-            command_line(&most, 0, false, false, false)
-                .unwrap()
-                .ends_with(&format!(":23 ap.layers={}", stack(18)))
-        );
+        let last = loader::Device {
+            address: 0xd001_2000,
+            line: 23,
+        };
+        let (arguments, devices) = kernel_arguments(&most, 0, false, false, false).unwrap();
+        assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(18)));
+        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
-        let error = command_line(&too_many, 0, false, false, false)
+        let error = kernel_arguments(&too_many, 0, false, false, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("at most 18 layers and shares"), "{error}");
-        let error = command_line(&most, 1, false, false, false)
+        let error = kernel_arguments(&most, 1, false, false, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("this one has 19"), "{error}");
         // The network device takes the last slot.
-        let error = command_line(&most, 0, true, false, false)
+        let error = kernel_arguments(&most, 0, true, false, false)
             .unwrap_err()
             .to_string();
         assert!(
             error.contains("at most 17 layers and shares for now, and this one has 18"),
             "{error}"
         );
-        assert!(
-            command_line(&most[1..], 0, true, false, false)
-                .unwrap()
-                .ends_with(&format!(":23 ap.layers={}", stack(17)))
-        );
+        let (arguments, devices) = kernel_arguments(&most[1..], 0, true, false, false).unwrap();
+        assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(17)));
+        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
         // So do the desktop's three devices, after the network device.
-        let error = command_line(&most[3..], 0, true, true, false)
+        let error = kernel_arguments(&most[3..], 0, true, true, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("at most 14 layers and shares"), "{error}");
-        assert!(
-            command_line(&most[4..], 0, true, true, false)
-                .unwrap()
-                .ends_with(&format!(
-                    ":22 virtio_mmio.device=4K@0xd0012000:23 ap.layers={} ap.memory=2147483648 \
+        let (arguments, devices) = kernel_arguments(&most[4..], 0, true, true, false).unwrap();
+        assert_eq!(
+            arguments,
+            format!(
+                "{ARGUMENTS} ap.layers={} ap.memory=2147483648 \
                  ap.compositor=/usr/lib/ap/compositor",
-                    stack(14)
-                ))
+                stack(14)
+            )
         );
+        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
     }
 
     #[test]
     fn only_a_machine_with_a_desktop_has_its_slots() {
         assert_eq!(
-            command_line(&[], 0, false, true, false).unwrap(),
-            format!(
-                "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
-                 virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8 \
-                 ap.memory=2147483648 ap.compositor=/usr/lib/ap/compositor"
+            kernel_arguments(&[], 0, false, true, false).unwrap(),
+            (
+                format!("{ARGUMENTS} ap.memory=2147483648 ap.compositor=/usr/lib/ap/compositor"),
+                slots(4)
             )
         );
     }
@@ -2424,19 +2427,12 @@ mod tests {
     #[test]
     fn each_share_gets_a_slot_and_line_after_the_layers() {
         assert_eq!(
-            command_line(&[], 2, false, false, false).unwrap(),
-            format!(
-                "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
-                 virtio_mmio.device=4K@0xd0002000:7"
-            )
+            kernel_arguments(&[], 2, false, false, false).unwrap(),
+            (ARGUMENTS.to_owned(), slots(3))
         );
-        let line = command_line(&[layer("a1")], 1, false, false, false).unwrap();
         assert_eq!(
-            line,
-            format!(
-                "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
-                 virtio_mmio.device=4K@0xd0002000:7 ap.layers=a1"
-            )
+            kernel_arguments(&[layer("a1")], 1, false, false, false).unwrap(),
+            (format!("{ARGUMENTS} ap.layers=a1"), slots(3))
         );
     }
 
@@ -2444,7 +2440,7 @@ mod tests {
     fn a_digest_that_could_break_the_command_line_is_refused() {
         for digest in ["", "a b", "a,b", "a=b"] {
             assert!(
-                command_line(&[layer(digest)], 0, false, false, false).is_err(),
+                kernel_arguments(&[layer(digest)], 0, false, false, false).is_err(),
                 "{digest:?}"
             );
         }
@@ -3818,21 +3814,6 @@ mod tests {
     }
 
     #[test]
-    fn the_serial_port_logs_and_answers_its_own_registers() {
-        let memory = memory();
-        let mut machine = Driver::new(&memory, no_parts(), None, None).machine;
-        machine.write(0x3f8, b"h");
-        assert_eq!(machine.serial.output(), b"h");
-        let mut status = [0];
-        assert!(machine.read(0x3fd, &mut status));
-        assert_eq!(status[0] & 0x60, 0x60);
-        // A port with nothing behind it reads as all ones.
-        let mut nothing = [0];
-        assert!(machine.read(0x80, &mut nothing));
-        assert_eq!(nothing, [0xff]);
-    }
-
-    #[test]
     fn a_guest_access_past_its_memory_reaches_no_memory() {
         let memory = memory();
         let mut machine = Driver::new(&memory, no_parts(), None, None).machine;
@@ -4092,12 +4073,12 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_says_whether_the_agent_may_call_an_agent() {
+    fn the_arguments_say_whether_the_agent_may_call_an_agent() {
         for desktop in [false, true] {
-            let line = command_line(&[], 0, true, desktop, true).unwrap();
-            assert!(root::calls(&line), "{line}");
-            let line = command_line(&[], 0, true, desktop, false).unwrap();
-            assert!(!root::calls(&line), "{line}");
+            let (arguments, _) = kernel_arguments(&[], 0, true, desktop, true).unwrap();
+            assert!(root::calls(&arguments), "{arguments}");
+            let (arguments, _) = kernel_arguments(&[], 0, true, desktop, false).unwrap();
+            assert!(!root::calls(&arguments), "{arguments}");
         }
     }
 

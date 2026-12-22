@@ -9,54 +9,61 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 use t1::started::{Started, stopped};
 use vmm::deadline::Deadline;
-use vmm::{GuestMemory, Ports, Stop, Vcpu, Vm, Waker};
+use vmm::serial::Serial;
+use vmm::{Bus, GuestMemory, Stop, Vcpu, Vm, Waker, boot};
 
 const PAGE: usize = 4096;
 const ENTRY: u64 = 0x1000;
-const PORT: u16 = 0x10;
+/// Past the guest's 16 KiB of RAM, so it is on the bus.
+const ADDRESS: u64 = 0x8000;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
 /// A timeout far longer than the time to a guest's first exit. A busy machine
 /// can stretch that time past `SHORT_TIMEOUT`.
 const EXITING_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Writes 0x42 to `PORT`, and halts.
-const OUT_AND_HALT: [u8; 7] = [
-    0xba, 0x10, 0x00, // mov dx, 0x10
+/// Writes 0x42 to `ADDRESS`, and halts.
+const WRITE_AND_HALT: [u8; 6] = [
     0xb0, 0x42, // mov al, 0x42
-    0xee, // out dx, al
+    0xa2, 0x00, 0x80, // mov [0x8000], al
     HLT,
 ];
 const HLT: u8 = 0xf4;
 
-/// Starts `code` in real mode at `ENTRY`.
+/// A device that hands what the guest writes to a callback.
+struct OnWrite<F>(F);
+
+impl<F: FnMut(u64, &[u8])> Bus for OnWrite<F> {
+    fn mmio_write(&mut self, address: u64, data: &[u8]) {
+        (self.0)(address, data);
+    }
+}
+
+/// Runs the guest until it stops. `out` gets each write to an address outside
+/// its RAM.
+fn run(vcpu: &mut Vcpu, timeout: Duration, out: impl FnMut(u64, &[u8])) -> Stop {
+    vcpu.run(timeout, &mut Serial::new(), &mut OnWrite(out))
+        .unwrap()
+}
+
+/// Starts `code` at `ENTRY`.
 fn guest(code: &[u8]) -> (Vm, Vcpu) {
     let vm = Vm::new(GuestMemory::new(4 * PAGE).unwrap()).unwrap();
     vm.memory().write(ENTRY, code).unwrap();
     let vcpu = vm.create_vcpu().unwrap();
-
-    let mut sregs = vcpu.sregs().unwrap();
-    sregs.cs.base = 0;
-    sregs.cs.selector = 0;
-    vcpu.set_sregs(&sregs).unwrap();
-
-    let mut regs = vcpu.regs().unwrap();
-    regs.rip = ENTRY;
-    // Bit 1 of RFLAGS is reserved, and must be set.
-    regs.rflags = 2;
-    vcpu.set_regs(&regs).unwrap();
+    boot::enter_code(&vcpu, ENTRY).unwrap();
     (vm, vcpu)
 }
 
 #[test]
-fn guest_writes_a_byte_to_a_port_and_halts() {
-    let (_vm, mut vcpu) = guest(&OUT_AND_HALT);
+fn guest_writes_a_byte_to_a_device_and_halts() {
+    let (_vm, mut vcpu) = guest(&WRITE_AND_HALT);
     let mut writes = Vec::new();
-    let stop = vcpu
-        .run(TIMEOUT, |port, bytes| writes.push((port, bytes.to_vec())))
-        .unwrap();
+    let stop = run(&mut vcpu, TIMEOUT, |address, bytes| {
+        writes.push((address, bytes.to_vec()));
+    });
     assert_eq!(stop, Stop::Halted);
-    assert_eq!(writes, [(PORT, vec![0x42])]);
+    assert_eq!(writes, [(ADDRESS, vec![0x42])]);
 }
 
 #[test]
@@ -64,19 +71,18 @@ fn a_guest_that_spins_is_stopped_at_the_timeout() {
     // jmp $
     let (_vm, mut vcpu) = guest(&[0xeb, 0xfe]);
     let start = Instant::now();
-    let stop = vcpu.run(SHORT_TIMEOUT, |_, _| {}).unwrap();
-    assert_eq!(stop, Stop::TimedOut);
+    assert_eq!(run(&mut vcpu, SHORT_TIMEOUT, |_, _| {}), Stop::TimedOut);
     assert!(start.elapsed() >= SHORT_TIMEOUT);
     assert!(start.elapsed() < TIMEOUT);
 }
 
 #[test]
 fn a_guest_that_keeps_exiting_is_stopped_at_the_timeout() {
-    // out dx, al, then jump back to it.
-    let (_vm, mut vcpu) = guest(&[0xee, 0xeb, 0xfd]);
+    // mov [0x8000], al, then jump back to it.
+    let (_vm, mut vcpu) = guest(&[0xa2, 0x00, 0x80, 0xeb, 0xfb]);
     let start = Instant::now();
     let mut writes = 0_u64;
-    let stop = vcpu.run(EXITING_TIMEOUT, |_, _| writes += 1).unwrap();
+    let stop = run(&mut vcpu, EXITING_TIMEOUT, |_, _| writes += 1);
     assert_eq!(stop, Stop::TimedOut);
     assert!(writes > 0);
     assert!(start.elapsed() < TIMEOUT);
@@ -85,20 +91,18 @@ fn a_guest_that_keeps_exiting_is_stopped_at_the_timeout() {
 #[test]
 fn a_vcpu_can_run_again_after_a_timeout() {
     let (vm, mut vcpu) = guest(&[0xeb, 0xfe]);
-    assert_eq!(vcpu.run(SHORT_TIMEOUT, |_, _| {}).unwrap(), Stop::TimedOut);
+    assert_eq!(run(&mut vcpu, SHORT_TIMEOUT, |_, _| {}), Stop::TimedOut);
     vm.memory().write(ENTRY, &[HLT]).unwrap();
-    let mut regs = vcpu.regs().unwrap();
-    regs.rip = ENTRY;
-    vcpu.set_regs(&regs).unwrap();
-    assert_eq!(vcpu.run(TIMEOUT, |_, _| {}).unwrap(), Stop::Halted);
+    boot::enter_code(&vcpu, ENTRY).unwrap();
+    assert_eq!(run(&mut vcpu, TIMEOUT, |_, _| {}), Stop::Halted);
 }
 
 #[test]
-fn a_port_read_is_reported_as_unhandled() {
-    // in al, dx
-    let (_vm, mut vcpu) = guest(&[0xec, HLT]);
-    let stop = vcpu.run(TIMEOUT, |_, _| {}).unwrap();
-    assert_eq!(stop, Stop::Unhandled(2));
+fn an_exit_the_vmm_doesn_t_handle_is_reported() {
+    // mov ax, 0x8000, then jmp ax, to where there is no code to fetch.
+    let (_vm, mut vcpu) = guest(&[0xb8, 0x00, 0x80, 0xff, 0xe0]);
+    // KVM_EXIT_INTERNAL_ERROR.
+    assert_eq!(run(&mut vcpu, TIMEOUT, |_, _| {}), Stop::Unhandled(17));
 }
 
 #[test]
@@ -107,38 +111,35 @@ fn a_triple_fault_is_a_shutdown() {
         0x0f, 0x01, 0x1e, 0x00, 0x20, // lidt [0x2000], which is all zeroes
         0xcc, // int3, which now has nowhere to go
     ]);
-    assert_eq!(vcpu.run(TIMEOUT, |_, _| {}).unwrap(), Stop::Shutdown);
+    assert_eq!(run(&mut vcpu, TIMEOUT, |_, _| {}), Stop::Shutdown);
 }
 
 #[test]
 fn memory_with_no_device_ignores_writes_and_reads_as_all_ones() {
-    // Past the 16 KiB of RAM.
-    let (_vm, mut vcpu) = guest(&[
+    let (vm, mut vcpu) = guest(&[
         0xb0, 0x00, // mov al, 0
         0xa2, 0x00, 0x80, // mov [0x8000], al
         0xa0, 0x00, 0x80, // mov al, [0x8000]
-        0xba, 0x10, 0x00, // mov dx, 0x10
-        0xee, // out dx, al
+        0xa2, 0x00, 0x20, // mov [0x2000], al
         HLT,
     ]);
-    let mut writes = Vec::new();
-    let stop = vcpu
-        .run(TIMEOUT, |port, bytes| writes.push((port, bytes.to_vec())))
-        .unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut Serial::new(), &mut ()).unwrap();
     assert_eq!(stop, Stop::Halted);
-    assert_eq!(writes, [(PORT, vec![0xff])]);
+    let mut read = [0];
+    vm.memory().read(0x2000, &mut read).unwrap();
+    assert_eq!(read, [0xff]);
 }
 
 #[test]
 fn a_vcpu_keeps_guest_memory_alive_after_its_vm_is_dropped() {
-    let (vm, mut vcpu) = guest(&OUT_AND_HALT);
+    let (vm, mut vcpu) = guest(&WRITE_AND_HALT);
     drop(vm);
     let mut writes = Vec::new();
-    let stop = vcpu
-        .run(TIMEOUT, |port, bytes| writes.push((port, bytes.to_vec())))
-        .unwrap();
+    let stop = run(&mut vcpu, TIMEOUT, |address, bytes| {
+        writes.push((address, bytes.to_vec()));
+    });
     assert_eq!(stop, Stop::Halted);
-    assert_eq!(writes, [(PORT, vec![0x42])]);
+    assert_eq!(writes, [(ADDRESS, vec![0x42])]);
 }
 
 unsafe extern "C" {
@@ -163,14 +164,14 @@ fn a_blocked_kick_signal_does_not_defeat_the_timeout() {
         );
         let (_vm, mut vcpu) = guest(&[0xeb, 0xfe]);
         sender
-            .send(vcpu.run(SHORT_TIMEOUT, |_, _| {}).unwrap())
+            .send(run(&mut vcpu, SHORT_TIMEOUT, |_, _| {}))
             .unwrap();
     });
     assert_eq!(receiver.recv_timeout(TIMEOUT).unwrap(), Stop::TimedOut);
 }
 
 #[test]
-fn a_panic_in_the_port_callback_unwinds_at_once_and_restores_the_signal_mask() {
+fn a_panic_in_the_device_callback_unwinds_at_once_and_restores_the_signal_mask() {
     const SIG_BLOCK: i32 = 0;
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -181,9 +182,11 @@ fn a_panic_in_the_port_callback_unwinds_at_once_and_restores_the_signal_mask() {
             unsafe { pthread_sigmask(SIG_BLOCK, &blocked, std::ptr::null_mut()) },
             0
         );
-        let (_vm, mut vcpu) = guest(&OUT_AND_HALT);
+        let (_vm, mut vcpu) = guest(&WRITE_AND_HALT);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            vcpu.run(Duration::from_secs(3600), |_, _| panic!("callback"))
+            run(&mut vcpu, Duration::from_secs(3600), |_, _| {
+                panic!("callback")
+            })
         }));
         assert!(result.is_err());
         let mut current = [0_u64; 16];
@@ -282,19 +285,8 @@ fn stopped_guest_process() {
     // SAFETY: `raise` takes and returns a plain integer.
     assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
     let stop = vcpu
-        .run_waking(&deadline, &mut NoPorts, &Waker::default())
+        .run_waking(&deadline, &mut Serial::new(), &mut (), &Waker::default())
         .unwrap();
     assert_eq!(stop, Stop::TimedOut);
     fs::write(report, start.elapsed().as_millis().to_string()).unwrap();
-}
-
-/// Ports with nothing behind them.
-struct NoPorts;
-
-impl Ports for NoPorts {
-    fn write(&mut self, _port: u16, _data: &[u8]) {}
-
-    fn read(&mut self, _port: u16, _data: &mut [u8]) -> bool {
-        false
-    }
 }

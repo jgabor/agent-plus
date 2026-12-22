@@ -69,7 +69,9 @@ pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<libc::stat
 }
 
 /// What `fstat` says of the one entry `name` in `directory`, read without
-/// opening it. A symlink is read as itself.
+/// opening it. A symlink is read as itself. Neither the filter nor Landlock
+/// checks the name, and it shows no more than `fstat` after an `O_PATH`
+/// open, which Landlock doesn't check either.
 pub fn stat_entry(directory: BorrowedFd, name: &[u8]) -> io::Result<libc::stat> {
     if name.contains(&b'/') {
         return Err(io::Error::from_raw_os_error(libc::EXDEV));

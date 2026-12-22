@@ -437,24 +437,15 @@ pub fn url_rules(network: &Network, name: &str) -> bool {
 /// Whether a `+` host rule of `network` covers a connection to `name` on
 /// `port` with a narrower `-` rule beneath it, so that the proxy decrypts
 /// TLS to `name` and checks each request's host, because a client can reuse
-/// one connection for several names. A name rule must allow the connection,
-/// and [`NetworkRule::narrows`] decides which rule is narrower. The default
-/// is never the `+` rule, and a harness host, one of `harness`, is never
-/// decrypted for a rule. A name is in any case, with or without a final dot.
+/// one connection for several names, as [`Network::narrowed`] decides. A
+/// harness host, one of `harness`, is never decrypted for a rule. A name is
+/// in any case, with or without a final dot.
 pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> bool {
     let name = &normal_host(name);
     if harness.iter().any(|host| host.eq_ignore_ascii_case(name)) {
         return false;
     }
-    let allowed = name_rule(&network.rules, name, port, None);
-    if !allowed.is_some_and(|rule| rule.sign == Sign::Allow) {
-        return false;
-    }
-    (network.rules.iter()).any(|broad| {
-        matches!(&broad.destination, Destination::Host { name: broad_name, .. }
-            if name == broad_name || name_under(name, broad_name))
-            && (network.rules.iter()).any(|narrow| narrow.narrows(broad, port))
-    })
+    network.narrowed(name, port)
 }
 
 /// How the proxy decides whether it may open `connection`, to a host with

@@ -234,6 +234,64 @@ impl Network {
         })
     }
 
+    /// Whether a `+` host rule covers a connection to `host` on `port` with a
+    /// narrower `-` rule beneath it, by the decryption under NETWORK in
+    /// SPEC.md. A name rule must allow the connection, and
+    /// [`NetworkRule::narrows`] decides which rule is narrower. The default
+    /// is never the `+` rule. `host` is [`crate::normal_host`].
+    pub fn narrowed(&self, host: &str, port: u16) -> bool {
+        let allowed = name_rule(&self.rules, host, port, None);
+        allowed.is_some_and(|rule| rule.sign == Sign::Allow)
+            && (self.rules.iter()).any(|broad| {
+                matches!(&broad.destination, Destination::Host { name, .. }
+                    if host == name || under(host, name))
+                    && (self.rules.iter()).any(|narrow| narrow.narrows(broad, port))
+            })
+    }
+
+    /// Whether the proxy checks less of some traffic that these rules still
+    /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
+    /// was its host's last URL rule, or it had a narrower `-` rule beneath
+    /// it. `harness` is the harness's hosts, which stay allowed wherever no
+    /// rule decides.
+    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule, harness: &[&str]) -> bool {
+        match &gone.destination {
+            Destination::Url { host, .. } => {
+                let own = harness.iter().any(|own| own.eq_ignore_ascii_case(host));
+                let now = Network {
+                    default: if own { Sign::Allow } else { self.default },
+                    rules: self.rules.clone(),
+                };
+                !url_rules(&self.rules, host) && !now.denies(host)
+            }
+            // A name that no rule names is decided as the nearest name above
+            // it that one does, so these are every name `gone` covers.
+            Destination::Host { name: broad, .. } => {
+                let (ports, _) = before.cases();
+                let names = before
+                    .rules
+                    .iter()
+                    .filter_map(|rule| match &rule.destination {
+                        Destination::Host { name, .. } if name == broad || under(name, broad) => {
+                            Some(name)
+                        }
+                        _ => None,
+                    });
+                names.into_iter().any(|name| {
+                    !self.denies(name)
+                        && ports.iter().any(|&port| {
+                            let now = name_rule(&self.rules, name, port, None);
+                            now.map_or(self.default, |rule| rule.sign) == Sign::Allow
+                                && before.narrowed(name, port)
+                                && !self.narrowed(name, port)
+                                && (before.rules.iter()).any(|rule| rule.narrows(gone, port))
+                        })
+                })
+            }
+            Destination::Address { .. } => false,
+        }
+    }
+
     /// Each port and path a rule names, and one that none names, so that
     /// every way a request can match the rules gets tried.
     fn cases(&self) -> (Vec<u16>, Vec<String>) {

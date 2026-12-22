@@ -1947,8 +1947,9 @@ impl Cow {
         Ok(attr_out(&stat, self.owner))
     }
 
-    /// The attributes of the file that the handle in `body`, a `struct
-    /// fuse_getattr_in`, holds open as `node`.
+    /// The attributes of the file that the handle in `body` holds open as
+    /// `node`. `struct fuse_getattr_in` and `struct fuse_setattr_in` have it
+    /// at the same place.
     fn held_attributes(&self, node: u64, body: &[u8]) -> Result<libc::stat, i32> {
         let Some(Handle::File { fd, mode, .. }) =
             self.handles.get(&u64_at(body, 8).ok_or(libc::EINVAL)?)
@@ -2786,16 +2787,10 @@ impl Cow {
                 .times
                 .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
-        let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-        stat.st_ino = node;
         if valid & FATTR_MODE != 0 {
             self.set_handle_modes(node, libc::S_IFREG | word(68)? & PERMISSIONS);
         }
-        let Some(Handle::File { mode, .. }) = self.handles.get(&handle) else {
-            return Err(libc::EIO);
-        };
-        stat.st_mode = *mode;
-        Ok(attr_out(&stat, self.owner))
+        Ok(attr_out(&self.held_attributes(node, body)?, self.owner))
     }
 
     /// Gives each handle the guest has open on `node` the mode `mode`, for

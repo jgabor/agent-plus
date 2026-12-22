@@ -45,7 +45,13 @@ fn a_dynamically_linked_ap_refuses_to_boot_and_exits_125() {
         assert_eq!(output.status.code(), Some(125), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("dynamically linked"), "{stderr}");
+        assert!(
+            stderr.contains(
+                "this ap is dynamically linked, so it can't run as the guest's init; \
+                 build it with `--target x86_64-unknown-linux-musl`"
+            ),
+            "{stderr}"
+        );
     }
 }
 

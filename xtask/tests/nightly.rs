@@ -30,7 +30,7 @@ const REPORT_ISSUE: &str =
     "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true}]";
 const WAITING: &str = "[{\"number\":30,\"title\":\"Promises that end in a colon\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":31,\"title\":\"Something else\",\"labels\":[{\"name\":\"auto:pr\"}],\"isPinned\":false}]";
 const WAITING_FOR_EITHER: &str = "[{\"number\":30,\"title\":\"Ready\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":32,\"title\":\"Stuck\",\"labels\":[{\"name\":\"answer-needed\"}],\"isPinned\":false}]";
-const CHECKS_PASSED: &str = "\nChecks: 3 passed, 8 skipped (`t2`, `release`, `harnesses`, `mcp`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
+const CHECKS_PASSED: &str = "\nChecks: 3 passed, 9 skipped (`t2`, `release`, `cargo-install`, `harnesses`, `mcp`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
 
 /// The fake `boat`, first on `PATH` in every test, so that no test reaches
 /// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
@@ -177,7 +177,7 @@ fn check_state(comment: &str, name: &str) -> &'static str {
         .filter(|w| ["passed", "failed", "skipped"].contains(&w[1].trim_end_matches(',')))
         .filter_map(|w| w[0].parse::<usize>().ok())
         .sum();
-    assert_eq!(counted, 11, "{comment}");
+    assert_eq!(counted, 12, "{comment}");
     let name = format!("`{name}`");
     for (word, state) in [("failed", "fail"), ("skipped", "skip")] {
         let names = line
@@ -1859,6 +1859,29 @@ fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
     );
 }
 
+/// The script takes the README's command itself, so the nightly only runs it
+/// and reports how it ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_nightly_runs_the_readme_s_cargo_install_command() {
+    for (name, script, exit, state) in [
+        ("cargo-install", "#!/bin/sh\n", 0, "pass"),
+        ("cargo-install-fails", "#!/bin/sh\nexit 1\n", 1, "fail"),
+    ] {
+        let repo = Repo::with(
+            name,
+            "fn main() {}\n",
+            &[("harness/cargo-install.sh", script)],
+        );
+        let output = repo.xtask(&["nightly"]);
+        assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
+        let comment = repo.comment();
+        assert_eq!(check_state(&comment, "cargo-install"), state, "{comment}");
+        let calls = fs::read_to_string(repo.bin.join("systemd-calls")).unwrap();
+        assert!(calls.contains("RuntimeMaxSec=900 "), "{calls}");
+    }
+}
+
 #[test]
 fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
     let repo = channels_repo(
@@ -2409,7 +2432,7 @@ fn a_reporting_error_still_prints_check_summaries() {
         assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
         assert!(stderr(&output).contains(error), "{}", stderr(&output));
         let expected = format!(
-            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\n"
+            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip cargo-install\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\n"
         );
         assert!(stdout(&output).ends_with(&expected), "{}", stdout(&output));
     };

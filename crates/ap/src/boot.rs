@@ -507,7 +507,7 @@ impl fmt::Display for Error {
             Error::DynamicallyLinked => write!(
                 f,
                 "this ap is dynamically linked, so it can't run as the guest's init; \
-                 use a static build for x86_64-unknown-linux-musl"
+                 build it with `--target x86_64-unknown-linux-musl`"
             ),
             Error::Kvm(error) => write!(f, "can't open {KVM}: {error}"),
             Error::TimedOut => write!(f, "the guest didn't finish before the timeout"),

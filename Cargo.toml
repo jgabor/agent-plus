@@ -4,6 +4,9 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
+# The one Rust that the checks build with, as rust-toolchain.toml pins it.
+# `cargo install` doesn't read that file.
+rust-version = "1.100.0"
 license = "Apache-2.0"
 publish = false
 

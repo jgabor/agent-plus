@@ -31,7 +31,7 @@ edit those issues.
 3. When you wake, read the `exit` line. If it says `exit 0`, reply
    `nightly: pass` and stop.
 
-4. Find the steps that failed from the final nightly summary block (the 11
+4. Find the steps that failed from the final nightly summary block (the 12
    `{state} <step>` lines from `bench` through `sandbox` at the end of the
    run), as a deduplicated set. This ignores `gate.rs`'s earlier `fail t2`
    line and any `fail t2` printed during a bisect's `prepare`:
@@ -39,7 +39,7 @@ edit those issues.
    ```sh
    awk '
      /^(pass|fail|skip) bench$/ { gen++; n = 0; in_summary = 1; complete = 0 }
-     in_summary && /^fail (bench|gate|t2|release|harnesses|mcp|t3|journey|fuzz|mutation|sandbox)$/ {
+     in_summary && /^fail (bench|gate|t2|release|cargo-install|harnesses|mcp|t3|journey|fuzz|mutation|sandbox)$/ {
        if (seen[$2] != gen) { seen[$2] = gen; failed[++n] = $2 }
      }
      in_summary && /^(pass|fail|skip) sandbox$/ { in_summary = 0; complete = 1 }
@@ -138,6 +138,7 @@ edit those issues.
    | `bench` | `xtask/src/bench.rs` |
    | `gate` | `xtask/src/gate.rs` |
    | `t2`, `release`, `mcp`, `t3` | `xtask/src/nightly.rs` |
+   | `cargo-install` | `harness/cargo-install.sh` |
    | `harnesses` | failing channel's script: `harness/journey/08-harnesses.sh` (`claude`, `codex`), `harness/journey/19-antigravity.sh` (`antigravity`), `harness/journey/22-opencode.sh` (`opencode`), or all three if unknown |
    | `journey` | `xtask/src/journey.rs` |
    | `fuzz` | `xtask/src/fuzz.rs` |

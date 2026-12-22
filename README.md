@@ -31,8 +31,25 @@ each step in more depth.
 
 ### Install
 
-Installation instructions will come with the first release. `ap` will ship
-as one binary for each supported host:
+There is no release yet. On Linux x86_64, you can build `ap` from `main` with
+[Rust](https://rustup.rs). First add the standard library of the target that
+`ap` is built for:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+```
+
+Then build and install it:
+
+```sh
+cargo install --git https://github.com/jgabor/agent-plus --locked \
+  --target x86_64-unknown-linux-musl ap
+```
+
+Keep `--target`. `ap` also runs inside each machine, as its first program, so
+it has to be static. What Cargo builds without the flag isn't.
+
+From the first release, `ap` will ship as one binary for each supported host:
 
 | Host | Status |
 |---|---|

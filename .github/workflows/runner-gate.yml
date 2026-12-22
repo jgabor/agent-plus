@@ -1,7 +1,7 @@
 # Runs the gate on a GitHub-hosted runner at each push to `main`, so that a
 # fault that shows only there is found within one merge of the commit that
-# brought it. It decides no merge, and it posts no status. When a job fails or
-# runs out of time, one open issue says so.
+# brought it. It decides no merge, and it posts no status. When the gate fails
+# or runs out of time in either job, one open issue says so.
 #
 # The gate and T2 jobs run the repository's code, each with a token that can
 # only read. T2 has a job of its own because it takes longer than any other

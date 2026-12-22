@@ -2057,21 +2057,22 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 
 /// The row `row` of a terminal, cleared, with as much of `text` as fits
 /// before column `columns`, the last, so that it never wraps or scrolls.
-/// It first ends any synchronized update that the guest began, in which the
-/// terminal would draw nothing of this until it timed out. Then it saves the
-/// cursor and how text is drawn, and puts them back after. In between, the
-/// cursor's position counts from the top of the screen, and text is drawn in
-/// ASCII, white on black, whatever the guest set. The colors are exact,
-/// because the guest can redefine your terminal's default colors (OSC 10 and
-/// 11) and its palette (OSC 4), and could make the text one color with what
-/// is behind it.
+/// It first ends any string sequence that the guest began, with ST, because
+/// kitty ends one at no other escape and would read this as the rest of it.
+/// Then it ends any synchronized update, in which the terminal would draw
+/// nothing of this until it timed out. Next it saves the cursor and how text
+/// is drawn, and puts them back after. In between, the cursor's position
+/// counts from the top of the screen, and text is drawn in ASCII, white on
+/// black, whatever the guest set. The colors are exact, because the guest can
+/// redefine your terminal's default colors (OSC 10 and 11) and its palette
+/// (OSC 4), and could make the text one color with what is behind it.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
     let shown: String = text
         .chars()
         .take(columns.saturating_sub(1).into())
         .collect();
     format!(
-        "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
     )
 }
@@ -4064,7 +4065,7 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }
@@ -4147,6 +4148,29 @@ mod tests {
         // The guest begins an update and doesn't end it.
         let before = before_the_question_after(b"\x1b[?2026hhalf a frame");
         assert!(before.contains("\x1b[?2026l"), "{before:?}");
+    }
+
+    // spec(Run): The question first ends any string sequence, such as an OSC, that the guest hasn't finished, because your terminal could read the question as the rest of it.
+    #[test]
+    fn the_question_ends_the_guest_s_unfinished_string_before_anything_else() {
+        // The guest begins to set the window's title and doesn't finish.
+        let before = before_the_question_after(b"\x1b]0;x");
+        assert!(before.starts_with("\x1b\\"), "{before:?}");
+    }
+
+    // spec(Run): What the guest then sends of a sequence that the question ended shows as text.
+    #[test]
+    fn the_rest_of_a_string_the_question_ended_shows_after_it() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        let mut filter = Filter::default();
+        asking.show(false, &filter.push(b"\x1b]0;ti"));
+        assert_eq!(stdout.take(), "\x1b]0;ti");
+        asking.ask(b"https://example.com", SIZE);
+        assert!(stdout.take().starts_with("\x1b\\"));
+        asking.show(false, &filter.push(b"tle\x07"));
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "tle\x07");
     }
 
     #[test]

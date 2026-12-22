@@ -589,19 +589,22 @@ directory) and writes an image into the local store.
   character, or a backslash, is refused too, and so is one that names a
   user before its host. The question shows the URL escaped as approval
   prompts are (see [Grants](#grants)), on one line at the bottom of your
-  terminal, and no is the default. The question is white on black, in exact
-  colors that output from the guest can't change. The question shows at
-  once, even when the guest has begun a synchronized update, which holds
-  back what your terminal draws. The first key you type answers it, and
-  reaches nothing else. While it is open, the harness's output waits, so
-  that nothing draws over the question. Past 1 MiB of it, the question
-  closes as a no. One question is open at a time, and a request that arrives
-  while one is open is dropped. A program in the guest that starts to ask to
-  open a URL, and hasn't finished asking 5 seconds later, is refused, so it
-  blocks other requests to open one for 5 seconds at most. On yes, `ap` starts
-  your host's opener, `xdg-open` on Linux, with the URL as its one argument
-  and no shell. When `ap run` has no terminal, it opens nothing. A headless
-  run opens nothing either, because it reads none of your
+  terminal, and no is the default. The question first ends any string
+  sequence, such as an OSC, that the guest hasn't finished, because your
+  terminal could read the question as the rest of it. What the guest then
+  sends of a sequence that the question ended shows as text. The question is
+  white on black, in exact colors that output from the guest can't change.
+  The question shows at once, even when the guest has begun a synchronized
+  update, which holds back what your terminal draws. The first key you type
+  answers it, and reaches nothing else. While it is open, the harness's
+  output waits, so that nothing draws over the question. Past 1 MiB of it,
+  the question closes as a no. One question is open at a time, and a request
+  that arrives while one is open is dropped. A program in the guest that
+  starts to ask to open a URL, and hasn't finished asking 5 seconds later, is
+  refused, so it blocks other requests to open one for 5 seconds at most. On
+  yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as
+  its one argument and no shell. When `ap run` has no terminal, it opens
+  nothing. A headless run opens nothing either, because it reads none of your
   keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in

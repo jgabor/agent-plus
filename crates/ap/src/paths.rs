@@ -128,39 +128,22 @@ impl HostPath {
     }
 }
 
-/// What a directory holds at a path beneath it.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Entry {
-    /// A symlink, with its target.
-    Symlink(PathBuf),
-    Directory,
-    /// Anything else, or nothing.
-    Other,
-}
-
-/// What `dir`, a directory that [`HostPath::open`] opened, holds at `path`,
-/// the names beneath it. Each name on the way opens from the one before it,
-/// refusing a symlink, so this reads only what `dir` holds.
-pub fn entry_beneath(dir: &File, path: &Path) -> Entry {
+/// The target of the symlink at `path`, the names beneath `dir`, a directory
+/// that [`HostPath::open`] opened, if one is there. Each name on the way
+/// opens from the one before it, refusing a symlink, so this reads only what
+/// `dir` holds.
+pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
     let mut names = path.components().filter_map(|component| match component {
         Component::Normal(name) => Some(name.as_bytes()),
         _ => None,
     });
-    let Some(last) = names.next_back() else {
-        return Entry::Directory;
-    };
+    let last = c_name(names.next_back()?).ok()?;
     let mut held = None;
     for name in names {
         let at = held.as_ref().unwrap_or(dir);
-        match c_name(name).and_then(|name| open_at(at, &name, SEARCH)) {
-            Ok(next) => held = Some(next),
-            Err(_) => return Entry::Other,
-        }
+        held = Some(open_at(at, &c_name(name).ok()?, SEARCH).ok()?);
     }
     let at = held.as_ref().unwrap_or(dir);
-    let Ok(last) = c_name(last) else {
-        return Entry::Other;
-    };
     let mut target = vec![0u8; libc::PATH_MAX as usize];
     // SAFETY: the descriptor is open, the name is a valid C string, and
     // `target` has room for the length passed.
@@ -174,14 +157,11 @@ pub fn entry_beneath(dir: &File, path: &Path) -> Entry {
     };
     // A target as long as the buffer may have been cut short, and the
     // guest's kernel can't follow it either.
-    if len >= 0 && (len as usize) < target.len() {
-        target.truncate(len as usize);
-        return Entry::Symlink(PathBuf::from(OsString::from_vec(target)));
-    }
-    match open_at(at, &last, SEARCH) {
-        Ok(_) => Entry::Directory,
-        Err(_) => Entry::Other,
-    }
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|len| *len < target.len())?;
+    target.truncate(len);
+    Some(PathBuf::from(OsString::from_vec(target)))
 }
 
 /// Opens `name` in `dir` with `flags`, refusing a symlink there.

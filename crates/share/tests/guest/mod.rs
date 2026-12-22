@@ -210,6 +210,14 @@ impl Guest {
         Self::serving(Root::new(root, mode))
     }
 
+    /// A guest of a copy-on-write share of the file `name` in `directory`,
+    /// which keeps the agent's changes in `pending`, a new directory.
+    pub fn cow_file(directory: &Path, name: &str, pending: &Path) -> Self {
+        fs::create_dir(pending).unwrap();
+        let pending = OwnedFd::from(File::open(pending).unwrap());
+        Self::file(directory, name, Mode::CopyOnWrite(pending))
+    }
+
     /// A guest of the file share of `name` in `directory`.
     pub fn file(directory: &Path, name: &str, mode: Mode) -> Self {
         let directory = OwnedFd::from(File::open(directory).unwrap());

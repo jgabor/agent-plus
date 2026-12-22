@@ -2268,6 +2268,69 @@ fn each_share_s_report_starts_with_a_line_that_names_it() {
     assert_eq!(scratch.read("kept"), "x\n");
 }
 
+/// The `.git` and the `.gitignore` beside a shared file are of a repository
+/// that the share doesn't hold.
+// spec(SHARE): A shared file is its share's root, and its path is its name.
+// spec(SHARE): A shared file is applied as a file, even if a `.git` directory or a `.gitignore` file lies beside it, because neither is in its share.
+#[test]
+fn a_shared_file_lands_as_a_file_beside_a_repository() {
+    let scratch = Scratch::new("shared-file");
+    let share = &scratch.share;
+    let runs = scratch.runs();
+    let run = runs.create("notes", 1).unwrap().name;
+    runs.create_pending(&run).unwrap();
+    for path in [".git/HEAD", ".git/objects/x", ".git/refs/x"] {
+        let path = share.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x\n").unwrap();
+    }
+    fs::write(share.join(".gitignore"), "*.md\n").unwrap();
+    for name in ["mine.md", "both.md"] {
+        fs::write(share.join(name), "yours\n").unwrap();
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+        let pending = runs.create_pending_share(&run, &share.join(name)).unwrap();
+        ap::pending::mark_file(&pending).unwrap();
+        fs::create_dir(pending.join("tree")).unwrap();
+        fs::write(pending.join("records"), "").unwrap();
+        change(share, &pending, name, 0o644, b"agent\n");
+    }
+
+    let output = scratch.ap(&["diff", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    for name in ["mine.md", "both.md"] {
+        let root = share.join(name);
+        let start = format!("share {}\ndiff --git a/{name} b/{name}\n", root.display());
+        assert!(shown.contains(&start), "{shown}");
+    }
+    assert!(
+        !shown.contains("commit") && !shown.contains("skipped"),
+        "{shown}"
+    );
+
+    // One changed on your side too, so it stays pending until you discard
+    // it, even once you remove yours.
+    fs::write(share.join("both.md"), "yours, again\n").unwrap();
+    let both = format!(
+        "share {}\nskipped both.md: it changed on your side after the agent first changed it\n",
+        share.join("both.md").display()
+    );
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(stdout(&output), both);
+        assert_eq!(scratch.read("mine.md"), "agent\n");
+    }
+    assert_eq!(scratch.read("both.md"), "yours, again\n");
+    fs::remove_file(share.join("both.md")).unwrap();
+    let output = scratch.ap(&["diff", &run]);
+    assert_eq!(stdout(&output), both, "{}", stderr(&output));
+    let output = scratch.ap(&["discard", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!scratch.store().join("pending").join(&run).exists());
+    assert_eq!(scratch.names(""), [".git", ".gitignore", "mine.md"]);
+}
+
 /// Sets a limit on the size of a file `ap` writes, and what `SIGXFSZ` does
 /// once it writes past it.
 fn limit_file_size(command: &mut Command, on_signal: libc::sighandler_t) {

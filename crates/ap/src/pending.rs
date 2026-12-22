@@ -1071,6 +1071,12 @@ pub struct Shown {
     pub commits: Option<Result<usize, String>>,
 }
 
+/// Says in `dir`, the pending directory of a share, that the share is of
+/// one file, whatever your host has at its path later.
+pub fn mark_file(dir: &Path) -> io::Result<()> {
+    File::create_new(dir.join("file")).map(drop)
+}
+
 impl Share<'_> {
     /// The changes the agent made to this share, as `ap diff` prints them.
     /// While the run is active, the agent can move a file between reading

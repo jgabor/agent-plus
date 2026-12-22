@@ -3144,6 +3144,8 @@ How it works:
   until the next run.
 - The agent can't remove or rename a shared file, which fails with a
   `Device or resource busy` error.
+- In a copy-on-write share, once the agent has written a shared file, it
+  keeps its own copy, even if a program on your host replaces yours.
 - Files the agent has not written show your changes live. The exception is
   the `.git` directory at the root of a copy-on-write share: everything in
   it except objects is captured when the run starts, so commits you make
@@ -3264,7 +3266,7 @@ those can run commands.
     agent's history, the line says why instead.
   - Each path is relative to its share's root. When a run has more than one
     copy-on-write share, each share's changes start with a line that names
-    its root.
+    its root. A shared file is its share's root, and its path is its name.
   - It uses no pager and no color.
   - It exits 0 whether or not anything changed.
   - If a file the agent wrote is gone, or is now a directory, when `ap diff`
@@ -3350,6 +3352,8 @@ those can run commands.
     even if a repository lies above or below the share. A file that changed
     on your side after the agent first wrote it is not applied, and
     `ap apply` reports it.
+  - A shared file is applied as a file, even if a `.git` directory or a
+    `.gitignore` file lies beside it, because neither is in its share.
   - `ap diff` shows a file of yours larger than 512 MiB as a binary file.
     Neither it nor `ap apply` reads such a file to compare it with the
     agent's.

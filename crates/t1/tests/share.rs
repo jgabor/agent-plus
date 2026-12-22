@@ -309,6 +309,93 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
 }
 
+// spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
+// spec(SHARE): A shared file is the agent's view of that one file.
+// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
+// spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
+#[test]
+fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
+    let scratch = scratch("cow-file");
+    let dir = scratch.root.join("cow-file");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["notes.txt", "both.txt", "stale.txt", "beside.txt"] {
+        fs::write(dir.join(name), format!("your {name}\n")).unwrap();
+    }
+    let yours = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+    scratch.build(
+        "cow-file",
+        &agentfile(
+            "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes.txt\nSHARE ./both.txt\nSHARE ./stale.txt\n",
+        ),
+    );
+    let (run, _, name) = scratch.start("cow-file");
+    let name = name.as_str();
+
+    // Your changes show until the agent writes the file, and nothing beside
+    // it shows.
+    fs::write(dir.join("notes.txt"), "changed\n").unwrap();
+    printed(&scratch.sh(name, "cat ~/notes.txt"), "changed\n");
+    printed(
+        &scratch.sh(name, "! ls -A / /run ~ | grep -e beside -e Agentfile"),
+        "",
+    );
+    printed(
+        &scratch.sh(
+            name,
+            "echo agent > ~/notes.txt && echo more >> ~/notes.txt && echo agent > ~/both.txt && cat ~/notes.txt",
+        ),
+        "agent\nmore\n",
+    );
+    assert_eq!(yours("notes.txt"), "changed\n");
+
+    // A tool that saves by renaming a new file over it fails, and both the
+    // file and what the tool wrote are still there.
+    for script in [
+        "rm ~/notes.txt",
+        "mv ~/notes.txt ~/moved.txt",
+        "sed -i s/agent/edited/ ~/notes.txt",
+        "echo saved > ~/notes.new && mv ~/notes.new ~/notes.txt",
+    ] {
+        failed(&scratch.sh(name, script), "Device or resource busy");
+    }
+    printed(
+        &scratch.sh(name, "cat ~/notes.txt ~/notes.new"),
+        "agent\nmore\nsaved\n",
+    );
+
+    // A file your host puts in its place is another file.
+    fs::write(dir.join("replacement"), "replaced\n").unwrap();
+    fs::rename(dir.join("replacement"), dir.join("stale.txt")).unwrap();
+    for script in ["cat ~/stale.txt", "echo agent > ~/stale.txt"] {
+        failed(&scratch.sh(name, script), "Stale file handle");
+    }
+    fs::write(dir.join("both.txt"), "yours, again\n").unwrap();
+    let stopped = scratch.ap(&["stop", name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    drop(run);
+
+    let diff = scratch.ap(&["diff", name]);
+    assert_eq!(diff.status.code(), Some(0), "{diff:?}");
+    let shown = String::from_utf8_lossy(&diff.stdout);
+    for line in ["-changed", "+agent", "+more"] {
+        assert!(shown.lines().any(|shown| shown == line), "{line}: {shown}");
+    }
+    // The file you changed too stays pending until it is discarded.
+    let applied = scratch.ap(&["apply", name]);
+    assert_eq!(applied.status.code(), Some(1), "{applied:?}");
+    let shown = String::from_utf8_lossy(&applied.stdout);
+    assert!(shown.contains("skipped both.txt: "), "{shown}");
+    assert_eq!(yours("notes.txt"), "agent\nmore\n");
+    assert_eq!(yours("both.txt"), "yours, again\n");
+    assert_eq!(yours("stale.txt"), "replaced\n");
+    let diff = scratch.ap(&["diff", name]);
+    let shown = String::from_utf8_lossy(&diff.stdout);
+    assert!(shown.contains("skipped both.txt: "), "{shown}");
+    printed(&scratch.ap(&["discard", name]), "");
+    printed(&scratch.ap(&["diff", name]), "");
+}
+
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
 // spec(PERMISSIONS): `<path>` is a guest path.
 // spec(PERMISSIONS): A relative path resolves against the working directory (see [Run](#run)), so `.env` follows the project the agent is working in.

@@ -139,7 +139,16 @@ pub const BWRAP: &str = "/usr/local/bin/codex-resources/bwrap";
 pub const SESSIONS: &str = "/home/agent/.codex/sessions";
 /// How many directories below [`SESSIONS`] Codex keeps a session's file:
 /// `<year>/<month>/<day>`.
-pub const SESSION_DEPTH: usize = 3;
+pub use guest::codex_trace::DEPTH as SESSION_DEPTH;
+
+/// The guest directory and format for following Codex's session files, which
+/// it keeps in one place whatever directory it works in.
+pub(super) fn session_files() -> guest::protocol::SessionFiles {
+    guest::protocol::SessionFiles {
+        directory: SESSIONS.into(),
+        format: guest::protocol::SessionFormat::Codex,
+    }
+}
 
 /// The ID of the session in the file named `name`, whose first bytes are
 /// `head`, if Codex can resume it in `directory`. The file is

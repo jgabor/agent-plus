@@ -6,179 +6,22 @@
 //! Its tests read `crates/guest/tests/golden/claude/` and
 //! `crates/acp/tests/schema/schema.json`.
 
-#[path = "../../acp/tests/theirs/mod.rs"]
-mod theirs;
+mod traced;
 
-use acp::{Answer, Message, Method, StopReason, TranscriptMeta, TurnUsage};
-use guest::claude_trace::{Event, Reader};
-use serde_json::Value as Json;
+use acp::{StopReason, TurnUsage};
+use guest::claude_trace::Reader;
+#[cfg(target_os = "linux")]
+use guest::protocol::SessionFormat;
+use guest::transcript::{Event, Reader as _};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use traced::{answers, assert_valid_acp_messages};
+#[cfg(target_os = "linux")]
+use traced::{follow, followed};
 
-fn golden_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/claude")
-        .join(format!("{name}.txt"))
-}
-
-fn schema() -> Json {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../acp/tests/schema/schema.json");
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
-}
-
-/// Validates every emitted ACP line against `crates/acp`, the official
-/// `agent-client-protocol` Rust SDK, and `crates/acp`'s published JSON schema.
-fn assert_valid_acp_messages(messages: &[Vec<u8>]) {
-    let schema = schema();
-    let defs = &schema["$defs"];
-    for raw in messages {
-        let text = std::str::from_utf8(raw).expect("emitted ACP line is UTF-8");
-        assert!(!text.contains('\n'), "emitted line holds newline: {text}");
-        // Must pass our own strict ACP parser with transcript _meta.
-        let _ = acp::read_with_meta(raw)
-            .unwrap_or_else(|refusal| panic!("crates/acp refused {text}: {refusal:?}"));
-
-        let parsed: Json = serde_json::from_str(text).expect("emitted line is JSON");
-        assert_eq!(parsed["jsonrpc"], "2.0", "{text}");
-
-        let method = if let Some(method) = parsed.get("method").and_then(Json::as_str) {
-            Method::from_name(method).unwrap_or_else(|| panic!("unknown method {method}: {text}"))
-        } else {
-            Method::Prompt
-        };
-
-        // Check against the official `agent-client-protocol` Rust SDK oracle.
-        let sdk = theirs::written(method, text)
-            .unwrap_or_else(|error| panic!("ACP SDK refused {text}: {error}"));
-        assert_eq!(sdk["jsonrpc"], "2.0", "{text}");
-
-        // Check required/defined properties against `crates/acp`'s published schema.
-        match method {
-            Method::Prompt if parsed.get("method").is_some() => {
-                check_schema_object(&parsed["params"], defs, "PromptRequest", None, text);
-            }
-            Method::Prompt if parsed.get("result").is_some() => {
-                check_schema_object(&parsed["result"], defs, "PromptResponse", None, text);
-            }
-            Method::Prompt => {
-                assert!(parsed.get("error").is_some(), "{text}");
-            }
-            Method::Update => {
-                check_schema_object(&parsed["params"], defs, "SessionNotification", None, text);
-                let update = &parsed["params"]["update"];
-                let kind = update["sessionUpdate"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("missing sessionUpdate: {text}"));
-                let update_def = match kind {
-                    "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => {
-                        "ContentChunk"
-                    }
-                    "tool_call" => "ToolCall",
-                    "tool_call_update" => "ToolCallUpdate",
-                    "plan" => "Plan",
-                    "usage_update" => "UsageUpdate",
-                    other => panic!("unexpected sessionUpdate {other}: {text}"),
-                };
-                check_schema_object(update, defs, update_def, Some("sessionUpdate"), text);
-            }
-            other => panic!("unexpected emitted method {other:?}: {text}"),
-        }
-    }
-}
-
-fn check_schema_object(
-    value: &Json,
-    defs: &Json,
-    def_name: &str,
-    discriminator: Option<&str>,
-    raw: &str,
-) {
-    let def = &defs[def_name];
-    let defined = def["properties"]
-        .as_object()
-        .unwrap_or_else(|| panic!("schema missing $defs.{def_name}.properties"));
-    let required = def["required"].as_array().cloned().unwrap_or_default();
-    let members = value
-        .as_object()
-        .unwrap_or_else(|| panic!("expected object for {def_name}: {raw}"));
-    for key in members.keys() {
-        assert!(
-            defined.contains_key(key) || Some(key.as_str()) == discriminator,
-            "{def_name} does not define property {key}: {raw}"
-        );
-    }
-    for req in required {
-        let name = req.as_str().unwrap();
-        assert!(
-            members.contains_key(name),
-            "{def_name} missing required property {name}: {raw}"
-        );
-    }
-}
-
-/// Plays a golden file through [`Reader`], checks exact output (or blesses with
-/// `AP_BLESS=1`), validates every emitted ACP line against schema & SDK, and
-/// returns the emitted raw ACP messages.
+/// Plays a golden file of Claude Code's.
 fn play_golden(name: &str) -> Vec<Vec<u8>> {
-    let path = golden_path(name);
-    let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let mut reader = Reader::default();
-    let mut next_id = 0;
-    let mut played = String::new();
-    let mut emitted = Vec::new();
-    for line in expected.lines().filter(|line| !line.starts_with("  ")) {
-        played.push_str(line);
-        played.push('\n');
-        let events = if let Some(jsonl) = line.strip_prefix("file> ") {
-            reader.feed(jsonl.as_bytes(), &mut next_id)
-        } else if line == "eof" {
-            reader.finish()
-        } else {
-            Vec::new()
-        };
-        for event in events {
-            match event {
-                Event::Acp(bytes) => {
-                    let text = String::from_utf8(bytes.clone()).unwrap();
-                    played.push_str(&format!("  to host: {text}\n"));
-                    emitted.push(bytes);
-                }
-                Event::LeftOut => played.push_str("  left_out\n"),
-            }
-        }
-    }
-    if std::env::var_os("AP_BLESS").is_some() {
-        fs::write(&path, &played).unwrap();
-    }
-    assert_eq!(played, expected, "{name} differs from its golden file");
-    assert_valid_acp_messages(&emitted);
-    emitted
-}
-
-fn answers(messages: &[Vec<u8>]) -> Vec<(Result<StopReason, String>, TranscriptMeta)> {
-    messages
-        .iter()
-        .filter_map(|raw| {
-            let (msg, meta) = acp::read_with_meta(raw).unwrap();
-            match msg {
-                Message::Response {
-                    result: Ok(val), ..
-                } => {
-                    let (Answer::Prompt { stop_reason }, answer_meta) =
-                        Answer::read_with_meta(Method::Prompt, &val).unwrap()
-                    else {
-                        panic!("{val:?}");
-                    };
-                    assert_eq!(meta, answer_meta);
-                    Some((Ok(stop_reason), meta))
-                }
-                Message::Response {
-                    result: Err(err), ..
-                } => Some((Err(err.message), meta)),
-                _ => None,
-            }
-        })
-        .collect()
+    traced::play_golden("claude", name, &mut Reader::default())
 }
 
 // spec(ap trace): | `claude` | `<session-id>.jsonl` in the working directory's folder under `~/.claude/projects/` (see [PERSIST](#persist)), appended in place including on `--resume` | `assistant` `message.usage`, counted once per `requestRef` and skipping `"<synthetic>"`: `inputTokens` is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` (treating omitted cache counts as `0`, since `input_tokens` holds all uncached input); `outputTokens` is `output_tokens` (includes thinking); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cache_read_input_tokens`), `cachedWriteTokens` (`cache_creation_input_tokens`), and `thoughtTokens` (`output_tokens_details.thinking_tokens`) are absent when the turn's sum is `0` or omitted, because Claude Code writes `0` when the model omits them | `message.model` of the turn's last non-synthetic `assistant` entry, or that entry's `requestedModel` when absent | `cost-state.totalCostUSD` in `USD`, written at exit; cumulative over the session (includes subagents and earlier resumed runs, even though `run:` tokens leave both out), and absent (`-`) while active or if killed before it exits | `message.stop_reason` of the turn's last non-synthetic `assistant` entry | Subagent turns (kept in `<session-id>/subagents/agent-<id>.jsonl`; the main file keeps only the `Agent` call and its result); thinking text the API doesn't send (headless runs ask the API for none by default with `thinkingDisplay` `"omitted"`, while the file keeps whatever thinking text the API sends). Nothing is left out on compaction: compacted turns stay in the file before a `compact_boundary` marker and an `isCompactSummary: true` summary |
@@ -319,10 +162,8 @@ fn partial_missing_usage_member_is_omitted_never_partial() {
 #[cfg(target_os = "linux")]
 #[test]
 fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() {
-    use guest::protocol::{SessionFormat, ToHost};
-    use guest::transcript::Follower;
-    use std::io::{self, Write};
-    use std::sync::mpsc::channel;
+    use guest::protocol::ToHost;
+    use std::io::Write;
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("claude-follower-{}", std::process::id()));
@@ -346,10 +187,7 @@ fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() 
     )
     .unwrap();
 
-    let (ended, running) = io::pipe().unwrap();
-    let (sent, received) = channel();
-    let follower = Follower::before_run(&dir, SessionFormat::Claude).unwrap();
-    follower.follow(ended, move |msg| sent.send(msg).is_ok());
+    let (running, received) = follow(&dir, SessionFormat::Claude);
 
     // Subagent file in `<session-id>/subagents/` and non-UUID `.jsonl` are ignored.
     let subagents = dir.join(session_id).join("subagents");
@@ -439,25 +277,6 @@ fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() 
 }
 
 #[cfg(target_os = "linux")]
-fn followed(
-    name: &str,
-) -> (
-    PathBuf,
-    std::io::PipeWriter,
-    std::sync::mpsc::Receiver<guest::protocol::ToHost>,
-) {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("watched")).unwrap();
-    let (ended, running) = std::io::pipe().unwrap();
-    let (sent, received) = std::sync::mpsc::channel();
-    let format = guest::protocol::SessionFormat::Claude;
-    let follower = guest::transcript::Follower::before_run(&dir.join("watched"), format).unwrap();
-    follower.follow(ended, move |message| sent.send(message).is_ok());
-    (dir, running, received)
-}
-
-#[cfg(target_os = "linux")]
 const FILE: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.jsonl";
 #[cfg(target_os = "linux")]
 const ASKED: &str = concat!(
@@ -480,7 +299,7 @@ const ANSWERED: &str = concat!(
 fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
     use guest::protocol::ToHost;
     use std::io::Write;
-    let (dir, running, received) = followed("claude-taken-back");
+    let (dir, running, received) = followed("claude-taken-back", SessionFormat::Claude);
     let path = dir.join("watched").join(FILE);
     fs::write(&path, format!("{ASKED}{PARTIAL}")).unwrap();
     for _ in 0..2 {
@@ -510,7 +329,7 @@ fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
 #[test]
 fn a_session_file_that_claude_code_moves_away_is_left_out() {
     use guest::protocol::ToHost;
-    let (dir, running, received) = followed("claude-moved");
+    let (dir, running, received) = followed("claude-moved", SessionFormat::Claude);
     let path = dir.join("watched").join(FILE);
     fs::write(&path, ASKED).unwrap();
     assert!(matches!(received.recv().unwrap(), ToHost::Acp(_)));

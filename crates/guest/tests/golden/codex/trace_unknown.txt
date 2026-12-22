@@ -1,0 +1,34 @@
+# What Codex 0.171.0 keeps nowhere, or what is no line of its.
+file> {"timestamp":"2026-12-22T11:42:46.911Z","ordinal":0,"type":"session_meta","payload":{"account_scoped":true,"session_id":"01a29d8f-a657-7a42-bf1e-b1ed5ff646c5","id":"01a29d8f-a657-7a42-bf1e-b1ed5ff646c5","timestamp":"2026-12-22T11:42:46.884Z","cwd":"/home/agent/w","runtime_workspace_roots":["/home/agent/w"],"originator":"codex_exec","cli_version":"0.171.0","source":"exec","thread_source":"user","model_provider":"fake","base_instructions":{"text":"You are Codex, an agent based on GPT-6. You and the user sha...","provenance":{"type":"model","model":"gpt-6.2-sol"}},"history_mode":"paginated","context_window":{"window_id":"01a29d8f-a662-7342-8f76-94e3e4f81179"}}}
+file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d8f-e3ef-75d3-bb4d-b5528416ff3a","turn_id":"01a29d8f-e3fb-7091-a56e-20e31d7cfc35","item":{"type":"UserMessage","id":"01a29d8f-e413-7530-a2a1-19971f1088a0","content":[{"type":"text","text":"Go.","text_elements":[]}]},"started_at_ms":1797939782800,"completed_at_ms":1797939782800}}
+  to host: {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Go."}]}}
+file> 
+  left_out
+file> not json
+  left_out
+file> {"type":"event_msg"}
+  left_out
+file> {"payload":{}}
+  left_out
+file> {"type":"turn_context","type":"turn_context","payload":{"model":"m"}}
+  left_out
+file> {"type":"new_kind","payload":{}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{"type":"new_event"}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed"}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d8f-e3ef-75d3-bb4d-b5528416ff3a","turn_id":"01a29d8f-e3fb-7091-a56e-20e31d7cfc35","item":{"type":"NewItem","id":"n"},"started_at_ms":1797939782800,"completed_at_ms":1797939782800}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d8f-e3ef-75d3-bb4d-b5528416ff3a","turn_id":"01a29d8f-e3fb-7091-a56e-20e31d7cfc35","item":{"type":"Extension","kind":"new.kind","id":"n"},"started_at_ms":1797939782800,"completed_at_ms":1797939782800}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d8f-e3ef-75d3-bb4d-b5528416ff3a","turn_id":"01a29d8f-e3fb-7091-a56e-20e31d7cfc35","item":{"id":"n"},"started_at_ms":1797939782800,"completed_at_ms":1797939782800}}
+  left_out
+# An event of the format before 0.171.0's.
+file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{"type":"user_message","message":"Old.","images":[]}}
+  left_out
+file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{"type":"task_complete","turn_id":"t","last_agent_message":null}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+eof

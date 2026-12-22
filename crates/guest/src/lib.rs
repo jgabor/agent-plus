@@ -5,6 +5,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod claude_trace;
 pub mod codex;
+pub mod codex_trace;
 pub mod linux;
 pub mod mcp;
 pub mod net;

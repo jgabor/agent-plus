@@ -1323,7 +1323,8 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
 pub fn session_files(harness: Harness, directory: &str) -> Option<guest::protocol::SessionFiles> {
     match harness {
         Harness::Claude => Some(claude::session_files(directory)),
-        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
+        Harness::Codex => Some(codex::session_files()),
+        Harness::Antigravity | Harness::OpenCode => None,
     }
 }
 

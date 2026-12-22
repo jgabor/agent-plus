@@ -491,15 +491,7 @@ impl Codex {
         let stopped = match string(ended, "status") {
             _ if turn.cancelled => Ok(StopReason::Cancelled),
             Some("interrupted") => Ok(StopReason::Cancelled),
-            Some("failed") => {
-                let error = ended.get("error");
-                let why = error.and_then(|error| string(error, "message"));
-                let mut failed = failure(why.unwrap_or("Codex's turn failed"));
-                if error.is_some_and(signed_out) {
-                    failed.code = Error::AUTH_REQUIRED;
-                }
-                Err(failed)
-            }
+            Some("failed") => Err(turn_failure(ended.get("error"))),
             _ => Ok(StopReason::EndTurn),
         };
         // Codex reports no tokens for a response that an interrupt cuts short,
@@ -584,8 +576,7 @@ impl Codex {
             _ => {
                 let call = self.calls.remove(id);
                 let output = call.as_ref().map_or("", |call| &call.output);
-                let (status, content) = result(item, output)?;
-                let now = started(item)?;
+                let now = ended_call(item, output)?;
                 match call {
                     // The end holds what Codex says of the call only once it
                     // ended, such as a web search's query.
@@ -593,18 +584,14 @@ impl Codex {
                         call_update(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                             id: id.to_owned(),
                             title: Some(now.title).filter(|title| *title != started.title),
-                            status: Some(status),
-                            content: Some(content),
+                            status: Some(now.status),
+                            content: Some(now.content),
                             raw_input: (now.raw_input)
                                 .filter(|now| started.raw_input.as_ref() != Some(now)),
                             ..ToolCallUpdate::default()
                         }))
                     }
-                    None => call_update(SessionUpdate::ToolCall(ToolCall {
-                        status,
-                        content,
-                        ..now
-                    })),
+                    None => call_update(SessionUpdate::ToolCall(now)),
                 }
             }
         }
@@ -719,17 +706,28 @@ fn respond(id: &Value, response: Result<Value, String>) -> Option<Out> {
     to_codex(&object(vec![("id", id.clone()), member]))
 }
 
-/// Whether `error`, a failed turn's, says that Codex isn't signed in: Codex
-/// calls it unauthorized, or names HTTP's 401, which the model's provider
-/// answered.
-fn signed_out(error: &Value) -> bool {
-    match error.get("codexErrorInfo") {
+/// The error that answers the prompt of a turn that `error`, Codex's own,
+/// ended. It is ACP's for an agent that isn't signed in when Codex calls the
+/// turn unauthorized, or names HTTP's 401, which the model's provider
+/// answered. The app server and a session file spell the same members in
+/// their own ways.
+pub(crate) fn turn_failure(error: Option<&Value>) -> Error {
+    let member = |name| error.and_then(|error| error.get(name));
+    let why = member("message").and_then(Value::as_str);
+    let mut failed = failure(why.unwrap_or("Codex's turn failed"));
+    let refused = |details: &Value| {
+        let code = (details.get("httpStatusCode")).or_else(|| details.get("http_status_code"));
+        matches!(code, Some(Value::Number(code)) if code == "401")
+    };
+    let signed_out = match member("codexErrorInfo").or_else(|| member("codex_error_info")) {
         Some(Value::String(info)) => info == "unauthorized",
-        Some(Value::Object(info)) => info.iter().any(|(_, details)| {
-            matches!(details.get("httpStatusCode"), Some(Value::Number(code)) if code == "401")
-        }),
+        Some(Value::Object(info)) => info.iter().any(|(_, details)| refused(details)),
         _ => false,
+    };
+    if signed_out {
+        failed.code = Error::AUTH_REQUIRED;
     }
+    failed
 }
 
 /// The error that answers a prompt whose turn failed.
@@ -971,6 +969,17 @@ fn started(item: &Value) -> Option<ToolCall> {
             }
         }
         _ => return None,
+    })
+}
+
+/// The whole `tool_call` of the item `item`, if it is a tool call, once it
+/// ended. `output` is what Codex has said that it wrote.
+pub(crate) fn ended_call(item: &Value, output: &str) -> Option<ToolCall> {
+    let (status, content) = result(item, output)?;
+    Some(ToolCall {
+        status,
+        content,
+        ..started(item)?
     })
 }
 

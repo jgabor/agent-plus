@@ -11483,9 +11483,9 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
     let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
         let mut at = String::from("./deep");
         let mut skills = Vec::new();
-        for _ in 0..40 {
+        for deep in 0..40 {
             at.push_str("/s");
-            let text = "---\nname: s\ndescription: Nests.\n---\n";
+            let text = format!("---\nname: s{deep}\ndescription: Nests.\n---\n");
             fs::create_dir_all(work.join(&at)).unwrap();
             fs::write(work.join(&at).join("SKILL.md"), text).unwrap();
             skills.push(format!("\"{at}\""));
@@ -11515,6 +11515,32 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
     assert_eq!(
         bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600),
         exceeded
+    );
+}
+
+/// The plugin is Claude Code's, which Codex gets a rendering of, and holds
+/// directories as deep as git's own default allows, and then one more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_plugin_nests_as_deep_as_git_allows() {
+    let scratch = Scratch::new("plugin-deep");
+    let mut remote = plugin_at_root(&scratch);
+    let agent = "AGENT codex:0.171.0\nOS minimal\n";
+    let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));
+    common::repo::commit_stacked(&remote.work, "deep", [false; 2048]);
+    remote.push();
+    scratch.build(&dir, &[]);
+
+    common::repo::commit_stacked(&remote.work, "deep", [false; 2049]);
+    remote.push();
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "Agentfile:3: {}: the tree nests deeper than 2048 directories\n",
+            remote.url
+        )
     );
 }
 

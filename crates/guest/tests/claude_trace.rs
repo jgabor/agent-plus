@@ -13,8 +13,8 @@ use guest::claude_trace::Reader;
 #[cfg(target_os = "linux")]
 use guest::protocol::SessionFormat;
 use guest::transcript::{Event, Reader as _};
-use std::fs;
-use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{fs, path::Path};
 use traced::{answers, assert_valid_acp_messages};
 #[cfg(target_os = "linux")]
 use traced::{follow, followed};

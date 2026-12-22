@@ -39,8 +39,9 @@ use acp::{
 };
 use extensions::json;
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
+use std::net::TcpStream;
 use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -48,6 +49,8 @@ use std::thread;
 /// The IDs of the options that `ask` offers.
 const ALLOW: &str = "allow";
 const REJECT: &str = "reject";
+/// An address that RFC 5737 keeps for documentation, so nothing is there.
+const NOWHERE: &str = "192.0.2.1:443";
 
 /// Why a step stops when its turn was cancelled.
 const CANCELLED: &str = "the turn was cancelled";
@@ -75,6 +78,14 @@ pub fn serve(arguments: &[String]) {
     }
     if let Some(write_file) = env::var_os("FAKE_HARNESS_ACP_WRITE_FILE") {
         let _ = fs::write(write_file, r#"{"methodId":"gemini-api-key"}"#);
+    }
+    if let Some(path) = env::var_os("FAKE_HARNESS_ACP_CONNECT") {
+        let connected = match TcpStream::connect(NOWHERE) {
+            Ok(_) => "connected".to_owned(),
+            Err(error) => format!("{:?}", error.kind()),
+        };
+        let file = File::options().create(true).append(true).open(path);
+        let _ = file.and_then(|mut file| writeln!(file, "{connected}"));
     }
     let mut client = Client {
         received,

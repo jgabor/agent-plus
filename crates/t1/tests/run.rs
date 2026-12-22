@@ -4745,6 +4745,35 @@ fn replay_interactive_run_produces_a_full_transcript_after_exit() {
     assert!(kept.contains("alpha") && kept.contains("beta"), "{kept}");
 }
 
+// spec(ap trace): A replay has no network but a loopback of its own, so the harness's ACP server, and each MCP server that it starts, connects nowhere.
+#[test]
+fn a_replay_connects_nowhere() {
+    let scratch = scratch("trace-replay-offline");
+    let shared = scratch.root.join("shared");
+    fs::create_dir_all(&shared).unwrap();
+    // `PERSIST sessions` makes the guest list the sessions before the run too.
+    scratch.build(
+        "offline",
+        &fake_antigravity(&format!(
+            "PERSIST sessions\nSHARE {} /shared rw\n\
+             ENV FAKE_HARNESS_ACP_CONNECT /shared/connected\n",
+            shared.display()
+        )),
+    );
+    let output = scratch.ap(&["run", "offline", "-p", "text Hi."]);
+    assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    let mut seen = Vec::new();
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    assert!(traced.starts_with("> text Hi.\nHi.\n"), "{traced}");
+    assert_eq!(said, "");
+    let connected = fs::read_to_string(shared.join("connected")).unwrap();
+    assert_eq!(connected, "NetworkUnreachable\n".repeat(2));
+    // The host decides about each connection that leaves the guest.
+    let logs = scratch.ap(&["logs", &seen[0]]);
+    let decided = String::from_utf8_lossy(&logs.stderr);
+    assert!(!decided.contains("192.0.2.1"), "{decided}");
+}
+
 // spec(ap trace): When a replay fails or runs out of time, `ap trace` says on standard error that the transcript leaves something out, and the run still exits with the harness's status.
 // spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
 #[test]

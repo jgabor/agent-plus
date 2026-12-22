@@ -1140,7 +1140,7 @@ is a failure, and 2 is bad usage or an environment error.
 
 | Command | Behavior |
 |---|---|
-| `cargo xtask gate [--sandbox \| --without-t2 \| --only-t2 [[--without] <harness>]]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm`. With `--without-t2`, it runs every step but `t2`, and with `--only-t2`, it runs only that one. A harness after `--only-t2`, such as `opencode`, runs only that harness's test program, and `--without` before it runs the rest of `t2`. The jobs of the [runner gate](#runner-gate) use these |
+| `cargo xtask gate [--sandbox \| --without-t2 \| --only-t2 [[--without] <harness>]]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm`. With `--without-t2`, it runs every step but `t2`, and with `--only-t2`, it runs only that one. A harness after `--only-t2`, such as `opencode`, runs only that harness's test program, and `--without` before it runs the rest of `t2`. Either still leaves out a harness that the change can't affect. The jobs of the [runner gate](#runner-gate) use these |
 | `cargo xtask spec` | Prints each finding of the gate's `spec` check that needs no test result, and exits 1 if there is one. It runs no test, and takes no [place](#check-tiers) |
 | `cargo xtask score` | Runs the score-relevant tests, and prints the three scores |
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
@@ -2196,10 +2196,10 @@ is a PR of its own.
   that reaches it files no issue.
 - When the gate fails in any of them, a fourth job files one open issue titled
   `` The gate fails on a GitHub runner at `main` ``, with the commit, a link to
-  the run, and the `fail` lines that the three jobs printed, if any. While that
-  issue is open, a later failure edits its body to show the newest failure and
-  posts no comment. That job runs no code from the repository, and it is the
-  only one whose token can write.
+  the run, and each different `fail` line that the three jobs printed, if any.
+  While that issue is open, a later failure edits its body to show the newest
+  failure and posts no comment. That job runs no code from the repository, and
+  it is the only one whose token can write.
 
 ### Mac check
 

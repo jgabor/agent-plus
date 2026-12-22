@@ -483,10 +483,10 @@ impl Copy<'_> {
         // Whether git ignores each directory. It looks at nothing in one
         // that it does.
         let mut dirs = HashMap::from([(&b""[..], false)]);
-        for (path, seen) in seen.iter().filter(|(path, _)| !in_git(path)) {
+        for (path, here) in seen.iter().filter(|(path, _)| !in_git(path)) {
             let (dir, _) = split(path);
             let above = dirs.get(dir).copied().unwrap_or(false);
-            if is_dir(*seen) {
+            if is_dir(*here) {
                 let ignored = above || ignore.found.is_ignored_below(path, true);
                 if !ignored {
                     // Git shows a repository in this one as untracked,
@@ -497,7 +497,7 @@ impl Copy<'_> {
                     add(&mut ignore, path, &[*path, b"/.gitignore"].concat())?;
                 }
                 dirs.insert(path, ignored);
-            } else if is_new(path, *seen) && !above && !ignore.found.is_ignored_below(path, false) {
+            } else if is_new(path, *here) && !above && !ignore.found.is_ignored_below(path, false) {
                 return Ok(true);
             }
             if ignore.found.is_spent() {

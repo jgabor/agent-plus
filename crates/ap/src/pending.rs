@@ -685,8 +685,9 @@ impl Host {
 
     /// Removes each empty directory of yours at or beneath `path` that the
     /// agent's view doesn't have, deepest first. One that isn't empty
-    /// stays, holding files that weren't applied, such as git-ignored ones.
-    /// Each removal is noted as [`Host::removed`] says.
+    /// stays, holding files that weren't applied, such as git-ignored ones,
+    /// and so does one of `conflicts`, which changed on your side too. Each
+    /// removal is noted as [`Host::removed`] says.
     fn prune(
         &self,
         records: &Records,
@@ -714,7 +715,7 @@ impl Host {
             join(&mut inner, &name);
             self.prune(records, bare, conflicts, &inner);
         }
-        if let View::Agent(Entry::Dir { .. }) = view {
+        if matches!(view, View::Agent(Entry::Dir { .. })) || conflicts.contains_key(path) {
             return;
         }
         let (parent, name) = split(path);

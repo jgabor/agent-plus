@@ -3038,7 +3038,7 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
             format!("skipped a: {why}\nskipped d: {why}\n")
         );
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert_eq!(scratch.names(""), ["big"]);
+        assert_eq!(scratch.names(""), ["big", "d"]);
         assert_eq!(fs::read(share.join("big")).unwrap(), large);
     }
 }

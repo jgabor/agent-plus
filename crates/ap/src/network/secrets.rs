@@ -58,13 +58,16 @@ const LONGEST: usize = 16 * 1024 * 1024;
 impl Injection {
     /// Whether a hidden secret is bound to `name`.
     pub fn binds(&self, name: &str) -> bool {
-        !self.swaps(name).is_empty()
+        self.bound(name).next().is_some()
     }
 
-    /// The placeholders, and their values, of the secrets bound to `name`.
+    /// The placeholders, and their values, of the secrets bound to `name`. On
+    /// a key's host, the key's alone, so that no other secret's placeholder
+    /// lets a request through to it.
     pub fn swaps(&self, name: &str) -> Vec<Swap<'_>> {
-        (self.secrets.iter())
-            .filter(|secret| secret.hosts.iter().any(|host| same_host(host, name)))
+        let required = self.requires(name);
+        self.bound(name)
+            .filter(|secret| secret.required == required)
             .map(|secret| Swap {
                 placeholder: &secret.placeholder,
                 value: &secret.value,
@@ -72,12 +75,16 @@ impl Injection {
             .collect()
     }
 
-    /// Whether every request to `name` must carry a placeholder, and gets
-    /// refused without one.
+    /// Whether `name` is a key's host, where every request must carry the
+    /// key's placeholder, and gets refused without it.
     pub fn requires(&self, name: &str) -> bool {
+        self.bound(name).any(|secret| secret.required)
+    }
+
+    /// The secrets bound to `name`.
+    fn bound(&self, name: &str) -> impl Iterator<Item = &Hidden> {
         (self.secrets.iter())
-            .filter(|secret| secret.required)
-            .any(|secret| secret.hosts.iter().any(|host| same_host(host, name)))
+            .filter(move |secret| secret.hosts.iter().any(|host| same_host(host, name)))
     }
 
     /// The headers, as [`net::inject`] takes them.

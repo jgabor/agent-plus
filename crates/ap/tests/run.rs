@@ -1660,6 +1660,7 @@ fn a_repository_that_may_hold_work_is_kept() {
                 "more patterns than `ap` reads",
                 |repo| {
                     let long = "*.o\n".repeat((4 << 20) / 4 + 1);
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
                     fs::write(repo.join(".git/info/exclude"), long).unwrap();
                     fs::write(repo.join("new.log"), "log\n").unwrap();
                 },
@@ -1669,6 +1670,7 @@ fn a_repository_that_may_hold_work_is_kept() {
                 "a pattern that never ends",
                 |repo| {
                     let pattern = format!("/{}x\n", "**/d/".repeat(40));
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
                     fs::write(repo.join(".git/info/exclude"), pattern).unwrap();
                     let deep = repo.join("d/".repeat(90));
                     fs::create_dir_all(&deep).unwrap();

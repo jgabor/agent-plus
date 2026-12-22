@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use erofs::{Dir, Error, File, Node, Owner, Symlink};
+use erofs::{Dir, Entry, Error, File, Node, Owner, Symlink};
 
 const SUPER_OFFSET: usize = 1024;
 const MAGIC: u32 = 0xE0F5_E1E2;
@@ -467,6 +467,72 @@ fn edge_cases_round_trip() {
     reads_each_file(&img, &read);
 }
 
+/// `erofs::walk` gives each path in `tree` once, a directory first, with
+/// what it holds, but for a symlink's mode, and gives what is beneath a path
+/// as it gives the root.
+fn walks_the_tree(img: &[u8], tree: &Tree) {
+    fn walk(img: &[u8], path: &[u8]) -> Option<Tree> {
+        let mut found: Vec<(Vec<u8>, Tree)> = Vec::new();
+        let there = erofs::walk(&mut Cursor::new(img), path, &mut |path, entry| {
+            let entry = match entry {
+                Entry::Dir { mode } => Tree::Dir(mode, BTreeMap::new()),
+                Entry::File {
+                    mode,
+                    size,
+                    content,
+                } => {
+                    let mut data = Vec::new();
+                    content.read_to_end(&mut data)?;
+                    assert_eq!(data.len(), size as usize);
+                    Tree::File(mode, data)
+                }
+                Entry::Symlink { target } => Tree::Symlink(0o777, target),
+            };
+            found.push((path.to_vec(), entry));
+            Ok(true)
+        });
+        if !there.unwrap() {
+            assert!(found.is_empty());
+            return None;
+        }
+        // What is in a directory comes after it, so from the last one back
+        // each is whole before it goes in the one above.
+        while found.len() > 1 {
+            let (path, entry) = found.pop().unwrap();
+            let slash = path.iter().rposition(|&byte| byte == b'/');
+            let (dir, name) = match slash {
+                Some(at) => (&path[..at], &path[at + 1..]),
+                None => (&b""[..], &path[..]),
+            };
+            let above = found.iter_mut().rev().find(|(above, _)| above == dir);
+            let Some((_, Tree::Dir(_, entries))) = above else {
+                panic!("{path:?} has no directory before it");
+            };
+            assert!(entries.insert(name.to_vec(), entry).is_none(), "{path:?}");
+        }
+        let (path, root) = found.pop().unwrap();
+        assert_eq!(path, b"");
+        Some(root)
+    }
+    assert_eq!(walk(img, b"/").as_ref(), Some(tree));
+    if let Tree::Dir(_, entries) = tree {
+        for (name, entry) in entries {
+            assert_eq!(walk(img, name).as_ref(), Some(entry), "{name:?}");
+        }
+        assert_eq!(walk(img, b"\0"), None);
+        // It goes into no directory that is refused.
+        let mut count = 0;
+        erofs::walk(&mut Cursor::new(img), b"", &mut |path, _| {
+            count += 1;
+            Ok(path.is_empty())
+        })
+        .unwrap();
+        assert_eq!(count, 1 + entries.len());
+    }
+    let refused = erofs::walk(&mut Cursor::new(b"not erofs"), b"", &mut |_, _| Ok(true));
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
 /// `erofs::read_file` gives each regular file's bytes as the reader here
 /// reads them, and nothing for a directory, a link, or a missing name, and
 /// `erofs::read_dir` gives each directory's names, and nothing for the rest.
@@ -505,6 +571,7 @@ fn reads_each_file(img: &[u8], tree: &Tree) {
         }
     }
     walk(img, tree, &mut Vec::new());
+    walks_the_tree(img, tree);
     assert_eq!(file(b"not erofs", b"/a"), None);
     assert_eq!(names(b"not erofs", b"/"), None);
 }

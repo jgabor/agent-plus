@@ -2,6 +2,7 @@
 //! from, its layers in order, and what its Agentfile declared. Removing or
 //! rebuilding an agent frees the layers no other agent uses.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use store::{Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, valid_name};
+use store::{
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, state, valid_name,
+};
 
 /// A fresh directory for one test, with `HOME` and the store root inside it.
 fn store_root(test: &str) -> PathBuf {
@@ -828,4 +831,112 @@ fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unrea
     assert!(agents.remove("b").unwrap());
     assert_eq!(agents.get("b").unwrap(), None);
     assert!(has_layer(&root, &kept[0].digest));
+}
+
+/// Writes what repositories the home of the agent `name` holds: one shown
+/// from each of `shown`, and `left` to free.
+fn repositories(root: &Path, name: &str, shown: &[&Layer], left: &[&Layer]) -> PathBuf {
+    let state = state(root, name);
+    fs::create_dir_all(&state).unwrap();
+    let written = Repositories {
+        shown: (shown.iter().enumerate())
+            .map(|(n, layer)| (format!("/home/agent/a \"repo\" {n}"), layer.digest.clone()))
+            .collect::<BTreeMap<_, _>>(),
+        left: left.iter().map(|layer| layer.digest.clone()).collect(),
+    };
+    written.write(&state).unwrap();
+    assert_eq!(Repositories::read(&state).unwrap(), written);
+    state
+}
+
+#[test]
+fn a_layer_that_a_repository_in_a_home_depends_on_is_not_freed() {
+    let root = store_root("repositories");
+    let agents = Agents::new(&root);
+    let old = layers(&root, &["old repo", "old other"]);
+    let new = layers(&root, &["new repo"]);
+    agents
+        .record(&agent("a", "/work/a", old.clone()), false)
+        .unwrap();
+    let state = repositories(&root, "a", &[&old[0]], &[]);
+
+    // A rebuild frees what the home doesn't need.
+    agents
+        .record(&agent("a", "/work/a", new.clone()), false)
+        .unwrap();
+    assert!(has_layer(&root, &old[0].digest));
+    assert!(!has_layer(&root, &old[1].digest));
+    agents.free_left("a").unwrap();
+    assert!(has_layer(&root, &old[0].digest));
+
+    // The next run moved the repository off the old layer. A layer that
+    // something else needs by then stays.
+    let mut both = new.clone();
+    both.extend(layers(&root, &["other"]));
+    agents
+        .record(&agent("b", "/work/b", vec![both[1].clone()]), false)
+        .unwrap();
+    repositories(&root, "a", &[&new[0]], &[&old[0], &both[1]]);
+    agents.free_left("a").unwrap();
+    assert!(!has_layer(&root, &old[0].digest));
+    assert!(has_layer(&root, &both[1].digest));
+    assert!(has_layer(&root, &new[0].digest));
+    assert_eq!(Repositories::read(&state).unwrap().left, BTreeSet::new());
+
+    // The agent goes, and its state stays, as while a run is active.
+    assert!(agents.remove("a").unwrap());
+    assert!(has_layer(&root, &new[0].digest));
+    // Its state goes too.
+    let (removed, ()) = agents
+        .remove_then("a", || fs::remove_dir_all(&state))
+        .unwrap();
+    assert!(!removed);
+    assert!(!has_layer(&root, &new[0].digest));
+}
+
+#[test]
+fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
+    let root = store_root("reset-repositories");
+    let agents = Agents::new(&root);
+    let [old, left, new] = &layers(&root, &["old", "left", "new"])[..] else {
+        panic!("three layers");
+    };
+    agents
+        .record(&agent("a", "/work/a", vec![new.clone()]), false)
+        .unwrap();
+    let state = repositories(&root, "a", &[old], &[left]);
+    let kept = agents
+        .keep_then("a", || fs::remove_dir_all(&state))
+        .unwrap();
+    assert_eq!(kept, Some(()));
+    assert!(!has_layer(&root, &old.digest));
+    assert!(!has_layer(&root, &left.digest));
+    assert!(has_layer(&root, &new.digest));
+}
+
+#[test]
+fn repositories_that_can_t_be_read_free_no_layer() {
+    let root = store_root("bad-repositories");
+    let agents = Agents::new(&root);
+    let old = layers(&root, &["old"]);
+    agents
+        .record(&agent("a", "/work/a", old.clone()), false)
+        .unwrap();
+    let state = state(&root, "other");
+    fs::create_dir_all(&state).unwrap();
+    let digest = &old[0].digest;
+    for bad in [
+        "LAYER /home/agent/repo".to_string(),
+        format!("LAYER {digest}"),
+        format!("LAYER /home/agent/repo {digest} more"),
+        format!("FREE /home/agent/repo {digest}"),
+        format!("OTHER {digest}"),
+        format!("FREE {}", &digest[1..]),
+    ] {
+        fs::write(state.join("repositories"), &bad).unwrap();
+        let error = Repositories::read(&state).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{bad}");
+    }
+    assert!(agents.remove("a").unwrap());
+    assert!(has_layer(&root, digest));
 }

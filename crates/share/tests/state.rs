@@ -734,6 +734,61 @@ fn forget_leaves_a_move_that_was_never_made_undone() {
     assert_eq!(shown(&mut serve(&dir)), contents(&[("a", Some("A"))]));
 }
 
+// `ap` adds records as one group, so a server shows all that they say, or,
+// if `ap` was killed as it wrote them, what the share held before.
+#[test]
+fn records_added_while_no_server_serves_all_count_or_none_do() {
+    let dir = state("added");
+    let mut guest = serve(&dir);
+    make(
+        &mut guest,
+        &[("repo", None), ("repo/a", Some("A")), ("repo/b", Some("B"))],
+    );
+    drop(guest);
+    let before = fs::read(dir.join("records")).unwrap();
+    let text = share::records::read(&dir).unwrap();
+    assert_eq!(text, before);
+    let copies = || {
+        // The server before this pruned what no record names, and removed
+        // what one deletes.
+        fs::write(dir.join("tree/repo/b"), "B").unwrap();
+        fs::create_dir_all(dir.join("tree/repo/new")).unwrap();
+        fs::write(dir.join("tree/repo/new/c"), "C").unwrap();
+    };
+    copies();
+    let lines = [
+        &b"XATTR \"repo\" \"trusted.overlay.opaque\" \"y\"\n"[..],
+        b"DIR \"repo/new\" 755\n",
+        b"FILE \"repo/new/c\" 644\n",
+        b"DELETE \"repo/b\"\n",
+    ];
+    share::records::add(&dir, b"repo", &lines.map(<[u8]>::to_vec)).unwrap();
+    let whole = share::records::read(&dir).unwrap();
+    assert_eq!(whole, fs::read(dir.join("records")).unwrap());
+
+    let after = [
+        ("repo", None),
+        ("repo/a", Some("A")),
+        ("repo/new", None),
+        ("repo/new/c", Some("C")),
+    ];
+    // Up to the end of the last record that the group counts, it doesn't.
+    let last = b"MOVED \"repo\"\n".len();
+    for end in before.len()..=whole.len() {
+        copies();
+        fs::write(dir.join("records"), &whole[..end]).unwrap();
+        let mut guest = serve(&dir);
+        if end < whole.len() - last {
+            let held = contents(&[("repo", None), ("repo/a", Some("A")), ("repo/b", Some("B"))]);
+            assert_eq!(shown(&mut guest), held, "{end}");
+        } else {
+            assert_eq!(shown(&mut guest), contents(&after), "{end}");
+            let repo = guest.walk("repo").unwrap();
+            assert_eq!(getxattr(&mut guest, repo, OPAQUE, 1), (0, b"y".to_vec()));
+        }
+    }
+}
+
 // The next server prunes a copy that no record names, so an fsync syncs the
 // records that name what it syncs. In a share that keeps only the names it
 // lists, the run's own records go when the run ends, so only the records

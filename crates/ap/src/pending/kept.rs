@@ -12,7 +12,7 @@
 //! layer. The store's [`Repositories`] says which layer that was.
 //!
 //! Like `ap diff`, this runs no git, follows no symlink of the agent's, and
-//! reads no file past [`branch::MAX_OBJECT`].
+//! reads no file of the agent's past [`MAX_OBJECT`].
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -605,4 +605,267 @@ fn step() -> io::Result<()> {
         STEPS.set(left - 1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    const PATH: &str = "/home/agent/git/tools";
+    const AGENT: &str = "kept";
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env("HOME", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "A")
+            .env("GIT_AUTHOR_EMAIL", "a@example.com")
+            .env("GIT_COMMITTER_NAME", "A")
+            .env("GIT_COMMITTER_EMAIL", "a@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+
+    /// What `dir` holds, as a layer's directory.
+    fn directory(dir: &Path) -> erofs::Dir {
+        let mut held = erofs::Dir {
+            mode: 0o755,
+            entries: BTreeMap::new(),
+        };
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let node = if kind.is_dir() {
+                erofs::Node::Dir(directory(&entry.path()))
+            } else if kind.is_symlink() {
+                let target = fs::read_link(entry.path()).unwrap();
+                erofs::Node::Symlink(erofs::Symlink {
+                    mode: 0o777,
+                    target: target.as_os_str().as_bytes().to_vec(),
+                })
+            } else {
+                let data = fs::read(entry.path()).unwrap();
+                erofs::Node::File(erofs::File {
+                    mode: 0o644,
+                    size: data.len() as u64,
+                    content: Box::new(io::Cursor::new(data)),
+                })
+            };
+            let name = entry.file_name().as_bytes().to_vec();
+            held.entries.insert(name, node);
+        }
+        held
+    }
+
+    /// Puts a layer in the store at `root` that holds the repository `repo`
+    /// at `PATH`, and returns its digest.
+    fn layer(root: &Path, repo: &Path) -> String {
+        let mut held = directory(repo);
+        for name in PATH.rsplit('/').filter(|name| !name.is_empty()) {
+            held = erofs::Dir {
+                mode: 0o755,
+                entries: BTreeMap::from([(name.into(), erofs::Node::Dir(held))]),
+            };
+        }
+        let mut image = Vec::new();
+        erofs::write(held, &mut image).unwrap();
+        Layers::new(root).put(&image, 1).unwrap()
+    }
+
+    /// Makes the agent's home, over the layer `digest`: a new file, `new`,
+    /// and with `work`, a changed file and a deleted one.
+    fn home(root: &Path, digest: &str, new: &str, work: bool) {
+        let state = store::state(root, AGENT);
+        let _ = fs::remove_dir_all(&state);
+        let home = crate::store::home(root, AGENT).unwrap();
+        let tree = home.join("tree/upper/git/tools");
+        fs::create_dir_all(tree.join("src")).unwrap();
+        fs::write(tree.join(new), "new").unwrap();
+        let mut records = String::from(
+            "DIR \"upper\" 755\nDIR \"upper/git\" 755\nDIR \"upper/git/tools\" 755\n\
+             DIR \"upper/git/tools/src\" 755\n",
+        );
+        records += &format!("FILE \"upper/git/tools/{new}\" 644\n");
+        if work {
+            fs::write(tree.join("src/a"), "changed").unwrap();
+            fs::write(tree.join("src/b"), "").unwrap();
+            records += "FILE \"upper/git/tools/src/a\" 644\nCHAR \"upper/git/tools/src/b\" 0 0 0\n";
+        }
+        fs::write(home.join("records"), records).unwrap();
+        let shown = Repositories {
+            shown: shown(digest),
+            left: BTreeSet::new(),
+        };
+        shown.write(&state).unwrap();
+    }
+
+    fn shown(digest: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(PATH.to_owned(), digest.to_owned())])
+    }
+
+    /// The records of the agent's home, with what they say of the
+    /// repository.
+    fn recorded(root: &Path) -> (Records, Option<bool>) {
+        let home = crate::store::home(root, AGENT).unwrap();
+        let records = read_upper(&records::read(&home).unwrap()).unwrap();
+        let opaque = match records.entries.get(&b"upper/git/tools"[..]) {
+            Some(Entry::Dir { opaque, .. }) => Some(*opaque),
+            None => None,
+            other => panic!("{other:?}"),
+        };
+        (records, opaque)
+    }
+
+    /// What the agent sees at each path of its repository over the layer
+    /// `digest`: `None` for a directory, or what a file or a link holds.
+    fn seen(root: &Path, digest: &str) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+        let (records, _) = recorded(root);
+        let copy = Copy {
+            state: &store::state(root, AGENT),
+            home: &crate::store::home(root, AGENT).unwrap(),
+            records: &records,
+            path: b"upper/git/tools".to_vec(),
+            layer: Some(Layer::open(root, digest, PATH).unwrap()),
+        };
+        let layer = copy.layer.as_ref().unwrap();
+        (copy.seen().into_iter())
+            .map(|(path, seen)| {
+                let held = match seen {
+                    Seen::Agent(Entry::Symlink { target }) => Some(target.clone()),
+                    Seen::Layer(Held::Symlink { target }) => Some(target.clone()),
+                    seen if is_dir(seen) => None,
+                    seen => Some(copy.contents(layer, path, seen).unwrap()),
+                };
+                (path.to_vec(), held)
+            })
+            .collect()
+    }
+
+    /// Stops `settle` at each of its steps in turn, from the first, and
+    /// calls `check` each time, and again once a later call has done the
+    /// rest. Returns how many steps it takes.
+    fn stop_at_each_step(
+        root: &Path,
+        [old, new]: [&str; 2],
+        (file, work): (&str, bool),
+        check: impl Fn(bool),
+    ) -> usize {
+        for steps in 0.. {
+            home(root, old, file, work);
+            STEPS.set(steps);
+            let stopped = settle(root, AGENT, shown(new));
+            STEPS.set(usize::MAX);
+            if let Err(error) = &stopped {
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+                check(false);
+                settle(root, AGENT, shown(new)).unwrap();
+            }
+            check(true);
+            let kept = Repositories::read(&store::state(root, AGENT)).unwrap();
+            assert_eq!(kept.shown, shown(new));
+            assert_eq!(kept.left, BTreeSet::from([old.to_owned()]));
+            if stopped.is_ok() {
+                return steps;
+            }
+        }
+        unreachable!()
+    }
+
+    // spec(REPO): With `PERSIST home`, a persisted repository is replaced or kept whole, never file by file.
+    #[test]
+    fn a_repository_is_whole_wherever_the_move_into_the_home_stops() {
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/kept")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        for name in ["README", "src/a", "src/b", "src/c"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        std::os::unix::fs::symlink("src/a", repo.join("link")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let old = layer(&root, &repo);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let new = layer(&root, &repo);
+
+        // With work, the agent sees the same files wherever it stops.
+        home(&root, &old, "new", true);
+        let before = seen(&root, &old);
+        assert_eq!(before.get(&b"src/a"[..]), Some(&Some(b"changed".to_vec())));
+        assert_eq!(before.get(&b"src/b"[..]), None);
+        assert_eq!(before.get(&b"new"[..]), Some(&Some(b"new".to_vec())));
+        let layers = [old.as_str(), new.as_str()];
+        let steps = stop_at_each_step(&root, layers, ("new", true), |done| {
+            assert!(seen(&root, &old) == before);
+            if done {
+                assert_eq!(recorded(&root).1, Some(true));
+                // It shows nothing of the new layer.
+                assert!(seen(&root, &new) == before);
+            }
+        });
+        // It writes each file and directory that the agent didn't, and the
+        // group, and then moves on.
+        assert!(steps > before.len() - 3, "{steps} of {}", before.len());
+
+        // With none, it is the agent's, or gone.
+        home(&root, &old, "new.log", false);
+        let before = seen(&root, &old);
+        stop_at_each_step(&root, layers, ("new.log", false), |done| {
+            match recorded(&root).1 {
+                None => {}
+                Some(opaque) => {
+                    assert!(!opaque && !done);
+                    assert!(seen(&root, &old) == before);
+                }
+            }
+        });
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn an_upper_layer_s_records_say_what_it_hides() {
+        let records = |text: &str| read_upper(text.as_bytes()).unwrap().entries;
+        let dir = |opaque| Entry::Dir {
+            mode: 0o755,
+            opaque,
+        };
+        let made = "DIR \"d\" 755\nXATTR \"d\" \"trusted.overlay.opaque\" \"y\"\n";
+        // A change of its mode leaves it opaque.
+        let read = records(&format!("{made}DIR \"d\" 755\n"));
+        assert_eq!(read, BTreeMap::from([(b"d".to_vec(), dir(true))]));
+        for more in [
+            "XATTR \"d\" \"trusted.overlay.opaque\" none\n",
+            "DELETE \"d\"\nDIR \"d\" 755\n",
+        ] {
+            let read = records(&format!("{made}{more}"));
+            assert_eq!(read, BTreeMap::from([(b"d".to_vec(), dir(false))]));
+        }
+        let read = records(
+            "XATTR \"\" \"user.a\" \"y\"\nDIR \"d\" 755\nFILE \"d/a\" 644\nCHAR \"e\" 0 0 0\nCHAR \"n\" 666 1 3\nDELETE \"d\"\n",
+        );
+        let null = Entry::Special {
+            kind: "CHAR".to_owned(),
+        };
+        let expected = [(b"e".to_vec(), Entry::Deleted), (b"n".to_vec(), null)];
+        assert_eq!(read, BTreeMap::from(expected));
+        for bad in ["XATTR \"d\"\n", "BOGUS \"d\"\n", "FILE \"../d\" 644\n"] {
+            assert!(read_upper(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
 }

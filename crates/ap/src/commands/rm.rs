@@ -26,7 +26,8 @@
 //! says, with the runs and under the same lock. An active run's share
 //! server may still be writing it, so while any run of the agent is active
 //! it stays, as that run's log does, until `ap rm` of that name runs again.
-//! An agent has no kept repositories yet, so there's nothing else to remove.
+//! The repositories the agent kept are part of its home, so the layers they
+//! depend on are freed with the agent's own.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

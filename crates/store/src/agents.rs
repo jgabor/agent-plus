@@ -43,8 +43,8 @@ use std::path::{Path, PathBuf};
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
-use crate::{Layers, Repositories};
 use crate::layers::{create_partial, is_digest, sync_up_from};
+use crate::{Layers, Repositories};
 
 /// The default Agentfile edition for records written before editions were
 /// recorded, and the initial Agentfile language edition.

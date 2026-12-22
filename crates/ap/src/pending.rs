@@ -26,8 +26,10 @@ use crate::output::chosen;
 use crate::unified;
 
 mod branch;
+mod kept;
 
 pub use branch::{Import, commits_line, land};
+pub use kept::settle;
 
 /// How much of a file git reads to decide whether it is binary.
 const BINARY_PROBE: usize = 8000;

@@ -102,7 +102,7 @@ pub fn list_agents(root: &Path) -> io::Result<ListedAgents> {
 /// `PERSIST` section. It refuses what isn't an agent's name, such as `..`.
 fn state(root: &Path, agent: &str) -> io::Result<PathBuf> {
     match ::store::valid_name(agent) {
-        true => Ok(root.join("state").join(agent)),
+        true => Ok(::store::state(root, agent)),
         false => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{agent:?} isn't an agent's name"),

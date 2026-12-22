@@ -2433,7 +2433,12 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   into the persisted home, so it no longer depends on the old layer. To
   move to the new commit, have the agent pull it, or delete all persisted
   state with `ap reset <agent>`. `ap` checks for work the way it reads any
-  repository an agent wrote (see [SHARE](#share)).
+  repository an agent wrote (see [SHARE](#share)). Commits that the agent
+  only fetched count as new commits. A repository that `ap` can't read
+  counts as one with work, and so does one with files in a submodule. Once
+  `ap` has moved a repository into the persisted home, it stays the agent's
+  copy through every later rebuild. When a rebuild removes a `REPO`, its
+  repository leaves the persisted home too, unless the agent left work in it.
 
 ### PLUGIN
 

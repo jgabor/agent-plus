@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm::GuestMemory;
@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 50] = [
+const TARGETS: [Target; 53] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2494,6 +2494,463 @@ const TARGETS: [Target; 50] = [
         ],
     },
     Target {
+        name: "session-files",
+        check: |input| {
+            session_files_input(input);
+        },
+        corpus: &[
+            "",
+            // Claude Code's file: a prompt, reasoning, text, a command and a
+            // file and their results, a plan, the turn's end, and the cost.
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"Run it."},"isSidechain":false}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"thinking","thinking":"hm"}],"stop_reason":"tool_use","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":4,"output_tokens_details":{"thinking_tokens":3}}},"requestRef":"r1"}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":4}},"requestRef":"r1"}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a","is_error":false}]},"toolUseResult":{"stdout":"a"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"tool_use","id":"t2","name":"Write","input":{"file_path":"/w/a","content":"b"}}],"stop_reason":"tool_use"},"requestId":"r2"}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]},"toolUseResult":{"originalFile":"a"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"TaskCreate","input":{"subject":"s"}}]},"requestedModel":"opus"}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"ok"}]},"toolUseResult":{"task":{"id":"1","subject":"s"}}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"requestRef":"r3"}"#,
+                "\n",
+                r#"{"type":"system","subtype":"turn_duration","durationMs":12}"#,
+                "\n",
+                r#"{"type":"cost-state","totalCostUSD":0.5}"#,
+            ),
+            // Claude Code's file: a turn that is interrupted, one that
+            // fails, and one that stops at its limit, then what no turn
+            // holds, and what nobody knows.
+            concat!(
+                r#"{"type":"user","message":{"content":[{"type":"text","text":"a"},{"type":"image","source":{}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":"b"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error"}]},"isApiErrorMessage":true,"error":"authentication_failed"}"#,
+                "\n",
+                r#"{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"c"}}"#,
+                "\n",
+                r#"{"type":"attachment","attachment":{"type":"max_turns_reached"}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":"<bash-stdout>a</bash-stdout>"}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":"d"},"isSidechain":true}"#,
+                "\n",
+                r#"{"type":"summary","summary":"s"}"#,
+                "\n",
+                r#"{"type":"unknown"}"#,
+            ),
+            // Codex's file: a prompt, reasoning, text, a tool call of each
+            // kind, the tokens, and the turn's end.
+            concat!(
+                r#"{"type":"session_meta","payload":{"id":"s","thread_source":"user"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"u"}}"#,
+                "\n",
+                r#"{"type":"turn_context","payload":{"turn_id":"u","model":"gpt"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"i","content":[{"type":"text","text":"Go."}]}}}"#,
+                "\n",
+                r#"{"type":"token_usage_record","payload":{"turn_id":"u","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":2,"output_tokens":5,"reasoning_output_tokens":1,"total_tokens":15}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r","summary_text":["One.","Two."]}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c","command":["bash","-lc","ls a"],"cwd":"file:///w%20a","parsed_cmd":[{"type":"list_files","cmd":"ls a"}],"status":"completed","aggregated_output":"a\n","exit_code":0}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"f","changes":{"/w/a":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b\n","move_path":"/w/b"},"/w/c":{"type":"add","content":"c\n"}},"status":"failed","stderr":"no"}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"m","server":"s","tool":"t","arguments":{"a":1},"status":"completed","result":{"content":[{"type":"text","text":"b"}]}}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"DynamicToolCall","id":"d","tool":"t","arguments":{},"status":"completed","content_items":[{"type":"inputText","text":"b"}],"success":true}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"a","kind":"started"}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"WebSearch","id":"w","query":"q"}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageView","id":"v","path":"file:///w/a.png"}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"g","content":[{"type":"Text","text":"done"}]}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"u"}}"#,
+            ),
+            // Codex's file: a turn that is interrupted, and one that fails,
+            // then what no turn holds, and what nobody knows.
+            concat!(
+                r#"{"type":"session_meta","payload":{}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"a"},{"type":"image","image_url":"b"}]}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Plan","text":"1. Look."}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"c"}]}}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"no","codex_error_info":"usage_limit_exceeded"}}}"#,
+                "\n",
+                r#"{"type":"response_item","payload":{"type":"message"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction"}}}"#,
+                "\n",
+                r#"{"type":"unknown","payload":{}}"#,
+            ),
+            // The file of a subagent of Codex's, which has no turn of the
+            // user's.
+            concat!(
+                r#"{"type":"session_meta","payload":{"thread_source":"subagent"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"a"}]}}}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            "\"",
+            "null",
+            "true",
+            "-1",
+            "1e999",
+            "18446744073709551615",
+            "\\u001b",
+            "\\ud800",
+            "\u{202e}",
+            "\"type\":\"user\",",
+            "\"type\":\"assistant\",",
+            "\"type\":\"attachment\",",
+            "\"type\":\"text\",",
+            "\"type\":\"tool_use\",",
+            "\"type\":\"tool_result\",",
+            "\"message\":{\"content\":[",
+            "\"content\":",
+            "\"id\":\"t1\",",
+            "\"tool_use_id\":\"t1\",",
+            "\"is_error\":true,",
+            "\"isMeta\":true,",
+            "\"interruptedByShutdown\":true,",
+            "\"toolEndsTurn\":true,",
+            "\"name\":\"Edit\",",
+            "\"name\":\"NotebookEdit\",",
+            "\"name\":\"WebSearch\",",
+            "\"name\":\"TaskUpdate\",",
+            "\"input\":{\"taskId\":\"1\",\"status\":\"deleted\"}",
+            "\"stop_reason\":\"max_tokens\",",
+            "\"stop_reason\":\"refusal\",",
+            "\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1},",
+            "\"totalCostUSD\":",
+            "\"type\":\"event_msg\",",
+            "\"type\":\"token_usage_record\",",
+            "\"payload\":",
+            "\"type\":\"item_completed\",",
+            "\"type\":\"task_complete\",",
+            "\"item\":{\"type\":\"UserMessage\",",
+            "\"item\":{\"type\":\"CommandExecution\",",
+            "\"type\":\"Extension\",\"kind\":\"web.search\",",
+            "\"type\":\"CollabAgentToolCall\",\"tool\":\"send_message\",",
+            "\"kind\":\"interrupted\",",
+            "\"status\":\"declined\",",
+            "\"error\":{\"message\":\"no\"},",
+            "\"cwd\":\"file:///%\",",
+            "%c3%a9",
+        ],
+    },
+    Target {
+        name: "replay",
+        check: |input| {
+            replay_input(input);
+        },
+        corpus: &[
+            "",
+            // A fresh run that signs in, and says its model: a prompt in two
+            // parts, reasoning, a tool call and its result, a plan, text, the
+            // session's title, and a turn with no answer.
+            concat!(
+                "auth model\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"key","name":"Key"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"c","cwd":"/w","_meta":{"opencode/child-session":true}},{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T12:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Look "}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"here."}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"ls","kind":"execute","status":"in_progress","locations":[{"path":"/w/a"}],"rawInput":{"command":"ls"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"diff","path":"/w/a","oldText":"a","newText":"b"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"plan","entries":[{"content":"c","priority":"high","status":"pending"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","title":"t","updatedAt":null,"_meta":{}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"More."}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus"}]}]}}"#,
+                "\n",
+            ),
+            // A fresh run with neither, whose sessions come on two pages, and
+            // whose first turn ends when the second session's starts.
+            concat!(
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T12:00:00.5+01:00"}],"nextCursor":"n"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"o","cwd":"/o","updatedAt":"2026-12-22T12:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"a"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"o","update":{"sessionUpdate":"user_message_chunk","content":{"type":"resource_link","uri":"file:///w/a","name":"a"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"o","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"b"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"o","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"","mimeType":"image/png"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
+                "\n",
+            ),
+            // A resumed run, which adds one turn to the one it had, and signs
+            // in only once the harness asks.
+            concat!(
+                "resume auth\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T11:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
+                "\n---\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T12:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"new"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+            ),
+            // A run that resumes a session that the harness doesn't list, and
+            // that ends before the turn it adds has an answer.
+            concat!(
+                "resume target\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n---\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"new"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+            ),
+            // A harness that can't say which sessions it had before the run.
+            concat!(
+                "resume target\n",
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no"}}"#,
+                "\n---\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+            ),
+        ],
+        words: &[
+            "\n",
+            "\n---\n",
+            "auth ",
+            "model ",
+            "resume ",
+            "target ",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            "\"",
+            "null",
+            "-1",
+            "\\u001b",
+            "\\ud800",
+            "\u{202e}",
+            "\"id\":1,",
+            "\"id\":2,",
+            "\"id\":3,",
+            "\"id\":4,",
+            "\"id\":5,",
+            "\"result\":{},",
+            "\"error\":{\"code\":-32000,\"message\":\"\"},",
+            "\"method\":\"session/update\",",
+            "\"method\":\"session/request_permission\",",
+            "\"sessionId\":\"s\",",
+            "\"sessionId\":\"o\",",
+            "\"_meta\":{\"a\":1},",
+            "\"nextCursor\":\"n\",",
+            "\"updatedAt\":\"2026-12-22T12:00:00Z\",",
+            "\"sessionUpdate\":\"user_message_chunk\",",
+            "\"sessionUpdate\":\"agent_message_chunk\",",
+            "\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",",
+            "\"sessionUpdate\":\"usage_update\",\"used\":1,\"size\":2,",
+            "\"sessionUpdate\":\"session_info_update\",",
+            "\"sessionUpdate\":\"current_mode_update\",",
+            "\"content\":{\"type\":\"text\",\"text\":\"a\"},",
+            "\"status\":\"pending\",",
+            "\"title\":null,",
+            "\"terminal\":true,",
+        ],
+    },
+    Target {
+        name: "run-transcript",
+        check: |input| {
+            run_transcript_input(input);
+        },
+        corpus: &[
+            "",
+            // A turn with a link, reasoning, text that would drive a
+            // terminal, a tool call on files inside the share and outside
+            // it, its result, a plan, the cost, and an answer with tokens,
+            // then a cancel, which comes too late.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"x","prompt":[{"type":"text","text":"hi"},{"type":"resource_link","uri":"file:///w/a","name":"a"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\u001b[2J"#,
+                "\u{202e}\u{9b}",
+                r#""}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"Edit","kind":"edit","status":"pending","locations":[{"path":"/home/agent/work/a"},{"path":"/etc/passwd"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"diff","path":"/home/agent/work/a","oldText":"a","newText":"b"},{"type":"diff","path":"/home/agent/work/../b","newText":"b"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"plan","entries":[{"content":"c","priority":"high","status":"pending"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"usage_update","used":1,"size":2,"cost":{"amount":0.5,"currency":"USD"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":7,"outputTokens":2,"totalTokens":9},"ap/model":"opus"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"x"}}"#,
+            ),
+            // What a transcript leaves out: an answer to no turn, a question
+            // and its answer, what the user said again, and what is no
+            // message. Then a turn that is cancelled, one that fails, one
+            // that isn't signed in, and a stop.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"x","toolCall":{"toolCallId":"t"},"options":[{"optionId":"a","name":"A","kind":"allow_once"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"cancelled"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+                "\n{\n",
+                r#">{"jsonrpc":"2.0","id":"a","method":"session/prompt","params":{"sessionId":"x","prompt":[]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"x"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"a","result":{"stopReason":"end_turn"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"x","prompt":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"no"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"x","prompt":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no"}}"#,
+                "\n>!",
+            ),
+            // More than the transcript holds, and what comes after it.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"x","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""#,
+                four!(four!(four!(four!(four!("long"))))),
+                r#""}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"b"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            ">",
+            ">!",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            "\"",
+            "null",
+            "-1",
+            "1e999",
+            "\\u001b",
+            "\\u0000",
+            "\\u202e",
+            "\\ud800",
+            "\u{202e}",
+            "\u{2066}",
+            "\u{7f}",
+            "\u{9b}",
+            "\u{2028}",
+            "\"id\":1,",
+            "\"id\":7,",
+            "\"id\":null,",
+            "\"result\":{\"stopReason\":\"cancelled\"},",
+            "\"error\":{\"code\":-32000,\"message\":\"no\",\"data\":{}},",
+            "\"_meta\":{\"ap/time\":\"2026-12-22T12:00:00Z\"},",
+            "\"_meta\":{\"ap/model\":\"\\u001b\"},",
+            "\"_meta\":{\"ap/usage\":{\"inputTokens\":18446744073709551615}},",
+            "\"method\":\"session/prompt\",",
+            "\"method\":\"session/cancel\",",
+            "\"sessionId\":\"y\",",
+            "\"sessionUpdate\":\"agent_message_chunk\",",
+            "\"sessionUpdate\":\"tool_call\",\"title\":\"a\",",
+            "\"content\":{\"type\":\"text\",\"text\":\"a\"},",
+            "\"rawInput\":{\"a\":\"\\u0085\"},",
+            "\"locations\":[{\"path\":\"/home/agent/work/b\"}],",
+            "/home/agent/work",
+            "/../",
+        ],
+    },
+    Target {
         name: "call",
         check: |input| {
             call_input(input);
@@ -3845,6 +4302,16 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// What ACP's own types write of `written`, a message that ours wrote, which
+/// they must take. This build's serde_json keeps the text of a whole number
+/// past `u64`, which those types can't hold, so they get it as the float that
+/// serde_json reads it as elsewhere.
+fn by_theirs(method: acp::Method, written: &str) -> serde_json::Value {
+    let json = canonical(serde_json::from_str(written).unwrap());
+    theirs::written(method, &json.to_string())
+        .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"))
+}
+
 /// ACP's own types take `written`, a message that ours wrote, and ours reads
 /// what they write of it as it reads `written`, but for the text of a number
 /// in a raw value. A client's MCP servers and system prompt are left out,
@@ -3862,9 +4329,7 @@ fn same_as_theirs(method: acp::Method, written: &str) {
         }) if !load.mcp_servers.is_empty() || load.system_prompt.is_some() => return,
         _ => {}
     }
-    let theirs = theirs::written(method, written)
-        .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"));
-    let rewritten = canonical(theirs).to_string();
+    let rewritten = canonical(by_theirs(method, written)).to_string();
     let read = |text: &str| match acp::read(text.as_bytes()) {
         Ok(acp::Message::Response {
             id,
@@ -3884,6 +4349,14 @@ fn same_as_theirs(method: acp::Method, written: &str) {
         read(&json.to_string()),
         "ours reads ACP's {rewritten} unlike {written}"
     );
+}
+
+/// The share that [`on_host`] checks each file against.
+fn work() -> control::Share {
+    control::Share {
+        guest: "/home/agent/work".into(),
+        host: "/srv/work".into(),
+    }
 }
 
 /// The host of the `control` target. Its store holds `coder`, it has no run,
@@ -3916,13 +4389,9 @@ impl control::Host for ControlHost {
                 data: None,
             });
         }
-        let share = control::Share {
-            guest: "/home/agent/work".into(),
-            host: "/srv/work".into(),
-        };
         Ok(control::Started {
             name: format!("run{}", self.0.fetch_add(1, Ordering::Relaxed) + 1),
-            shares: vec![share],
+            shares: vec![work()],
             policy: agentfile::Policy {
                 default: agentfile::Sign::Deny,
                 rules: Vec::new(),
@@ -4061,12 +4530,7 @@ impl Connected {
         match message {
             acp::Message::Notification(acp::Notification::Update { session_id, update }) => {
                 session(session_id);
-                if let acp::SessionUpdate::ToolCall(call) = update {
-                    on_host(Some(&call.locations), Some(&call.content), written);
-                }
-                if let acp::SessionUpdate::ToolCallUpdate(call) = update {
-                    on_host(call.locations.as_ref(), call.content.as_ref(), written);
-                }
+                update_on_host(update, written);
             }
             acp::Message::Request {
                 request: acp::Request::RequestPermission(asked),
@@ -4079,6 +4543,19 @@ impl Connected {
             acp::Message::Response { id, .. } => self.answers(id),
             _ => panic!("the client gets {written}"),
         }
+    }
+}
+
+/// Checks each file that `update` names, as [`on_host`] does.
+fn update_on_host(update: &acp::SessionUpdate, written: &str) {
+    match update {
+        acp::SessionUpdate::ToolCall(call) => {
+            on_host(Some(&call.locations), Some(&call.content), written);
+        }
+        acp::SessionUpdate::ToolCallUpdate(call) => {
+            on_host(call.locations.as_ref(), call.content.as_ref(), written);
+        }
+        _ => {}
     }
 }
 
@@ -4961,6 +5438,245 @@ impl Coded {
             "Codex's input didn't end in {input:?}"
         );
     }
+}
+
+/// Feeds the lines of `input` to the reader of each harness that keeps its
+/// session in a file, from the first line to the end. Returns how many
+/// messages Claude Code's reader made and how often it left something out,
+/// and the same for Codex's.
+fn session_files_input(input: &str) -> [(usize, usize); 2] {
+    let readers: [Box<dyn guest::transcript::Reader>; 2] = [
+        Box::new(guest::claude_trace::Reader::default()),
+        Box::new(guest::codex_trace::Reader::default()),
+    ];
+    readers.map(|mut reader| {
+        let mut turn = 0;
+        let mut events: Vec<_> = (input.split('\n'))
+            .flat_map(|line| reader.feed(line.as_bytes(), &mut turn))
+            .collect();
+        events.extend(reader.finish());
+        let all = events.len();
+        let messages: Vec<Vec<u8>> = (events.into_iter())
+            .filter_map(|event| match event {
+                guest::transcript::Event::Acp(message) => Some(message),
+                guest::transcript::Event::LeftOut => None,
+            })
+            .collect();
+        read_turns(&messages, input);
+        (messages.len(), all - messages.len())
+    })
+}
+
+/// Checks that each of `messages`, which a reader in the guest made of
+/// `input`, is one of a turn, and that each answer is to a prompt before it.
+fn read_turns(messages: &[Vec<u8>], input: &str) {
+    let mut asked = Vec::new();
+    for message in messages {
+        match turn_message(std::str::from_utf8(message).unwrap()) {
+            acp::Message::Request { id, .. } => asked.push(id),
+            acp::Message::Response { id, .. } => answered(&mut asked, &id, input),
+            acp::Message::Notification(_) => {}
+        }
+    }
+}
+
+/// The message on `line`, which must be a turn's prompt, an update, or the
+/// answer to a prompt, and which ACP's own types read as ours does.
+fn turn_message(line: &str) -> acp::Message {
+    let message = read_line(line);
+    let method = match &message {
+        acp::Message::Request { request, .. } => request.method(),
+        acp::Message::Notification(notification) => notification.method(),
+        acp::Message::Response { result, .. } => {
+            if let Ok(result) = result {
+                let answer = acp::Answer::read_with_meta(acp::Method::Prompt, result);
+                assert!(answer.is_ok(), "{answer:?}: {line}");
+            }
+            acp::Method::Prompt
+        }
+    };
+    assert!(
+        matches!(method, acp::Method::Prompt | acp::Method::Update),
+        "no turn holds {line}"
+    );
+    same_as_theirs(method, line);
+    message
+}
+
+/// Plays `input` through the reader that has a harness's ACP server replay
+/// its sessions. The words on the first line say how it is set up. The rest
+/// is what the server writes, in pieces of varying length. If it has a line
+/// of `---`, what comes before that is what it writes before the run, whose
+/// sessions the replay then leaves out. However it is cut, the same messages
+/// come out. Returns how many do, and whether something was left out.
+fn replay_input(input: &str) -> (usize, bool) {
+    use guest::replay::{Options, Replayer, Snapshot};
+    let (words, output) = input.split_once('\n').unwrap_or((input, ""));
+    let says = |word| words.split(' ').any(|said| said == word);
+    let options = Options {
+        cwd: "/w".to_owned(),
+        auth_method: says("auth").then(|| "key".to_owned()),
+        read_model: says("model"),
+        resume: says("resume"),
+        target_session: says("target").then(|| "s".to_owned()),
+        preserve_files: Vec::new(),
+    };
+    // Feeds `output` in pieces of at most `longest` bytes, for as long as the
+    // guest would read on.
+    let feed = |reader: &mut Replayer, output: &str, longest, messages: &mut Vec<_>| {
+        let mut random = Random::new(output.len() as u64);
+        let mut rest = output.as_bytes();
+        while !rest.is_empty() && !reader.is_finished() {
+            let (piece, more) = rest.split_at(rest.len().min(1 + random.below(longest)));
+            reader.feed(piece, &mut |message| {
+                messages.push(message);
+                true
+            });
+            rest = more;
+        }
+    };
+    let (snapshot, output) = match output.split_once("\n---\n") {
+        None => (Snapshot::empty(), output),
+        Some((before, output)) => {
+            let options = Options {
+                read_model: false,
+                ..options.clone()
+            };
+            let (mut reader, _) = Replayer::new_snapshot(options);
+            let mut messages = Vec::new();
+            feed(&mut reader, &format!("{before}\n"), 64, &mut messages);
+            assert!(messages.is_empty(), "from before the run in {input:?}");
+            match reader.into_snapshot() {
+                Some(snapshot) => (snapshot, output),
+                // The guest then replays nothing.
+                None => return (0, true),
+            }
+        }
+    };
+    let replay = |longest| {
+        let (mut reader, _) = Replayer::new_replay(options.clone(), snapshot.clone());
+        let mut messages = Vec::new();
+        feed(&mut reader, output, longest, &mut messages);
+        let outcome = reader.finish(&mut |message| {
+            messages.push(message);
+            true
+        });
+        (outcome, messages)
+    };
+    let replayed = replay(64);
+    // The guest reads at most 64 KiB at once.
+    for longest in [1, 64 << 10] {
+        assert_eq!(replayed, replay(longest), "in pieces of {input:?}");
+    }
+    let (outcome, messages) = replayed;
+    let count = messages.len();
+    // A session's title is no part of a turn, and the host takes none. Until
+    // #3008 says what becomes of it, only ACP's own types can read it.
+    let (titles, turns): (Vec<_>, Vec<_>) =
+        messages.into_iter().partition(|message| is_title(message));
+    for title in titles {
+        by_theirs(acp::Method::Update, std::str::from_utf8(&title).unwrap());
+    }
+    read_turns(&turns, input);
+    (count, outcome.left_out)
+}
+
+/// Whether `message` is an update of a session's title.
+fn is_title(message: &[u8]) -> bool {
+    let message = extensions::json::object(message, acp::MAX_MESSAGE).unwrap();
+    let update = (message.get("params")).and_then(|params| params.get("update"));
+    text(update.and_then(|update| update.get("sessionUpdate"))) == Some("session_info_update")
+}
+
+/// The most bytes that the transcript of the `run-transcript` target holds.
+const TRANSCRIPT: u64 = 4096;
+
+/// The file that a run's transcript is written to.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Feeds the lines of `input` to a run's transcript, first as a session's,
+/// where one that starts with `>` comes from the client, and `>!` stops the
+/// run, and then each as one that the guest read in a harness's file. Once
+/// the transcript is full, nothing more is written. Returns, for each, how
+/// many messages it holds, and whether it is full.
+fn run_transcript_input(input: &str) -> [(usize, bool); 2] {
+    [true, false].map(|is_session| {
+        let kept = Kept::default();
+        // How much it held once it was full.
+        let full = Arc::new(OnceLock::new());
+        let on_limit = {
+            let (kept, full) = (kept.clone(), Arc::clone(&full));
+            move || full.set(kept.0.lock().unwrap().len()).unwrap()
+        };
+        let mut transcript = ap::session::SessionTranscript::with_limit_and_clock(
+            "k3x9q2mf".to_owned(),
+            "coder".to_owned(),
+            vec![work()],
+            kept.clone(),
+            TRANSCRIPT,
+            on_limit,
+            || "2026-12-22T12:00:00Z".to_owned(),
+        );
+        for line in input.split('\n') {
+            let from_client = line.strip_prefix('>');
+            match (is_session, from_client) {
+                (true, Some("!")) => transcript.stop_received(),
+                (true, Some(line)) => transcript.from_client(line.as_bytes()),
+                (true, None) => transcript.from_guest(line.as_bytes(), Some("opus")),
+                (false, _) => transcript.from_file(from_client.unwrap_or(line).as_bytes()),
+            }
+        }
+        if is_session {
+            transcript.end("it stopped", Some("opus"));
+        }
+        let written = kept.0.lock().unwrap();
+        let length = written.len();
+        assert!(length as u64 <= TRANSCRIPT, "{length} bytes of {input:?}");
+        assert!(
+            full.get().is_none_or(|full| *full == length),
+            "written past the limit in {input:?}"
+        );
+        (transcript_lines(&written), full.get().is_some())
+    })
+}
+
+/// Checks that `written`, a transcript of the run `k3x9q2mf`, holds one
+/// message of a turn on each line, which `acp::read` takes only up to 4 MiB,
+/// and that none names another session, or a file outside the share, or can
+/// drive a terminal. Returns how many it holds.
+fn transcript_lines(written: &[u8]) -> usize {
+    let written = std::str::from_utf8(written).unwrap();
+    assert!(written.is_empty() || written.ends_with('\n'), "{written:?}");
+    for line in written.split_terminator('\n') {
+        assert!(
+            !(line.chars()).any(|c| c.is_control() || agentfile::changes_direction(c)),
+            "{line:?} can drive a terminal"
+        );
+        let session = match turn_message(line) {
+            acp::Message::Request {
+                request: acp::Request::Prompt { session_id, .. },
+                ..
+            } => session_id,
+            acp::Message::Notification(acp::Notification::Update { session_id, update }) => {
+                update_on_host(&update, line);
+                session_id
+            }
+            _ => continue,
+        };
+        assert_eq!(session, "k3x9q2mf", "another session in {line}");
+    }
+    written.lines().count()
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -9617,7 +10333,7 @@ mod tests {
     fn a_number_serde_json_writes_anew_reads_the_same() {
         same_as_theirs(
             acp::Method::Update,
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2,18446744073709551616]}}}"#,
         );
     }
 
@@ -9686,6 +10402,91 @@ mod tests {
             coded,
             [(0, false), (8, true), (3, true), (2, true), (0, false)]
         );
+    }
+
+    #[test]
+    fn the_session_files_corpus_gives_turns_and_leaves_out_the_rest() {
+        let target = TARGETS.iter().find(|t| t.name == "session-files").unwrap();
+        let read: Vec<_> = (target.corpus.iter())
+            .map(|input| session_files_input(input))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                [(0, 1), (0, 1)],
+                [(10, 0), (0, 1)],
+                [(7, 2), (0, 1)],
+                [(0, 15), (11, 0)],
+                [(0, 9), (5, 2)],
+                [(0, 2), (0, 0)],
+            ]
+        );
+    }
+
+    #[test]
+    fn the_replay_corpus_gives_turns_and_leaves_out_the_rest() {
+        let target = TARGETS.iter().find(|t| t.name == "replay").unwrap();
+        let replayed: Vec<_> = (target.corpus.iter())
+            .map(|input| replay_input(input))
+            .collect();
+        assert_eq!(
+            replayed,
+            [
+                (0, true),
+                (9, false),
+                (5, true),
+                (3, false),
+                (1, false),
+                (0, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_run_transcript_corpus_is_kept_up_to_the_limit() {
+        let target = TARGETS.iter().find(|t| t.name == "run-transcript").unwrap();
+        let kept: Vec<_> = (target.corpus.iter())
+            .map(|input| run_transcript_input(input))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                [(0, false); 2],
+                [(8, false); 2],
+                [(6, false); 2],
+                [(1, true); 2],
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no turn holds")]
+    fn a_message_of_no_turn_is_found() {
+        turn_message(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#);
+    }
+
+    #[test]
+    #[should_panic(expected = "which nobody asked")]
+    fn an_answer_to_no_turn_is_found() {
+        let answer = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
+        read_turns(&[answer.to_vec()], "");
+    }
+
+    const KEPT: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"k3x9q2mf","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}}"#;
+
+    #[test]
+    #[should_panic(expected = "can drive a terminal")]
+    fn a_transcript_that_drives_a_terminal_is_found() {
+        let line = KEPT.replace(r#""a""#, "\"\u{202e}\"");
+        transcript_lines(format!("{line}\n").as_bytes());
+    }
+
+    #[test]
+    #[should_panic(expected = "another session")]
+    fn a_transcript_of_another_session_is_found() {
+        assert_eq!(transcript_lines(format!("{KEPT}\n").as_bytes()), 1);
+        let line = KEPT.replace("k3x9q2mf", "x");
+        transcript_lines(format!("{line}\n").as_bytes());
     }
 
     #[test]

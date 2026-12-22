@@ -205,10 +205,7 @@ pub fn stream_with_stop(
         stop,
         &mut emit,
     ) {
-        Some(mut finished) => {
-            finished.flush_final(&mut emit);
-            finished.into_outcome()
-        }
+        Some(finished) => finished.finish(&mut emit),
         None => Outcome::failed(),
     }
 }
@@ -502,8 +499,9 @@ enum Mode {
 }
 
 /// Pure ACP replay state machine: takes bytes from the ACP server's stdout
-/// and returns lines to send to its stdin until finished.
-struct Replayer {
+/// and returns lines to send to its stdin until finished. It starts no
+/// process, so the nightly fuzzer feeds it too.
+pub struct Replayer {
     options: Options,
     mode: Mode,
     stage: Stage,
@@ -551,11 +549,15 @@ enum AfterAuth {
 }
 
 impl Replayer {
-    fn new_snapshot(options: Options) -> (Self, Vec<Vec<u8>>) {
+    /// Captures the [`Snapshot`] before a run. Returns the first lines to send
+    /// too.
+    pub fn new_snapshot(options: Options) -> (Self, Vec<Vec<u8>>) {
         Self::new(options, Mode::Snapshot)
     }
 
-    fn new_replay(options: Options, snapshot: Snapshot) -> (Self, Vec<Vec<u8>>) {
+    /// Replays what a run added since `snapshot`. Returns the first lines to
+    /// send too.
+    pub fn new_replay(options: Options, snapshot: Snapshot) -> (Self, Vec<Vec<u8>>) {
         Self::new(options, Mode::Replay { snapshot })
     }
 
@@ -596,7 +598,8 @@ impl Replayer {
         id
     }
 
-    fn is_finished(&self) -> bool {
+    /// Whether it needs nothing more of the ACP server.
+    pub fn is_finished(&self) -> bool {
         matches!(self.stage, Stage::Done { .. }) || self.sink_closed
     }
 
@@ -613,17 +616,27 @@ impl Replayer {
         }
     }
 
-    fn into_snapshot(self) -> Option<Snapshot> {
+    /// The snapshot, or `None` if it couldn't be completed cleanly.
+    pub fn into_snapshot(self) -> Option<Snapshot> {
         match self.stage {
             Stage::Done { completed: true } if !self.left_out => self.snapshot_result,
             _ => None,
         }
     }
 
-    fn into_outcome(self) -> Outcome {
-        let completed = matches!(self.stage, Stage::Done { completed: true })
-            && !self.overflowed
-            && !self.sink_closed;
+    /// Emits the turn still held back once the ACP server's output has ended,
+    /// and returns the outcome, whose messages went to `emit`.
+    pub fn finish(mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) -> Outcome {
+        if let Some(held) = self.held_last.take() {
+            self.emit_turn(
+                held.turn,
+                held.model.as_deref(),
+                true,
+                held.overflowed,
+                emit,
+            );
+        }
+        let completed = self.is_completed();
         let left_out = self.left_out || !completed;
         Outcome {
             session_ids: self.loaded_sessions,
@@ -633,7 +646,9 @@ impl Replayer {
         }
     }
 
-    fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
+    /// Takes `bytes` of the ACP server's output, passes each message they
+    /// complete to `emit`, and returns the lines to send.
+    pub fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for item in self.lines.split_checked(bytes) {
             if self.is_finished() {
@@ -1205,19 +1220,6 @@ impl Replayer {
         }
     }
 
-    /// Flushes the final held turn after the replay loop exits.
-    fn flush_final(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
-        if let Some(held) = self.held_last.take() {
-            self.emit_turn(
-                held.turn,
-                held.model.as_deref(),
-                true,
-                held.overflowed,
-                emit,
-            );
-        }
-    }
-
     fn emit_turn(
         &mut self,
         turn: Turn,
@@ -1396,18 +1398,16 @@ fn select_replay_targets(
     (targets, skipped_unbaselined)
 }
 
-/// Compares optional RFC 3339 timestamps by UTC instant, falling back to
-/// lexicographical comparison if either timestamp is not valid RFC 3339.
+/// Compares optional RFC 3339 timestamps by UTC instant. No timestamp comes
+/// first, and then any that isn't valid RFC 3339, in the order of its text.
 fn compare_updated_at(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    match (a, b) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(a), Some(b)) => match (parse_rfc3339_utc(a), parse_rfc3339_utc(b)) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb),
-            _ => a.cmp(b),
-        },
+    fn place(updated_at: &str) -> (Option<(i64, u32)>, &str) {
+        match parse_rfc3339_utc(updated_at) {
+            Some(instant) => (Some(instant), ""),
+            None => (None, updated_at),
+        }
     }
+    a.map(place).cmp(&b.map(place))
 }
 
 /// Parses an RFC 3339 timestamp into `(utc_epoch_seconds, nanoseconds)`.
@@ -1629,6 +1629,20 @@ mod tests {
             ),
             Ordering::Equal
         );
+        // A sort can panic on an order that goes round, as this one would if
+        // a time that isn't valid were compared as text with one that is.
+        let times = [
+            None,
+            Some("2026-12-22T09"),
+            Some("2026-12-22T12:00:00+05:00"),
+            Some("2026-12-22T08:00:00Z"),
+        ];
+        for (at, earlier) in times.iter().enumerate() {
+            for later in &times[at + 1..] {
+                assert_eq!(compare_updated_at(*earlier, *later), Ordering::Less);
+                assert_eq!(compare_updated_at(*later, *earlier), Ordering::Greater);
+            }
+        }
         for invalid in [
             "",
             "not-a-date",
@@ -1691,8 +1705,7 @@ mod tests {
             for chunk in chunks {
                 r.feed(chunk, &mut sink);
             }
-            r.flush_final(&mut sink);
-            let out = r.into_outcome();
+            let out = r.finish(&mut sink);
             assert!(out.completed && out.left_out, "{out:?}");
             assert_eq!(emitted.len(), 3);
         }
@@ -1735,8 +1748,7 @@ mod tests {
             for chunk in chunks {
                 r.feed(chunk, &mut sink);
             }
-            r.flush_final(&mut sink);
-            let out = r.into_outcome();
+            let out = r.finish(&mut sink);
             assert!(out.completed && !out.left_out, "{out:?}");
             assert_eq!(emitted.len(), 3);
             let joined: String = emitted

@@ -1339,36 +1339,37 @@ pub fn replay(
     resumed_session: Option<String>,
     has_env: impl Fn(&str) -> bool,
 ) -> Option<guest::protocol::Replay> {
-    match harness {
+    let (env, auth_method, read_model, preserve_files) = match harness {
         Harness::Antigravity => {
-            let mut env = Vec::new();
-            if !has_env(antigravity::KEY) {
-                env.push((
-                    antigravity::KEY.as_bytes().to_vec(),
-                    Some(b"ap-replay-offline".to_vec()),
-                ));
-            }
-            Some(guest::protocol::Replay {
-                argv: vec![
-                    binary_path(Harness::Antigravity).into_bytes(),
-                    b"acp".to_vec(),
-                ],
-                env,
-                auth_method: Some(antigravity::AUTH_KEY_METHOD.to_owned()),
-                read_model: false,
-                resume,
-                has_prior_sessions,
-                resumed_session,
-                // `agy acp`'s `authenticate` writes this cache file; restore it
-                // after each replay pass so `AUTH login` + `PERSIST home` keeps
-                // its remembered sign-in state intact.
-                preserve_files: vec![
-                    b"/home/agent/.gemini/antigravity-cli/cache/acp-auth-state.json".to_vec(),
-                ],
-            })
+            let key = (!has_env(antigravity::KEY)).then(|| {
+                let placeholder = b"ap-replay-offline".to_vec();
+                (antigravity::KEY.into(), Some(placeholder))
+            });
+            // `agy acp`'s `authenticate` writes this cache file; restore it
+            // after each replay pass so `AUTH login` + `PERSIST home` keeps
+            // its remembered sign-in state intact.
+            let state = b"/home/agent/.gemini/antigravity-cli/cache/acp-auth-state.json".to_vec();
+            let method = antigravity::AUTH_KEY_METHOD.to_owned();
+            (key.into_iter().collect(), Some(method), false, vec![state])
         }
-        Harness::Claude | Harness::Codex | Harness::OpenCode => None,
-    }
+        // `opencode acp` loads no session while its catalog has no model, and
+        // the run can end with no provider left in it but the free models.
+        Harness::OpenCode => {
+            let env = vec![(opencode::DISABLE_FREE_MODELS.into(), None)];
+            (env, None, true, Vec::new())
+        }
+        Harness::Claude | Harness::Codex => return None,
+    };
+    Some(guest::protocol::Replay {
+        argv: vec![binary_path(harness).into_bytes(), b"acp".to_vec()],
+        env,
+        auth_method,
+        read_model,
+        resume,
+        has_prior_sessions,
+        resumed_session,
+        preserve_files,
+    })
 }
 
 /// The command name in `/usr/local/bin` that `harness`'s adapter starts.

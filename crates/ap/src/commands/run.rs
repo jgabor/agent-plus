@@ -3393,7 +3393,7 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
         let Some(target) = symlink_at(&real, mounts) else {
             continue;
         };
-        // The guest's kernel reached this path, whether or not it can
+        // The guest's kernel can reach this path, whether or not it can
         // follow one more symlink.
         if let Some(next) = through(&real, &left) {
             add(&mut reached, next);

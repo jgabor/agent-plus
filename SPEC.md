@@ -3498,10 +3498,12 @@ PERMISSIONS -read:.env
 - A `-` rule also covers what its path leads to through symlinks in shares,
   as they are when the run starts, and the path after each symlink on the
   way. So if `.github` is a symlink to `ci/github`,
-  `-write:.github/workflows` covers `ci/github/workflows` too. What a
-  symlink leads to outside every share and persisted state holds none of
-  your files, so it adds nothing to the rule. A `+` rule doesn't follow
-  symlinks, so a symlink the agent made can't widen what it allows.
+  `-write:.github/workflows` covers `ci/github/workflows` too. A `..` after
+  a missing entry or a file goes up from it as from a directory, because the
+  agent could make one there. What a symlink leads to outside every share
+  and persisted state holds none of your files, so it adds nothing to the
+  rule. A `+` rule doesn't follow symlinks, so a symlink the agent made
+  can't widen what it allows.
 - Paths in a share match the way your host's filesystem does, so on macOS,
   `-read:.env` also covers `.ENV`.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make

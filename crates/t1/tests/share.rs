@@ -316,6 +316,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(PERMISSIONS): Rules apply to a file's real path, so a symlink can't get around them.
 // spec(PERMISSIONS): A `-` rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
+// spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
 // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
@@ -335,6 +336,9 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         ("project/.husky/pre-commit", "hook\n"),
         ("project/src/main.rs", "main\n"),
         ("project/ci/github/workflows/ci.yml", "ci\n"),
+        ("project/file", "file\n"),
+        ("project/protected", "protected\n"),
+        ("project/kept", "kept\n"),
         ("notes/.env", "notes env\n"),
         ("todo.md", "todo\n"),
     ] {
@@ -343,9 +347,11 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     std::os::unix::fs::symlink(".env", dir.join("project/alias")).unwrap();
     std::os::unix::fs::symlink("ci/github", dir.join("project/.github")).unwrap();
     std::os::unix::fs::symlink("locked/sub", dir.join("project/out")).unwrap();
+    std::os::unix::fs::symlink("missing/../protected", dir.join("project/ahead")).unwrap();
+    std::os::unix::fs::symlink("file/../kept", dir.join("project/past")).unwrap();
     scratch.build(
         "permissions",
-        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS -write:ahead\nPERMISSIONS -write:past\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
     );
     let (run, report, name) = scratch.start("permissions");
     let name = name.as_str();
@@ -365,6 +371,9 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "echo agent > .github/workflows/ci.yml",
         "echo agent > ci/github/workflows/ci.yml",
         "touch out/new",
+        // Each leads nowhere until the agent makes a directory on its way.
+        "mkdir missing && echo agent > ahead",
+        "rm file && mkdir file && echo agent > past",
         "touch /srv/notes/locked/new",
         "echo agent > /srv/todo.md",
     ] {
@@ -375,6 +384,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     // Everything else is allowed.
     printed(&scratch.sh(name, "cat .husky/pre-commit"), "hook\n");
     printed(&scratch.sh(name, "cat .github/workflows/ci.yml"), "ci\n");
+    printed(&scratch.sh(name, "cat ahead past"), "protected\nkept\n");
     printed(&scratch.sh(name, "touch .github/free"), "");
     printed(&scratch.sh(name, "cat /srv/todo.md"), "todo\n");
     printed(&scratch.sh(name, "echo agent > src/main.rs"), "");
@@ -386,6 +396,8 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         ("project/.husky/pre-commit", "hook\n"),
         ("project/src/main.rs", "agent\n"),
         ("project/ci/github/workflows/ci.yml", "ci\n"),
+        ("project/protected", "protected\n"),
+        ("project/kept", "kept\n"),
         ("todo.md", "todo\n"),
     ] {
         assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text, "{path}");

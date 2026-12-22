@@ -4618,6 +4618,7 @@ mod tests {
 
     // spec(PERMISSIONS): A `-` rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
     // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
+    // spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
     // spec(PERMISSIONS): What a symlink leads to outside every share and persisted state holds none of your files, so it adds nothing to the rule.
     // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
     #[test]
@@ -4645,11 +4646,13 @@ mod tests {
             // Into another share, and out of every share.
             ("../lib/docs", "docs"),
             ("/etc", "system"),
-            // Around a loop, and up from a file or a file share, lead
-            // nowhere, past the path after each symlink on the way.
+            // Around a loop leads nowhere, past the path after each symlink
+            // on the way.
             ("loop", "loop"),
             ("b", "a"),
             ("a", "b"),
+            // Up from a missing entry, a file, or a file share.
+            ("missing/new/../../current/new", "ahead"),
             ("config/file/../env", "through"),
             ("/srv/todo.md/x/../../../home/agent/work/secret", "past"),
             ("through", "via"),
@@ -4689,6 +4692,7 @@ mod tests {
             "-write:back/github",
             "-write:past",
             "-write:via",
+            "-write:ahead",
             "+write:.github/workflows",
         ];
         let placed_in = |rules: &[&str]| placed(rules, "/home/agent/work", false, &mounts);
@@ -4708,13 +4712,19 @@ mod tests {
             ("-write:5", "a/x"),
             ("-write:5", "b/x"),
             ("-write:4", "through"),
+            ("-write:5", "config/env"),
             ("-write:5", "back/github"),
             ("-write:5", "chain/github"),
             ("-write:5", "hop/github"),
             ("-write:5", "ci/github"),
             ("-write:4", "past"),
+            ("-write:4", "secret"),
             ("-write:4", "via"),
             ("-write:4", "through"),
+            ("-write:5", "config/env"),
+            ("-write:4", "ahead"),
+            ("-write:5", "current/new"),
+            ("-write:6", "ci/github/new"),
             // A `+` rule covers only its own path.
             ("+write:5", ".github/workflows"),
         ];

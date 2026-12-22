@@ -1696,28 +1696,18 @@ fn your_files_are_never_read_through_a_symlink() {
 #[cfg(target_os = "linux")]
 fn diff_while(scratch: &Scratch, run: &str, pending: &Path, change: impl FnOnce()) -> Output {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let records = pending.join("records");
     let aside = scratch.root.join("records");
     fs::rename(&records, &aside).unwrap();
-    let made = Command::new("mkfifo").arg(&records).status().unwrap();
-    assert!(made.success(), "mkfifo {records:?}: {made}");
+    common::mkfifo(&records);
     let mut diff = (scratch.command(&["diff", run]))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     // Opens once `ap` has it open to read, or never if `ap` ended first.
-    let mut fifo = None;
-    common::wait_until("ap diff's first read", || {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).custom_flags(libc::O_NONBLOCK);
-        match options.open(&records) {
-            Ok(file) => fifo = Some(file),
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
-            Err(error) => panic!("{error}"),
-        }
-        fifo.is_some() || diff.try_wait().unwrap().is_some()
+    let fifo = common::open_once_read("ap diff's first read", &records, || {
+        diff.try_wait().unwrap().is_some()
     });
     if let Some(mut fifo) = fifo {
         fifo.write_all(&fs::read(&aside).unwrap()).unwrap();

@@ -18,14 +18,13 @@
 
 mod common;
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use common::{mkfifo, stderr, stdout, wait_until, waits_for_a_lock};
+use common::{mkfifo, open_once_read, stderr, stdout, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs};
 
 /// A test's own directory, with a home directory in it.
@@ -384,18 +383,9 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     let mut rm = scratch.spawn(&["rm", "notes"]);
     wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id(), None));
     // Opened once the run waits at the layer, or never if it ended first.
-    let mut opened = None;
-    wait_until("the run's first layer", || {
-        let mut options = OpenOptions::new();
-        options.write(true).custom_flags(libc::O_NONBLOCK);
-        match options.open(&gate) {
-            Ok(file) => opened = Some(file),
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
-            Err(error) => panic!("{error}"),
-        }
-        opened.is_some() || run.exited()
-    });
-    drop(opened);
+    drop(open_once_read("the run's first layer", &gate, || {
+        run.exited()
+    }));
 
     let run = run.output();
     let rm = rm.output();

@@ -15,6 +15,7 @@ use structured_zstd::encoding::{CompressionLevel, StreamingEncoder};
 mod agents;
 mod approvals;
 mod layers;
+mod repositories;
 mod runs;
 
 pub use agents::{
@@ -22,6 +23,7 @@ pub use agents::{
 };
 pub use approvals::Approvals;
 pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, sha256};
+pub use repositories::{Repositories, state};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, TranscriptMark, moved,
     random_name, record_chain, record_exit, record_ports, remove_tree, valid_run_name,

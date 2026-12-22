@@ -1,6 +1,7 @@
 //! Reads objects from a pack and its version 2 index, as git's `packfile.c`
 //! does, resolving both kinds of delta.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -144,6 +145,12 @@ impl Pack {
         Ok(None)
     }
 
+    /// The name of the `n`th object in the index.
+    fn id(&self, n: usize) -> Id {
+        let id = &self.index[IDS + n * 20..][..20];
+        Id(id.try_into().expect("20 bytes"))
+    }
+
     /// The offset of the `n`th object in the index.
     fn offset(&self, n: usize) -> Result<u64, Error> {
         let small = be32(&self.index, IDS + self.count * 24 + n * 4);
@@ -221,6 +228,35 @@ impl Opened<'_> {
             }
         }
         Err(self.bad("has a delta chain that loops"))
+    }
+
+    /// The name of each commit in the pack. It inflates nothing, and reads
+    /// each entry's header once, however long the chains of deltas are.
+    pub(crate) fn commits(&self) -> Result<Vec<Id>, Error> {
+        let mut commits = Vec::new();
+        let mut kinds: HashMap<u64, Kind> = HashMap::new();
+        for n in 0..self.pack.count {
+            let mut offset = self.pack.offset(n)?;
+            let mut chain = Vec::new();
+            let kind = loop {
+                if let Some(&kind) = kinds.get(&offset) {
+                    break kind;
+                }
+                if chain.len() > self.pack.count {
+                    return Err(self.bad("has a delta chain that loops"));
+                }
+                chain.push(offset);
+                match self.entry(offset)?.0 {
+                    Entry::Whole(kind) => break kind,
+                    Entry::Delta { base } => offset = base,
+                }
+            };
+            kinds.extend(chain.into_iter().map(|offset| (offset, kind)));
+            if kind == Kind::Commit {
+                commits.push(self.pack.id(n));
+            }
+        }
+        Ok(commits)
     }
 
     /// The entry at `offset`, its size, and where its zlib data starts.
@@ -438,7 +474,8 @@ fn delta_size(bytes: &mut impl Iterator<Item = u8>) -> Option<u64> {
     Some(size)
 }
 
-fn be32(bytes: &[u8], at: usize) -> u32 {
+/// The big-endian number at `at` in `bytes`, which are long enough.
+pub(crate) fn be32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 

@@ -347,6 +347,12 @@ pub fn fsync(fd: BorrowedFd, data_only: bool) -> io::Result<()> {
     check(unsafe { libc::syscall(call, fd.as_raw_fd()) }).map(drop)
 }
 
+/// Syncs all that the filesystem of the file `fd` holds.
+pub fn syncfs(fd: BorrowedFd) -> io::Result<()> {
+    // SAFETY: this call takes no pointer.
+    check(unsafe { libc::syscall(libc::SYS_syncfs, fd.as_raw_fd()) }).map(drop)
+}
+
 /// Makes the directory `name` in `directory`. A name is one entry, so
 /// nothing is made anywhere else.
 pub fn mkdirat(directory: BorrowedFd, name: &CStr, mode: u32) -> io::Result<()> {

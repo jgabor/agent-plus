@@ -28,7 +28,8 @@
 //! A record appears under its name complete and synced, or not at all.
 //! A record names only layers that are synced. Writers hold a lock on the
 //! store's agents while they change one, and free a layer only when no
-//! record still names it. A run that is starting holds the lock shared,
+//! record still names it, and no repository in a persisted home depends on
+//! it, as [`Repositories`] says. A run that is starting holds the lock shared,
 //! from finding its agent and layers still in the store until it has opened
 //! the layers, so that none is freed before it has it open. A layer that a
 //! build has put
@@ -42,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
-use crate::Layers;
+use crate::{Layers, Repositories};
 use crate::layers::{create_partial, is_digest, sync_up_from};
 
 /// The default Agentfile edition for records written before editions were
@@ -135,6 +136,7 @@ pub fn valid_name(name: &str) -> bool {
 
 /// The agents in a store. Creating one touches nothing.
 pub struct Agents {
+    root: PathBuf,
     dir: PathBuf,
     layers: Layers,
 }
@@ -143,6 +145,7 @@ impl Agents {
     /// The agents under the store root, and the layers they use.
     pub fn new(root: impl AsRef<Path>) -> Self {
         Agents {
+            root: root.as_ref().to_path_buf(),
             dir: root.as_ref().join("agents"),
             layers: Layers::new(root),
         }
@@ -204,7 +207,7 @@ impl Agents {
         fs::rename(&partial.0, self.dir.join(&agent.name))?;
         sync_up_from(&self.dir)?;
         if let Some(old) = old {
-            self.free(old.layers)?;
+            self.free(digests(old.layers))?;
         }
         Ok(())
     }
@@ -274,9 +277,10 @@ impl Agents {
             .map(|(removed, ())| removed)
     }
 
-    /// Removes the agent with this name, as [`Agents::remove`] does, then
+    /// Removes the agent with this name, as [`Agents::remove`] does, and
     /// calls `then` before it lets go of the lock, so that no run of the
-    /// agent starts until `then` returns.
+    /// agent starts until `then` returns. If `then` removes the agent's
+    /// persisted state, the layers that only its home needed are freed too.
     pub fn remove_then<T>(
         &self,
         name: &str,
@@ -284,21 +288,55 @@ impl Agents {
     ) -> io::Result<(bool, T)> {
         check_name(name)?;
         let _lock = self.lock()?;
-        let removed = match self.read(name)? {
-            None => false,
-            Some(agent) => {
-                fs::remove_file(self.dir.join(name))?;
-                File::open(&self.dir)?.sync_all()?;
-                self.free(agent.layers)?;
-                true
-            }
-        };
-        Ok((removed, then()?))
+        let agent = self.read(name)?;
+        if agent.is_some() {
+            fs::remove_file(self.dir.join(name))?;
+            File::open(&self.dir)?.sync_all()?;
+        }
+        let removed = agent.is_some();
+        let layers = digests(agent.into_iter().flat_map(|agent| agent.layers));
+        let done = self.freeing_kept(name, layers, then)?;
+        Ok((removed, done))
+    }
+
+    /// Calls `then`, which may remove the persisted state of the agent with
+    /// this name, then frees each of `layers`, and each layer that the
+    /// agent's home needed, unless something still needs it.
+    fn freeing_kept<T>(
+        &self,
+        name: &str,
+        layers: impl Iterator<Item = String>,
+        then: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        // State that can't be read keeps its layers, and still goes.
+        let kept = Repositories::read(&crate::state(&self.root, name)).unwrap_or_default();
+        let done = then();
+        self.free(layers.chain(kept.shown.into_values()).chain(kept.left))?;
+        done
+    }
+
+    /// Frees each layer that the home of the agent with this name no longer
+    /// needs, unless something else does.
+    pub fn free_left(&self, name: &str) -> io::Result<()> {
+        check_name(name)?;
+        let state = crate::state(&self.root, name);
+        if Repositories::read(&state)?.left.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        // `ap reset` may have removed it before this held the lock.
+        let mut kept = Repositories::read(&state)?;
+        if kept.left.is_empty() {
+            return Ok(());
+        }
+        self.free(std::mem::take(&mut kept.left))?;
+        kept.write(&state)
     }
 
     /// Calls `then` with the lock on the store's agents held, as
     /// [`Agents::remove_then`] does, but keeps the agent. It returns `None`,
     /// and doesn't call `then`, if the store has no agent with this name.
+    /// It frees the layers that only the agent's home needed as that does.
     pub fn keep_then<T>(
         &self,
         name: &str,
@@ -307,7 +345,7 @@ impl Agents {
         check_name(name)?;
         let _lock = self.lock()?;
         match self.dir.join(name).try_exists()? {
-            true => then().map(Some),
+            true => (self.freeing_kept(name, std::iter::empty(), then)).map(Some),
             false => Ok(None),
         }
     }
@@ -343,34 +381,50 @@ impl Agents {
             .map(|layer| layer.digest))
     }
 
-    /// Removes each of these layers that no record names. The caller holds
+    /// Removes each of these layers that no record names, and that no
+    /// repository in a persisted home depends on. The caller holds
     /// the lock. When any valid-named agent record in the store is
-    /// unreadable, freeing is skipped so no layer it may still use is
-    /// removed; stray files with invalid names can't be agent records and
-    /// don't block freeing.
-    fn free(&self, layers: Vec<Layer>) -> io::Result<()> {
+    /// unreadable, or what a home depends on is, freeing is skipped so no
+    /// layer it may still use is removed; stray files with invalid names
+    /// can't be agent records and don't block freeing.
+    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<()> {
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
             return Ok(());
         }
-        let used: HashSet<String> = listed
-            .agents
-            .into_iter()
-            .flat_map(|agent| agent.layers)
-            .map(|layer| layer.digest)
+        let Ok(kept) = self.kept_layers() else {
+            return Ok(());
+        };
+        let used: HashSet<String> = (listed.agents.into_iter())
+            .flat_map(|agent| digests(agent.layers))
+            .chain(kept)
             .collect();
-        for layer in layers {
-            if used.contains(&layer.digest) {
+        for digest in layers {
+            if used.contains(&digest) {
                 continue;
             }
-            match fs::remove_file(self.layers.path(&layer.digest)) {
+            match fs::remove_file(self.layers.path(&digest)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            self.layers.remove_copy(&layer.digest)?;
+            self.layers.remove_copy(&digest)?;
         }
         Ok(())
+    }
+
+    /// The digest of each layer that a repository in a persisted home
+    /// depends on, for every agent, even one that was removed.
+    fn kept_layers(&self) -> io::Result<Vec<String>> {
+        let states = match fs::read_dir(self.root.join("state")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            states => states?,
+        };
+        let mut kept = Vec::new();
+        for state in states {
+            kept.extend(Repositories::read(&state?.path())?.shown.into_values());
+        }
+        Ok(kept)
     }
 
     /// Takes the lock on the store's agents, which lasts until the file
@@ -409,6 +463,11 @@ impl Agents {
             )
         })
     }
+}
+
+/// The digest of each of `layers`.
+fn digests(layers: impl IntoIterator<Item = Layer>) -> impl Iterator<Item = String> {
+    layers.into_iter().map(|layer| layer.digest)
 }
 
 fn check_name(name: &str) -> io::Result<()> {

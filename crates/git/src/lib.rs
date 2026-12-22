@@ -1,14 +1,15 @@
-//! Reads a git repository the way `git` does: loose and packed objects, and
-//! refs with `packed-refs`. It writes loose objects. It reads and writes only
+//! Reads a git repository the way `git` does: loose and packed objects,
+//! refs with `packed-refs`, and the index. It writes loose objects. It reads and writes only
 //! SHA-1 repositories.
 
 #![forbid(unsafe_code)]
 
+mod index;
 mod pack;
 mod reftable;
 mod stream;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use miniz_oxide::deflate;
 
+pub use index::{IndexEntry, index};
 use pack::{Opened, Pack};
 use reftable::Reftable;
 pub use stream::LEAST;
@@ -325,6 +327,20 @@ fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
+/// The names in the directory `dir` that are UTF-8, or none if there is no
+/// such directory.
+fn names(dir: &Path) -> Result<Vec<String>, Error> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if is_missing(&e) => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.extend(entry?.file_name().into_string());
+    }
+    Ok(names)
+}
+
 /// Why the file at `path` is refused.
 fn larger(path: &Path) -> Error {
     corrupt(format!("{} is larger than the limit", path.display()))
@@ -514,6 +530,33 @@ impl Repository {
             return Loose::header(&file, len, &hex, &self.total).map(|loose| Some(loose.kind));
         }
         self.packed(id, |pack, offset| pack.kind(offset))
+    }
+
+    /// The name of every commit, loose or packed, whether or not a ref
+    /// leads to it. It reads what [`Repository::kind`] reads of each object.
+    pub fn commits(&self) -> Result<BTreeSet<Id>, Error> {
+        let mut commits = BTreeSet::new();
+        for pack in self.packs_in(&self.packs)? {
+            let opened = pack.opened()?;
+            let opened =
+                opened.ok_or_else(|| corrupt(format!("{} is gone", pack.path.display())))?;
+            commits.extend(opened.commits()?);
+        }
+        let objects = self.git_dir.join("objects");
+        for dir in names(&objects)? {
+            // `pack` and `info` hold no loose object.
+            if dir.len() != 2 {
+                continue;
+            }
+            for name in names(&objects.join(&dir))? {
+                if let Some(id) = Id::from_hex(&format!("{dir}{name}"))
+                    && self.kind(&id)? == Some(Kind::Commit)
+                {
+                    commits.insert(id);
+                }
+            }
+        }
+        Ok(commits)
     }
 
     /// Whether the repository has the object named `id`, loose or packed,

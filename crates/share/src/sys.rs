@@ -65,22 +65,33 @@ pub fn above(directory: BorrowedFd, levels: usize) -> io::Result<OwnedFd> {
 /// What `fstat` says of the directory that [`above`] opens, read without
 /// opening it.
 pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<libc::stat> {
-    up(levels, |path| {
-        let mut stat = MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: `path` is NUL-terminated, and the kernel fills `stat`,
-        // which is its `struct stat` on x86_64.
-        check(unsafe {
-            libc::syscall(
-                libc::SYS_newfstatat,
-                directory.as_raw_fd(),
-                path.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        })?;
-        // SAFETY: the call succeeded, so it wrote the whole struct.
-        Ok(unsafe { stat.assume_init() })
-    })
+    up(levels, |path| statat(directory, path))
+}
+
+/// What `fstat` says of the one entry `name` in `directory`, read without
+/// opening it. A symlink is read as itself.
+pub fn stat_entry(directory: BorrowedFd, name: &[u8]) -> io::Result<libc::stat> {
+    if name.contains(&b'/') {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    statat(directory, component(name)?.as_c_str())
+}
+
+fn statat(directory: BorrowedFd, path: &CStr) -> io::Result<libc::stat> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `path` is NUL-terminated, and the kernel fills `stat`, which
+    // is its `struct stat` on x86_64.
+    check(unsafe {
+        libc::syscall(
+            libc::SYS_newfstatat,
+            directory.as_raw_fd(),
+            path.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    // SAFETY: the call succeeded, so it wrote the whole struct.
+    Ok(unsafe { stat.assume_init() })
 }
 
 /// Calls `call` with a path of `levels` names, each `..`.

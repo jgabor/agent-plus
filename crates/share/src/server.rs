@@ -30,7 +30,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git};
+use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git, protected_names};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -166,6 +166,33 @@ impl Place {
         self.fixes(name) || self == Place::Bare && bare_entry(name).is_some()
     }
 
+    /// The name to protect the entry `name` in `directory`, at this place,
+    /// by. A filesystem can give an entry a second name with no second
+    /// link, as vfat gives `.git` the short name `GIT~1`, so this is the
+    /// protected name that leads to the same file, if one does. `stat` is
+    /// the entry's, if it is there. The caller holds the entry open, so that
+    /// no other file takes its inode number.
+    fn known_as<'a>(
+        self,
+        directory: BorrowedFd,
+        name: &'a CStr,
+        stat: Option<&libc::stat>,
+    ) -> &'a [u8] {
+        let name = name.to_bytes();
+        let Some(stat) = stat.filter(|_| !self.keeps(name)) else {
+            return name;
+        };
+        let place = self.of(name);
+        protected_names()
+            .map(str::as_bytes)
+            .filter(|other| self.keeps(other) || self.of(other) != place)
+            .find(|other| {
+                sys::stat_entry(directory, other)
+                    .is_ok_and(|other| (other.st_dev, other.st_ino) == (stat.st_dev, stat.st_ino))
+            })
+            .unwrap_or(name)
+    }
+
     /// Whether making the entry `name` in `directory`, at this place, makes
     /// it a bare repository, as git finds one. Its entries match folded, and
     /// a directory that can't be listed counts as one that would be.
@@ -192,6 +219,15 @@ impl Place {
         let leads = is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK);
         !leads || self.of(name) == Place::Plain
     }
+}
+
+/// The entry `name` in `directory`, opened with `O_PATH`, and what `fstat`
+/// says of it.
+fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat), i32> {
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let fd = sys::open_beneath(directory, name, flags).map_err(errno)?;
+    let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+    Ok((fd, stat))
 }
 
 /// Whether `directory` holds the entry `name`, of any kind. An entry that
@@ -792,7 +828,12 @@ impl Share {
         fd: OwnedFd,
     ) -> Answer {
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-        let place = place.of_file(name.as_bytes(), stat.st_mode);
+        // An `ro` share refuses every write, whatever a name is.
+        let known_as = match self.read_only {
+            true => name.as_bytes(),
+            false => place.known_as(directory.as_fd(), &name, Some(&stat)),
+        };
+        let place = place.of_file(known_as, stat.st_mode);
         let key = (stat.st_dev, stat.st_ino);
         if let Some(&found) = self.known.get(&key) {
             let node = self.nodes.get_mut(&found).ok_or(libc::EIO)?;
@@ -985,12 +1026,13 @@ impl Share {
             .map_err(errno)?;
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
         // A file that was there may be a fixed one, by another name.
+        let known_as = place.known_as(directory.as_fd(), &name, Some(&stat));
         let fixed = self
             .known
             .get(&(stat.st_dev, stat.st_ino))
             .and_then(|node| self.nodes.get(node))
             .is_some_and(|node| node.place == Place::Fixed);
-        if fixed || aliased(&stat) {
+        if place.fixes(known_as) || fixed || aliased(&stat) {
             return Err(libc::EPERM);
         }
         let mut out = self.found(directory, place, name)?;
@@ -1185,12 +1227,15 @@ impl Share {
     fn remove(&mut self, parent: u64, body: &[u8], flags: i32) -> Answer {
         let name = entry_name(body)?;
         let (directory, place) = self.directory(parent)?;
-        if place.keeps(name.as_bytes()) {
+        let file = entry_at(directory.as_fd(), &name);
+        let stat = file.as_ref().ok().map(|(_, stat)| stat);
+        if place.keeps(place.known_as(directory.as_fd(), &name, stat)) {
             return Err(libc::EPERM);
         }
-        let file = sys::open_beneath(directory.as_fd(), &name, libc::O_PATH | libc::O_NOFOLLOW);
+        // A file that can't be opened may be a protected one, so it stays.
+        let (file, _) = file?;
         sys::unlinkat(directory.as_fd(), &name, flags).map_err(errno)?;
-        self.unlinked(file.ok());
+        self.unlinked(file);
         Ok(Vec::new())
     }
 
@@ -1208,38 +1253,46 @@ impl Share {
         let (old, new) = two_names(names.ok_or(libc::EINVAL)?)?;
         let (from, from_place) = self.directory(parent)?;
         let (into, into_place) = self.directory(to)?;
-        if from_place.keeps(old.as_bytes()) || into_place.fixes(new.as_bytes()) {
+        let source = entry_at(from.as_fd(), &old);
+        let target = entry_at(into.as_fd(), &new);
+        let stat = source.as_ref().ok().map(|(_, stat)| stat);
+        let old_as = from_place.known_as(from.as_fd(), &old, stat);
+        let stat = target.as_ref().ok().map(|(_, stat)| stat);
+        let new_as = into_place.known_as(into.as_fd(), &new, stat);
+        if from_place.keeps(old_as) || into_place.fixes(new_as) {
             return Err(libc::EPERM);
         }
         // An exchange makes no name, but it moves the entry at `new` out.
         let exchange = flags & libc::RENAME_EXCHANGE != 0;
         let refused = match exchange {
-            true => into_place.keeps(new.as_bytes()),
-            false => into_place.completes(into.as_fd(), new.as_bytes()),
+            true => into_place.keeps(new_as),
+            false => into_place.completes(into.as_fd(), new_as),
         };
         if refused {
             return Err(libc::EPERM);
         }
-        let mode = |directory: &OwnedFd, name: &CStr| {
-            let flags = libc::O_PATH | libc::O_NOFOLLOW;
-            let fd = sys::open_beneath(directory.as_fd(), name, flags).map_err(errno)?;
-            sys::fstat(fd.as_fd())
-                .map(|stat| stat.st_mode)
-                .map_err(errno)
-        };
-        if !into_place.takes(new.as_bytes(), mode(&from, &old)?) {
+        let (_source, stat) = source?;
+        if !into_place.takes(new_as, stat.st_mode) {
             return Err(libc::EPERM);
         }
-        if exchange && !from_place.takes(old.as_bytes(), mode(&into, &new)?) {
+        // A file that can't be opened may be a protected one, so it stays.
+        let target = match target {
+            Err(libc::ENOENT) if !exchange => None,
+            target => Some(target?),
+        };
+        if let Some((_, stat)) = &target
+            && exchange
+            && !from_place.takes(old_as, stat.st_mode)
+        {
             return Err(libc::EPERM);
         }
-        // A rename that replaces a file removes one of its names.
-        let replaced = match exchange {
-            true => None,
-            false => sys::open_beneath(into.as_fd(), &new, libc::O_PATH | libc::O_NOFOLLOW).ok(),
-        };
         sys::renameat2(from.as_fd(), &old, into.as_fd(), &new, flags).map_err(errno)?;
-        self.unlinked(replaced);
+        // A rename that replaces a file removes one of its names.
+        if let Some((replaced, _)) = target
+            && !exchange
+        {
+            self.unlinked(replaced);
+        }
         // The guest keeps its nodes, so each file it knows takes its new
         // name and place.
         self.moved(&into, into_place, &new);
@@ -1251,8 +1304,8 @@ impl Share {
 
     /// Marks the node of `file`, a file the agent just removed a name of
     /// beneath the root, if that was its last.
-    fn unlinked(&mut self, file: Option<OwnedFd>) {
-        let Some(stat) = file.and_then(|fd| sys::fstat(fd.as_fd()).ok()) else {
+    fn unlinked(&mut self, file: OwnedFd) {
+        let Ok(stat) = sys::fstat(file.as_fd()) else {
             return;
         };
         if stat.st_nlink != 0 {
@@ -1271,13 +1324,10 @@ impl Share {
 
     /// Gives the node of the file now at `name` in `directory` that name.
     fn moved(&mut self, directory: &Rc<OwnedFd>, place: Place, name: &CStr) {
-        let flags = libc::O_PATH | libc::O_NOFOLLOW;
-        let Ok(fd) = sys::open_beneath(directory.as_fd(), name, flags) else {
+        let Ok((fd, stat)) = entry_at(directory.as_fd(), name) else {
             return;
         };
-        let Ok(stat) = sys::fstat(fd.as_fd()) else {
-            return;
-        };
+        let known_as = place.known_as(directory.as_fd(), name, Some(&stat));
         let Some(node) = self.known_mut(&stat) else {
             return;
         };
@@ -1287,7 +1337,7 @@ impl Share {
         node.parent = Rc::clone(directory);
         node.name = name.to_owned();
         if node.place != Place::Fixed {
-            node.place = place.of_file(name.to_bytes(), stat.st_mode);
+            node.place = place.of_file(known_as, stat.st_mode);
         }
     }
 

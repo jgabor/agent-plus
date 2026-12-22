@@ -171,12 +171,27 @@ impl<F: AsFd> Root<F> {
 }
 
 pub(crate) const DOT_GIT: &str = ".git";
-/// The entries git finds a bare repository by, folded.
-const BARE: [&str; 4] = ["head", "objects", "refs", "commondir"];
+/// The entries git finds a bare repository by.
+const BARE: [&str; 4] = ["HEAD", "objects", "refs", "commondir"];
 /// The entries of a git directory that git reads to run hooks and
-/// configured commands, folded.
+/// configured commands.
 const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
-const AGENTFILES: [&str; 2] = ["agentfile", "agentfile.lock"];
+/// The entries of a git directory that hold other git directories.
+const HOLDERS: [&str; 2] = ["modules", "worktrees"];
+const AGENTFILES: [&str; 2] = ["Agentfile", "Agentfile.lock"];
+
+/// Every name an `rw` share protects in some place.
+pub(crate) fn protected_names() -> impl Iterator<Item = &'static str> {
+    (AGENTFILES.into_iter().chain([DOT_GIT]))
+        .chain(GIT_FILES)
+        .chain(HOLDERS)
+        .chain(BARE)
+}
+
+/// Which of `names` the name that folds to `folded` is.
+fn among(names: &[&'static str], folded: &str) -> Option<&'static str> {
+    (names.iter().copied()).find(|name| name.eq_ignore_ascii_case(folded))
+}
 
 /// Where a file sits, for what an `rw` share protects. It follows from the
 /// place of the directory above, and the file's name.
@@ -203,12 +218,14 @@ impl Place {
         let folded = fold(name);
         match (self, folded.as_deref()) {
             (Place::Fixed, _) => Place::Fixed,
-            (_, Some(name)) if AGENTFILES.contains(&name) => Place::Fixed,
+            (_, Some(name)) if among(&AGENTFILES, name).is_some() => Place::Fixed,
             (_, Some(DOT_GIT)) => Place::Git { nested: false },
-            (Place::Git { .. } | Place::Bare, Some(name)) if GIT_FILES.contains(&name) => {
+            (Place::Git { .. } | Place::Bare, Some(name)) if among(&GIT_FILES, name).is_some() => {
                 Place::Fixed
             }
-            (Place::Git { .. } | Place::Bare, Some("modules" | "worktrees")) => Place::Holder,
+            (Place::Git { .. } | Place::Bare, Some(name)) if among(&HOLDERS, name).is_some() => {
+                Place::Holder
+            }
             (Place::Holder | Place::Git { nested: true }, _) => Place::Git { nested: true },
             _ => Place::Plain,
         }
@@ -309,8 +326,7 @@ pub fn is_dot_git(name: &[u8]) -> bool {
 
 /// Which of the entries git finds a bare repository by `name` is, folded.
 pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
-    let name = fold(name)?;
-    BARE.into_iter().find(|entry| *entry == name)
+    among(&BARE, &fold(name)?)
 }
 
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,

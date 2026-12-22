@@ -413,7 +413,9 @@ directory) and writes an image into the local store.
   from, and building a different directory under an existing name is an
   error. If you moved the directory, `ap build --replace` takes over the
   name and keeps the agent's persisted state, and history and pending
-  changes for paths under the old directory move to the new one.
+  changes for paths under the old directory move to the new one. If the
+  agent already has history for the new path, that history stays, and the
+  old path keeps its own.
 - **Layers.** The agent's lowest layers are those of its tier's OS image.
   `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`,
   `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
@@ -3289,7 +3291,9 @@ those can run commands.
   is running waits for it, and says so on standard error. `ap rm --force`
   and `ap reset --force` take turns with them too, so they never delete
   changes that an `ap apply` is landing. Any of the four that waits says so
-  on standard error, even if it then succeeds.
+  on standard error, even if it then succeeds. `ap build --replace` takes
+  turns with them too, because it moves pending changes, and says so on
+  standard error when it waits.
 - `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
   means an agent in the store if there is one, and a run otherwise. `ap`
   never gives a run the name of an agent in the store.

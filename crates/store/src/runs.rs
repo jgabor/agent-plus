@@ -38,9 +38,9 @@
 //!
 //! `root` holds the directory's absolute path, as bytes, with no newline.
 //!
-//! `ap apply`, `ap discard`, `ap rm --force`, and `ap reset --force` hold an
-//! exclusive lock on `pending` itself while they change what it holds,
-//! which [`Runs::hold_pending`] takes. Whoever also takes the lock on the
+//! `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and
+//! `ap build --replace` hold an exclusive lock on `pending` itself while they
+//! change what it holds, which [`Runs::hold_pending`] takes. Whoever also takes the lock on the
 //! store's agents takes this one first, so neither waits for the other. Two
 //! runs can change the same file of yours, so one command waits for the
 //! other whatever runs they name.
@@ -78,6 +78,14 @@ pub struct PendingShare {
     pub root: PathBuf,
     /// The directory that holds `tree` and `records`.
     pub dir: PathBuf,
+}
+
+/// Where `path` is once the directory `old` has moved to `new`, or `None` if
+/// it isn't `old` or beneath it.
+pub fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    // Joining nothing would add a slash.
+    Some(new.components().chain(rest.components()).collect())
 }
 
 /// The characters of a run's name.
@@ -461,6 +469,30 @@ impl Runs {
             shares.push(PendingShare { root, dir: share });
         }
         Ok(shares)
+    }
+
+    /// Points each copy-on-write share of the runs of `agent` whose directory
+    /// is `old` or beneath it at the same path in `new`, where `old` moved.
+    /// The caller holds the lock from [`Runs::hold_pending`].
+    pub fn move_pending(&self, agent: &str, old: &Path, new: &Path) -> io::Result<()> {
+        for name in self.list_pending()? {
+            if self.get(&name)?.is_none_or(|run| run.agent != agent) {
+                continue;
+            }
+            for share in self.pending_shares(&name)? {
+                let Some(root) = moved(&share.root, old, new) else {
+                    continue;
+                };
+                // `ap diff` reads it without the lock, so it is replaced
+                // whole.
+                let (partial, mut file) = create_partial(&share.dir, ROOT)?;
+                file.write_all(root.as_os_str().as_encoded_bytes())?;
+                file.sync_all()?;
+                fs::rename(&partial.0, share.dir.join(ROOT))?;
+                File::open(&share.dir)?.sync_all()?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the run with this name has pending changes: whether the share

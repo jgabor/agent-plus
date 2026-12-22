@@ -153,6 +153,20 @@ impl Agents {
     /// the error is `NotFound`. A record under the same name from another
     /// directory is an `AlreadyExists` error, unless `replace` is set.
     pub fn record(&self, agent: &Agent, replace: bool) -> io::Result<()> {
+        self.record_moving(agent, replace, |_| Ok(()))
+    }
+
+    /// Records `agent`, as [`Agents::record`] does. If the record it replaces
+    /// is from another directory, it first calls `moving` with that directory
+    /// and the lock held, so that no run of the agent starts meanwhile. The
+    /// record names the old directory until `moving` succeeds, so a build
+    /// after one that was killed or failed calls it again.
+    pub fn record_moving(
+        &self,
+        agent: &Agent,
+        replace: bool,
+        moving: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let text = record_text(agent)?;
         let _lock = self.lock()?;
         let old = self.read(&agent.name)?;
@@ -178,6 +192,11 @@ impl Agents {
         }
         if !agent.layers.is_empty() {
             self.layers.sync()?;
+        }
+        if let Some(old) = &old
+            && old.directory != agent.directory
+        {
+            moving(Path::new(&old.directory))?;
         }
         let (partial, mut file) = create_partial(&self.dir, &agent.name)?;
         file.write_all(text.as_bytes())?;

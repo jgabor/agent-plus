@@ -1009,7 +1009,27 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         if lines.iter().all(|line| line.starts_with("hit ")) && unchanged()? {
             break (lines, hints);
         }
-        match agents.record(&agent, args.replace) {
+        // Moved before the record changes, so a build that is killed in
+        // between moves the rest when it runs again. `ap apply` and the
+        // others that change pending changes wait, as this waits for them.
+        let runs = ::store::Runs::new(root);
+        let _held = match args.replace {
+            true => super::discard::hold_pending(&runs).map_err(|error| format!("ap: {error}"))?,
+            false => None,
+        };
+        let moving = |old: &Path| {
+            let new = Path::new(directory);
+            ap::store::move_sessions(root, &name, old, new)
+                .and_then(|()| runs.move_pending(&name, old, new))
+                // Never `NotFound`, which says that a layer is gone.
+                .map_err(|error| {
+                    io::Error::other(format!(
+                        "can't move the history and pending changes of {name} from {}: {error}",
+                        old.display()
+                    ))
+                })
+        };
+        match agents.record_moving(&agent, args.replace, moving) {
             Ok(()) => break (lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {

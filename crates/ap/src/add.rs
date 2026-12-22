@@ -680,7 +680,7 @@ fn read_plugins(
                 .iter()
                 .map(extensions::plugin::Command::file);
             for file in commands.chain(plugin.agents.iter().map(|one| one.file.as_str())) {
-                if let Ok(text) = reader.bytes(&inside(file), false) {
+                if let Ok(text) = as_written(file) {
                     component_files.insert(file.to_string(), text.into_owned());
                 }
             }

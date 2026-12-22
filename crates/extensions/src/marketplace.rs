@@ -103,7 +103,7 @@ pub enum EntryProblem {
     Path(String),
     /// Its path in a git repository has a `..` or `\` in it.
     Subdirectory(String),
-    /// Its repository is neither a URL nor `owner/repo`.
+    /// Its repository is neither a URL, `user@host:path`, nor `owner/repo`.
     Repository(String),
 }
 
@@ -305,7 +305,8 @@ impl fmt::Display for EntryProblem {
             }
             EntryProblem::Repository(repository) => write!(
                 f,
-                "has the repository `{repository}`, which must be a URL, or `owner/repo` on GitHub"
+                "has the repository `{repository}`, which must be a URL, `user@host:path`, or \
+                 `owner/repo` on GitHub"
             ),
         }
     }

@@ -346,8 +346,13 @@ fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
     let own = |commands: &str, entry: &str| {
         let own = format!(r#"{{"name": "own", "commands": {commands}}}"#);
         let entry = format!(r#""commands": {{"go": {entry}}}"#);
-        value(&entry, &[(CLAUDE_CODE, &own)], "commands")
+        let files = [(CLAUDE_CODE, &own[..]), ("c/x.md", "X"), ("c/y.md", "Y")];
+        value(&entry, &files, "commands")
     };
+    let in_folder = r#"{"source":"./c/x.md","description":"Go"}"#;
+    let both = format!(r#"{{"go":{in_folder},"y":{{"source":"./c/y.md"}}}}"#);
+    assert_eq!(own(r#""./c""#, in_folder), both);
+    assert_eq!(own(r#"["./c", "./c/", "./c"]"#, in_folder), both);
     let go = r#"{"source":"./x.md","description":"Go"}"#;
     let said = format!(r#"{{"go":{go}}}"#);
     assert_eq!(own(r#"["./x.md"]"#, go), said);

@@ -13,9 +13,9 @@
 //! - An entry for the marketplace's root that sets `skills` lists all the
 //!   skills of its plugin, so that several can share the root's `skills/`.
 //! - What the entry says of a command replaces what the manifest says of one
-//!   with that name, and counts for a file that the manifest only lists, but
-//!   not for one in a folder of commands. A command whose text is in the
-//!   entry, under `content`, is left out.
+//!   with that name, and counts for a file that the manifest only lists, or
+//!   that is in a folder it lists, but not for one in the default `commands/`.
+//!   A command whose text is in the entry, under `content`, is left out.
 //!
 //! An entry is part of a plugin's Claude Code format, so it adds nothing to a
 //! plugin that is read in another one.
@@ -239,6 +239,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
         let what = "a path, a list of paths, or an object";
         let default = dotted("commands");
+        let is_default = has.is_none();
         let Some(has) = has.or_else(|| self.is_dir("commands").then_some(&default)) else {
             return Ok(added);
         };
@@ -255,6 +256,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut names = BTreeMap::new();
         // Each command's file, with its name if a folder gives it.
         let mut files = Vec::new();
+        let mut in_folders = Vec::new();
+        let mut listed = BTreeSet::new();
         for value in [has, &added] {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {
@@ -271,17 +274,24 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
             for raw in paths(value, "commands", what).map_err(at)? {
                 let path = path(raw, false).map_err(at)?;
-                match self.is_dir(&path) {
-                    true => {
-                        files.extend(self.markdown_in(&path).into_iter().map(|(folders, file)| {
+                if !self.is_dir(&path) {
+                    files.push((path, None));
+                } else if listed.insert(path.clone()) {
+                    for (folders, file) in self.markdown_in(&path) {
+                        if listed.insert(file.clone()) {
                             let name = command_name(&folders, &file);
-                            (file, Some(name))
-                        }))
+                            in_folders.push((file, Some(name)));
+                        }
                     }
-                    false => files.push((path, None)),
                 }
             }
         }
+        // Claude Code loads the default folder first, and a folder that the
+        // manifest lists after each file that either names.
+        let files = match is_default {
+            true => [in_folders, files].concat(),
+            false => [files, in_folders].concat(),
+        };
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {

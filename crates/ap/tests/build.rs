@@ -11819,7 +11819,7 @@ fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
     assert!(
         lines[0].ends_with(
             ".claude-plugin/marketplace.json: the entry `nowhere` has the repository `tools`, \
-             which must be a URL, or `owner/repo` on GitHub"
+             which must be a URL, `user@host:path`, or `owner/repo` on GitHub"
         ),
         "{message}"
     );

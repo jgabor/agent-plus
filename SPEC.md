@@ -3075,6 +3075,8 @@ those can run commands.
     its root.
   - It uses no pager and no color.
   - It exits 0 whether or not anything changed.
+  - If a file the agent wrote is gone, or is now a directory, when `ap diff`
+    gets to it, `ap diff` reads the share again at least once before it fails.
 - `ap discard <agent | run>` throws the changes away. With nothing pending,
   `ap discard` does nothing and exits 0.
 - `ap apply <agent | run>` brings them back.

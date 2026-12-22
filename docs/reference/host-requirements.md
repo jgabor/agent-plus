@@ -53,7 +53,7 @@ entitlements of the `ap` on your `PATH`:
 codesign --display --entitlements - "$(command -v ap)"
 ```
 
-A Mac that sleeps pauses its runs, and they go on when it wakes. `ap` doesn't
+When a Mac sleeps, its runs pause, and they go on when it wakes. `ap` doesn't
 keep a Mac awake. To keep yours from idling to sleep during a long run, start
 the run with macOS's own `caffeinate`:
 

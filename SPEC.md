@@ -491,16 +491,19 @@ directory) and writes an image into the local store.
   error, and continues running. For each file that the harness is installed
   from, and for each layer of the OS image, the lockfile records a digest for
   x86_64 and one for arm64, whichever your host is. <!-- waived: summary -->So
-  a lockfile that you commit on Linux pins a build on a Mac. `ap build`
+  a lockfile that has both pins a build on Linux and on a Mac. `ap build`
   downloads the harness and the OS image for its own architecture only. The
   other architecture's digests are part of no layer's key. A lockfile that has
   a digest for only one architecture gets the other's at the next build, for
   the version it records, and keeps the one it has. When a build has no digest
   for its own architecture and can't get one, as when the harness's publisher
   has no file for it, the build fails, and says which file and which
-  architecture. When it can't get the other architecture's, the build goes on
-  without it. A lockfile from before `ap` recorded the OS image gets the one
-  `ap` pins.
+  architecture. When that file is a layer of the OS image, and `ap` pins a
+  version that has one, the error says to run `ap update`. When a build can't
+  get the other architecture's digest, it goes on without it, and prints
+  nothing about it. A file that a harness's release publishes for neither
+  architecture, such as bubblewrap in an older Codex release, needs no digest.
+  A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that
   records an OS image older than the oldest one `ap` builds with, and says to
@@ -578,12 +581,12 @@ directory) and writes an image into the local store.
   `ap run` resumes, the run goes on from where it was.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
-  <!-- waived: vendor -->
-- **Sleep.** When a Mac sleeps, macOS pauses every program on it, so its runs
-  pause too, and go on from where they were when it wakes. The time that a Mac
-  sleeps doesn't count toward a run's 24 hours. Within 5 seconds of when a Mac
-  wakes, the guest's clock agrees with your host's again, to within a second.
-  `ap` doesn't keep a Mac awake.
+- **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
+  when it wakes. The time that a Mac sleeps doesn't count toward a run's 24
+  hours. Within 5 seconds of when a Mac wakes, the guest's clock agrees with
+  your host's again, to within a second. If `ap run` is suspended when the Mac
+  wakes, the 5 seconds count from when it resumes. `ap` doesn't keep a Mac
+  awake.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, `--record=<path>`, and
   `--approve=<file>`. Of these, only `-p`, `--share`, and `--network` change

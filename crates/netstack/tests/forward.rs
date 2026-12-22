@@ -454,13 +454,14 @@ fn an_upload_passes_whole_after_the_guest_reset_and_its_reply_is_dropped() {
     // more than its stream and the pipe hold.
     let reply = vec![0; 2 * unread.filled + UPLOAD];
     let mut sent = 0;
-    unread.net.until("took the reply", |_| {
+    unread.net.until("dropped the reply", |net| {
         match unread.server.write(&reply[sent..]) {
             Ok(n) => sent += n,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) => panic!("{error}"),
         }
-        sent == reply.len()
+        let left = net.pipe.as_ref().unwrap().upstream().peek(&mut [0]);
+        sent == reply.len() && left.is_err()
     });
     unread.passes_whole();
 }

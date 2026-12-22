@@ -159,6 +159,12 @@ impl Pipe {
                 self.closed = true;
             }
             if !moved {
+                // Nothing more reaches the guest, so the stream's bytes are
+                // dropped, and a destination that sends before it reads
+                // doesn't wait for good.
+                if stack.closed(self.id) {
+                    self.to_guest.clear();
+                }
                 return Ok(());
             }
         }

@@ -372,9 +372,9 @@ impl Stack {
     }
 
     /// Whether a connection has ended on both sides, or was reset. What the
-    /// guest sent on it can still be read, but only for 10 seconds, because
-    /// the socket's buffers are cleared at the end of TIME-WAIT.
-    pub(crate) fn closed(&self, id: ConnectionId) -> bool {
+    /// guest sent on it can still be read, but in TIME-WAIT only for 10
+    /// seconds, because smoltcp then clears the socket's buffers.
+    pub fn closed(&self, id: ConnectionId) -> bool {
         matches!(
             self.sockets.get::<tcp::Socket>(id.0).state(),
             tcp::State::Closed | tcp::State::TimeWait

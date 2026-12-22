@@ -284,7 +284,7 @@ impl Decrypted {
             allows
         };
         match self.moved(stack, decryption, injection, &mut deciding) {
-            Ok(()) if !stack.ended(self.id) => true,
+            Ok(()) if !stack.closed(self.id) => true,
             Ok(()) => {
                 stack.forget(self.id);
                 false

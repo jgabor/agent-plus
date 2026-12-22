@@ -1265,7 +1265,7 @@ fn the_minimal_layer_holds_programs_of_its_architecture() {
             Tree::File(..) | Tree::Symlink(..) => {}
         }
     }
-    assert!(wrong.is_empty(), "these are for another machine: {wrong:?}");
+    assert!(wrong.is_empty(), "these aren't programs for it: {wrong:?}");
     for program in ["/usr/bin/bash", "/usr/bin/git", "/usr/bin/ls"] {
         assert!(elf.iter().any(|path| path == program), "{program}");
     }

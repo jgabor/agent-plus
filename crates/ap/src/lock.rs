@@ -307,8 +307,9 @@ impl Image {
         }
     }
 
-    /// Where the layer is published: where the one that this `ap` pins is,
-    /// with this one's version in place of its own.
+    /// Where the layer is published. Each version has a release of its own, so
+    /// this is the URL in `guest/os/pin.toml` with this layer's version in it,
+    /// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
     pub fn url(&self) -> String {
         let name = self.layer.name();
         fetch::os(name)

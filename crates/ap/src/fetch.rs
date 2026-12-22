@@ -14,7 +14,7 @@ use crate::store::Store;
 
 const KERNEL_PIN: &str = include_str!("../../../guest/kernel/pin.toml");
 const OS_PIN: &str = include_str!("../../../guest/os/pin.toml");
-/// Whether the guest is arm64, as its host is, and not x86_64.
+/// Whether this host, and so its guest, is arm64.
 const ARM64: bool = cfg!(target_arch = "aarch64");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD_BYTES: u64 = 64 * 1024;

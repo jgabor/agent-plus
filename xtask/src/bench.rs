@@ -82,8 +82,9 @@ enum Measure {
     /// `Idle` of an `OS desktop` agent, less `Idle` of the same agent with
     /// `OS minimal`.
     DesktopIdle,
-    /// The size of a guest file that `guest/` pins. The file is the same on
-    /// every machine, so every record reads it, and the bench doesn't.
+    /// The size of a guest file that `guest/` pins for x86_64. The file is the
+    /// same on every machine that records, so every record reads it, and the
+    /// bench doesn't.
     Pinned(Guest),
     /// A count of the spec score of a record's commit, which `score.rs` names
     /// and every record reads. The bench doesn't.
@@ -400,7 +401,7 @@ fn parse_budgets(text: &str) -> Result<Vec<Budget>, Problem> {
 }
 
 /// Whether `key` is the size of a guest file that `guest/` pins, which a
-/// record reads from its tree on any machine.
+/// record reads from its tree.
 pub fn is_pinned(key: &str) -> bool {
     matches!(measure_of(key), Some(Measure::Pinned(_)))
 }

@@ -3185,7 +3185,7 @@ those can run commands.
     `git` on anything else the agent wrote.
     The objects move into your repository all at once, as one pack.
     An `ap apply` stopped before it wrote the branch leaves everything
-    pending, and the next one imports the whole branch.
+    pending, and a later one imports the whole branch or none of it.
   - The files the agent wrote but didn't commit land as one last commit on
     the branch. Its author and committer are `Agent+ <ap@localhost>`, its
     subject is `Uncommitted changes from <agent>/<run>`, and its time is

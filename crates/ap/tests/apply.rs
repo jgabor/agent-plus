@@ -80,12 +80,33 @@ impl Scratch {
     /// Runs `ap` with `args`, which must succeed, and returns `strace`'s
     /// output of each program it ran and each rename, removal, and sync.
     fn traced(&self, args: &[&str]) -> String {
-        let trace = self.root.join("trace");
-        let output = Command::new("strace")
-            .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
-            .arg("trace=execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync")
-            .arg("-o")
-            .arg(&trace)
+        let calls = "execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync";
+        let trace = format!("trace={calls}");
+        let output = self.strace(&["-y", "-e", "status=successful", "-e", &trace], args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        fs::read_to_string(self.root.join("trace")).unwrap()
+    }
+
+    /// Runs `ap` with `args`, and kills it, or the `git` it runs, before the
+    /// `nth` of the system calls `calls` that one of them makes on `paths`.
+    fn killed(&self, args: &[&str], calls: &str, nth: usize, paths: &[PathBuf]) {
+        let trace = format!("trace={calls}");
+        let inject = format!("inject={calls}:signal=KILL:when={nth}");
+        let mut options = vec!["-e", &trace, "-e", &inject];
+        for path in paths {
+            options.extend(["-P", path.to_str().unwrap()]);
+        }
+        let output = self.strace(&options, args);
+        assert!(!output.status.success(), "no kill at call {nth}");
+    }
+
+    /// Runs `ap` with `args` under `strace` with `options`, which writes to
+    /// `trace`.
+    fn strace(&self, options: &[&str], args: &[&str]) -> Output {
+        Command::new("strace")
+            .args(["-f", "-qq", "-o"])
+            .arg(self.root.join("trace"))
+            .args(options)
             .arg("--")
             .arg(env!("CARGO_BIN_EXE_ap"))
             .args(args)
@@ -95,9 +116,7 @@ impl Scratch {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .stdin(Stdio::null())
             .output()
-            .expect("this test runs `ap` under strace, which must be on PATH");
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        fs::read_to_string(&trace).unwrap()
+            .expect("this test runs `ap` under strace, which must be on PATH")
     }
 
     /// Builds an agent named `name`, which the store then has.
@@ -2465,7 +2484,8 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 
         assert!(repository.has_branch());
         let before = [
-            "sync .git/objects/XX",
+            "sync the pack",
+            "sync .git/objects/pack",
             "sync .git/objects",
             "rename pending branch",
             "sync pending",
@@ -2488,7 +2508,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 /// The steps of an `ap` that `Scratch::traced` ran whose order matters
 /// after a crash, for a share and its pending directory, without
 /// one that repeats the step before it. Git's own renames and removals
-/// aren't steps, and every directory that holds objects is the same one.
+/// aren't steps.
 fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
     let git = share.join(".git");
     let step = |(call, paths): (&str, Vec<PathBuf>)| {
@@ -2514,9 +2534,11 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
         } else if !path.exists() && verb == "sync" {
             // A temporary file, renamed or removed since.
             let refs = ["refs", "reftable"].map(|dir| git.join(dir));
-            (refs.iter().any(|dir| path.starts_with(dir))).then(|| "the ref".to_owned())?
-        } else if path.parent() == Some(&git.join("objects")) {
-            ".git/objects/XX".to_owned()
+            if path.starts_with(git.join("objects/pack")) {
+                "the pack".to_owned()
+            } else {
+                (refs.iter().any(|dir| path.starts_with(dir))).then(|| "the ref".to_owned())?
+            }
         } else {
             path.strip_prefix(share).ok()?.display().to_string()
         };
@@ -3512,7 +3534,7 @@ fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
 /// pending, and the next one writes the whole branch. The kill hits the
 /// process that moves the file, which may be the `git` that `ap` runs.
 // spec(SHARE): The objects move into your repository all at once, as one pack.
-// spec(SHARE): An `ap apply` stopped before it wrote the branch leaves everything pending, and the next one imports the whole branch.
+// spec(SHARE): An `ap apply` stopped before it wrote the branch leaves everything pending, and a later one imports the whole branch or none of it.
 #[test]
 fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
     let repository = Repository::new("killed-move", true, &[]);
@@ -3544,27 +3566,10 @@ fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
     for nth in 1..=moved.len() {
         copy(&saved, root);
         let calls = "?link,linkat,?rename,?renameat,renameat2";
-        let mut strace = Command::new("strace");
-        strace
-            .args(["-f", "-qq", "-o", "/dev/null", "-e"])
-            .arg(format!("trace={calls}"))
-            .arg("-e")
-            .arg(format!("inject={calls}:signal=KILL:when={nth}"));
-        for path in &moved {
-            strace.arg("-P").arg(path);
-        }
-        let killed = strace
-            .arg("--")
-            .arg(env!("CARGO_BIN_EXE_ap"))
-            .args(["apply", &repository.run])
-            .current_dir(root)
-            .env_clear()
-            .env("HOME", &repository.scratch.home)
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .stdin(Stdio::null())
-            .output()
-            .expect("this test runs `ap` under strace, which must be on PATH");
-        assert!(!killed.status.success(), "no kill at file {nth}");
+        let args = ["apply", &repository.run];
+        repository.scratch.killed(&args, calls, nth, &moved);
+        let there = moved.iter().filter(|path| path.exists()).count();
+        assert_eq!(there, nth - 1);
         assert!(!repository.has_branch(), "killed at file {nth}");
         assert!(
             repository
@@ -3591,6 +3596,33 @@ fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
     kinds.retain(|kind| *kind != "rev");
     kinds.sort();
     assert_eq!(kinds, ["idx", "pack"], "{moved:?}");
+}
+
+/// An `ap apply` killed once the agent's objects are in your repository, but
+/// before it synced their names, leaves that to the next one, which has
+/// nothing more to move.
+#[test]
+fn what_a_stopped_apply_moved_is_synced_before_the_next_writes_the_branch() {
+    let repository = Repository::new("moved-unsynced", true, &[]);
+    repository.commit("README", "hello, world\n");
+    repository.land();
+    let packs = repository.share().join(".git/objects/pack");
+    let args = ["apply", &repository.run];
+    (repository.scratch).killed(&args, "fsync", 1, std::slice::from_ref(&packs));
+    assert!(!repository.has_branch());
+    let moved = repository.objects_and_refs().1;
+
+    let text = repository.scratch.traced(&args);
+
+    assert!(repository.has_branch());
+    assert_eq!(repository.objects_and_refs().1, moved);
+    let steps = steps(&text, repository.share(), &repository.pending);
+    let expected = [
+        "sync .git/objects/pack",
+        "sync .git/objects",
+        "rename pending branch",
+    ];
+    assert_eq!(steps[..3], expected, "{text}");
 }
 
 /// A file or a directory the agent committed, then deleted without

@@ -301,10 +301,11 @@ fn an_mcp_server_s_npx_or_uvx_downloads_only_where_network_allows() {
             "{stdout}"
         );
     }
-    assert_eq!(
-        *asked.lock().unwrap(),
-        ["/ap-no-package", "/simple/ap-no-package/"]
-    );
+    // `npx` may ask more than once, and for a newer npm.
+    let asked = asked.lock().unwrap();
+    for target in ["/ap-no-package", "/simple/ap-no-package/"] {
+        assert!(asked.iter().any(|asked| asked == target), "{asked:?}");
+    }
     assert_eq!(*refused.lock().unwrap(), [""; 0]);
     assert_eq!(scratch.lock("tools"), lock);
 }

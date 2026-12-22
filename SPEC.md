@@ -592,8 +592,11 @@ directory) and writes an image into the local store.
   terminal, and no is the default. The question is white on black, in exact
   colors that output from the guest can't change. The question shows at
   once, even when the guest has begun a synchronized update, which holds
-  back what your terminal draws. The first key you type answers it, and
-  reaches nothing else. While it is open, the harness's output waits, so
+  back what your terminal draws. The question first ends any string
+  sequence, such as an OSC, that the guest hasn't finished, because your
+  terminal could read the question as the rest of it. What the guest then
+  sends of that sequence shows as text. The first key you type answers it,
+  and reaches nothing else. While it is open, the harness's output waits, so
   that nothing draws over the question. Past 1 MiB of it, the question
   closes as a no. One question is open at a time, and a request that arrives
   while one is open is dropped. A program in the guest that starts to ask to

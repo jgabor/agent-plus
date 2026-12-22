@@ -4149,6 +4149,28 @@ mod tests {
         assert!(before.contains("\x1b[?2026l"), "{before:?}");
     }
 
+    // spec(Run): The question first ends any string sequence, such as an OSC, that the guest hasn't finished, because your terminal could read the question as the rest of it.
+    #[test]
+    fn the_question_ends_the_guest_s_unfinished_string_before_anything_else() {
+        // The guest begins to set the window's title and doesn't finish.
+        let before = before_the_question_after(b"\x1b]0;x");
+        assert!(before.starts_with("\x1b\\"), "{before:?}");
+    }
+
+    // spec(Run): What the guest then sends of that sequence shows as text.
+    #[test]
+    fn the_rest_of_a_string_the_question_ended_shows_after_it() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        let mut filter = Filter::default();
+        asking.show(false, &filter.push(b"\x1b]0;ti"));
+        asking.ask(b"https://example.com", SIZE);
+        asking.show(false, &filter.push(b"tle\x07"));
+        stdout.take();
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "tle\x07");
+    }
+
     #[test]
     fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

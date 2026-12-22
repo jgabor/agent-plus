@@ -3265,7 +3265,9 @@ those can run commands.
   - Where the agent wrote a file or symlink in place of your directory, and
     you changed or added a file in it, at any depth, after the agent emptied
     it, the directory changed on your side too. `ap apply` skips the agent's
-    file, says so, and it stays pending.
+    file, says so, and it stays pending. It changed too where you changed only
+    the directory itself, such as by removing a file from it. Your directory
+    stays, even where nothing is left in it.
   - `ap apply` makes a directory only to hold what it applies, and gives
     each file it writes and each directory it makes the permission bits
     the agent gave it.

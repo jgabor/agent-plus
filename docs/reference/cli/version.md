@@ -1,7 +1,7 @@
 ---
 title: ap --version
 description: Print the version of ap.
-weight: 22
+weight: 23
 params:
   spec: [ap---version]
 ---

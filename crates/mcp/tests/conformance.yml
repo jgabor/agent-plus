@@ -31,8 +31,8 @@ server:
   - completion-complete:completion-complete
   - logging-set-level:logging-set-level
 
-  # It keeps no session, which MCP leaves to the server. The suite goes no
-  # further without one, and only warns.
+  # It keeps no session, which MCP leaves to the server, and the suite warns
+  # of that.
   - server-sse-polling:server-sse-polling-session
   - server-sse-multiple-streams:server-sse-multiple-streams-session
 
@@ -40,6 +40,14 @@ server:
   # this host, so that no page in the guest's browser can use it, as
   # `Agents calling agents` in SPEC.md says.
   - dns-rebinding-protection:localhost-host-valid-accepted
+
+  # No argument of its tools has `x-mcp-header`, which asks a client to send
+  # the argument as a header too, so these need another server's tool.
+  - http-custom-header-server-validation:sep-2243-server-no-xmcp-tool
+  - http-custom-header-server-validation:sep-2243-server-decode-base64
+  - http-custom-header-server-validation:sep-2243-server-validate-param-match
+  - http-custom-header-server-validation:sep-2243-server-reject-invalid-param-chars
+  - http-custom-header-server-validation:sep-2243-server-reject-param-mismatch
 
   # Each of these calls or lists a tool of the suite's own, which only a
   # server that is made for the suite has.
@@ -56,11 +64,6 @@ server:
   - elicitation-sep1034-defaults:elicitation-sep1034-general
   - elicitation-sep1330-enums:elicitation-sep1330-general
   - json-schema-2020-12:json-schema-2020-12-tool-found
-  - http-custom-header-server-validation:sep-2243-server-no-xmcp-tool
-  - http-custom-header-server-validation:sep-2243-server-decode-base64
-  - http-custom-header-server-validation:sep-2243-server-validate-param-match
-  - http-custom-header-server-validation:sep-2243-server-reject-invalid-param-chars
-  - http-custom-header-server-validation:sep-2243-server-reject-param-mismatch
   - server-stateless:sep-2575-server-rejects-undeclared-capability
   - server-stateless:sep-2575-missing-capability-http-400
   - server-stateless:sep-2575-http-server-no-independent-requests-on-stream

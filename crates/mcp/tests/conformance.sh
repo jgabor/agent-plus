@@ -31,7 +31,7 @@ PATH=$bin:$PATH
 # A home of its own, which keeps the guest's files for the next run.
 own=$root/target/conformance
 export HOME="$own/home" XDG_CACHE_HOME="$own/cache"
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR
 rm -rf "$own/work"
 mkdir -p "$HOME" "$XDG_CACHE_HOME/ap" "$own/work/mcp-suite"
 cd "$own/work"
@@ -78,6 +78,10 @@ until [ -s out ]; do
   tries=$((tries + 1))
 done
 run=$(ap ps 2>/dev/null | awk '$2 == "mcp-suite" { print $1; exit }')
+if [ -z "$run" ]; then
+  echo "ap ps doesn't list the run of mcp-suite" >&2
+  exit 1
+fi
 
 timeout -k 5 180 ap exec "$run" npm install --ignore-scripts --no-audit \
   --no-fund --before "$before" "$suite" </dev/null
@@ -90,6 +94,6 @@ for version in $versions; do
     failed="$failed $version"
 done
 if [ -n "$failed" ]; then
-  echo "the suite doesn't match conformance.yml in:$failed" >&2
+  echo "the suite didn't pass with conformance.yml in:$failed" >&2
   exit 1
 fi

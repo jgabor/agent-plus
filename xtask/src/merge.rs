@@ -3939,6 +3939,7 @@ mod tests {
             };
             let first = commit(&[]);
             let second = commit(&["-p", &first]);
+            git(&root, &["config", "core.logAllRefUpdates", "true"]);
             git(&root, &["fetch", "-q", "../remote", "main"]);
             git(&root, &["update-ref", MAIN, &first]);
             let newest = commit(&["-p", &second]);

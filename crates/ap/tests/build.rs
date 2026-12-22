@@ -11504,8 +11504,11 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
         .unwrap();
         fs::write(work.join("README"), "").unwrap();
     });
-    let deepest = format!("deep{}/wide", "/s".repeat(40));
-    common::repo::commit_wide(&remote.work, &deepest, &[62, 60, 9]);
+    // The deepest one holds 33480 files, and git's index takes them there.
+    common::repo::commit_wide(&remote.work, "wide", &[62, 60, 9]);
+    let deepest = format!("--prefix=deep{}/wide/", "/s".repeat(40));
+    common::repo::run(&remote.work, &["read-tree", &deepest, "HEAD:wide"]);
+    common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
     remote.push();
     let agent = "AGENT codex:0.171.0\nOS minimal\n";
     let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));

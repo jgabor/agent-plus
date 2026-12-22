@@ -11,8 +11,8 @@ set -eu
 # The suite needs Node.js, and it tests a server by its URL. So it is
 # installed and runs inside the agent, whose tier has Node.js, and nothing of
 # it reaches your machine. The agent's harness is the fake one, so no model
-# is called. The first run downloads the guest's files, and the next ones
-# take about half a minute.
+# is called. The first run downloads the guest's files, and keeps them for
+# the next.
 
 suite=@modelcontextprotocol/conformance@0.2.0
 # No dependency of the suite is newer than this.

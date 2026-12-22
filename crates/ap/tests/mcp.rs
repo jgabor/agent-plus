@@ -14,6 +14,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
 use common::fake_run::Scratch;
@@ -24,6 +25,9 @@ use serde_json::{Value, json};
 /// The seconds that `ap mcp` may run in a test: a guard against a hang, far
 /// past the slowest run seen.
 const TIMEOUT: &str = "60";
+/// How long a test waits for a tool that `ap mcp` asks the run for: a guard
+/// against a hang too.
+const HANG: Duration = Duration::from_secs(60);
 /// The status `ap mcp` exits with when `ap` fails.
 const FAILED: Option<i32> = Some(125);
 const VERSIONS: [&str; 3] = ["2026-07-28", "2025-11-25", "2025-06-18"];
@@ -68,7 +72,7 @@ impl Run {
 
     /// The next tool that an app asks for.
     fn asked(&self) -> Asked {
-        self.asked.recv().unwrap()
+        self.asked.recv_timeout(HANG).unwrap()
     }
 
     /// Ends each connection that an `ap mcp` attached with.

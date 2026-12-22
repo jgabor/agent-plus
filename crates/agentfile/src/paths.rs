@@ -237,7 +237,7 @@ fn reserved(parts: &[String]) -> Result<(), String> {
     for name in HARNESS {
         if overlap(parts, &resolve(&format!("~/{name}"))) {
             return Err(format!(
-                "the destination `{path}` is reserved, because it overlaps `~/{name}`, which the harness or its MCP servers use. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead"
+                "the destination `{path}` is reserved, because it overlaps `~/{name}`, which a harness or its MCP servers use. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead"
             ));
         }
     }

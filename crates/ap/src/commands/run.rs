@@ -4158,16 +4158,17 @@ mod tests {
         assert!(before.starts_with("\x1b\\"), "{before:?}");
     }
 
-    // spec(Run): What the guest then sends of that sequence shows as text.
+    // spec(Run): What the guest then sends of a sequence that the question ended shows as text.
     #[test]
     fn the_rest_of_a_string_the_question_ended_shows_after_it() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
         let asking = Asking::new(stdout.clone(), stderr, None);
         let mut filter = Filter::default();
         asking.show(false, &filter.push(b"\x1b]0;ti"));
+        assert_eq!(stdout.take(), "\x1b]0;ti");
         asking.ask(b"https://example.com", SIZE);
+        assert!(stdout.take().starts_with("\x1b\\"));
         asking.show(false, &filter.push(b"tle\x07"));
-        stdout.take();
         assert!(asking.answer(b"n"));
         assert_eq!(stdout.take(), on_the_bottom_row("") + "tle\x07");
     }

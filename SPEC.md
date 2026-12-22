@@ -589,15 +589,15 @@ directory) and writes an image into the local store.
   character, or a backslash, is refused too, and so is one that names a
   user before its host. The question shows the URL escaped as approval
   prompts are (see [Grants](#grants)), on one line at the bottom of your
-  terminal, and no is the default. The question is white on black, in exact
-  colors that output from the guest can't change. The question shows at
-  once, even when the guest has begun a synchronized update, which holds
-  back what your terminal draws. The question first ends any string
+  terminal, and no is the default. The question first ends any string
   sequence, such as an OSC, that the guest hasn't finished, because your
   terminal could read the question as the rest of it. What the guest then
-  sends of that sequence shows as text. The first key you type answers it,
-  and reaches nothing else. While it is open, the harness's output waits, so
-  that nothing draws over the question. Past 1 MiB of it, the question
+  sends of a sequence that the question ended shows as text. The question is
+  white on black, in exact colors that output from the guest can't change.
+  The question shows at once, even when the guest has begun a synchronized
+  update, which holds back what your terminal draws. The first key you type
+  answers it, and reaches nothing else. While it is open, the harness's
+  output waits, so that nothing draws over the question. Past 1 MiB of it, the question
   closes as a no. One question is open at a time, and a request that arrives
   while one is open is dropped. A program in the guest that starts to ask to
   open a URL, and hasn't finished asking 5 seconds later, is refused, so it

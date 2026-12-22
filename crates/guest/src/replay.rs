@@ -1631,6 +1631,20 @@ mod tests {
             ),
             Ordering::Equal
         );
+        // A sort can panic on an order that goes round, as this one would if
+        // a time that isn't valid were compared as text with one that is.
+        let times = [
+            None,
+            Some("2026-12-22T09"),
+            Some("2026-12-22T12:00:00+05:00"),
+            Some("2026-12-22T08:00:00Z"),
+        ];
+        for (at, earlier) in times.iter().enumerate() {
+            for later in &times[at + 1..] {
+                assert_eq!(compare_updated_at(*earlier, *later), Ordering::Less);
+                assert_eq!(compare_updated_at(*later, *earlier), Ordering::Greater);
+            }
+        }
         for invalid in [
             "",
             "not-a-date",

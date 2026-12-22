@@ -15,7 +15,7 @@ use guest::protocol::{
     PassThroughConfig, ProtocolError, Servers, ToCompositor, ToGuest, ToHost,
 };
 use guest::session::Drive;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm::GuestMemory;
@@ -2733,7 +2733,7 @@ const TARGETS: [Target; 53] = [
             // A resumed run, which adds one turn to the one it had, and signs
             // in only once the harness asks.
             concat!(
-                "resume auth\n",
+                "resume auth target\n",
                 r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#,
@@ -4328,6 +4328,14 @@ fn same_as_theirs(method: acp::Method, written: &str) {
     );
 }
 
+/// The share that [`on_host`] checks each file against.
+fn work() -> control::Share {
+    control::Share {
+        guest: "/home/agent/work".into(),
+        host: "/srv/work".into(),
+    }
+}
+
 /// The host of the `control` target. Its store holds `coder`, it has no run,
 /// it can't start `missing`, and each run it starts shares `/home/agent/work`
 /// from `/srv/work`.
@@ -4358,13 +4366,9 @@ impl control::Host for ControlHost {
                 data: None,
             });
         }
-        let share = control::Share {
-            guest: "/home/agent/work".into(),
-            host: "/srv/work".into(),
-        };
         Ok(control::Started {
             name: format!("run{}", self.0.fetch_add(1, Ordering::Relaxed) + 1),
-            shares: vec![share],
+            shares: vec![work()],
             policy: agentfile::Policy {
                 default: agentfile::Sign::Deny,
                 rules: Vec::new(),
@@ -5494,7 +5498,7 @@ fn replay_input(input: &str) -> (usize, bool) {
         target_session: says("target").then(|| "s".to_owned()),
         preserve_files: Vec::new(),
     };
-    // Feeds `output` in pieces of at most `longest` bytes, as long as the
+    // Feeds `output` in pieces of at most `longest` bytes, for as long as the
     // guest would read on.
     let feed = |reader: &mut Replayer, output: &str, longest, messages: &mut Vec<_>| {
         let mut random = Random::new(output.len() as u64);
@@ -5537,7 +5541,10 @@ fn replay_input(input: &str) -> (usize, bool) {
         (outcome, messages)
     };
     let replayed = replay(64);
-    assert_eq!(replayed, replay(1), "in pieces of {input:?}");
+    // The guest reads at most 64 KiB at once.
+    for longest in [1, 64 << 10] {
+        assert_eq!(replayed, replay(longest), "in pieces of {input:?}");
+    }
     let (outcome, messages) = replayed;
     let count = messages.len();
     // A session's title is no part of a turn, and the host takes none. Until
@@ -5563,11 +5570,11 @@ const TRANSCRIPT: u64 = 4096;
 
 /// The file that a run's transcript is written to.
 #[derive(Clone, Default)]
-struct Kept(Rc<RefCell<Vec<u8>>>);
+struct Kept(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Kept {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().write(bytes)
+        self.0.lock().unwrap().write(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -5583,29 +5590,21 @@ impl Write for Kept {
 fn run_transcript_input(input: &str) -> [(usize, bool); 2] {
     [true, false].map(|is_session| {
         let kept = Kept::default();
-        let share = control::Share {
-            guest: "/home/agent/work".into(),
-            host: "/srv/work".into(),
+        // How much it held once it was full.
+        let full = Arc::new(OnceLock::new());
+        let on_limit = {
+            let (kept, full) = (kept.clone(), Arc::clone(&full));
+            move || full.set(kept.0.lock().unwrap().len()).unwrap()
         };
         let mut transcript = ap::session::SessionTranscript::with_limit_and_clock(
             "k3x9q2mf".to_owned(),
             "coder".to_owned(),
-            vec![share],
+            vec![work()],
             kept.clone(),
             TRANSCRIPT,
-            || {},
+            on_limit,
             || "2026-12-22T12:00:00Z".to_owned(),
         );
-        let mut full = None;
-        let mut check = |is_full: bool| {
-            let length = kept.0.borrow().len();
-            assert!(length as u64 <= TRANSCRIPT, "{length} bytes of {input:?}");
-            assert!(
-                full.is_none_or(|full| full == length),
-                "written past the limit in {input:?}"
-            );
-            full = is_full.then_some(length);
-        };
         for line in input.split('\n') {
             let from_client = line.strip_prefix('>');
             match (is_session, from_client) {
@@ -5614,26 +5613,29 @@ fn run_transcript_input(input: &str) -> [(usize, bool); 2] {
                 (true, None) => transcript.from_guest(line.as_bytes(), Some("opus")),
                 (false, _) => transcript.from_file(from_client.unwrap_or(line).as_bytes()),
             }
-            check(transcript.limit_reached());
         }
         if is_session {
             transcript.end("it stopped", Some("opus"));
-            check(transcript.limit_reached());
         }
-        let count = transcript_lines(&kept.0.borrow());
-        (count, transcript.limit_reached())
+        let written = kept.0.lock().unwrap();
+        let length = written.len();
+        assert!(length as u64 <= TRANSCRIPT, "{length} bytes of {input:?}");
+        assert!(
+            full.get().is_none_or(|full| *full == length),
+            "written past the limit in {input:?}"
+        );
+        (transcript_lines(&written), full.get().is_some())
     })
 }
 
 /// Checks that `written`, a transcript of the run `k3x9q2mf`, holds one
-/// message of a turn on each line, and that none names another session, or a
-/// file outside the share, or can drive a terminal. Returns how many it
-/// holds.
+/// message of a turn on each line, which `acp::read` takes only up to 4 MiB,
+/// and that none names another session, or a file outside the share, or can
+/// drive a terminal. Returns how many it holds.
 fn transcript_lines(written: &[u8]) -> usize {
     let written = std::str::from_utf8(written).unwrap();
     assert!(written.is_empty() || written.ends_with('\n'), "{written:?}");
     for line in written.split_terminator('\n') {
-        assert!(line.len() <= acp::MAX_MESSAGE, "{} bytes", line.len());
         assert!(
             !(line.chars()).any(|c| c.is_control() || agentfile::changes_direction(c)),
             "{line:?} can drive a terminal"

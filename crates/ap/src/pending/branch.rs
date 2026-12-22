@@ -1012,26 +1012,49 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
 }
 
 impl Import<'_> {
-    /// Writes the agent's objects into your repository, where nothing
-    /// names them until the branch does.
+    /// Moves the agent's objects into your repository as one pack, where
+    /// nothing names them until the branch does. A commit there without its
+    /// tree would keep the next walk from ever reading that tree.
     fn move_objects(&self) -> io::Result<()> {
         let Some(quarantine) = &self.quarantine else {
             return Ok(());
         };
-        let held = Repository::at(&quarantine.0);
-        let yours = Repository::at(self.share.root.join(".git"));
-        for id in &self.objects {
-            let object = held.loose_object(id).map_err(read_failed)?;
-            let object = object.ok_or_else(|| refused(format!("object {id} is gone")))?;
-            yours.write(&object).map_err(read_failed)?;
+        let packs = self.share.root.join(".git").join("objects").join("pack");
+        if !self.objects.is_empty() {
+            self.pack(quarantine, &packs)?;
         }
-        let objects = self.share.root.join(".git").join("objects");
-        let dirs: BTreeSet<_> = (self.objects.iter())
-            .map(|id| objects.join(&id.to_string()[..2]))
-            .collect();
-        dirs.iter()
-            .chain([&objects])
-            .try_for_each(|dir| sync_at(dir))
+        // An `ap apply` that was stopped may have moved them, and not synced
+        // their names.
+        (packs.ancestors().take(2)).try_for_each(sync_at)
+    }
+
+    /// Writes the objects in `quarantine` as a pack in `packs`. Git syncs it,
+    /// and puts its index in place last, so `packs` has all of them or none,
+    /// whatever stops this. Git looks for deltas, because a later `git gc`
+    /// looks for none within a pack. It looks for none in large files, which
+    /// could take minutes and gigabytes.
+    fn pack(&self, quarantine: &Quarantine, packs: &Path) -> io::Result<()> {
+        let names = quarantine.0.join("names");
+        let lines: String = self.objects.iter().map(|id| format!("{id}\n")).collect();
+        fs::write(&names, lines)?;
+        let mut pack = your_git(self.share.root);
+        pack.args(["-c", "core.fsync=pack,pack-metadata"])
+            .args(["-c", "core.fsyncMethod=fsync"])
+            .args(["-c", "core.bigFileThreshold=16m"])
+            .args(["-c", "pack.packSizeLimit=0"])
+            .args(["pack-objects", "--index-version=2"])
+            .args(["--window=10", "--window-memory=64m"])
+            .arg(packs.join("pack"))
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                alternate(&quarantine.0.join("objects")),
+            )
+            .stdin(File::open(&names)?);
+        let packed = output(pack)?;
+        match packed.status.success() {
+            true => Ok(()),
+            false => Err(failed_git("pack-objects", &packed)),
+        }
     }
 
     /// Syncs the branch, as an older git can't, and each directory where git

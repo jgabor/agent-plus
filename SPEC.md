@@ -381,13 +381,13 @@ How approval works:
     moves from `SECRET` to `SEAL`
   - adding `AUTH key` or `AUTH token`, or changing one to the other
   - a source that newly needs your git credentials
-  - any network change other than adding a `-` rule, or removing a `+` rule
+  - any network change other than adding a `-` rule or removing a `+` rule
     outside the next two cases, including a change in the harness hosts that
     stay allowed under `NETWORK -`
   - removing a host's last URL rule, when the host stays allowed
   - removing a `+` rule with a narrower `-` rule under it, when a connection
     that the `+` rule covered stays allowed, and the proxy no longer decrypts
-    it for a narrower `-` rule
+    it for a rule
   - a `POLICY` change that lets the agent call an agent it couldn't before
 
   A build that only narrows grants does not ask, and neither does a change

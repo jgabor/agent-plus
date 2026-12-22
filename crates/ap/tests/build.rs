@@ -11346,7 +11346,7 @@ fn entry_from(name: &str, source: &str) -> String {
 // spec(PLUGIN): | `git-subdir` | `url`, `path` | `ref`, `sha` |
 // spec(PLUGIN): A `sha` counts before a `ref`, and without either it is the default branch.
 // spec(PLUGIN): `path` is the plugin's directory in the repository.
-// spec(PLUGIN): `repo` is `owner/repo` on GitHub, and so can `url` be.
+// spec(PLUGIN): `repo` is `owner/repo` on GitHub.
 #[test]
 fn a_marketplace_s_plugin_can_be_in_another_repository() {
     for (format, agent) in [("claude", "claude:2.1.3"), ("codex", "codex:0.171.0")] {
@@ -11787,7 +11787,7 @@ fn a_plugin_s_repositories_share_the_limit_on_pack_indexes() {
     assert!(message.ends_with(exceeded), "{message}");
 }
 
-// spec(PLUGIN): An entry whose git source lacks what its kind needs, whose repository is neither a URL, `user@host:path`, nor `owner/repo`, or whose `path` leaves the repository, is an error only when you name its plugin.
+// spec(PLUGIN): An entry whose git source lacks what its kind needs, or gives it in another form, or whose `path` leaves the repository, is an error only when you name its plugin.
 #[test]
 fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
     let scratch = Scratch::new("plugin-elsewhere-broken");
@@ -11800,26 +11800,37 @@ fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
         entry_from("nowhere", "{\"source\": \"github\", \"repo\": \"tools\"}"),
         entry_from("outside", below),
         entry_from("empty", "{\"source\": \"github\"}"),
+        entry_from("local", "{\"source\": \"url\", \"url\": \"/srv/tools\"}"),
     ];
     listing(&market, "claude", &entries);
     scratch.build(&dir, &[]);
     scratch.write_agentfile(
         &dir,
-        &with_repo("PLUGIN ./market nowhere\nPLUGIN ./market outside\nPLUGIN ./market empty\n"),
+        &with_repo(
+            "PLUGIN ./market nowhere\nPLUGIN ./market outside\n\
+             PLUGIN ./market empty\nPLUGIN ./market local\n",
+        ),
     );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 3, "{message}");
+    assert_eq!(lines.len(), 4, "{message}");
+    assert!(
+        lines[3].ends_with(
+            "the entry `local` has the `url` `/srv/tools`, which must be a URL, \
+             `user@host:path`, or `owner/repo` on GitHub"
+        ),
+        "{message}"
+    );
     assert!(
         lines[2].contains("the entry `empty` has no `source` that names a place"),
         "{message}"
     );
     assert!(
         lines[0].ends_with(
-            ".claude-plugin/marketplace.json: the entry `nowhere` has the repository `tools`, \
-             which must be a URL, `user@host:path`, or `owner/repo` on GitHub"
+            ".claude-plugin/marketplace.json: the entry `nowhere` has the `repo` `tools`, \
+             which must be `owner/repo` on GitHub"
         ),
         "{message}"
     );

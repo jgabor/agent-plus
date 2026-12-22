@@ -2481,14 +2481,14 @@ lockfile records its commit.
 
 - A `sha` counts before a `ref`, and without either it is the default branch.
 - `path` is the plugin's directory in the repository.
-- `repo` is `owner/repo` on GitHub, and so can `url` be.
+- `repo` is `owner/repo` on GitHub. `url` is that, a URL, or `user@host:path`.
 - A plugin there with no manifest is named after its entry.
 - An error in a plugin there names that repository.
 - An entry with any other kind of source, such as an npm package, is an error
   that names the plugin and the kind.
-- An entry whose git source lacks what its kind needs, whose repository is
-  neither a URL, `user@host:path`, nor `owner/repo`, or whose `path` leaves the
-  repository, is an error only when you name its plugin.
+- An entry whose git source lacks what its kind needs, or gives it in another
+  form, or whose `path` leaves the repository, is an error only when you name
+  its plugin.
 - Your git credentials for that repository are a [grant](#grants) of its own,
   which the grant for the marketplace doesn't cover.
 

@@ -286,8 +286,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 }
             }
         }
-        // Claude Code loads the default folder first, and a folder that the
-        // manifest lists after each file that either names.
+        // Claude Code loads the default folder first, and a folder that either
+        // lists after each file that either names.
         let files = match is_default {
             true => [in_folders, files].concat(),
             false => [files, in_folders].concat(),

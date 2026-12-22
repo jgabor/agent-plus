@@ -103,8 +103,10 @@ pub enum EntryProblem {
     Path(String),
     /// Its path in a git repository has a `..` or `\` in it.
     Subdirectory(String),
-    /// Its repository is neither a URL, `user@host:path`, nor `owner/repo`.
-    Repository(String),
+    /// Its `url` is neither a URL, `user@host:path`, nor `owner/repo`.
+    Url(String),
+    /// Its `repo` isn't `owner/repo`.
+    Repo(String),
 }
 
 /// Reads the manifest of `format`, whose bytes `read` returns for its path.
@@ -213,9 +215,9 @@ fn remote(source: &Value, key: &str, below: bool) -> Result<Remote, EntryProblem
     };
     let raw = text(key)?.ok_or(EntryProblem::Source)?;
     let repository = match key {
-        "url" => url(raw).or_else(|| github(raw)),
-        _ => github(raw),
-    };
+        "url" => (url(raw).or_else(|| github(raw))).ok_or(EntryProblem::Url(raw.to_string())),
+        _ => github(raw).ok_or(EntryProblem::Repo(raw.to_string())),
+    }?;
     let subdirectory = match text("path")? {
         None if below => return Err(EntryProblem::Source),
         None => None,
@@ -225,7 +227,7 @@ fn remote(source: &Value, key: &str, below: bool) -> Result<Remote, EntryProblem
     };
     Ok(Remote {
         form: Form::Git,
-        repository: repository.ok_or_else(|| EntryProblem::Repository(raw.to_string()))?,
+        repository,
         subdirectory: subdirectory.filter(|path| !path.is_empty()),
         reference: text("sha")?.or(text("ref")?).map(str::to_string),
     })
@@ -303,10 +305,14 @@ impl fmt::Display for EntryProblem {
                     "has the path `{path}`, which must have no `..` or `\\` in it"
                 )
             }
-            EntryProblem::Repository(repository) => write!(
+            EntryProblem::Url(url) => write!(
                 f,
-                "has the repository `{repository}`, which must be a URL, `user@host:path`, or \
-                 `owner/repo` on GitHub"
+                "has the `url` `{url}`, which must be a URL, `user@host:path`, or `owner/repo` \
+                 on GitHub"
+            ),
+            EntryProblem::Repo(repo) => write!(
+                f,
+                "has the `repo` `{repo}`, which must be `owner/repo` on GitHub"
             ),
         }
     }

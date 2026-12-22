@@ -111,6 +111,7 @@ fn a_path_that_leaves_the_marketplace_or_has_no_dot_slash_fails() {
     }
 }
 
+// spec(PLUGIN): `url` is that, a URL, or `user@host:path`.
 #[test]
 fn an_entry_names_a_git_repository_by_any_kind_of_git_source() {
     let sha = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
@@ -164,29 +165,24 @@ fn an_entry_names_a_git_repository_by_any_kind_of_git_source() {
 
 #[test]
 fn a_git_source_that_names_no_repository_or_leaves_it_is_broken() {
-    let repository = |raw: &str| EntryProblem::Repository(raw.to_string());
+    let repo = |raw: &str| EntryProblem::Repo(raw.to_string());
+    let url = |raw: &str| EntryProblem::Url(raw.to_string());
     let below = |raw: &str| EntryProblem::Subdirectory(raw.to_string());
     let cases = [
         (r#""github""#, EntryProblem::Source),
         (r#""github", "repo": 3"#, EntryProblem::Source),
         (r#""url", "url": " ""#, EntryProblem::Source),
         (r#""git-subdir", "url": "me/tools""#, EntryProblem::Source),
-        (r#""github", "repo": "tools""#, repository("tools")),
-        (
-            r#""github", "repo": "me/tools/x""#,
-            repository("me/tools/x"),
-        ),
-        (r#""github", "repo": "../tools""#, repository("../tools")),
+        (r#""github", "repo": "tools""#, repo("tools")),
+        (r#""github", "repo": "me/tools/x""#, repo("me/tools/x")),
+        (r#""github", "repo": "../tools""#, repo("../tools")),
         (
             r#""github", "repo": "https://example.com/a""#,
-            repository("https://example.com/a"),
+            repo("https://example.com/a"),
         ),
-        (r#""url", "url": "-u@x:y""#, repository("-u@x:y")),
-        (
-            r#""url", "url": "https://x/a b""#,
-            repository("https://x/a b"),
-        ),
-        (r#""url", "url": "/srv/tools""#, repository("/srv/tools")),
+        (r#""url", "url": "-u@x:y""#, url("-u@x:y")),
+        (r#""url", "url": "https://x/a b""#, url("https://x/a b")),
+        (r#""url", "url": "/srv/tools""#, url("/srv/tools")),
         (
             r#""git-subdir", "url": "me/tools", "path": "../x""#,
             below("../x"),

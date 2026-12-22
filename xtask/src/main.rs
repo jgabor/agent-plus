@@ -38,15 +38,17 @@ mod waits;
 mod work;
 mod workspace;
 
+use gate::Programs;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  gate [--sandbox | --without-t2 | --only-t2]
+  gate [--sandbox | --without-t2 | --only-t2 [[--without] <harness>]]
                    run the checks a change must pass, here or in a fork of
-                   the warm boat.dev sandbox, or all but T2, or only T2
+                   the warm boat.dev sandbox, or all but T2, or only T2, or
+                   only T2's tests of one harness, or all of T2 but those
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises
@@ -106,9 +108,15 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["gate"] => gate::run(),
         ["gate", "--sandbox"] => sandbox::gate(),
         ["gate", "--without-t2"] => gate::run_without_t2(),
-        ["gate", "--only-t2"] => gate::run_only_t2(),
+        ["gate", "--only-t2"] => gate::run_only_t2(Programs::Every),
+        ["gate", "--only-t2", "--without", harness] => {
+            gate::run_only_t2(Programs::Without(harness))
+        }
+        ["gate", "--only-t2", harness] if !harness.starts_with('-') => {
+            gate::run_only_t2(Programs::Of(harness))
+        }
         ["gate", ..] => Err(Problem(format!(
-            "`gate` takes `[--sandbox | --without-t2 | --only-t2]`\n\n{USAGE}"
+            "`gate` takes `[--sandbox | --without-t2 | --only-t2 [[--without] <harness>]]`\n\n{USAGE}"
         ))),
         ["spec"] => score::run_spec(),
         ["score"] => score::run(false),

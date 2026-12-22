@@ -301,7 +301,8 @@ A forge URL has its forge's layout:
 - `ap build` fetches a GitLab page's repository from its URL with `.git` at
   the end, because GitLab redirects the URL without it.
 - Any other page on `github.com`, such as a file's, is an error. So is any
-  other page with `/-/` in its path, which is GitLab's.
+  other page with `/-/` in its path, which is GitLab's even when another
+  layout comes after it.
 
 Every ref resolves to a commit at build time and is recorded in the
 lockfile. <!-- waived: advice -->A local path is useful when you develop a

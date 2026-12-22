@@ -399,11 +399,12 @@ fn a_page_s_query_and_fragment_are_ignored() {
     }
 }
 
-// spec(Sources): So is any other page with `/-/` in its path, which is GitLab's.
+// spec(Sources): So is any other page with `/-/` in its path, which is GitLab's even when another layout comes after it.
 #[test]
 fn a_gitlab_page_that_names_no_repository_or_tree_is_an_error() {
     for url in [
         "https://gitlab.com/gitlab-org/cli/-/blob/main/README.md",
+        "https://gitlab.com/gitlab-org/cli/-/blob/main/src/branch/x",
         "https://gitlab.com/gitlab-org/cli/-/issues",
         "https://gitlab.com/gitlab-org/cli/-/tree",
         "https://gitlab.com/gitlab-org/cli/-/tree//docs",

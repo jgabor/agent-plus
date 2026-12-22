@@ -17,44 +17,39 @@ use std::process::{self, Command, Stdio};
 use std::rc::Rc;
 use std::{env, fs, io};
 
-struct Check {
+/// A lint of the whole workspace, for this machine or for `target`. It needn't
+/// link, so Linux can lint what only another host builds.
+struct Lint {
     name: &'static str,
-    args: &'static [&'static str],
+    target: Option<&'static str>,
 }
 
-const CHECKS: &[Check] = &[
-    Check {
+const LINTS: [Lint; 3] = [
+    Lint {
         name: "lint",
-        args: &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        ],
+        target: None,
     },
-    // Lints the code that only macOS builds, which needn't link, so Linux
-    // can check it.
-    Check {
+    Lint {
         name: "lint-macos",
-        args: &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--target",
-            MACOS,
-            "--",
-            "-D",
-            "warnings",
-        ],
+        target: Some("aarch64-apple-darwin"),
+    },
+    // The init of a Mac's guest.
+    Lint {
+        name: "lint-arm64",
+        target: Some("aarch64-unknown-linux-musl"),
     },
 ];
 
-/// The target that `lint-macos` checks.
-const MACOS: &str = "aarch64-apple-darwin";
+impl Lint {
+    fn passes(&self, root: &Path) -> Result<bool, Problem> {
+        let mut args = vec!["clippy", "--workspace", "--all-targets", "--locked"];
+        if let Some(target) = self.target {
+            args.extend(["--target", target]);
+        }
+        args.extend(["--", "-D", "warnings"]);
+        cargo_passes(root, &args)
+    }
+}
 
 /// The package that holds the T1 checks.
 const T1_PACKAGE: &str = "t1";
@@ -293,9 +288,9 @@ fn check_with(
     let workspace_formatted = cargo_passes(root, &["fmt", "--all", "--check"])?;
     let fixtures_ok = fixtures_formatted(root)?;
     record("format", workspace_formatted && fixtures_ok, &mut failed);
-    for check in CHECKS {
-        let passed = cargo_passes(root, check.args)?;
-        record(check.name, passed, &mut failed);
+    for lint in &LINTS {
+        let passed = lint.passes(root)?;
+        record(lint.name, passed, &mut failed);
     }
     // No test result can change these findings, so the tests don't start.
     let early = score::before_tests(root)?;
@@ -1753,8 +1748,8 @@ const VIDEO_TOOLS: [(&str, &str, &str); 4] = [
     ("mkvinfo", "--version", "mkvtoolnix"),
 ];
 
-/// Fails before any check runs when a tool, a program that a test runs, or the
-/// macOS target is missing, or when `git` is older than a test needs, because
+/// Fails before any check runs when a tool, a program that a test runs, or a
+/// target of [`LINTS`] is missing, or when `git` is older than a test needs, because
 /// none of these says anything about the change.
 pub fn require_tools(root: &Path) -> Result<(), Problem> {
     for (tool, component) in [("fmt", "rustfmt"), ("clippy", "clippy")] {
@@ -1773,22 +1768,26 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
     // The compiler cargo runs, as cargo finds it.
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let name = rustc.to_string_lossy();
-    let output = Command::new(&rustc)
-        .args(["--print", "target-libdir", "--target", MACOS])
-        .current_dir(root)
-        .output()
-        .map_err(|error| Problem(format!("couldn't run `{name}`: {error}")))?;
-    if !output.status.success() {
-        return Err(Problem(format!(
-            "`{name}` can't run: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let libdir = String::from_utf8_lossy(&output.stdout);
-    if !Path::new(libdir.trim()).is_dir() {
-        return Err(Problem(format!(
-            "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
-        )));
+    for lint in &LINTS {
+        let Some(target) = lint.target else { continue };
+        let output = Command::new(&rustc)
+            .args(["--print", "target-libdir", "--target", target])
+            .current_dir(root)
+            .output()
+            .map_err(|error| Problem(format!("couldn't run `{name}`: {error}")))?;
+        if !output.status.success() {
+            return Err(Problem(format!(
+                "`{name}` can't run: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let libdir = String::from_utf8_lossy(&output.stdout);
+        if !Path::new(libdir.trim()).is_dir() {
+            return Err(Problem(format!(
+                "the toolchain has no standard library for `{target}`, which `{}` needs. Install it with `rustup target add {target}`",
+                lint.name
+            )));
+        }
     }
     require_program(
         shellcheck(root).arg("--version"),

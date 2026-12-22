@@ -556,6 +556,8 @@ fn compiled(rule: &Rule) -> (u32, Vec<Instruction>) {
 /// watchdog may signal only that thread, and no file can be opened after.
 /// Only the descriptors in `readable` may be read.
 pub fn confine(readable: &[RawFd]) -> io::Result<()> {
+    // Before the call below, whose number is x86_64's.
+    crate::supported()?;
     let pid = std::process::id();
     // SAFETY: gettid takes no arguments and can't fail.
     let tid = unsafe { syscall(GETTID as c_long) } as u32;
@@ -618,10 +620,7 @@ fn install(rules: &[Rule]) -> io::Result<()> {
 /// macOS has no seccomp, so nothing can confine a process there yet.
 #[cfg(target_os = "macos")]
 fn load(_instructions: &[Instruction]) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the VMM's confinement doesn't run on macOS yet",
-    ))
+    crate::supported()
 }
 
 /// Installs `instructions` on every thread, and caps `RLIMIT_CORE` at one
@@ -630,6 +629,7 @@ fn load(_instructions: &[Instruction]) -> io::Result<()> {
 /// while keeping `/proc/<pid>/*` readable to the same user.
 #[cfg(target_os = "linux")]
 fn load(instructions: &[Instruction]) -> io::Result<()> {
+    crate::supported()?;
     let mut limit = Rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -834,6 +834,16 @@ mod tests {
 
     fn call(number: u32, args: [u32; 6]) -> u32 {
         run(AUDIT_ARCH_X86_64, number, args)
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[test]
+    fn every_filter_says_that_the_host_is_not_supported() {
+        for confined in [confine(&[]), confine_network(0)] {
+            let error = confined.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(error.to_string().contains("this host"), "{error}");
+        }
     }
 
     #[test]

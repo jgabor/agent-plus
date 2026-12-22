@@ -51,9 +51,8 @@ const MNT_DETACH: c_int = 2;
 const O_RDWR: c_int = 2;
 const O_NOCTTY: c_int = 0o400;
 const O_CLOEXEC: c_int = 0o2000000;
-/// Linux's `O_NOFOLLOW` on x86_64.
-pub const O_NOFOLLOW: c_int = 0o400000;
-/// Linux's `O_NONBLOCK` on x86_64.
+const O_PATH: c_int = 0o10000000;
+/// Linux's `O_NONBLOCK`.
 pub const O_NONBLOCK: c_int = 0o4000;
 /// Linux's `ELOOP`, which an open with [`O_NOFOLLOW`] fails with at a
 /// symlink.
@@ -96,6 +95,40 @@ const LOOPBACK: &str = "lo";
 /// How long the link may take to come up, and how often the init looks.
 const LINK_WAIT: Duration = Duration::from_secs(5);
 const LINK_POLL: Duration = Duration::from_millis(1);
+
+const AT_FDCWD: c_int = -100;
+const RENAME_NOREPLACE: c_uint = 1;
+const CLONE_NEWNET: c_long = 0x4000_0000;
+
+pub use numbers::O_NOFOLLOW;
+use numbers::{INOTIFY_ADD_WATCH, INOTIFY_INIT1, RENAMEAT2, UNSHARE};
+
+/// What Linux numbers otherwise on arm64: an open flag, and each system call
+/// made by its number.
+#[cfg(target_arch = "x86_64")]
+mod numbers {
+    use std::ffi::{c_int, c_long};
+
+    /// Linux's `O_NOFOLLOW`.
+    pub const O_NOFOLLOW: c_int = 0o400000;
+    pub const INOTIFY_ADD_WATCH: c_long = 254;
+    pub const INOTIFY_INIT1: c_long = 294;
+    pub const RENAMEAT2: c_long = 316;
+    pub const UNSHARE: c_long = 272;
+}
+
+/// What Linux numbers otherwise on x86_64.
+#[cfg(target_arch = "aarch64")]
+mod numbers {
+    use std::ffi::{c_int, c_long};
+
+    /// Linux's `O_NOFOLLOW`.
+    pub const O_NOFOLLOW: c_int = 0o100000;
+    pub const INOTIFY_ADD_WATCH: c_long = 27;
+    pub const INOTIFY_INIT1: c_long = 26;
+    pub const RENAMEAT2: c_long = 276;
+    pub const UNSHARE: c_long = 97;
+}
 
 /// `struct ifreq`, with its union as bytes.
 #[repr(C)]
@@ -539,8 +572,6 @@ pub struct Changes {
 impl Watch {
     /// A watch on no directory yet.
     pub fn new() -> io::Result<Watch> {
-        // `inotify_init1`'s number on x86_64.
-        const INOTIFY_INIT1: c_long = 294;
         // SAFETY: this call takes no pointers.
         let fd = unsafe { syscall(INOTIFY_INIT1, O_CLOEXEC | O_NONBLOCK) };
         let fd = checked(fd as c_int)?;
@@ -552,8 +583,6 @@ impl Watch {
     /// [`MADE`]. Returns the number that its changes have, which is the one
     /// it had if it is watched already.
     pub fn add(&self, directory: &Path, events: u32) -> io::Result<i32> {
-        // `inotify_add_watch`'s number on x86_64.
-        const INOTIFY_ADD_WATCH: c_long = 254;
         let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let (fd, events) = (self.0.as_raw_fd(), events | IN_ONLYDIR);
         // SAFETY: the path is a `CString` that outlives the call.
@@ -730,8 +759,6 @@ pub fn bind(source: &File, target: &File) -> io::Result<()> {
 /// final symlink if `follow`. std can't, because on musl it masks `O_PATH`
 /// out of the flags it is given.
 pub fn open_path(path: &Path, follow: bool) -> io::Result<File> {
-    // Linux's on x86_64.
-    const O_PATH: c_int = 0o10000000;
     let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let flags = O_PATH | O_CLOEXEC | if follow { 0 } else { O_NOFOLLOW };
     // SAFETY: the path is a `CString` that outlives the call.
@@ -743,10 +770,6 @@ pub fn open_path(path: &Path, follow: bool) -> io::Result<File> {
 /// Renames `from` to `to`, unless something is at `to`, which fails as
 /// `AlreadyExists`.
 pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
-    // `renameat2`'s number on x86_64.
-    const RENAMEAT2: c_long = 316;
-    const AT_FDCWD: c_int = -100;
-    const RENAME_NOREPLACE: c_uint = 1;
     let text = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
     let (from, to) = (text(from)?, text(to)?);
     // SAFETY: both paths are `CString`s that outlive the call.
@@ -893,10 +916,7 @@ pub fn take_terminal() -> io::Result<()> {
 /// nothing else, so no IP connection of its own, or of what it starts, leaves
 /// the guest.
 pub fn leave_network() -> io::Result<()> {
-    // `unshare`'s number on x86_64. macOS has no `unshare` to link, and `ap`
-    // there links this function too.
-    const UNSHARE: c_long = 272;
-    const CLONE_NEWNET: c_long = 0x4000_0000;
+    // macOS has no `unshare` to link, and `ap` there links this function too.
     // SAFETY: this call takes no pointers.
     let left = unsafe { syscall(UNSHARE, CLONE_NEWNET) };
     checked(left as c_int)?;
@@ -1143,6 +1163,88 @@ fn stack_mount(target: &Path) -> StackMount {
         }
     }
     StackMount::Move
+}
+
+/// Holds what this file declares by hand to the `libc` crate, for each target
+/// that the tests are built or linted for.
+#[cfg(all(test, target_os = "linux"))]
+mod oracle {
+    use super::*;
+    use std::mem::offset_of;
+
+    /// Each constant is the one that `libc` has by the same name.
+    macro_rules! constants {
+        ($($name:ident)*) => {
+            const _: () = {
+                $(assert!($name as i128 == libc::$name as i128, stringify!($name));)*
+            };
+        };
+    }
+
+    /// Each struct has the size of `libc`'s, and each of its fields is where
+    /// the field it names there is.
+    macro_rules! layouts {
+        ($($ours:ident $theirs:ident { $($field:ident $named:ident)* })*) => {
+            const _: () = {
+                $(
+                    assert!(size_of::<$ours>() == size_of::<libc::$theirs>());
+                    $(assert!(offset_of!($ours, $field) == offset_of!(libc::$theirs, $named));)*
+                )*
+            };
+        };
+    }
+
+    constants! {
+        WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
+        AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
+        POLLIN F_SETFD FIONREAD
+        IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR
+        MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
+        O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH
+        TIOCSCTTY TIOCSWINSZ TIOCSPTLCK TIOCGPTPEER
+        SIOCADDRT SIOCGIFFLAGS SIOCSIFFLAGS SIOCSIFADDR SIOCSIFNETMASK SIOCGIFINDEX
+        IFF_UP RTF_UP RTF_GATEWAY
+        AT_FDCWD RENAME_NOREPLACE CLONE_NEWNET
+        SIGKILL SIGTERM
+    }
+
+    const _: () = {
+        assert!(INOTIFY_ADD_WATCH == libc::SYS_inotify_add_watch);
+        assert!(INOTIFY_INIT1 == libc::SYS_inotify_init1);
+        assert!(RENAMEAT2 == libc::SYS_renameat2);
+        assert!(UNSHARE == libc::SYS_unshare);
+        assert!(HOST_CID == libc::VMADDR_CID_HOST);
+        assert!(crate::MS_NOSUID == MS_NOSUID && crate::MS_NODEV == MS_NODEV);
+        assert!(crate::MS_NOEXEC == libc::MS_NOEXEC);
+    };
+
+    layouts! {
+        InterfaceRequest ifreq { name ifr_name data ifr_ifru }
+        RouteEntry rtentry {
+            destination rt_dst gateway rt_gateway mask rt_genmask flags rt_flags
+            metric rt_metric device rt_dev mtu rt_mtu window rt_window irtt rt_irtt
+        }
+        Ipv6Request in6_ifreq { address ifr6_addr prefix ifr6_prefixlen index ifr6_ifindex }
+        Ipv6Route in6_rtmsg {
+            destination rtmsg_dst source rtmsg_src gateway rtmsg_gateway kind rtmsg_type
+            destination_len rtmsg_dst_len source_len rtmsg_src_len metric rtmsg_metric
+            info rtmsg_info flags rtmsg_flags index rtmsg_ifindex
+        }
+        VsockAddress sockaddr_vm { family svm_family port svm_port cid svm_cid }
+        WindowSize winsize { rows ws_row columns ws_col x_pixels ws_xpixel y_pixels ws_ypixel }
+        PollFd pollfd { fd fd events events revents revents }
+    }
+
+    // `Watch::changes` and `ipv4_address` lay these out as bytes.
+    const _: () = {
+        assert!(size_of::<libc::inotify_event>() == 16);
+        assert!(offset_of!(libc::inotify_event, wd) == 0);
+        assert!(offset_of!(libc::inotify_event, mask) == 4);
+        assert!(offset_of!(libc::inotify_event, len) == 12);
+        assert!(size_of::<libc::sockaddr_in>() == 16);
+        assert!(offset_of!(libc::sockaddr_in, sin_family) == 0);
+        assert!(offset_of!(libc::sockaddr_in, sin_addr) == 4);
+    };
 }
 
 #[cfg(test)]

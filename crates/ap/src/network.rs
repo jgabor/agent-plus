@@ -469,8 +469,10 @@ fn set_timeouts(link: BorrowedFd) -> io::Result<()> {
 }
 
 fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<()> {
-    // A `struct timeval` on x86_64, with glibc and with musl.
-    let timeout = [wait.as_secs() as i64, i64::from(wait.subsec_micros())];
+    let timeout = libc::timeval {
+        tv_sec: wait.as_secs() as libc::time_t,
+        tv_usec: wait.subsec_micros() as libc::suseconds_t,
+    };
     // SAFETY: `timeout` is a `struct timeval`, which outlives the call.
     let set = unsafe {
         libc::setsockopt(

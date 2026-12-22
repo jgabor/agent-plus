@@ -28,6 +28,20 @@ mod sys;
 pub use kvm::{Interrupt, Vcpu, Vm, Waker};
 pub use memory::{GuestMemory, OutOfBounds};
 
+use std::io;
+
+/// Fails on a host whose hypervisor and filter the VMM doesn't have yet, which
+/// is every one but Linux x86_64.
+fn supported() -> io::Result<()> {
+    match cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "ap can't run a guest on this host yet, only on Linux x86_64",
+        )),
+    }
+}
+
 /// Why a vCPU stopped running.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {

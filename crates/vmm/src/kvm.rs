@@ -378,6 +378,7 @@ pub struct Vm {
 impl Vm {
     /// Creates a VM that runs on `memory`.
     pub fn new(memory: GuestMemory) -> io::Result<Self> {
+        crate::supported()?;
         let file: File = OpenOptions::new().read(true).write(true).open("/dev/kvm")?;
         let kvm = file.as_raw_fd();
         // SAFETY: neither request takes a pointer.
@@ -824,6 +825,16 @@ mod tests {
     const STATUS_PORT: u16 = PORT + 5;
     const ADDRESS: u64 = 0xd000_0000;
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[test]
+    fn a_vm_says_that_the_host_is_not_supported() {
+        let error = Vm::new(GuestMemory::new(1 << 20).unwrap())
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("this host"), "{error}");
+    }
 
     /// Records what the guest writes.
     #[derive(Default)]

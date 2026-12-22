@@ -11,12 +11,13 @@ use std::process::{Command, ExitCode};
 use std::{env, fs};
 
 /// The hosts this floor covers, including Linux arm64 ahead of its release,
-/// and the static build the journey and the bench run. Each one resolves a
-/// different dependency graph.
-const TARGETS: [&str; 4] = [
+/// the static build the journey and the bench run, and the one that a Mac's
+/// guest runs. Each one resolves a different dependency graph.
+const TARGETS: [&str; 5] = [
     "x86_64-unknown-linux-gnu",
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
     "aarch64-apple-darwin",
 ];
 

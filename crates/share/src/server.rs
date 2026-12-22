@@ -499,7 +499,12 @@ fn attr(stat: &libc::stat, owner: Owner) -> Vec<u8> {
     out.extend((stat.st_mtime_nsec as u32).to_le_bytes());
     out.extend((stat.st_ctime_nsec as u32).to_le_bytes());
     out.extend(stat.st_mode.to_le_bytes());
-    out.extend((stat.st_nlink as u32).to_le_bytes());
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "`libc` has it as a `u64` on x86_64, and as a `u32` on arm64"
+    )]
+    let links = stat.st_nlink as u32;
+    out.extend(links.to_le_bytes());
     let (uid, gid) = owner.guest(stat);
     out.extend(uid.to_le_bytes());
     out.extend(gid.to_le_bytes());

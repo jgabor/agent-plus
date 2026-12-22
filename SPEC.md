@@ -1289,6 +1289,25 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - When a non-resumed run modifies an earlier persisted session, `ap` skips that
   session and `ap trace` says on standard error that the transcript leaves
   something out.
+- Each prompt that Claude Code takes starts a turn, even one that it takes
+  while it works. A turn that such a prompt cuts short, or that you interrupt,
+  has stop reason `cancelled`.
+- A slash command that Claude Code runs itself, such as `/compact`, what a `!`
+  command prints, and a notice that Claude Code writes itself start no turn.
+- A turn that leaves Claude Code's agents running in the background goes on
+  until they end, and holds what Claude Code answers then.
+- A conversation that Claude Code copies into a new session, as `/branch`
+  does, isn't in the transcript a second time.
+- A turn that an API error ends in Claude Code has that error as its answer,
+  with ACP's code for a missing sign-in when Claude Code couldn't sign in.
+- A turn that Claude Code stops at the limit that its `--max-turns` sets has
+  stop reason `max_turn_requests`.
+- A turn that fills the context window of Claude Code's model has stop reason
+  `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has
+  `end_turn`.
+- When a prompt to Claude Code holds more than text, or Claude Code moves its
+  session file to another directory's folder, `ap trace` says on standard error
+  that the transcript leaves something out.
 
 Where `ap` keeps a transcript, and for how long:
 

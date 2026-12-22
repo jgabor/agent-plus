@@ -3444,4 +3444,37 @@ mod tests {
         }
         total
     }
+
+    #[test]
+    fn claude_code_s_sessions_are_in_the_folder_of_the_real_directory() {
+        let root = std::env::temp_dir().join(format!("ap-session-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("link")).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let folder = |directory: &Path| {
+            let name = claude_trace::session_directory(directory.to_str().unwrap());
+            Path::new("/projects").join(name)
+        };
+        let resolved = |named: PathBuf, format, directory: &Path| {
+            let directory_of_files = named.into_os_string().into_encoded_bytes();
+            let files = SessionFiles {
+                directory: directory_of_files,
+                format,
+            };
+            resolve_session_files(&files, directory.as_os_str().as_bytes())
+        };
+        let (real, link) = (root.join("real"), root.join("link"));
+        let claude = SessionFormat::Claude;
+        assert_eq!(resolved(folder(&link), claude, &link), folder(&real));
+        assert_eq!(resolved(folder(&real), claude, &real), folder(&real));
+        // Any other folder, format, or directory stays as the host named it.
+        let other = PathBuf::from("/projects/other");
+        assert_eq!(resolved(other.clone(), claude, &link), other);
+        let passed = SessionFormat::PassThrough;
+        assert_eq!(resolved(folder(&link), passed, &link), folder(&link));
+        let gone = root.join("gone");
+        assert_eq!(resolved(folder(&gone), claude, &gone), folder(&gone));
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

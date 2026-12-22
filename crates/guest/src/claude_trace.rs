@@ -11,12 +11,14 @@
 //! Because Claude Code writes one `assistant` line per API content block
 //! (`apiBlockIndex`) that all share `requestRef` and repeat `message.usage`
 //! and `message.stop_reason`, usage is counted once per `requestRef` (skipping
-//! `"<synthetic>"` entries), and a turn's answer is emitted once a turn
-//! boundary arrives (`last-prompt`, `system/turn_duration`, `cost-state`, the
-//! next user prompt, or process exit) so multi-block responses stay inside
-//! their turn. A turn cut short before a terminal `stop_reason` has no answer.
+//! `"<synthetic>"` entries), and a turn's answer is emitted once the turn is
+//! over: at a `system/turn_duration` that leaves nothing in the background,
+//! an interrupt, `cost-state`, the next prompt, or process exit. A
+//! `last-prompt` says nothing about a turn, because Claude Code repeats it as
+//! its file grows. A turn cut short before a terminal `stop_reason` has no
+//! answer.
 
-use crate::claude::{Blocks, context_window, input_tokens};
+use crate::claude::{Blocks, input_tokens};
 use crate::session::{Out, call_update, reported, string, update};
 use acp::{
     Answer, Content, Cost, Error, Id, MAX_MESSAGE, Message, Request, SessionUpdate, StopReason,
@@ -108,7 +110,6 @@ const IGNORED_TYPES: &[&str] = &[
     "artifact-autoreact-ledger",
     "artifact-comment-monitor",
     "atis-latch",
-    "attachment",
     "attribution-snapshot",
     "bridge-session",
     "content-replacement",
@@ -125,6 +126,7 @@ const IGNORED_TYPES: &[&str] = &[
     "frame-link",
     "history-suppression",
     "isolation-latch",
+    "last-prompt",
     "memory-mode",
     "mode",
     "observer-ref",
@@ -148,9 +150,7 @@ const IGNORED_TYPES: &[&str] = &[
 pub struct Reader {
     blocks: Blocks,
     turn: Option<Turn>,
-    next_id: i64,
     context_used: u64,
-    context_size: u64,
 }
 
 struct Turn {
@@ -173,18 +173,6 @@ impl Turn {
 }
 
 impl Reader {
-    pub fn new() -> Reader {
-        Reader::default()
-    }
-
-    /// Translates one JSONL line using the reader's internal turn ID counter.
-    pub fn line(&mut self, line: &[u8]) -> Vec<Event> {
-        let mut id = self.next_id;
-        let out = self.feed(line, &mut id);
-        self.next_id = id;
-        out
-    }
-
     /// Translates one JSONL line, allocating new turn IDs from `next_id` so
     /// multiple files in one run never collide on turn IDs.
     pub fn feed(&mut self, line: &[u8], next_id: &mut i64) -> Vec<Event> {
@@ -197,19 +185,24 @@ impl Reader {
         let Some(kind) = string(&entry, "type") else {
             return vec![Event::LeftOut];
         };
-        if matches!(entry.get("isSidechain"), Some(Value::Bool(true))) {
+        // `/branch` copies the conversation so far into the file of a new
+        // session, and names where each entry came from.
+        if is_true(&entry, "isSidechain") || entry.get("forkedFrom").is_some() {
             return Vec::new();
         }
         match kind {
             "user" => self.user(&entry, next_id),
             "assistant" => self.assistant(&entry),
             "cost-state" => self.cost_state(&entry),
-            "last-prompt" => self.close_if_finished(),
+            "attachment" => self.attachment(&entry, next_id),
             "system" => {
-                if string(&entry, "subtype") == Some("turn_duration") {
-                    self.close_if_finished()
-                } else {
-                    Vec::new()
+                let pending = |name| entry.get(name).and_then(acp::uint).unwrap_or(0) > 0;
+                let over = string(&entry, "subtype") == Some("turn_duration")
+                    && !pending("pendingBackgroundAgentCount")
+                    && !pending("pendingWorkflowCount");
+                match over {
+                    true => self.close_if_finished(),
+                    false => Vec::new(),
                 }
             }
             kind if IGNORED_TYPES.contains(&kind) => Vec::new(),
@@ -224,80 +217,83 @@ impl Reader {
     }
 
     fn user(&mut self, entry: &Value, next_id: &mut i64) -> Vec<Event> {
-        if is_internal_user(entry) {
+        if is_internal(entry) {
             return Vec::new();
         }
-        let Some(message) = entry.get("message").filter(|m| m.as_object().is_some()) else {
+        let Some(content) = entry.get("message").and_then(|m| m.get("content")) else {
             return vec![Event::LeftOut];
         };
-        let Some(content) = message.get("content") else {
-            return vec![Event::LeftOut];
-        };
-        match content {
-            Value::String(text) => {
-                if is_local_command(text) {
-                    return Vec::new();
-                }
-                if is_interrupt_marker(text) {
-                    return self.cancel_open_turn();
-                }
-                self.open_turn(vec![Content::Text(text.clone())], next_id)
-            }
-            Value::Array(blocks) => {
-                if blocks
-                    .iter()
-                    .any(|block| string(block, "type") == Some("tool_result"))
-                {
-                    let output = entry
-                        .get("toolUseResult")
-                        .or_else(|| entry.get("tool_use_result"));
-                    let mut out = Vec::new();
-                    for block in blocks {
-                        if string(block, "type") == Some("tool_result")
-                            && let Some(sent) = self.blocks.tool_result(block, output)
-                        {
-                            out.push(encode_update(sent));
-                        }
-                    }
-                    return out;
-                }
-                if let [only] = blocks.as_slice()
-                    && string(only, "type") == Some("text")
-                    && let Some(text) = string(only, "text")
-                {
-                    if is_local_command(text) {
-                        return Vec::new();
-                    }
-                    if is_interrupt_marker(text) {
-                        return self.cancel_open_turn();
-                    }
-                }
-                let mut prompt = Vec::new();
-                let mut had_unknown = false;
-                for block in blocks {
-                    if string(block, "type") == Some("text")
-                        && let Some(text) = string(block, "text")
-                    {
-                        prompt.push(Content::Text(text.to_owned()));
-                    } else {
-                        had_unknown = true;
-                    }
-                }
-                if prompt.is_empty() {
-                    return if had_unknown {
-                        vec![Event::LeftOut]
-                    } else {
-                        Vec::new()
-                    };
-                }
-                let mut out = self.open_turn(prompt, next_id);
-                if had_unknown {
-                    out.push(Event::LeftOut);
-                }
-                out
-            }
-            _ => vec![Event::LeftOut],
+        let results: Vec<&Value> = (content.as_array().into_iter().flatten())
+            .filter(|block| string(block, "type") == Some("tool_result"))
+            .collect();
+        if !results.is_empty() {
+            let output = entry.get("toolUseResult");
+            return results
+                .into_iter()
+                .filter_map(|block| self.blocks.tool_result(block, output))
+                .map(encode_update)
+                .collect();
         }
+        // The run's end cut the turn short, so it has no answer.
+        if is_true(entry, "interruptedByShutdown") {
+            return Vec::new();
+        }
+        self.prompt(content, next_id)
+    }
+
+    /// What Claude Code adds to the conversation beside a message, such as a
+    /// prompt that it took while it worked.
+    fn attachment(&mut self, entry: &Value, next_id: &mut i64) -> Vec<Event> {
+        let Some(attachment) = entry.get("attachment") else {
+            return vec![Event::LeftOut];
+        };
+        match string(attachment, "type") {
+            Some("queued_command")
+                if matches!(string(attachment, "commandMode"), None | Some("prompt"))
+                    && !is_internal(attachment) =>
+            {
+                match attachment.get("prompt") {
+                    Some(prompt) => self.prompt(prompt, next_id),
+                    None => vec![Event::LeftOut],
+                }
+            }
+            Some("max_turns_reached") => {
+                if let Some(turn) = &mut self.turn {
+                    turn.pending_stop = Some(StopReason::MaxTurnRequests);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens a turn with the text of `content`, unless it is a command's
+    /// output or an interrupt.
+    fn prompt(&mut self, content: &Value, next_id: &mut i64) -> Vec<Event> {
+        let (texts, others): (Vec<&str>, bool) = match content {
+            Value::String(text) => (vec![text], false),
+            Value::Array(blocks) => {
+                let text = |block| match string(block, "type") {
+                    Some("text") => string(block, "text"),
+                    _ => None,
+                };
+                let texts: Vec<&str> = blocks.iter().filter_map(text).collect();
+                let others = texts.len() < blocks.len();
+                (texts, others)
+            }
+            _ => return vec![Event::LeftOut],
+        };
+        let mut out = match texts.as_slice() {
+            [] => Vec::new(),
+            [only] if is_local_command(only) => Vec::new(),
+            [only] if is_interrupt_marker(only) => self.cancel_open_turn(),
+            _ => {
+                let prompt = texts.into_iter().map(|text| Content::Text(text.to_owned()));
+                self.open_turn(prompt.collect(), next_id)
+            }
+        };
+        out.extend(others.then_some(Event::LeftOut));
+        out
     }
 
     fn open_turn(&mut self, prompt: Vec<Content>, next_id: &mut i64) -> Vec<Event> {
@@ -336,19 +332,16 @@ impl Reader {
         let Some(message) = entry.get("message").filter(|m| m.as_object().is_some()) else {
             return vec![Event::LeftOut];
         };
-        let main = matches!(entry.get("parent_tool_use_id"), None | Some(Value::Null));
         let synthetic = string(message, "model") == Some("<synthetic>");
         if synthetic {
-            let is_api_error = matches!(entry.get("isApiErrorMessage"), Some(Value::Bool(true)))
-                || matches!(entry.get("is_api_error_message"), Some(Value::Bool(true)));
-            if !is_api_error {
+            if !is_true(entry, "isApiErrorMessage") {
                 return Vec::new();
             }
             let mut out = Vec::new();
             if let Some(Value::Array(blocks)) = message.get("content") {
                 for block in blocks {
                     if string(block, "type") == Some("text")
-                        && let Some(sent) = self.blocks.assistant_block(block, main)
+                        && let Some(sent) = self.blocks.assistant_block(block, true)
                     {
                         out.push(encode_update(sent));
                     }
@@ -361,6 +354,7 @@ impl Reader {
                 } else {
                     Error::INTERNAL
                 };
+                turn.pending_stop = None;
                 turn.api_error = Some(Error {
                     code,
                     message: text.unwrap_or_else(|| "Claude Code's turn failed".to_owned()),
@@ -375,7 +369,7 @@ impl Reader {
                 for block in blocks {
                     match string(block, "type") {
                         Some("text" | "thinking" | "tool_use") => {
-                            if let Some(sent) = self.blocks.assistant_block(block, main) {
+                            if let Some(sent) = self.blocks.assistant_block(block, true) {
                                 out.push(encode_update(sent));
                             }
                         }
@@ -387,8 +381,7 @@ impl Reader {
             Some(_) => out.push(Event::LeftOut),
             None => {}
         }
-        if main
-            && let Some(usage) = message.get("usage")
+        if let Some(usage) = message.get("usage")
             && let Some(used) = input_tokens(usage)
         {
             self.context_used = used;
@@ -423,16 +416,14 @@ impl Reader {
 
     fn cost_state(&mut self, entry: &Value) -> Vec<Event> {
         let mut out = self.close_if_finished();
-        if let Some(size) = context_window(entry, None) {
-            self.context_size = size;
-        }
         match entry.get("totalCostUSD") {
             None | Some(Value::Null) => {}
             Some(value) => match acp::float(value).filter(|amount| *amount >= 0.0) {
                 Some(amount) => {
                     out.push(encode_update(SessionUpdate::UsageUpdate(UsageUpdate {
                         used: self.context_used,
-                        size: self.context_size,
+                        // The file doesn't say how much the model can read.
+                        size: 0,
                         cost: Some(Cost {
                             amount,
                             currency: "USD".to_owned(),
@@ -500,21 +491,27 @@ fn encode_update(sent: SessionUpdate) -> Event {
     }
 }
 
-fn is_internal_user(entry: &Value) -> bool {
-    matches!(entry.get("isMeta"), Some(Value::Bool(true)))
-        || matches!(entry.get("isCompactSummary"), Some(Value::Bool(true)))
-        || matches!(
-            entry.get("isVisibleInTranscriptOnly"),
-            Some(Value::Bool(true))
-        )
+fn is_true(entry: &Value, name: &str) -> bool {
+    matches!(entry.get(name), Some(Value::Bool(true)))
+}
+
+/// Whether Claude Code wrote `entry` itself, and nobody asked it.
+fn is_internal(entry: &Value) -> bool {
+    is_true(entry, "isMeta")
+        || is_true(entry, "isCompactSummary")
+        || is_true(entry, "isVisibleInTranscriptOnly")
         || string(entry, "promptSource") == Some("system")
         || entry.get("origin").and_then(|o| string(o, "kind")) == Some("task-notification")
 }
 
+/// Whether `text` is a command that Claude Code ran itself, or what one or a
+/// `!` command printed.
 fn is_local_command(text: &str) -> bool {
     text.starts_with("<local-command-stdout>")
         || text.starts_with("<local-command-stderr>")
         || text.starts_with("<local-command-caveat>")
+        || text.starts_with("<bash-stdout>")
+        || text.starts_with("<bash-stderr>")
         || (text.starts_with("<command-name>") && text.contains("<command-message>"))
 }
 

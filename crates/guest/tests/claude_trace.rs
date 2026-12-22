@@ -122,14 +122,15 @@ fn check_schema_object(
 fn play_golden(name: &str) -> Vec<Vec<u8>> {
     let path = golden_path(name);
     let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let mut reader = Reader::new();
+    let mut reader = Reader::default();
+    let mut next_id = 0;
     let mut played = String::new();
     let mut emitted = Vec::new();
     for line in expected.lines().filter(|line| !line.starts_with("  ")) {
         played.push_str(line);
         played.push('\n');
         let events = if let Some(jsonl) = line.strip_prefix("file> ") {
-            reader.line(jsonl.as_bytes())
+            reader.feed(jsonl.as_bytes(), &mut next_id)
         } else if line == "eof" {
             reader.finish()
         } else {
@@ -217,20 +218,39 @@ fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     );
 }
 
+// spec(ap trace): Each prompt that Claude Code takes starts a turn, even one that it takes while it works.
+// spec(ap trace): A turn that such a prompt cuts short, or that you interrupt, has stop reason `cancelled`.
+// spec(ap trace): A slash command that Claude Code runs itself, such as `/compact`, what a `!` command prints, and a notice that Claude Code writes itself start no turn.
+// spec(ap trace): A turn that leaves Claude Code's agents running in the background goes on until they end, and holds what Claude Code answers then.
+// spec(ap trace): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
+// spec(ap trace): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
+// spec(ap trace): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
+// spec(ap trace): A turn that fills the context window of Claude Code's model has stop reason `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has `end_turn`.
+// spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
 #[test]
 fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
     let emitted = play_golden("trace_edge_cases");
     let got = answers(&emitted);
-    // 5 answered turns; Turn 6 (cut short at tool_use before EOF) has no answer.
-    assert_eq!(got.len(), 5);
-    assert_eq!(got[0].0, Ok(StopReason::MaxTokens));
-    assert_eq!(got[1].0, Ok(StopReason::Refusal));
-    assert_eq!(got[2].0, Ok(StopReason::Cancelled));
+    let stops: Vec<_> = got.iter().map(|(stop, _)| stop.clone()).collect();
+    // The last turn is cut short by the run's end, so it has no answer.
     assert_eq!(
-        got[3].0,
-        Err("Not logged in · Please run /login".to_owned())
+        stops,
+        [
+            Ok(StopReason::MaxTokens),
+            Ok(StopReason::Refusal),
+            Ok(StopReason::Cancelled),
+            Err("Not logged in · Please run /login".to_owned()),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::MaxTurnRequests),
+            Err("API Error: 500".to_owned()),
+            Ok(StopReason::MaxTokens),
+            Ok(StopReason::EndTurn),
+        ]
     );
-    assert_eq!(got[4].0, Ok(StopReason::EndTurn));
+    // The turn with a background agent counts the answer to its notice.
     assert_eq!(
         got[4].1.usage,
         Some(TurnUsage {
@@ -245,7 +265,7 @@ fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
 
 #[test]
 fn partial_missing_usage_member_is_omitted_never_partial() {
-    let mut reader = Reader::new();
+    let mut reader = Reader::default();
     let lines = [
         r#"{"type":"user","isSidechain":false,"message":{"role":"user","content":"Check partial."}}"#,
         r#"{"type":"assistant","isSidechain":false,"requestRef":"r1","message":{"model":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}}"#,
@@ -255,7 +275,7 @@ fn partial_missing_usage_member_is_omitted_never_partial() {
     ];
     let mut emitted = Vec::new();
     for line in lines {
-        for ev in reader.line(line.as_bytes()) {
+        for ev in reader.feed(line.as_bytes(), &mut 0) {
             if let Event::Acp(bytes) = ev {
                 emitted.push(bytes);
             }
@@ -401,4 +421,86 @@ fn follower_streams_claude_session_files_resumes_in_place_and_skips_subagents() 
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+fn followed(
+    name: &str,
+) -> (
+    PathBuf,
+    std::io::PipeWriter,
+    std::sync::mpsc::Receiver<guest::protocol::ToHost>,
+) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("watched")).unwrap();
+    let (ended, running) = std::io::pipe().unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let format = guest::protocol::SessionFormat::Claude;
+    let follower = guest::transcript::Follower::before_run(&dir.join("watched"), format).unwrap();
+    follower.follow(ended, move |message| sent.send(message).is_ok());
+    (dir, running, received)
+}
+
+#[cfg(target_os = "linux")]
+const FILE: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.jsonl";
+#[cfg(target_os = "linux")]
+const ASKED: &str = concat!(
+    r#"{"type":"user","message":{"role":"user","content":"Go."}}"#,
+    "\n"
+);
+#[cfg(target_os = "linux")]
+const PARTIAL: &str = concat!(
+    r#"{"type":"assistant","requestRef":"r1","message":{"model":"m","content":[{"type":"text","text":"Half an"}],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+    "\n"
+);
+#[cfg(target_os = "linux")]
+const ANSWERED: &str = concat!(
+    r#"{"type":"assistant","requestRef":"r2","message":{"model":"m","content":[{"type":"text","text":"All of it."}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":7}}}"#,
+    "\n"
+);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
+    use guest::protocol::ToHost;
+    use std::io::Write;
+    let (dir, running, received) = followed("claude-taken-back");
+    let path = dir.join("watched").join(FILE);
+    fs::write(&path, format!("{ASKED}{PARTIAL}")).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(received.recv().unwrap(), ToHost::Acp(_)));
+    }
+    let mut file = fs::File::options().append(true).open(&path).unwrap();
+    file.set_len(ASKED.len() as u64).unwrap();
+    assert_eq!(received.recv().unwrap(), ToHost::LeftOut);
+    file.write_all(ANSWERED.as_bytes()).unwrap();
+    drop(running);
+    let rest: Vec<Vec<u8>> = received
+        .iter()
+        .map(|message| match message {
+            ToHost::Acp(line) => line,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let got = answers(&rest);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, Ok(StopReason::EndTurn));
+    assert_eq!(got[0].1.usage.unwrap().output_tokens, Some(8));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+// spec(ap trace): When a prompt to Claude Code holds more than text, or Claude Code moves its session file to another directory's folder, `ap trace` says on standard error that the transcript leaves something out.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_file_that_claude_code_moves_away_is_left_out() {
+    use guest::protocol::ToHost;
+    let (dir, running, received) = followed("claude-moved");
+    let path = dir.join("watched").join(FILE);
+    fs::write(&path, ASKED).unwrap();
+    assert!(matches!(received.recv().unwrap(), ToHost::Acp(_)));
+    fs::rename(&path, dir.join(FILE)).unwrap();
+    drop(running);
+    assert_eq!(received.iter().collect::<Vec<_>>(), [ToHost::LeftOut]);
+    fs::remove_dir_all(&dir).unwrap();
 }

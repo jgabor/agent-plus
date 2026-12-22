@@ -785,8 +785,9 @@ fn turn_usage(usage: &Value) -> Option<TurnUsage> {
     })
 }
 
-/// The context window size from `modelUsage`, preferring `model` when present.
-pub(crate) fn context_window(result: &Value, model: Option<&str>) -> Option<u64> {
+/// The context window size from `result.modelUsage`, preferring `model` when
+/// present.
+fn context_window(result: &Value, model: Option<&str>) -> Option<u64> {
     let Value::Object(entries) = result.get("modelUsage")? else {
         return None;
     };

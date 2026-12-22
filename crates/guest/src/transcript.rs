@@ -72,13 +72,6 @@ impl Parser {
             SessionFormat::Claude => Parser::Claude(Box::default()),
         }
     }
-
-    fn reset(&mut self) {
-        match self {
-            Parser::PassThrough => {}
-            Parser::Claude(reader) => **reader = claude_trace::Reader::new(),
-        }
-    }
 }
 
 /// A file of the run's.
@@ -90,6 +83,8 @@ struct Followed {
     /// Whether that line is longer than any message, so that the rest of it
     /// is passed over.
     too_long: bool,
+    /// Whether the run wrote in it.
+    written: bool,
     /// Per-file line translator.
     parser: Parser,
 }
@@ -100,6 +95,7 @@ impl Followed {
             read,
             line: Vec::new(),
             too_long: false,
+            written: false,
             parser,
         }
     }
@@ -176,9 +172,14 @@ impl Follower {
     }
 
     /// Flushes any completed pending turn in each followed file when the
-    /// harness exits.
+    /// harness exits. A file of the run's that is gone was moved elsewhere,
+    /// with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
-        for file in self.files.values_mut() {
+        for (name, file) in &mut self.files {
+            let path = path_of(&self.directory).join(name);
+            if file.written && fs::symlink_metadata(path).is_err() {
+                taker.left_out()?;
+            }
             if let Parser::Claude(reader) = &mut file.parser {
                 emit_claude_events(reader.finish(), taker)?;
             }
@@ -236,7 +237,6 @@ impl Followed {
             self.read = length;
             self.line.clear();
             self.too_long = false;
-            self.parser.reset();
             taker.left_out()?;
         }
         if let Err(error) = file.seek(SeekFrom::Start(self.read)) {
@@ -251,6 +251,7 @@ impl Followed {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Ok(Err(error)),
             };
+            self.written |= count > 0;
             self.read += count as u64;
             *left -= count as u64;
             for piece in part[..count].split_inclusive(|byte| *byte == b'\n') {

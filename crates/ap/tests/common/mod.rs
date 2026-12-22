@@ -390,8 +390,9 @@ pub fn mkfifo(path: &Path) {
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
 }
 
-/// Opens the FIFO at `path` to write it, once `what` has it open to read, or
-/// gives `None` if `ended` is true first.
+/// Opens the FIFO at `path` to write it, once a process has it open to read,
+/// or gives `None` if `ended` is true first. `what` names the wait, as for
+/// [`wait_until`].
 pub fn open_once_read(
     what: &str,
     path: &Path,

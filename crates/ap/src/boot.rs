@@ -2330,6 +2330,7 @@ mod tests {
     use super::*;
     use guest::protocol::Call;
     use guest::protocol::Exec as ExecRequest;
+    use guest::protocol::Tool;
     use std::cell::{Cell, RefCell};
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;

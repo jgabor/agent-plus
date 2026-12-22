@@ -1,3 +1,10 @@
+# The guest kernels `ap` pins. The top-level keys pin the x86_64 one, and the
+# table pins the arm64 one, for a guest on a Mac.
 version = "7.3.3-ap.10"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/kernel-7.3.3-ap.10/vmlinux"
 sha256 = "75e3649cf2ca1826f95f7212a721759a94147b7a42b186183b3ca7248bd37a3b"
+
+[arm64]
+version = "7.3.3-ap.1"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/kernel-arm64-7.3.3-ap.1/Image"
+sha256 = "76336539a4beb43210d93e0d7c7a3703973787c676cbdaa17a5b00ac86b0afab"

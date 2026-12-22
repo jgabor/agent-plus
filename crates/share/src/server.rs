@@ -312,15 +312,34 @@ struct Handle {
     node: u64,
 }
 
+/// The one file that a file share shows, and no other that its name comes
+/// to lead to.
+struct Only {
+    /// Its name in the share's root.
+    name: CString,
+    /// The file, opened with `O_PATH`.
+    file: OwnedFd,
+}
+
+impl Only {
+    fn new(root: &OwnedFd, name: CString) -> io::Result<Self> {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        let file = sys::open_beneath(root.as_fd(), &name, flags)?;
+        let mode = sys::fstat(file.as_fd())?.st_mode;
+        if is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK) {
+            return Err(io::Error::other("a file share's file isn't a file"));
+        }
+        Ok(Self { name, file })
+    }
+}
+
 /// One share: its root, and what the guest holds of it.
 struct Share {
     root: Rc<OwnedFd>,
     owner: Owner,
     read_only: bool,
-    /// For a file share, the file's name in the root, and the file, opened
-    /// with `O_PATH`. The share shows that file alone, and no other the
-    /// name comes to lead to.
-    only: Option<(CString, OwnedFd)>,
+    /// For a file share, the file it shows.
+    only: Option<Only>,
     /// `/proc/self/fd`, opened with `O_PATH` before the process is
     /// confined, so the server can read where a file it holds is now. The
     /// root already leads there, by `..`, so it reaches nothing more.
@@ -597,18 +616,7 @@ impl Share {
         if !is(stat.st_mode, libc::S_IFDIR) {
             return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
         }
-        let only = match file {
-            None => None,
-            Some(name) => {
-                let flags = libc::O_PATH | libc::O_NOFOLLOW;
-                let fd = sys::open_beneath(root.as_fd(), &name, flags)?;
-                let mode = sys::fstat(fd.as_fd())?.st_mode;
-                if is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK) {
-                    return Err(io::Error::other("a file share's file isn't a file"));
-                }
-                Some((name, fd))
-            }
-        };
+        let only = file.map(|name| Only::new(&root, name)).transpose()?;
         let descriptors = descriptors()?;
         let root = Rc::new(root);
         let node = Node {
@@ -801,8 +809,8 @@ impl Share {
     /// checks that the name still leads to it.
     fn reopen(&self, found: &Node, flags: i32) -> Result<OwnedFd, i32> {
         // Landlock refuses any other file, so this one is told apart first.
-        if let Some((_, file)) = &self.only {
-            still_the_file(file, &found.parent, &found.name)?;
+        if let Some(only) = &self.only {
+            still_the_file(&only.file, &found.parent, &found.name)?;
         }
         self.served(&found.parent)?;
         let fd = sys::open_beneath(found.parent.as_fd(), &found.name, flags).map_err(errno)?;
@@ -873,14 +881,14 @@ impl Share {
     /// Answers with the entry for `name` in the directory `parent`.
     fn lookup(&mut self, parent: u64, body: &[u8]) -> Answer {
         let name = entry_name(body)?;
-        if let Some((only, file)) = &self.only
+        if let Some(only) = &self.only
             && parent == ROOT
         {
-            if name != *only {
+            if name != only.name {
                 return Err(libc::ENOENT);
             }
             // The file that was checked is the one the guest gets.
-            let fd = still_the_file(file, &self.root, &name)?;
+            let fd = still_the_file(&only.file, &self.root, &name)?;
             let (root, place) = (Rc::clone(&self.root), self.node(ROOT)?.place);
             return self.remember(root, place, name, fd);
         }
@@ -1518,14 +1526,11 @@ impl Server {
                         file.as_deref(),
                     )?);
                     match mode {
-                        Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
-                            "a copy-on-write file share is not built yet",
-                        )),
                         Mode::State | Mode::Names(_) if file.is_some() => {
                             Err(io::Error::other("a share of kept state is a directory"))
                         }
                         Mode::CopyOnWrite(pending) => {
-                            cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
+                            cow::Cow::new(directory, file, pending, owner).map(Served::CopyOnWrite)
                         }
                         Mode::State => {
                             cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite)
@@ -1555,7 +1560,7 @@ impl Server {
                 Served::Direct(share) => {
                     // A file share reaches its file alone.
                     let reached = match &share.only {
-                        Some((_, file)) => file.as_fd(),
+                        Some(only) => only.file.as_fd(),
                         None => share.root.as_fd(),
                     };
                     match share.read_only {
@@ -1564,9 +1569,9 @@ impl Server {
                     }
                 }
                 Served::CopyOnWrite(share) => {
-                    let (root, pending) = share.directories();
-                    if let Some(root) = root {
-                        access.push((root, Access::Read));
+                    let (yours, pending) = share.reached();
+                    if let Some(yours) = yours {
+                        access.push((yours, Access::Read));
                     }
                     for pending in pending {
                         access.push((pending, Access::ReadWrite));

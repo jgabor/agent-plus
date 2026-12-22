@@ -1053,10 +1053,12 @@ fn git_mode(mode: u32) -> u32 {
 /// beside your file where it makes the agent's before it renames it.
 const RECORDS: &str = "records";
 const LANDED: &str = "landed";
+/// An empty file there, which says that the share is of one file.
+const FILE: &str = "file";
 
 /// One copy-on-write share of a run, as `ap diff` reads it.
 pub struct Share<'a> {
-    /// The share's directory on your host.
+    /// The share's directory on your host, or the file it shares.
     pub root: &'a Path,
     /// The directory that keeps its changes.
     pub dir: &'a Path,
@@ -1074,10 +1076,20 @@ pub struct Shown {
 /// Says in `dir`, the pending directory of a share, that the share is of
 /// one file, whatever your host has at its path later.
 pub fn mark_file(dir: &Path) -> io::Result<()> {
-    File::create_new(dir.join("file")).map(drop)
+    File::create_new(dir.join(FILE)).map(drop)
 }
 
 impl Share<'_> {
+    /// The directory on your host that the records' paths are beneath, and
+    /// whether the share is of one file in it, which is then its root.
+    /// Nothing else in that directory is in the share.
+    fn directory(&self) -> io::Result<(&Path, bool)> {
+        match self.root.parent() {
+            Some(directory) if self.dir.join(FILE).try_exists()? => Ok((directory, true)),
+            _ => Ok((self.root, false)),
+        }
+    }
+
     /// The changes the agent made to this share, as `ap diff` prints them.
     /// While the run is active, the agent can move a file between reading
     /// the records and reading the file, so it reads the share again.
@@ -1119,12 +1131,13 @@ impl Share<'_> {
     fn attempt(&self) -> io::Result<Result<Shown, String>> {
         let records = self.read(RECORDS)?;
         let landed = self.landed()?;
-        let host = Host::new(self.root)?;
+        let (directory, one_file) = self.directory()?;
+        let host = Host::new(directory)?;
         let ignore = match host.stat(b".")? {
-            Some(metadata) if metadata.is_dir() => Gitignore::load(self.root)?,
+            Some(metadata) if metadata.is_dir() && !one_file => Gitignore::load(directory)?,
             _ => Gitignore::default(),
         };
-        let repository = host.stat(b".git")?.is_some_and(|m| m.is_dir());
+        let repository = !one_file && host.stat(b".git")?.is_some_and(|m| m.is_dir());
         let mut commits = match repository {
             true => match self.commits(&records) {
                 Ok(commits) => Some(Ok(commits)),
@@ -1156,7 +1169,7 @@ impl Share<'_> {
         let landing = match &replacing {
             Some(replacing) => Landing::Branch(replacing),
             None => {
-                bare = Bare::new(self.root, &records);
+                bare = Bare::new(directory, &records);
                 Landing::Files(&bare)
             }
         };
@@ -1215,7 +1228,8 @@ impl Share<'_> {
     /// Whether the share's root on your host holds a `.git` directory, so
     /// that its changes come back as a branch.
     pub fn is_repository(&self) -> io::Result<bool> {
-        Ok((Host::new(self.root)?.stat(b".git")?).is_some_and(|m| m.is_dir()))
+        let (directory, one_file) = self.directory()?;
+        Ok(!one_file && (Host::new(directory)?.stat(b".git")?).is_some_and(|m| m.is_dir()))
     }
 
     /// Applies the agent's changes to your files in this share, which holds
@@ -1226,7 +1240,8 @@ impl Share<'_> {
     pub fn apply(&self) -> io::Result<Applied> {
         let records = self.read(RECORDS)?;
         let landed = self.landed()?;
-        let host = Host::new(self.root)?;
+        let (directory, one_file) = self.directory()?;
+        let host = Host::new(directory)?;
         if host.root.is_none() {
             return Err(io::Error::other("the share's directory is gone"));
         }
@@ -1237,7 +1252,10 @@ impl Share<'_> {
         for temp in &temps {
             let _ = host.remove(temp);
         }
-        let ignore = Gitignore::load(self.root)?;
+        let ignore = match one_file {
+            true => Gitignore::default(),
+            false => Gitignore::load(directory)?,
+        };
         let mut applied = Applied {
             text: Vec::new(),
             ignored: 0,
@@ -1248,7 +1266,7 @@ impl Share<'_> {
         // Each path that stays pending, and the `BASE` record it keeps.
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
-        let bare = Bare::new(self.root, &records);
+        let bare = Bare::new(directory, &records);
         for path in changed(&records, &host)? {
             let landing = Landing::Files(&bare);
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
@@ -1363,7 +1381,7 @@ impl Share<'_> {
         if temps.is_empty() {
             return Ok(());
         }
-        let host = Host::new(self.root)?;
+        let host = Host::new(self.directory()?.0)?;
         let remove = |temp: &[u8]| {
             if host.stat(temp)?.is_some() {
                 host.remove(temp)?;
@@ -2040,7 +2058,7 @@ pub fn quote(out: &mut Vec<u8>, prefix: &[u8], path: &[u8]) {
     out.push(b'"');
 }
 
-/// The share's directory, for the line that names it.
+/// The share's root, for the line that names it.
 pub fn root_line(root: &Path) -> Vec<u8> {
     let mut out = b"share ".to_vec();
     quote(&mut out, b"", root.as_os_str().as_bytes());

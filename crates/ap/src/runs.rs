@@ -98,6 +98,13 @@
 //! more window. `ap run` reads what that window sends as strictly as the
 //! run process would, and passes it on.
 //!
+//! `ap mcp` connects too, and asks whether an app may drive the desktop.
+//! `ap run` holds that connection until it exits itself, so `ap mcp` reads
+//! its end once the run has ended. Each tool that the app calls takes a
+//! connection of its own, in place of an `ap exec`'s command, to the
+//! guest's init, so a tool holds back only itself, and hanging up on it
+//! cancels it.
+//!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
 //! The run's network decisions are a stream of their own in the same log,
@@ -124,7 +131,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost,
+    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest, ToHost,
+    Tool,
 };
 
 use vmm::gpu::Shared;
@@ -156,7 +164,7 @@ pub(crate) const EXITED: u8 = 5;
 pub(crate) const FAILED: u8 = 6;
 const INPUT: u8 = 7;
 const RESIZE: u8 = 8;
-/// An `ap exec`'s command.
+/// An `ap exec`'s command, or what takes its place.
 const EXEC: u8 = 9;
 const END_OF_INPUT: u8 = 10;
 /// A message for or from the `ap exec` whose id leads the body.
@@ -204,6 +212,8 @@ pub(crate) const ANSWER: u8 = 28;
 const MODEL: u8 = 29;
 /// The guest left out something of the harness's session file.
 const LEFT_OUT: u8 = 30;
+/// `ap mcp` asks to drive the run's desktop.
+const DRIVE: u8 = 31;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -453,12 +463,35 @@ pub fn send_resize(stream: &mut impl Write, size: Size) -> io::Result<()> {
 /// terminal's sizes, follow as [`send_input`] and [`send_resize`] send them
 /// to the run process.
 pub fn send_exec(stream: &mut impl Write, exec: Exec) -> io::Result<()> {
+    send_start(stream, &ToGuest::Exec(exec))
+        .map_err(|error| io::Error::other(format!("can't send the command: {error}")))
+}
+
+/// Sends `ap run` a computer-use tool that an app called, whose answer
+/// comes back as a command's output, as [`guest::mcp::app_answer`] reads it.
+pub fn send_tool(stream: &mut impl Write, tool: &Tool) -> io::Result<()> {
+    send_start(stream, &ToGuest::Tool(tool.clone()))
+}
+
+/// Sends `ap run` what the guest is to start, in an [`EXEC`] frame.
+fn send_start(stream: &mut impl Write, start: &ToGuest) -> io::Result<()> {
     let mut body = Vec::new();
-    ToGuest::Exec(exec)
-        .write(&mut body)
-        .map_err(|error| io::Error::other(format!("can't send the command: {error:?}")))?;
+    start.write(&mut body).map_err(|error| match error {
+        ProtocolError::Io(error) => error,
+        ProtocolError::TooLarge(size) => io::Error::other(format!("{size} bytes are too many")),
+        error => io::Error::other(format!("{error:?}")),
+    })?;
     let mut message = Vec::new();
     push_frame(&mut message, EXEC, &body);
+    stream.write_all(&message)
+}
+
+/// Asks `ap run` whether an app may drive the run's desktop. It answers with
+/// [`FromRun::Attached`], or with why not, and then holds `stream` until it
+/// exits.
+pub fn send_drive(stream: &mut impl Write) -> io::Result<()> {
+    let mut message = Vec::new();
+    push_frame(&mut message, DRIVE, &[]);
     stream.write_all(&message)
 }
 
@@ -639,6 +672,11 @@ pub fn send_end_of_input(stream: &mut impl Write) -> io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum FromExec {
     Exec(Exec),
+    /// From `ap mcp`, in place of a command.
+    Tool(Tool),
+    /// From `ap mcp`, which asks to drive the run's desktop, and sends
+    /// nothing after it.
+    Drive,
     Input(Vec<u8>),
     EndOfInput,
     Resize(Size),
@@ -669,8 +707,10 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
     Ok(Some(match (tag, body.as_slice()) {
         (EXEC, _) => match ToGuest::read(&mut body.as_slice()) {
             Ok(Some(ToGuest::Exec(exec))) => FromExec::Exec(exec),
+            Ok(Some(ToGuest::Tool(tool))) => FromExec::Tool(tool),
             _ => return Err(bad_message()),
         },
+        (DRIVE, []) => FromExec::Drive,
         // What doesn't fit in one message to the guest is refused here.
         (INPUT, _) if body.len() <= MAX_OUTPUT => FromExec::Input(body),
         (END_OF_INPUT, []) => FromExec::EndOfInput,
@@ -791,6 +831,8 @@ pub struct Execs {
     terminal: Option<Terminal>,
     /// What each `ap attach --gui` gets of the run's screen.
     screens: ShareScreen,
+    /// Why no `ap mcp` can drive the run's desktop, if none can.
+    driven: Result<(), String>,
     /// Each `ap attach` that still gets the run's output. Output reaches the
     /// harness's screen only under this lock too, so what an `ap attach`
     /// draws first and the output it gets from then on meet.
@@ -799,6 +841,15 @@ pub struct Execs {
     /// run has ended, and [`Execs::finish`] waits for them all to go.
     writing: Mutex<Option<mpsc::Sender<()>>>,
     written: Mutex<Receiver<()>>,
+}
+
+/// Tells the other end of `stream` why it gets nothing more, and hangs up.
+fn refuse(mut stream: &UnixStream, reason: String) {
+    let _ = send_to_exec(
+        &mut stream,
+        &FromRun::End(End::Failed(FAILED_STATUS, reason)),
+    );
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 /// Shares the run's screen with one more window: the file that holds it,
@@ -903,12 +954,14 @@ impl Execs {
     /// own, for as long as this process lives. An interactive run passes
     /// the stream for its `keys`, which an `ap attach`'s keys go to as well,
     /// and the size of your terminal, which the harness's screen starts at.
-    /// Each `ap attach --gui` gets what `screens` shares.
+    /// Each `ap attach --gui` gets what `screens` shares, and each `ap mcp`
+    /// drives the desktop, unless `driven` says why it can't.
     pub fn serve(
         listener: UnixListener,
         to_run: Arc<Mutex<UnixStream>>,
         keys: Option<(Arc<Mutex<UnixStream>>, Size)>,
         screens: ShareScreen,
+        driven: Result<(), String>,
     ) -> Arc<Execs> {
         let (writing, written) = mpsc::channel();
         let execs = Arc::new(Execs {
@@ -917,6 +970,7 @@ impl Execs {
             next: AtomicU32::new(1),
             terminal: keys.map(|(keys, size)| Terminal::new(keys, size)),
             screens,
+            driven,
             attached: Mutex::new(Vec::new()),
             writing: Mutex::new(Some(writing)),
             written: Mutex::new(written),
@@ -1038,19 +1092,12 @@ impl Execs {
     /// screen the run doesn't share is told why, and hung up on, and the run
     /// goes on.
     fn attach(&self, stream: UnixStream, gui: bool) {
-        let Ok(mut writer) = stream.try_clone() else {
-            return;
-        };
         let screen = match gui.then(|| (self.screens)()).transpose() {
             Ok(screen) => screen,
-            Err(reason) => {
-                let _ = send_to_exec(
-                    &mut writer,
-                    &FromRun::End(End::Failed(FAILED_STATUS, reason)),
-                );
-                let _ = writer.shutdown(Shutdown::Both);
-                return;
-            }
+            Err(reason) => return refuse(&stream, reason),
+        };
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
         };
         let watching = screen.is_some();
         let (output, shown) = mpsc::sync_channel(ATTACH_WINDOW);
@@ -1092,15 +1139,11 @@ impl Execs {
                     return;
                 }
             }
-            if behind.load(Ordering::Relaxed) {
+            match behind.load(Ordering::Relaxed) {
                 // The run goes on without it.
-                let reason = "fell too far behind the run's output".to_owned();
-                let _ = send_to_exec(
-                    &mut writer,
-                    &FromRun::End(End::Failed(FAILED_STATUS, reason)),
-                );
+                true => refuse(&writer, "fell too far behind the run's output".to_owned()),
+                false => drop(writer.shutdown(Shutdown::Both)),
             }
-            let _ = writer.shutdown(Shutdown::Both);
         });
         if self.terminal.is_none() && !watching {
             return;
@@ -1179,12 +1222,24 @@ impl Execs {
 
     /// Relays one `ap exec`: its command and input to the run process, and
     /// what the command does back. If the run is gone, `ap exec` reads the
-    /// end of the stream.
+    /// end of the stream. A tool of `ap mcp`'s takes the same way.
     fn take(self: Arc<Execs>, stream: UnixStream) {
         let mut reader = &stream;
-        let exec = match read_from_exec(&mut reader) {
-            Ok(Some(FromExec::Exec(exec))) => exec,
-            Ok(Some(FromExec::Stop)) => {
+        let request = match (read_from_exec(&mut reader), &self.driven) {
+            (Ok(Some(FromExec::Exec(exec))), _) => ToGuest::Exec(exec),
+            (Ok(Some(FromExec::Tool(tool))), Ok(())) => ToGuest::Tool(tool),
+            (Ok(Some(FromExec::Drive)), Ok(())) => {
+                let attached = FromRun::Attached(self.terminal.is_some());
+                if send_to_exec(&mut &stream, &attached).is_ok() {
+                    // Held until `ap mcp` hangs up, or this process exits.
+                    wait_for_hang_up(&stream);
+                }
+                return;
+            }
+            (Ok(Some(FromExec::Tool(_) | FromExec::Drive)), Err(reason)) => {
+                return refuse(&stream, reason.clone());
+            }
+            (Ok(Some(FromExec::Stop)), _) => {
                 ignore_job_control();
                 if self.send_whole(STOP, &[]).is_ok() {
                     // Held until `ap stop` hangs up, or this process exits.
@@ -1192,13 +1247,13 @@ impl Execs {
                 }
                 return;
             }
-            Ok(Some(FromExec::Attach(gui))) => return self.attach(stream, gui),
+            (Ok(Some(FromExec::Attach(gui))), _) => return self.attach(stream, gui),
             _ => return,
         };
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
-        let Some((id, window, written)) = self.start(&ToGuest::Exec(exec)) else {
+        let Some((id, window, written)) = self.start(&request) else {
             return;
         };
         let execs = Arc::clone(&self);
@@ -2206,7 +2261,7 @@ fn pass_session(mut keys: File, input: Arc<Input>) {
 fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Error> {
     let message = match (tag, body) {
         (EXEC, _) => match ToGuest::read(&mut &body[..]) {
-            Ok(Some(start @ (ToGuest::Exec(_) | ToGuest::Connect(_)))) => start,
+            Ok(Some(start @ (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_)))) => start,
             _ => return Err(Error::Failed(bad_message().to_string())),
         },
         (INPUT, _) => ToGuest::Input(body.to_vec()),
@@ -2839,6 +2894,7 @@ mod tests {
             writing: Mutex::new(Some(writing)),
             written: Mutex::new(written),
             screens: Box::new(|| Err("no screen".to_owned())),
+            driven: Ok(()),
         });
         (execs, run)
     }

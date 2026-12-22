@@ -18,6 +18,12 @@
 //! called agent wrote in its turn, then [`ToGuest::Turn`], with
 //! [`ToGuest::Done`] once a run stopped, or with [`ToGuest::Refused`].
 //!
+//! The host asks the init for a computer-use tool, for an app of yours, with
+//! a [`ToGuest::Tool`], on a connection that the init opened to
+//! [`TOOL_PORT`]. The init answers there with the frames that the compositor
+//! would answer it with, as [`ToHost::Stdout`], then [`ToHost::Exited`], as
+//! if a command beside the harness had written them.
+//!
 //! Inside the guest, the init asks the desktop's compositor for what only it
 //! knows with a [`ToCompositor`], on a connection of its own to the
 //! desktop's Wayland socket. The compositor answers on the same connection,
@@ -63,6 +69,16 @@ pub const COMPUTER_PORT: u32 = 1028;
 /// The vsock port that a program in the guest connects to on the host, once
 /// for each call of another agent that it asks the host for.
 pub const CALL_PORT: u32 = 1029;
+/// The vsock port that the init connects to on the host, once for each
+/// computer-use tool that an app on the host may ask it for. The host takes
+/// one only from a port that [`is_reserved`] in the guest, so the agent
+/// can't answer an app in the init's place.
+pub const TOOL_PORT: u32 = 1030;
+/// Whether only root in the guest can connect from `port`: Linux gives a
+/// vsock port below 1024 to no other user.
+pub const fn is_reserved(port: u32) -> bool {
+    port < 1024
+}
 /// The most bytes of key names or of text that one computer-use request
 /// carries.
 pub const MAX_TEXT: usize = 4096;
@@ -120,6 +136,11 @@ const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const TYPE_TEXT: u8 = 44;
 const LEFT_OUT: u8 = 45;
+const TOOL: u8 = 46;
+
+const HOST_TOOL: u8 = 1;
+const COMPOSITOR_TOOL: u8 = 2;
+const LAUNCH_TOOL: u8 = 3;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -226,6 +247,64 @@ pub enum ToGuest {
     /// agent wrote in it. Each value is at most [`MAX_TEXT`] bytes, with no
     /// NUL.
     Turn { run: String, stop: Option<String> },
+    /// Carries out a computer-use tool for an app on the host, as the
+    /// built-in MCP server does for the agent. It is never a
+    /// [`Tool::Call`].
+    Tool(Tool),
+}
+
+/// What a tool of the built-in MCP server, or of `ap mcp`, asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tool {
+    /// A pixel-level tool, which the host carries out.
+    Host(Computer),
+    /// One of the compositor's own tools, which the compositor answers.
+    Compositor(ToCompositor),
+    /// Starts the program that the first argument names, with the rest as
+    /// its arguments, and waits for its first window.
+    Launch(Vec<String>),
+    /// Calls an agent, through the host.
+    Call(Call),
+}
+
+impl Tool {
+    /// Which of the three it is, then what [`ToHost::Computer`] carries of
+    /// it, the compositor's frame, or the arguments, each ended by a NUL.
+    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
+        let (kind, rest) = match self {
+            Tool::Host(tool) => (HOST_TOOL, tool.payload()?),
+            Tool::Compositor(request) => {
+                let mut frame = Vec::new();
+                request.write(&mut frame)?;
+                (COMPOSITOR_TOOL, frame)
+            }
+            Tool::Launch(command) => {
+                let argv: Vec<_> = (command.iter())
+                    .map(|argument| argument.as_bytes().to_vec())
+                    .collect();
+                (LAUNCH_TOOL, argv_payload(&argv)?)
+            }
+            Tool::Call(_) => return Err(ProtocolError::Malformed),
+        };
+        Ok([&[kind], &rest[..]].concat())
+    }
+
+    /// Reads what [`Tool::payload`] writes, and nothing else.
+    fn read(payload: &[u8]) -> Result<Tool, ProtocolError> {
+        let (kind, mut rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
+        match *kind {
+            HOST_TOOL => Ok(Tool::Host(Computer::read(rest)?)),
+            COMPOSITOR_TOOL => match ToCompositor::read(&mut rest)? {
+                Some(request) if rest.is_empty() => Ok(Tool::Compositor(request)),
+                _ => Err(ProtocolError::Malformed),
+            },
+            LAUNCH_TOOL => (read_argv(rest)?.into_iter())
+                .map(|argument| String::from_utf8(argument).map_err(|_| ProtocolError::Malformed))
+                .collect::<Result<_, _>>()
+                .map(Tool::Launch),
+            _ => Err(ProtocolError::Malformed),
+        }
+    }
 }
 
 /// How the guest agent talks with a session's harness.
@@ -1233,6 +1312,7 @@ impl ToGuest {
             OPEN_DISPLAY => Err(ProtocolError::Malformed),
             KEYMAP => Ok(Some(ToGuest::Keymap(payload.to_vec()))),
             LAYOUT => Ok(Some(ToGuest::Layout(read_id(payload)?))),
+            TOOL => Ok(Some(ToGuest::Tool(Tool::read(payload)?))),
             CONNECT => match payload.try_into() {
                 Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -1328,6 +1408,7 @@ impl ToGuest {
             ToGuest::Keymap(part) => write_frame(writer, KEYMAP, part),
             ToGuest::Layout(index) => write_frame(writer, LAYOUT, &index.to_le_bytes()),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
+            ToGuest::Tool(tool) => write_frame(writer, TOOL, &tool.payload()?),
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),
             ToGuest::Unsettled => write_frame(writer, UNSETTLED, &[]),

@@ -4,7 +4,7 @@ use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
     Replay, Servers, SessionFiles, SessionFormat, Share, Size, Start, ToCompositor, ToGuest,
-    ToHost, Window,
+    ToHost, Tool, Window, is_reserved,
 };
 use std::io::{self, Cursor, Read};
 
@@ -52,6 +52,7 @@ const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const TYPE_TEXT: u8 = 44;
 const LEFT_OUT: u8 = 45;
+const TOOL: u8 = 46;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -356,6 +357,15 @@ fn every_message_survives_the_wire() {
         ToGuest::Terminate,
         ToGuest::Connect(0),
         ToGuest::Connect(54545),
+        ToGuest::Tool(Tool::Host(Computer::Screenshot)),
+        ToGuest::Tool(Tool::Host(Computer::Type("é\n".repeat(MAX_TEXT / 3)))),
+        ToGuest::Tool(Tool::Compositor(ToCompositor::Windows)),
+        ToGuest::Tool(Tool::Compositor(ToCompositor::Move {
+            window: 7,
+            to: Point { x: 1, y: 2 },
+            size: Some((3, 4)),
+        })),
+        ToGuest::Tool(Tool::Launch(vec!["xterm".to_owned(), String::new()])),
         ToGuest::Png(b"\x89PNG".to_vec()),
         ToGuest::Png(Vec::new()),
         ToGuest::Done,
@@ -1573,6 +1583,47 @@ fn a_connection_names_its_port_in_two_little_endian_bytes() {
     assert_eq!(wire, [3, 0, 0, 0, CONNECT, 2, 1]);
 }
 
+/// An app calls no agent through the run, so a tool that would is refused, as
+/// is a frame that holds less than a tool, or more.
+#[test]
+fn a_tool_for_an_app_is_one_of_the_desktop_s_and_nothing_else() {
+    let mut wire = Vec::new();
+    ToGuest::Tool(Tool::Compositor(ToCompositor::Focus(7)))
+        .write(&mut wire)
+        .unwrap();
+    assert_eq!(wire, [11, 0, 0, 0, TOOL, 2, 5, 0, 0, 0, FOCUS, 7, 0, 0, 0]);
+    for refused in [Tool::Call(Call::List), Tool::Launch(Vec::new())] {
+        let mut wire = Vec::new();
+        assert!(ToGuest::Tool(refused).write(&mut wire).is_err());
+        assert!(wire.is_empty());
+    }
+    for body in [
+        &[TOOL][..],
+        &[TOOL, 0],
+        // A screenshot, with a byte more.
+        &[TOOL, 1, 1, 0],
+        // A window list that is cut short, that has a byte more, and that
+        // isn't there.
+        &[TOOL, 2, 1, 0, 0, 0],
+        &[TOOL, 2, 1, 0, 0, 0, WINDOWS, 0],
+        &[TOOL, 2],
+        // A command that is no text, that no NUL ends, and that is empty.
+        &[TOOL, 3, 0xff, 0],
+        &[TOOL, 3, b'a'],
+        &[TOOL, 3],
+        // A kind past the last.
+        &[TOOL, 4, 1],
+    ] {
+        assert!(to_guest(frame(body)).is_err(), "{body:?}");
+    }
+}
+
+#[test]
+fn only_the_ports_below_1024_are_reserved() {
+    assert!(is_reserved(1) && is_reserved(1023));
+    assert!(!is_reserved(1024) && !is_reserved(u32::MAX));
+}
+
 #[test]
 fn the_host_refuses_a_connection_request() {
     assert!(matches!(
@@ -1595,6 +1646,7 @@ fn every_unknown_tag_is_refused() {
             END_OF_INPUT,
             TERMINATE,
             CONNECT,
+            TOOL,
             PNG,
             DONE,
             UNSETTLED,

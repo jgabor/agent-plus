@@ -22,7 +22,7 @@ mod common;
 use common::{
     Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, event_kinds, extensions, forget_requests,
     listed, padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn,
-    prompt_params, reaching, requests, start_recording_session, start_upstream,
+    prompt_params, reaching, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -788,10 +788,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
         }
     }
     set_clock(&scratch, &name, retries_at(&retried).unwrap() + 60 * MINUTE);
-    run.wait_until("the run to end with status 1", WITHIN, |_| {
-        let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
-        (listed.lines()).any(|row| row.starts_with(&name) && row.ends_with("exited 1"))
-    });
+    wait_for_exit(&scratch, &mut run, &name, 1);
     run.wait_until("`ap` to name the host it blocked", WITHIN, |shown| {
         shown.contains("NETWORK +opencode.ai")
     });

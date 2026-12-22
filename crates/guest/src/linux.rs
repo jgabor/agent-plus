@@ -889,6 +889,20 @@ pub fn take_terminal() -> io::Result<()> {
     Ok(())
 }
 
+/// Moves this process to a network of its own, which has a loopback and
+/// nothing else, so no IP connection of its own, or of what it starts, leaves
+/// the guest.
+pub fn leave_network() -> io::Result<()> {
+    // `unshare`'s number on x86_64. macOS has no `unshare` to link, and `ap`
+    // there links this function too.
+    const UNSHARE: c_long = 272;
+    const CLONE_NEWNET: c_long = 0x4000_0000;
+    // SAFETY: this call takes no pointers.
+    let left = unsafe { syscall(UNSHARE, CLONE_NEWNET) };
+    checked(left as c_int)?;
+    bring_up(&datagram_socket(AF_INET)?, LOOPBACK)
+}
+
 /// Waits until the link's IPv6 address can be used. The kernel finishes
 /// bringing the link up on a worker of its own, and until then the address
 /// is tentative, and nothing can send from it.

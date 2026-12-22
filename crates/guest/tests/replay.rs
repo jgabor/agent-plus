@@ -3,6 +3,8 @@
 //! against `crates/acp`'s published JSON schema and the `agent-client-protocol`
 //! Rust SDK.
 //!
+//! What the real Antigravity replays is in `golden/antigravity/`.
+//!
 //! Its tests read the whole tree, because they build guest programs with cargo.
 
 #![cfg(target_os = "linux")]
@@ -1247,4 +1249,74 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
         linux::terminate(child_pid).is_err(),
         "spawned child {child_pid} outlived the ACP server"
     );
+}
+
+/// `cat` of what `agy acp` sent in the golden file `name` of Antigravity. The
+/// replay numbers its requests from 1, as the recorded one did, so the
+/// answers in the file answer them.
+fn recorded_agy(dir: &Path, name: &str) -> Command {
+    let sent: String = (fs::read_to_string(agy_golden(name)).unwrap().lines())
+        .filter_map(|line| line.strip_prefix("agy> "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let path = dir.join(name);
+    fs::write(&path, sent).unwrap();
+    let mut command = Command::new("cat");
+    command.arg(path);
+    command
+}
+
+fn agy_golden(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/antigravity")
+        .join(format!("{name}.txt"))
+}
+
+/// Replays the golden file `name` after `snapshot`, and checks that the
+/// messages that come out are those that the file holds, which `AP_BLESS=1`
+/// writes.
+fn assert_agy_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot) {
+    let outcome = replay::run(recorded_agy(dir, name), options, snapshot, HANG_GUARD);
+    assert!(outcome.completed && !outcome.left_out, "{outcome:?}");
+    assert_valid_acp_messages(&outcome.messages);
+    let path = agy_golden(name);
+    let expected = fs::read_to_string(&path).unwrap();
+    let mut played: String = (expected.lines())
+        .filter(|line| !line.starts_with("  "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    for message in &outcome.messages {
+        let message = std::str::from_utf8(message).unwrap();
+        played.push_str(&format!("  to host: {message}\n"));
+    }
+    if std::env::var_os("AP_BLESS").is_some() {
+        fs::write(&path, &played).unwrap();
+    }
+    assert_eq!(played, expected, "{name} differs from its golden file");
+}
+
+// spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+#[test]
+fn replay_reads_what_antigravity_replays() {
+    let (_turn, _) = turn();
+    let dir = temp_dir("antigravity");
+    let mut options = Options {
+        auth_method: Some("gemini-api-key".to_owned()),
+        ..default_options("/home/agent/work")
+    };
+    assert_agy_golden(&dir, "headless", &options, &Snapshot::empty());
+
+    // The next run resumes that session, so the guest replays it before the
+    // run too, and keeps only what the run added.
+    options.resume = true;
+    let snapshot = replay::snapshot(recorded_agy(&dir, "headless"), &options, HANG_GUARD)
+        .expect("the snapshot before the run succeeds");
+    assert_agy_golden(&dir, "resume", &options, &snapshot);
+
+    options.resume = false;
+    assert_agy_golden(&dir, "left-out", &options, &Snapshot::empty());
+    let kept = fs::read_to_string(agy_golden("left-out")).unwrap();
+    for left_out in ["From the helper.", "What came before, in short."] {
+        assert_eq!(kept.matches(left_out).count(), 1, "only the header has it");
+    }
 }

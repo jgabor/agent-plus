@@ -117,8 +117,10 @@
 //! `FAKE_HARNESS_REPLAY_DIR`, `FAKE_HARNESS_REPLAY_STALL`,
 //! `FAKE_HARNESS_REPLAY_EXIT_EARLY`, `FAKE_HARNESS_STALL_MARK`,
 //! `FAKE_HARNESS_LIST_PAGE_SIZE`, `FAKE_HARNESS_LIST_FILTER_CWD`,
-//! `FAKE_HARNESS_ACP_SPAWN_CHILD`, and `FAKE_HARNESS_ACP_WRITE_FILE` steer it
-//! there.
+//! `FAKE_HARNESS_ACP_SPAWN_CHILD`, `FAKE_HARNESS_ACP_WRITE_FILE`, and
+//! `FAKE_HARNESS_ACP_CONNECT` steer it there. The last is a file, to which it
+//! adds a line that says how a connection to its own loopback went, and then
+//! one for an address on the internet.
 
 use std::collections::BTreeMap;
 use std::env;

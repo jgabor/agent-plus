@@ -11,14 +11,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use acp::{Answer, Content, SessionUpdate, StopReason, ToolContent, ToolKind, ToolStatus};
+use ap::adapter::antigravity::SESSIONS;
 use extensions::json::{self, Layout, Value};
 use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, event_kinds, forget_requests, listed,
-    padded_system, peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn, requests,
-    start_recording_session, start_upstream,
+    Interactive, MCP_SERVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds, forget_requests,
+    listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn,
+    rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2335,4 +2337,215 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     assert!(lists_server(&all, guest::mcp::NAME), "{all}");
     assert!(all.contains("list_agents"), "{all}");
     client.hang_up();
+}
+
+/// Checks that the transcript of `run` is one whole turn, with `prompt`, the
+/// updates that `check` takes, the answer "done", and nothing that the replay
+/// can't know. `ap trace` prints it as `prompt`, `tools`, and "done".
+fn assert_traced(
+    scratch: &Scratch,
+    run: &str,
+    prompt: &str,
+    tools: &str,
+    check: impl FnOnce(&[SessionUpdate]) -> bool,
+) {
+    let turn = TracedTurn::read(scratch, run);
+    let json = &turn.json;
+    assert_eq!(turn.prompt, [Content::Text(prompt.to_owned())], "{json}");
+    let Some((said, before)) = turn.updates.split_last() else {
+        panic!("{json}");
+    };
+    let done = SessionUpdate::AgentMessage(Content::Text("done".to_owned()));
+    assert_eq!(said, &done, "{json}");
+    assert!(check(before), "{json}");
+    assert_eq!(
+        turn.answer,
+        Answer::Prompt {
+            stop_reason: StopReason::EndTurn
+        }
+    );
+    assert_eq!((&turn.meta.usage, &turn.meta.model), (&None, &None));
+    assert_eq!(
+        rendered(scratch, run),
+        format!(
+            "> {prompt}\n{tools}done\n\
+             turn: - in, - out, - total, model -\n\
+             run: - in, - out, - total, cost -\n"
+        )
+    );
+}
+
+/// Whether `updates` is one call of a tool of `kind` that completed.
+fn one_call(updates: &[SessionUpdate], kind: ToolKind) -> bool {
+    matches!(
+        updates,
+        [SessionUpdate::ToolCall(call)]
+            if call.kind == kind && call.status == ToolStatus::Completed
+    )
+}
+
+/// Takes one headless turn of `agent`, which ends with the answer "done", and
+/// returns the run's name.
+fn answered(
+    scratch: &Scratch,
+    upstream: &Path,
+    agent: &str,
+    args: &[&str],
+    seen: &mut Vec<String>,
+) -> String {
+    let output = wired(scratch.ap_command(args), upstream)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"done\n", "{output:?}");
+    next_run(scratch, agent, seen)
+}
+
+// spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn antigravity_headless_and_resumed_runs_have_transcripts() {
+    let scratch = Scratch::new("antigravity-trace");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let work = scratch.root.join("agy/work");
+    fs::create_dir_all(&work).unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "agy",
+        "MODE full\nMODEL gemini-3.8-flash\nSHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n",
+    );
+    let write = write_file_call("/home/agent/work/hello.txt", "hello from agy\n");
+    set_tool(&upstream, Some(&write));
+    let mut seen = Vec::new();
+
+    let args = ["run", "agy", "-p", "Write hello.txt."];
+    let run = answered(&scratch, &upstream, "agy", &args, &mut seen);
+    let on_host = work.canonicalize().unwrap().join("hello.txt");
+    let on_host = on_host.to_str().unwrap();
+    assert_traced(
+        &scratch,
+        &run,
+        "Write hello.txt.",
+        "tool: File hello.txt (completed)\n",
+        |updates| {
+            one_call(updates, ToolKind::Edit)
+                && matches!(
+                    updates,
+                    [SessionUpdate::ToolCall(call)]
+                        if matches!(&call.locations[..], [at] if at.path == on_host)
+                            && matches!(
+                                &call.content[..],
+                                [ToolContent::Diff { path, new_text, .. }]
+                                    if path == on_host && new_text == "hello from agy\n"
+                            )
+                )
+        },
+    );
+
+    // The model has the tool's result from the first turn, so it answers the
+    // second at once.
+    let args = ["run", "--resume", "agy", "-p", "Follow up."];
+    let run = answered(&scratch, &upstream, "agy", &args, &mut seen);
+    assert_traced(&scratch, &run, "Follow up.", "", <[_]>::is_empty);
+}
+
+// spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+#[test]
+fn antigravity_interactive_run_has_a_transcript_once_it_exits() {
+    let scratch = Scratch::new("antigravity-trace-interactive");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    fs::write(upstream.join("command"), "echo interactive-ok").unwrap();
+    let (mut run, name) = start_antigravity(&scratch, &upstream, port, "agy", "MODE full\n");
+    run.wait_until("the prompt", WITHIN, |shown| {
+        plain_text(shown).contains("for shortcuts")
+    });
+    run.send(b"Run the tool.\r");
+    run.wait_until("the answer", WITHIN, |shown| {
+        plain_text(shown).contains("done")
+    });
+    let active = scratch.ap(&["trace", "--json", &name]);
+    assert_eq!(active.status.code(), Some(0), "{active:?}");
+    assert!(active.stdout.is_empty(), "{active:?}");
+
+    // Antigravity shows an answer as it comes, and logs it once it keeps it.
+    let kept = "grep -rq '\"content\":\"done\"' ~/.gemini/antigravity-cli/brain";
+    run.wait_until("Antigravity to keep the answer", WITHIN, |_| {
+        let kept = scratch.ap(&["exec", &name, "sh", "-c", kept]);
+        kept.status.success()
+    });
+    run.send(b"/exit\r");
+    wait_for_exit(&scratch, &mut run, &name, 0);
+    assert_traced(
+        &scratch,
+        &name,
+        "Run the tool.",
+        "tool: echo interactive-ok (completed)\n",
+        |updates| one_call(updates, ToolKind::Execute),
+    );
+}
+
+// spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+#[test]
+fn antigravity_replays_offline_with_a_key_and_without_one() {
+    let scratch = Scratch::new("antigravity-trace-offline");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    build_antigravity(&scratch, port, "agy", "MODE full\nPERSIST sessions\n");
+    fs::write(upstream.join("command"), "echo ok").unwrap();
+    let args = ["run", "agy", "-p", "Run the tool."];
+    answered(&scratch, &upstream, "agy", &args, &mut Vec::new());
+    let sessions = scratch
+        .root
+        .join("home/.local/share/ap/state/agy/sessions/antigravity");
+    let mut sessions = fs::read_dir(sessions).unwrap().map(|kept| kept.unwrap());
+    let kept = sessions.next().unwrap().path().join("tree");
+
+    // Antigravity takes no turn without a sign-in, so each run gets that
+    // session while it goes on, as if it had taken the turn itself.
+    let pin = pin("antigravity");
+    for (agent, auth, ready) in [
+        ("key", "AUTH key\n", "for shortcuts"),
+        ("no-key", "", "Select login method:"),
+    ] {
+        let given = scratch.root.join(agent).join("given");
+        fs::create_dir_all(&given).unwrap();
+        for file in fs::read_dir(&kept).unwrap().map(|file| file.unwrap()) {
+            fs::copy(file.path(), given.join(file.file_name())).unwrap();
+        }
+        scratch.build(
+            agent,
+            &format!(
+                "AGENT antigravity:{}\nOS minimal\n{auth}NETWORK -\nSHARE ./given /given ro\n",
+                pin.version
+            ),
+            &pin.lock,
+        );
+        let mut run = Interactive::start(wired(scratch.run(agent), &upstream));
+        let name = listed(&scratch, &mut run);
+        run.wait_until(ready, WITHIN, |shown| plain_text(shown).contains(ready));
+        let copy = format!("mkdir -p {SESSIONS} && cp /given/* {SESSIONS}");
+        let copied = scratch.ap(&["exec", &name, "sh", "-c", &copy]);
+        assert_eq!(copied.status.code(), Some(0), "{copied:?}");
+        if auth.is_empty() {
+            run.send(b"\x03");
+            run.wait_until("the question whether to exit", WITHIN, |shown| {
+                plain_text(shown).contains("press ctrl+c again to exit")
+            });
+            run.send(b"\x03");
+        } else {
+            run.send(b"/exit\r");
+        }
+        wait_for_exit(&scratch, &mut run, &name, 0);
+        assert_traced(
+            &scratch,
+            &name,
+            "Run the tool.",
+            "tool: echo ok (completed)\n",
+            |updates| one_call(updates, ToolKind::Execute),
+        );
+    }
 }

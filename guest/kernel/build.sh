@@ -1,11 +1,11 @@
 #!/bin/sh
 # Builds the guest kernel from a pinned kernel.org source, in a pinned
-# toolchain, and prints the SHA-256 of the result. It needs docker, and an
-# x86-64 host or emulation. Run it through `cargo xtask run`.
+# toolchain, and prints the SHA-256 of the result. Its argument is the guest's
+# architecture, `x86_64` or `arm64`, and x86_64 without one. It needs docker,
+# and an x86-64 host or emulation for both. Run it through `cargo xtask run`.
 set -eu
 
 version=7.3.3
-release=$version-ap.10
 archive=linux-$version.tar.xz
 url=https://cdn.kernel.org/pub/linux/kernel/v7.x/$archive
 archive_sha256=79c66dde66cd96877fcde8f7d36aec946b1f423d2b97b5a7b1751b75c764f3d1
@@ -17,16 +17,38 @@ image=ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127e
 snapshot=20261111T000000Z
 packages='bc bison flex gcc libc6-dev libelf-dev make xz-utils'
 
+# The names are the kernel's own for `ARCH`. arm64 starts from the flat image
+# that its boot protocol loads, and x86_64 from the ELF file.
+arch=${1-x86_64}
+case $arch in
+  x86_64)
+    cross=
+    kernel=vmlinux
+    built=vmlinux
+    ;;
+  arm64)
+    cross=aarch64-linux-gnu-
+    kernel=Image
+    built=arch/arm64/boot/Image
+    packages="$packages gcc-aarch64-linux-gnu"
+    ;;
+  *)
+    echo "build.sh: no guest kernel for $arch, only x86_64 and arm64" >&2
+    exit 2
+    ;;
+esac
+
 # Inside the toolchain, the build always sees the same paths.
 work=/work
 here=$(cd "$(dirname "$0")" && pwd -P)
 
-if [ "${1-}" = compile ]; then
+if [ "${2-}" = compile ]; then
   out=$work/target/guest-kernel
   source=$out/linux-$version
+  config=$out/config.$arch
 
-  gcc --version | head -n 1
-  ld --version | head -n 1
+  "${cross}gcc" --version | head -n 1
+  "${cross}ld" --version | head -n 1
 
   # Always a fresh tree, so that nothing from an earlier build reaches this
   # one.
@@ -36,15 +58,17 @@ if [ "${1-}" = compile ]; then
   # LOCALVERSION is set, and empty, so that the enclosing git checkout can't
   # add a "+" to the release string.
   kmake() {
-    make -C "$source" -j"$(nproc)" ARCH=x86_64 LOCALVERSION= \
+    make -C "$source" -j"$(nproc)" ARCH="$arch" \
+      CROSS_COMPILE="$cross" LOCALVERSION= \
       KBUILD_BUILD_TIMESTAMP='1970-01-01 00:00:00 UTC' \
       KBUILD_BUILD_USER=ap KBUILD_BUILD_HOST=ap KBUILD_BUILD_VERSION=1 "$@"
   }
 
-  kmake KCONFIG_ALLCONFIG="$here/config" allnoconfig
+  cat "$here/config" "$here/config.$arch" > "$config"
+  kmake KCONFIG_ALLCONFIG="$config" allnoconfig
 
   # Kconfig drops an option whose dependencies aren't met, and says nothing.
-  grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$here/config" |
+  grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$config" |
     while read -r line; do
       if ! grep -qxF -- "$line" "$source/.config"; then
         echo "build.sh: the kernel config lost: $line" >&2
@@ -52,15 +76,16 @@ if [ "${1-}" = compile ]; then
       fi
     done
 
-  kmake vmlinux
+  kmake "$kernel"
 
-  built=$(kmake -s kernelrelease)
-  if [ "$built" != "$release" ]; then
-    echo "build.sh: built $built, expected $release" >&2
+  localversion=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$config")
+  release=$(kmake -s kernelrelease)
+  if [ "$release" != "$version$localversion" ]; then
+    echo "build.sh: built $release, expected $version$localversion" >&2
     exit 1
   fi
 
-  cp "$source/vmlinux" "$out/vmlinux"
+  cp "$source/$built" "$out/$kernel"
   exit 0
 fi
 
@@ -105,6 +130,6 @@ docker run --rm --platform linux/amd64 --network none \
   --user "$(id -u):$(id -g)" \
   --volume "$here:$work/guest/kernel:ro" \
   --volume "$out:$work/target/guest-kernel" \
-  "$toolchain" sh "$work/guest/kernel/build.sh" compile
+  "$toolchain" sh "$work/guest/kernel/build.sh" "$arch" compile
 
-sha256sum "$out/vmlinux"
+sha256sum "$out/$kernel"

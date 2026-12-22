@@ -275,11 +275,6 @@ pub fn memory() -> io::Result<String> {
     Ok(format!("online={online} total={}", total * 1024))
 }
 
-/// The value of `key` at the top level of a `pin.toml`.
-fn pinned(pin: &'static str, key: &str) -> &'static str {
-    pinned_in(pin, None, key)
-}
-
 /// The value of `key` in a `pin.toml`, at its top level for no `table`, or
 /// in the table named `table`.
 fn pinned_in(pin: &'static str, table: Option<&str>, key: &str) -> &'static str {

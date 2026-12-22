@@ -180,14 +180,6 @@ const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir"
 const HOLDERS: [&str; 2] = ["modules", "worktrees"];
 const AGENTFILES: [&str; 2] = ["Agentfile", "Agentfile.lock"];
 
-/// Every name an `rw` share protects in some place.
-pub(crate) fn protected_names() -> impl Iterator<Item = &'static str> {
-    (AGENTFILES.into_iter().chain([DOT_GIT]))
-        .chain(GIT_FILES)
-        .chain(HOLDERS)
-        .chain(BARE)
-}
-
 /// Which of `names` the name that folds to `folded` is.
 fn among(names: &[&'static str], folded: &str) -> Option<&'static str> {
     (names.iter().copied()).find(|name| name.eq_ignore_ascii_case(folded))
@@ -229,6 +221,27 @@ impl Place {
             (Place::Holder | Place::Git { nested: true }, _) => Place::Git { nested: true },
             _ => Place::Plain,
         }
+    }
+
+    /// The names that a directory at this place protects, or whose place
+    /// says what is protected beneath them, as git and `ap` spell them.
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
+        let (everywhere, git, bare) = match self {
+            Place::Fixed => (false, false, false),
+            Place::Plain | Place::Holder => (true, false, false),
+            Place::Git { .. } => (true, true, false),
+            Place::Bare => (true, true, true),
+        };
+        let of = |here: bool, names: &'static [&'static str]| match here {
+            true => names,
+            false => &[],
+        };
+        (of(everywhere, &AGENTFILES).iter())
+            .chain(of(everywhere, &[DOT_GIT]))
+            .chain(of(git, &GIT_FILES))
+            .chain(of(git, &HOLDERS))
+            .chain(of(bare, &BARE))
+            .copied()
     }
 
     /// Whether the entry `name` in a directory at this place can't be made,

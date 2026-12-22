@@ -30,7 +30,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git, protected_names};
+use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -178,19 +178,13 @@ impl Place {
         name: &'a CStr,
         stat: Option<&libc::stat>,
     ) -> &'a [u8] {
-        let name = name.to_bytes();
-        let Some(stat) = stat.filter(|_| !self.keeps(name)) else {
-            return name;
-        };
-        let place = self.of(name);
-        protected_names()
-            .map(str::as_bytes)
-            .filter(|other| self.keeps(other) || self.of(other) != place)
-            .find(|other| {
-                sys::stat_entry(directory, other)
-                    .is_ok_and(|other| (other.st_dev, other.st_ino) == (stat.st_dev, stat.st_ino))
+        let id = |stat: &libc::stat| (stat.st_dev, stat.st_ino);
+        let same = |stat: &libc::stat| {
+            (self.names().map(str::as_bytes)).find(|name| {
+                sys::stat_entry(directory, name).is_ok_and(|found| id(&found) == id(stat))
             })
-            .unwrap_or(name)
+        };
+        stat.and_then(same).unwrap_or(name.to_bytes())
     }
 
     /// Whether making the entry `name` in `directory`, at this place, makes

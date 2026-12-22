@@ -28,12 +28,17 @@ pinned() {
 # bubblewrap, each or `-`, follow. When a third argument is given, the
 # lockfile's harness line has to be that line. Each agent is named for its
 # harness, which its grants name under `NETWORK -`, with `provider` after it
-# when a script that sources this one sets that.
+# when a script that sources this one sets that. More lines of the Agentfile
+# can follow the version in `$2`, and the grants have each of them that asks
+# for a key, a host, or a secret.
 build() {
   mkdir -p "$1"
-  printf 'AGENT %s\nNETWORK -\nPOLICY -\n' "$1${provider:+ $provider}" \
-    >"$1.grants"
   printf 'AGENT %s\nOS minimal\nNETWORK -\n' "$2" >"$1/Agentfile"
+  {
+    echo "AGENT $1${provider:+ $provider}"
+    grep -E '^(AUTH key$|NETWORK |SECRET )' "$1/Agentfile"
+    echo 'POLICY -'
+  } >"$1.grants"
   if ! ap build --approve="$1.grants" "$1" </dev/null >/dev/null 2>"$1.build"; then
     echo "ap build $1 failed for AGENT $2:" >&2
     cat "$1.build" >&2

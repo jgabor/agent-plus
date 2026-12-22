@@ -1501,25 +1501,28 @@ mod tests {
         }
     }
 
-    /// A fetch without credentials drops `XDG_CONFIG_HOME`, and one with
-    /// yours keeps it.
+    /// A fetch without credentials drops the variables that name your
+    /// configuration directory and your netrc file, and one with yours
+    /// keeps them.
     #[test]
-    fn git_finds_your_configuration_directory_only_with_your_credentials() {
-        let dir = std::env::temp_dir().join(format!("ap-source-xdg-{}", std::process::id()));
+    fn git_finds_your_configuration_and_netrc_file_only_with_your_credentials() {
+        let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
         let work = Work::new(&dir).unwrap();
         // `None` is inherited, and `Some(None)` is removed.
         let set = |credentials| {
             let command = work.git(credentials);
-            let mut envs = command.get_envs();
-            envs.find(|(name, _)| *name == "XDG_CONFIG_HOME")
-                .map(|(_, value)| value.map(OsStr::to_owned))
+            ["XDG_CONFIG_HOME", "NETRC"].map(|wanted| {
+                let mut envs = command.get_envs();
+                envs.find(|(name, _)| *name == wanted)
+                    .map(|(_, value)| value.map(OsStr::to_owned))
+            })
         };
         let (off, yours) = (set(Credentials::Off), set(Credentials::Yours));
         drop(work);
         fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(off, Some(None));
-        assert_eq!(yours, None);
+        assert_eq!(off, [Some(None), Some(None)]);
+        assert_eq!(yours, [None, None]);
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

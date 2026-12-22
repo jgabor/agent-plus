@@ -4085,6 +4085,32 @@ fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+/// A server that asks for a login gets none from the file that `NETRC` names,
+/// and one that asks for a Kerberos ticket isn't asked again with one, which
+/// `git` does even when you have no ticket.
+// spec(Sources): `ap build` fetches each source without credentials first.
+#[test]
+fn a_fetch_without_credentials_uses_neither_your_netrc_variable_nor_kerberos() {
+    let sent = [
+        ("repo-netrc-variable", Access::Private),
+        ("repo-kerberos", Access::Kerberos),
+    ]
+    .map(|(name, access)| {
+        let scratch = Scratch::new(name);
+        let remote = Remote::serve(&scratch, "secret", access);
+        let netrc = scratch.root.join("netrc");
+        fs::write(&netrc, "machine localhost login u password p\n").unwrap();
+        let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+        let output = scratch.ap_with(&dir, &["build"], &[("NETRC", &netrc)]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        let asked = format!("\n  CREDENTIALS {}\n", remote.url);
+        assert!(message.contains(&asked), "{message}");
+        remote.server.authorizations()
+    });
+    assert_eq!(sent, [[None], [None]]);
+}
+
 /// The user and password that only the credential helper knows.
 const USER: &str = "helper-user-3b1e";
 const PASSWORD: &str = "helper-password-9c4d";

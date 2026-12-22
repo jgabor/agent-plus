@@ -1,7 +1,8 @@
 //! A connection the stack holds at its SYN until the caller has connected
 //! to the real destination, and then forwards to it, over an in-memory link
 //! from a second `smoltcp` interface that plays the guest. The destination
-//! is a listener on this host's loopback.
+//! is a listener on this host's loopback, or a Unix socket when a test needs
+//! its stream to stay full.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};

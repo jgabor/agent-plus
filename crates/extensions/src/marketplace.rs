@@ -10,6 +10,10 @@
 //!   `codex-rs/core-plugins/src/marketplace.rs` in openai/codex, at tag
 //!   `rust-v0.172.0`.
 //!
+//! Each kind of git source that either format has is read the same way in
+//! both. Claude Code's page gives a `url` source no `path`, but entries in its
+//! official marketplace set one, which Codex reads.
+//!
 //! A path in an entry is relative to the marketplace's root, the directory
 //! that holds the manifest's folder. Every byte comes from a stranger, and
 //! the manifest may have no more than [`mcp::MAX_FILE`] bytes.
@@ -17,9 +21,11 @@
 use std::fmt;
 use std::io;
 
+use agentfile::{Form, Remote};
+
 use crate::json::{self, Value};
 use crate::mcp;
-use crate::plugin;
+use crate::plugin::{self, Components};
 
 /// The format of a marketplace manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,32 +44,13 @@ impl Format {
     }
 }
 
-/// The keys of a Claude Code entry that add components to its plugin,
-/// or make the entry the plugin's manifest. Claude Code reads none of them
-/// for a plugin loaded from its directory.
-const COMPONENTS: [&str; 12] = [
-    "commands",
-    "agents",
-    "skills",
-    "hooks",
-    "outputStyles",
-    "themes",
-    "mcpServers",
-    "lspServers",
-    "userConfig",
-    "channels",
-    "monitors",
-    "workflows",
-];
-
 /// One plugin a marketplace lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: String,
     pub source: Source,
-    /// A key it sets that adds to its plugin's components, which `ap`
-    /// doesn't build yet.
-    pub component: Option<&'static str>,
+    /// What a Claude Code entry adds to its plugin, if it adds anything.
+    pub components: Option<Components>,
 }
 
 /// Where an entry's plugin is.
@@ -72,7 +59,10 @@ pub enum Source {
     /// A directory in the marketplace, relative to its root, with `/`
     /// between its parts. The root itself is empty.
     Path(String),
-    /// Any other kind, as the entry names it, such as `github`.
+    /// A directory in a git repository. The `sha` that an entry gives counts
+    /// before its `ref`.
+    Git(Remote),
+    /// Any other kind, as the entry names it, such as `npm`.
     Other(String),
 }
 
@@ -108,6 +98,10 @@ pub enum EntryProblem {
     /// Its path doesn't start with `./`, has a `..` or `\` in it, or is a
     /// bare name with no `metadata.pluginRoot` to put it under.
     Path(String),
+    /// Its path in a git repository has a `..` or `\` in it.
+    Subdirectory(String),
+    /// Its repository is neither a URL nor `owner/repo`.
+    Repository(String),
 }
 
 /// Reads the manifest of `format`, whose bytes `read` returns for its path.
@@ -150,14 +144,15 @@ pub fn read(
             .ok_or_else(|| invalid(Problem::Unnamed(index + 1)))?;
         let source = self::source(format, entry, root)
             .map_err(|problem| invalid(Problem::Entry(name.to_string(), problem)))?;
-        let component = match format {
-            Format::ClaudeCode => COMPONENTS.into_iter().find(|key| entry.get(key).is_some()),
+        // Codex reads an entry's other keys only for a plugin with no manifest.
+        let components = match format {
+            Format::ClaudeCode => Components::read(entry, source == Source::Path(String::new())),
             Format::Codex => None,
         };
         read.push(Entry {
             name: name.to_string(),
             source,
-            component,
+            components,
         });
     }
     Ok(read)
@@ -186,11 +181,66 @@ fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, E
                     _ => Err(EntryProblem::Source),
                 }
             }
-            Some(Value::String(kind)) => Ok(Source::Other(kind.clone())),
+            Some(Value::String(kind)) => match kind.as_str() {
+                "github" => git(object, "repo", false).map(Source::Git),
+                "url" => git(object, "url", false).map(Source::Git),
+                "git-subdir" => git(object, "url", true).map(Source::Git),
+                _ => Ok(Source::Other(kind.clone())),
+            },
             _ => Err(EntryProblem::Source),
         },
         _ => Err(EntryProblem::Source),
     }
+}
+
+/// The directory that `source` names in the git repository under `key`, at
+/// its `sha`, or else its `ref`, or else the default branch. `below` says
+/// that it must have a `path`. As in Codex, text that is blank counts as none,
+/// and a path needs no `./`.
+fn git(source: &Value, key: &str, below: bool) -> Result<Remote, EntryProblem> {
+    let text = |key: &str| match source.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),
+        Some(_) => Err(EntryProblem::Source),
+    };
+    let raw = text(key)?.ok_or(EntryProblem::Source)?;
+    let repository = match key {
+        "url" => url(raw).or_else(|| github(raw)),
+        _ => github(raw),
+    };
+    let subdirectory = match text("path")? {
+        None if below => return Err(EntryProblem::Source),
+        None => None,
+        Some(raw) => Some(
+            path(&format!("./{raw}")).map_err(|_| EntryProblem::Subdirectory(raw.to_string()))?,
+        ),
+    };
+    Ok(Remote {
+        form: Form::Git,
+        repository: repository.ok_or_else(|| EntryProblem::Repository(raw.to_string()))?,
+        subdirectory: subdirectory.filter(|path| !path.is_empty()),
+        reference: text("sha")?.or(text("ref")?).map(str::to_string),
+    })
+}
+
+/// `raw` as a repository's URL, if it is one, or is `user@host:path`, which
+/// `git` reads as one over ssh.
+fn url(raw: &str) -> Option<String> {
+    let ssh = (raw.split_once(':'))
+        .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
+    let plain = |c: char| !c.is_whitespace() && !c.is_control();
+    let is_url = (ssh || raw.contains("://")) && !raw.starts_with('-') && raw.chars().all(plain);
+    is_url.then(|| raw.trim_end_matches('/').to_string())
+}
+
+/// The URL of `raw`, an `owner/repo` on GitHub.
+fn github(raw: &str) -> Option<String> {
+    let part = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && (part.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let (owner, name) = raw.split_once('/')?;
+    (part(owner) && part(name)).then(|| format!("https://github.com/{raw}"))
 }
 
 /// The directory `raw` names, relative to the marketplace's root. It starts
@@ -238,6 +288,16 @@ impl fmt::Display for EntryProblem {
             EntryProblem::Path(path) => write!(
                 f,
                 "has the path `{path}`, which must start with `./`, and have no `..` or `\\` in it"
+            ),
+            EntryProblem::Subdirectory(path) => {
+                write!(
+                    f,
+                    "has the path `{path}`, which must have no `..` or `\\` in it"
+                )
+            }
+            EntryProblem::Repository(repository) => write!(
+                f,
+                "has the repository `{repository}`, which must be a URL, or `owner/repo` on GitHub"
             ),
         }
     }

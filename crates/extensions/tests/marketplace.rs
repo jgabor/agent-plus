@@ -1,8 +1,13 @@
 //! Reads a marketplace manifest's entries, as Claude Code's and Codex's
 //! publishers say. The fixtures follow the examples in their documentation.
 
+use std::collections::BTreeMap;
+
+use agentfile::{Form, Harness, Remote};
+use extensions::json::{self, Layout};
 use extensions::marketplace::{self, Entry, EntryProblem, Error, Format, Problem, Source};
 use extensions::mcp::MAX_FILE;
+use extensions::plugin::{self, CLAUDE_CODE};
 
 fn read(format: Format, text: &str) -> Result<Vec<Entry>, Error> {
     marketplace::read(format, |path| {
@@ -32,6 +37,22 @@ fn path(dir: &str) -> Source {
     Source::Path(dir.to_string())
 }
 
+/// A git source at `subdirectory` and `reference`, where empty is none.
+fn git(repository: &str, subdirectory: &str, reference: &str) -> Source {
+    let some = |text: &str| Some(text.to_string()).filter(|text| !text.is_empty());
+    Source::Git(Remote {
+        form: Form::Git,
+        repository: repository.to_string(),
+        subdirectory: some(subdirectory),
+        reference: some(reference),
+    })
+}
+
+/// A manifest with one entry `p`, whose source is `source`.
+fn one(source: &str) -> String {
+    format!(r#"{{"name": "m", "plugins": [{{"name": "p", "source": {source}}}]}}"#)
+}
+
 #[test]
 fn each_format_has_its_own_file() {
     assert_eq!(Format::ClaudeCode.file(), ".claude-plugin/marketplace.json");
@@ -47,7 +68,10 @@ fn a_claude_code_entry_names_a_directory_in_the_marketplace() {
             ("first".to_string(), path("plugins/my-first-plugin")),
             ("root".to_string(), path("")),
             ("bare".to_string(), path("plugins/formatter")),
-            ("hub".to_string(), Source::Other("github".to_string())),
+            (
+                "hub".to_string(),
+                git("https://github.com/your-org/formatter", "", "")
+            ),
             ("dots".to_string(), path("a/b")),
         ]
     );
@@ -80,8 +104,7 @@ fn a_path_that_leaves_the_marketplace_or_has_no_dot_slash_fails() {
             r#"{"source": "local", "path": "./a/../../x"}"#,
         ),
     ] {
-        let text = format!(r#"{{"name": "m", "plugins": [{{"name": "p", "source": {source}}}]}}"#);
-        let Problem::Entry(name, EntryProblem::Path(_)) = problem(format, &text) else {
+        let Problem::Entry(name, EntryProblem::Path(_)) = problem(format, &one(source)) else {
             panic!("{source}");
         };
         assert_eq!(name, "p");
@@ -89,18 +112,294 @@ fn a_path_that_leaves_the_marketplace_or_has_no_dot_slash_fails() {
 }
 
 #[test]
-fn an_entry_that_adds_components_says_which_key() {
-    let text = r#"{"name": "m", "plugins": [
-      {"name": "p", "source": "./p", "commands": ["./extra/deploy.md"]},
-      {"name": "q", "source": "./q"}
-    ]}"#;
-    let read = read(Format::ClaudeCode, text).unwrap();
-    let components: Vec<_> = read.iter().map(|entry| entry.component).collect();
-    assert_eq!(components, [Some("commands"), None]);
+fn an_entry_names_a_git_repository_by_any_kind_of_git_source() {
+    let sha = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
+    let hub = "https://github.com/me/tools";
+    let cases = [
+        (
+            r#""github", "repo": "me/tools""#.to_string(),
+            git(hub, "", ""),
+        ),
+        (
+            r#""github", "repo": "me/tools", "ref": "v1""#.to_string(),
+            git(hub, "", "v1"),
+        ),
+        (
+            format!(r#""github", "repo": "me/tools", "ref": "v1", "sha": "{sha}""#),
+            git(hub, "", sha),
+        ),
+        (
+            r#""url", "url": "https://example.com/a/b.git""#.to_string(),
+            git("https://example.com/a/b.git", "", ""),
+        ),
+        (
+            format!(r#""url", "url": "me/tools", "path": "./x/y/", "sha": "{sha}""#),
+            git(hub, "x/y", sha),
+        ),
+        (
+            r#""url", "url": "git@example.com:a/b.git", "ref": "main""#.to_string(),
+            git("git@example.com:a/b.git", "", "main"),
+        ),
+        (
+            r#""git-subdir", "url": "ssh://git@example.com/a", "path": "x""#.to_string(),
+            git("ssh://git@example.com/a", "x", ""),
+        ),
+        // Text that is blank counts as none.
+        (
+            r#""git-subdir", "url": " me/tools ", "path": ".", "ref": "", "sha": null"#.to_string(),
+            git(hub, "", ""),
+        ),
+    ];
+    for (source, expected) in cases {
+        for format in [Format::ClaudeCode, Format::Codex] {
+            let text = one(&format!(r#"{{"source": {source}}}"#));
+            assert_eq!(
+                entries(format, &text),
+                [("p".to_string(), expected.clone())],
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_git_source_that_names_no_repository_or_leaves_it_fails() {
+    let repository = |raw: &str| EntryProblem::Repository(raw.to_string());
+    let below = |raw: &str| EntryProblem::Subdirectory(raw.to_string());
+    let cases = [
+        (r#""github""#, EntryProblem::Source),
+        (r#""github", "repo": 3"#, EntryProblem::Source),
+        (r#""url", "url": " ""#, EntryProblem::Source),
+        (r#""git-subdir", "url": "me/tools""#, EntryProblem::Source),
+        (r#""github", "repo": "tools""#, repository("tools")),
+        (
+            r#""github", "repo": "me/tools/x""#,
+            repository("me/tools/x"),
+        ),
+        (r#""github", "repo": "../tools""#, repository("../tools")),
+        (
+            r#""github", "repo": "https://example.com/a""#,
+            repository("https://example.com/a"),
+        ),
+        (r#""url", "url": "-u@x:y""#, repository("-u@x:y")),
+        (
+            r#""url", "url": "https://x/a b""#,
+            repository("https://x/a b"),
+        ),
+        (r#""url", "url": "/srv/tools""#, repository("/srv/tools")),
+        (
+            r#""git-subdir", "url": "me/tools", "path": "../x""#,
+            below("../x"),
+        ),
+        (r#""url", "url": "me/tools", "path": "a\\b""#, below("a\\b")),
+    ];
+    for (source, expected) in cases {
+        for format in [Format::ClaudeCode, Format::Codex] {
+            let text = one(&format!(r#"{{"source": {source}}}"#));
+            assert_eq!(
+                problem(format, &text),
+                Problem::Entry("p".to_string(), expected.clone()),
+                "{source}"
+            );
+        }
+    }
+}
+
+/// What the entry `p` with the source `source` and the keys `keys` makes of
+/// the plugin whose files are `files`.
+fn merge(
+    source: &str,
+    keys: &str,
+    files: &[(&str, &str)],
+) -> Result<Option<plugin::Merged>, plugin::Error> {
+    let text = format!(
+        r#"{{"plugins": [{{"name": "p", "source": "{source}", "version": "2", {keys}}}]}}"#
+    );
+    let mut read = read(Format::ClaudeCode, &text).unwrap_or_else(|error| panic!("{error}"));
+    let Some(components) = read.remove(0).components else {
+        return Ok(None);
+    };
+    let files: BTreeMap<&str, &str> = files.iter().copied().collect();
+    components.merge(files.keys().copied(), |path| Ok(files[path].as_bytes()))
+}
+
+/// The manifest that [`merge`] makes, and the files that go.
+fn merged(source: &str, keys: &str, files: &[(&str, &str)]) -> (json::Value, Vec<String>) {
+    let merged = merge(source, keys, files).unwrap_or_else(|error| panic!("{error}"));
+    let merged = merged.unwrap_or_else(|| panic!("{keys} adds nothing"));
+    let manifest = json::object(&merged.manifest, MAX_FILE).unwrap();
+    (manifest, merged.removed)
+}
+
+/// The value of `key` in the manifest that [`merge`] makes, as JSON.
+fn value(keys: &str, files: &[(&str, &str)], key: &str) -> String {
+    let (manifest, _) = merged("./p", keys, files);
+    let value = manifest.get(key).unwrap_or_else(|| panic!("no {key}"));
+    json::text(value, Layout::Compact)
+}
+
+const MANIFEST: (&str, &str) = (CLAUDE_CODE, r#"{"name": "own", "version": "1"}"#);
+
+#[test]
+fn an_entry_with_no_component_changes_nothing() {
+    assert_eq!(merge("./p", r#""keywords": ["x"]"#, &[]).unwrap(), None);
+    // These count only for a plugin with no manifest.
+    let servers = r#""mcpServers": {"s": {"command": "s"}}, "strict": false"#;
+    assert_eq!(merge("./p", servers, &[MANIFEST]).unwrap(), None);
     // Codex reads an entry's other keys only for a plugin with no manifest.
-    let text = r#"{"name": "m", "plugins": [{"name": "p", "source": "./p", "skills": "./s"}]}"#;
-    let read = marketplace::read(Format::Codex, |_| Ok(text.as_bytes().to_vec())).unwrap();
-    assert_eq!(read[0].component, None);
+    let text = r#"{"plugins": [{"name": "p", "source": "./p", "skills": "./s"}]}"#;
+    assert_eq!(read(Format::Codex, text).unwrap()[0].components, None);
+}
+
+#[test]
+fn an_entry_is_the_manifest_of_a_plugin_with_none() {
+    let keys = r#""commands": "./more", "lspServers": {"l": {}}, "strict": false"#;
+    let (manifest, removed) = merged("./p", keys, &[("commands/a.md", "A")]);
+    assert_eq!(
+        json::text(&manifest, Layout::Compact),
+        r#"{"name":"p","version":"2","lspServers":{"l":{}},"commands":["./commands","./more"]}"#
+    );
+    assert!(removed.is_empty(), "{removed:?}");
+}
+
+#[test]
+fn an_entry_s_paths_add_to_the_plugin_s_own() {
+    let own = r#"{"name": "own", "agents": "./a.md", "commands": ["./c.md"]}"#;
+    let listed = [(CLAUDE_CODE, own)];
+    assert_eq!(value(r#""agents": "./b.md""#, &listed, "name"), r#""own""#);
+    assert_eq!(
+        value(r#""agents": "./b.md""#, &listed, "agents"),
+        r#"["./a.md","./b.md"]"#
+    );
+    assert_eq!(
+        value(r#""commands": "./d.md""#, &listed, "commands"),
+        r#"["./c.md","./d.md"]"#
+    );
+    // The key replaces these default locations, so they are listed too.
+    let files = [
+        MANIFEST,
+        ("agents/a.md", "A"),
+        ("output-styles/o.md", "O"),
+        ("themes/t.json", "{}"),
+    ];
+    assert_eq!(
+        value(r#""agents": "./b.md""#, &files, "agents"),
+        r#"["./agents/a.md","./b.md"]"#
+    );
+    assert_eq!(
+        value(r#""outputStyles": "./x""#, &files, "outputStyles"),
+        r#"["./output-styles","./x"]"#
+    );
+    assert_eq!(
+        value(r#""themes": "./x""#, &files, "themes"),
+        r#"["./themes","./x"]"#
+    );
+    let own = r#"{"name": "own", "experimental": {"themes": "./t"}}"#;
+    let experimental = [(CLAUDE_CODE, own)];
+    let entry = r#""experimental": {"themes": "./x"}"#;
+    assert_eq!(
+        value(entry, &experimental, "experimental"),
+        r#"{"themes":["./t","./x"]}"#
+    );
+    // A plugin that is one skill keeps it, after those that the entry adds.
+    let skill = [MANIFEST, ("SKILL.md", "S"), ("extra/SKILL.md", "E")];
+    assert_eq!(
+        value(r#""skills": "./extra""#, &skill, "skills"),
+        r#"["./extra","./"]"#
+    );
+}
+
+#[test]
+fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
+    let files = [MANIFEST, ("commands/a.md", "A"), ("commands/x/b.md", "B")];
+    let entry = r#""commands": {"go": {"source": "./go.md"}, "text": {"content": "T"}}"#;
+    assert_eq!(
+        value(entry, &files, "commands"),
+        r#"{"a":{"source":"./commands/a.md"},"x:b":{"source":"./commands/x/b.md"},"go":{"source":"./go.md"}}"#
+    );
+}
+
+#[test]
+fn an_entry_s_hooks_replace_the_plugin_s_on_the_same_event() {
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": []}], "SessionEnd": [{"hooks": []}]}}"#;
+    let entry = r#""hooks": {"Stop": [{"matcher": "entry", "hooks": []}]}"#;
+    let files = [MANIFEST, ("hooks/hooks.json", hooks)];
+    assert_eq!(
+        value(entry, &files, "hooks"),
+        r#"{"SessionEnd":[{"hooks":[]}],"Stop":[{"matcher":"entry","hooks":[]}]}"#
+    );
+    assert_eq!(merged("./p", entry, &files).1, ["hooks/hooks.json"]);
+    assert_eq!(
+        value(entry, &files[1..], "hooks"),
+        r#"{"Stop":[{"matcher":"entry","hooks":[]}]}"#
+    );
+}
+
+#[test]
+fn an_entry_for_the_root_lists_all_of_its_skills() {
+    let files = [("skills/a/SKILL.md", "A"), ("skills/b/SKILL.md", "B")];
+    let gone = |source: &str, keys: &str| merged(source, keys, &files).1;
+    assert_eq!(
+        gone("./", r#""skills": ["./skills/a"]"#),
+        ["skills/b/SKILL.md"]
+    );
+    assert!(gone("./", r#""skills": ["./skills"]"#).is_empty());
+    assert!(gone("./p", r#""skills": ["./skills/a"]"#).is_empty());
+}
+
+#[test]
+fn an_entry_that_cant_add_to_its_plugin_fails() {
+    let problem = |keys: &str, files: &[(&str, &str)]| match merge("./p", keys, files) {
+        Err(plugin::Error::Invalid { path, problem }) => {
+            assert_eq!(path, CLAUDE_CODE);
+            problem
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        problem(r#""skills": "./s", "strict": false"#, &[MANIFEST]),
+        plugin::Problem::Strict("p".to_string())
+    );
+    let folders = [MANIFEST, ("agents/team/a.md", "A")];
+    assert_eq!(
+        problem(r#""agents": "./b.md""#, &folders),
+        plugin::Problem::Folders
+    );
+    assert_eq!(
+        problem(r#""hooks": {"Stop": 3}"#, &[MANIFEST]),
+        plugin::Problem::Event("Stop".to_string())
+    );
+    assert!(matches!(
+        problem(r#""agents": 3"#, &[MANIFEST]),
+        plugin::Problem::Kind("agents", _)
+    ));
+}
+
+/// The manifest that [`merge`] makes reads as any other does.
+#[test]
+fn a_merged_plugin_reads_as_one_with_that_manifest() {
+    let skill = |name: &str| format!("---\nname: {name}\ndescription: Does {name}.\n---\n{name}\n");
+    let (one, two) = (skill("one"), skill("two"));
+    let mut files = vec![
+        ("skills/one/SKILL.md", one.as_str()),
+        ("extra/two/SKILL.md", two.as_str()),
+        ("commands/a.md", "A"),
+        ("b.md", "B"),
+    ];
+    let keys = r#""skills": "./extra", "commands": "./b.md""#;
+    let merged = merge("./p", keys, &files).unwrap().unwrap();
+    let manifest = String::from_utf8(merged.manifest).unwrap();
+    files.push((CLAUDE_CODE, &manifest));
+    let files: BTreeMap<&str, &str> = files.into_iter().collect();
+    let read = plugin::read("dir", files.keys().copied(), Harness::Claude, |path| {
+        Ok(files[path].as_bytes())
+    });
+    let read = read.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(read.name, "p");
+    let skills: Vec<&str> = read.skills.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(skills, ["one", "two"]);
+    let commands: Vec<&str> = read.commands.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(commands, ["a", "b"]);
 }
 
 #[test]

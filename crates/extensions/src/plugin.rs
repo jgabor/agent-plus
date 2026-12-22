@@ -45,6 +45,9 @@ use crate::json::{self, Value};
 use crate::mcp::{self, Server};
 use crate::skill::{self, Field, Skill};
 
+mod entry;
+pub use entry::{Components, Merged};
+
 /// Claude Code's manifest.
 pub const CLAUDE_CODE: &str = ".claude-plugin/plugin.json";
 /// The Agent Plugins manifest, at the plugin's root.
@@ -426,6 +429,12 @@ pub enum Problem {
     /// A command in the manifest's `commands` object that sets both
     /// `source` and `content`, or neither.
     Command(String),
+    /// The plugin and its marketplace entry, which has this name, both set
+    /// components, and the entry's `strict` is false.
+    Strict(String),
+    /// A marketplace entry adds subagents to a plugin that has some in
+    /// folders of `agents/`, whose names a manifest can't give.
+    Folders,
 }
 
 /// Reads the plugin in a directory named `directory`, whose files are
@@ -452,15 +461,7 @@ pub fn read<'a, R: io::Read>(
     target: Harness,
     open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Plugin, Error> {
-    let mut source = Source {
-        directory,
-        target,
-        files: paths.into_iter().collect(),
-        open,
-        named: BTreeSet::new(),
-        taken: BTreeSet::new(),
-        parts: Parts::default(),
-    };
+    let mut source = Source::new(directory, target, paths.into_iter().collect(), open);
     let root = match source.files.contains(ROOT) {
         true => Some(source.json(ROOT)),
         false => None,
@@ -562,6 +563,23 @@ struct Parts {
 }
 
 impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
+    fn new(
+        directory: &'a str,
+        target: Harness,
+        files: BTreeSet<&'a str>,
+        open: O,
+    ) -> Source<'a, O> {
+        Source {
+            directory,
+            target,
+            files,
+            open,
+            named: BTreeSet::new(),
+            taken: BTreeSet::new(),
+            parts: Parts::default(),
+        }
+    }
+
     /// Reads a plugin with Claude Code's manifest, or with none, and returns
     /// its name and version. Its `skills` adds to `skills/`, `commands` and
     /// `agents` replace their folders, and `hooks` and `mcpServers` add to
@@ -644,30 +662,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
 
-        if self.files.contains(HOOKS) {
-            self.hooks_file(HOOKS, false)?;
-        }
-        if let Some(value) = key("hooks") {
-            let what = "a path, a hooks object, or a list of them";
-            let values = match value {
-                Value::Array(values) => values.as_slice(),
-                value => std::slice::from_ref(value),
-            };
-            for value in values {
-                match value {
-                    Value::String(raw) => {
-                        if let Some(file) = self.file(raw).map_err(at)? {
-                            self.hooks_file(&file, false)?;
-                        }
-                    }
-                    Value::Object(_) => {
-                        let hooks = events(value).map_err(at)?;
-                        self.parts.hooks.extend(hooks);
-                    }
-                    _ => return Err(at(Problem::Kind("hooks", what))),
-                }
-            }
-        }
+        self.claude_hooks(key("hooks"))?;
 
         self.default_servers(mcp::Format::ClaudeCode)?;
         if let Some(value) = key("mcpServers") {
@@ -1147,6 +1142,37 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
         let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
         (self.parts.agents).push(Agent::read(file, folders, None, &bytes));
+        Ok(())
+    }
+
+    /// Claude Code's hooks: those in `hooks/hooks.json`, and those in `value`,
+    /// a manifest's `hooks`, which adds to them.
+    fn claude_hooks(&mut self, value: Option<&Value>) -> Result<(), Error> {
+        let at = |problem| invalid(CLAUDE_CODE, problem);
+        if self.files.contains(HOOKS) {
+            self.hooks_file(HOOKS, false)?;
+        }
+        if let Some(value) = value {
+            let what = "a path, a hooks object, or a list of them";
+            let values = match value {
+                Value::Array(values) => values.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            for value in values {
+                match value {
+                    Value::String(raw) => {
+                        if let Some(file) = self.file(raw).map_err(at)? {
+                            self.hooks_file(&file, false)?;
+                        }
+                    }
+                    Value::Object(_) => {
+                        let hooks = events(value).map_err(at)?;
+                        self.parts.hooks.extend(hooks);
+                    }
+                    _ => return Err(at(Problem::Kind("hooks", what))),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1735,6 +1761,14 @@ impl fmt::Display for Problem {
             Problem::Command(name) => write!(
                 f,
                 "the command `{name}` must be an object that sets one of `source` and `content`"
+            ),
+            Problem::Strict(name) => write!(
+                f,
+                "both set components of `{name}`, which the entry's `strict` doesn't allow"
+            ),
+            Problem::Folders => write!(
+                f,
+                "the plugin keeps subagents in folders of `agents/`, so the entry can't add any"
             ),
         }
     }

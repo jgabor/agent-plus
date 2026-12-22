@@ -34,11 +34,13 @@
 //! format, where the adapter keeps them, as `ap::add` says, and the harness
 //! configuration turns them on for a harness that reads that from a file. A
 //! remote one resolves, is fetched, and is read from the download cache as a
-//! remote `SKILL` is. Two components that the harness shows by one
-//! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a
-//! local source, an `MCP` with a remote one, and the instructions that need
-//! any other fetch, fail. The build lists the hosts in the URLs
-//! of the servers the harness registers, each with a rule for it if
+//! remote `SKILL` is. So is each other repository that the entry of a plugin
+//! it picks from a marketplace names, once the marketplace can be read, and
+//! your git credentials for it are a grant of their own. Two components that
+//! the harness shows by one name, from any `PLUGIN`, `SKILL`, or `MCP` lines,
+//! fail. A `REPO` with a local source, an `MCP` with a remote one, and the
+//! instructions that need any other fetch, fail. The build lists the hosts in
+//! the URLs of the servers the harness registers, each with a rule for it if
 //! `NETWORK` denies it.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
@@ -51,7 +53,7 @@
 //! does, and reads outside the build context only what you approved.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -825,9 +827,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let mut grants =
         ap::approval::grants(&instructions, |text| resolved.get(text)).map_err(report)?;
     // A source that the lock says needed your git credentials needs them
-    // again, so you approve them before anything is fetched.
-    let named: Vec<String> = remotes(&instructions)
-        .into_iter()
+    // again, so you approve them before anything is fetched. Another
+    // repository, which a marketplace that isn't in the download cache names,
+    // is found only once that is fetched, and is approved then.
+    let mut elsewhere = first.elsewhere;
+    let named: Vec<String> = (remotes(&instructions).into_iter())
+        .chain(elsewhere.iter().cloned())
         .map(|line| line.remote.repository)
         .collect();
     for locked in &lock.sources {
@@ -870,13 +875,18 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let agent = Settings::read(&instructions).map_err(report)?.agent;
     let cache = places.cache()?;
     let lock_path = context.join("Agentfile.lock");
-    let settle = |lock: &Lock, approving: &mut Approving| {
-        settle_sources(&instructions, lock, cache, approving).map_err(|(line, error)| match line {
-            Some(line) => at(line, &error),
-            None => error,
-        })
+    let settle = |elsewhere: &[RemoteLine], whole, lock: &Lock, approving: &mut Approving| {
+        let remotes = remotes(&instructions);
+        let harness = agent.harness;
+        settle_sources(remotes, elsewhere, whole, harness, lock, cache, approving).map_err(
+            |(line, error)| match line {
+                Some(line) => at(line, &error),
+                None => error,
+            },
+        )
     };
-    let sources = settle(&lock, &mut approving)?;
+    let whole = first.left_out.is_none();
+    let sources = settle(&elsewhere, whole, &lock, &mut approving)?;
     let sources_changed = sources != on_disk;
     // Whether the sources settled differently from the lock the first plan
     // used, which for `ap update` holds no source.
@@ -917,11 +927,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // A changed lock plans the layers again, with the harness it locks, and
     // so does a plan that left out a remote `SKILL` or `PLUGIN` that only now
     // is in the download cache.
-    let mut planned = (!changed && first.left_out.is_none()).then_some((
-        first.layers,
-        first.prompted,
-        first.hints,
-    ));
+    let mut planned = (!changed && whole).then_some((first.layers, first.prompted, first.hints));
     let mut use_cache = true;
     // Whether a source's layer only now needed your git credentials.
     let mut marked = false;
@@ -944,6 +950,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                         "the download cache doesn't hold the commit that was just fetched";
                     return Err(at(line, &missing));
                 }
+                elsewhere = again.elsewhere;
                 // What was left out can warn only now.
                 let new: Vec<Error> = (again.warnings.into_iter())
                     .filter(|warning| !warned.contains(warning))
@@ -989,8 +996,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         // A `SKILL` or a `PLUGIN` from it was read from a fetch without them,
         // so it is fetched again with them, and the layers are planned again.
         let read = |line: &RemoteLine| line.read && needed.contains(&line.remote.repository);
-        if remotes(&instructions).iter().any(read) {
-            lock.sources = settle(&lock, &mut approving)?;
+        if (remotes(&instructions).iter().chain(&elsewhere)).any(read) {
+            lock.sources = settle(&elsewhere, true, &lock, &mut approving)?;
             continue;
         }
         let agent = ::store::Agent {
@@ -1094,6 +1101,22 @@ impl Approving<'_> {
             self.approve()?;
         }
         Ok(attempt(Credentials::Yours))
+    }
+
+    /// Fetches `commit` from `repository` into the download cache `cache`,
+    /// without its history, as [`Approving::anonymous_first`] does unless it
+    /// is known to need your credentials.
+    fn fetch(
+        &mut self,
+        repository: &str,
+        commit: &::git::Id,
+        cache: &Path,
+    ) -> Result<io::Result<PathBuf>, String> {
+        let fetch = |credentials| source::fetch(repository, commit, false, cache, credentials);
+        match self.needs(repository) {
+            true => Ok(fetch(Credentials::Yours)),
+            false => self.anonymous_first(repository, fetch),
+        }
     }
 
     /// Whether the source with `repository` needs your git credentials.
@@ -2217,6 +2240,7 @@ fn plan(
     }
     // Each plugin, in order.
     let mut plugins = Vec::new();
+    let mut elsewhere = Vec::new();
     // Each registered MCP server, from `MCP` or `PLUGIN`, with its line
     // and optional plugin name.
     let mut registered_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
@@ -2224,6 +2248,10 @@ fn plan(
         let line = plugin.line;
         let first = plugins.len() + 1;
         let limit = resolved.limit();
+        let mut fetched = |resolved: &mut Resolved, remote: &agentfile::Remote| {
+            fetched(resolved, cached, &mut left_out, line, "PLUGIN", remote)
+        };
+        let mut others = Vec::new();
         let (layer, shown) = match &plugin.source {
             Source::Local(path) => {
                 let Some(host) = resolved.read(path, line) else {
@@ -2231,15 +2259,25 @@ fn plan(
                     resolved.cost_not_checked(line, "PLUGIN", path);
                     continue;
                 };
+                let mut elsewhere = |remote: &agentfile::Remote| {
+                    others.push(remote.clone());
+                    fetched(resolved, remote)
+                };
                 let layer = host.and_then(|host| {
-                    add::Layer::plugins_limited(path, &plugin.names, &host, harness, first, limit)
+                    add::Layer::plugins_limited(
+                        path,
+                        &plugin.names,
+                        &host,
+                        harness,
+                        first,
+                        limit,
+                        &mut elsewhere,
+                    )
                 });
                 (layer, path.clone())
             }
             Source::Remote(remote) => {
-                let Some((locked, fetched)) =
-                    fetched(resolved, cached, &mut left_out, line, "PLUGIN", remote)
-                else {
+                let Some((locked, directory)) = fetched(resolved, remote) else {
                     unread_servers = true;
                     continue;
                 };
@@ -2247,20 +2285,32 @@ fn plan(
                     remote,
                     locked,
                     &plugin.names,
-                    &fetched,
+                    &directory,
                     harness,
                     first,
                     limit,
+                    &mut |remote| {
+                        others.push(remote.clone());
+                        fetched(resolved, remote)
+                    },
                 );
-                let layer = layer.map_err(|error| match add::past_size(&error) {
-                    Some(_) => error,
-                    None => io::Error::other(format!("{}: {error}", remote.repository)),
-                });
                 (layer, remote_source(remote))
             }
         };
+        elsewhere.extend(others.into_iter().map(|remote| RemoteLine {
+            line,
+            remote,
+            history: false,
+            read: true,
+            names: Vec::new(),
+        }));
         let (layer, found) = match layer {
-            Ok(read) => read,
+            Ok(Some(read)) => read,
+            // Another repository that it needs isn't fetched yet.
+            Ok(None) => {
+                unread_servers = true;
+                continue;
+            }
             Err(error) => {
                 if resolved.past_size(line, &error) {
                     unread_servers = true;
@@ -2641,6 +2691,7 @@ fn plan(
         warnings,
         prompted: prompt.is_some(),
         left_out,
+        elsewhere,
         hints,
     })
 }
@@ -2947,11 +2998,17 @@ struct Plan {
     /// out, because the lock doesn't pin it or the download cache doesn't
     /// hold its commit, and only a fetch can read it.
     left_out: Option<usize>,
+    /// Each other repository that a plugin a `PLUGIN` picks from its
+    /// marketplace is in, in line order, unless `left_out` kept the
+    /// marketplace from being read.
+    elsewhere: Vec<RemoteLine>,
     /// What `ap build` prints after the layers, from [`hints`].
     hints: Vec<String>,
 }
 
-/// A `REPO`, `SKILL`, or `PLUGIN` line with a remote source.
+/// A `REPO`, `SKILL`, or `PLUGIN` line with a remote source, or another
+/// repository that a `PLUGIN` line's marketplace names.
+#[derive(Clone)]
 struct RemoteLine {
     line: usize,
     remote: agentfile::Remote,
@@ -2960,23 +3017,27 @@ struct RemoteLine {
     /// Whether it is a `SKILL` or a `PLUGIN`, which is read from its fetch to
     /// plan the layers.
     read: bool,
+    /// The plugins that a `PLUGIN` picks from its marketplace.
+    names: Vec<String>,
 }
 
 /// Each `REPO`, `SKILL`, and `PLUGIN` with a remote source, in line order.
 fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     let sources = Sources::read(instructions).unwrap_or_default();
-    let repos =
-        (sources.repo.into_iter()).map(|repo| (repo.line, repo.source, repo.history, false));
-    let skills = (sources.skill.into_iter()).map(|skill| (skill.line, skill.source, false, true));
-    let plugins =
-        (sources.plugin.into_iter()).map(|plugin| (plugin.line, plugin.source, false, true));
+    let repos = (sources.repo.into_iter())
+        .map(|repo| (repo.line, repo.source, repo.history, false, Vec::new()));
+    let skills = (sources.skill.into_iter())
+        .map(|skill| (skill.line, skill.source, false, true, Vec::new()));
+    let plugins = (sources.plugin.into_iter())
+        .map(|plugin| (plugin.line, plugin.source, false, true, plugin.names));
     let mut remotes: Vec<RemoteLine> = (repos.chain(skills).chain(plugins))
-        .filter_map(|(line, source, history, read)| match source {
+        .filter_map(|(line, source, history, read, names)| match source {
             Source::Remote(remote) => Some(RemoteLine {
                 line,
                 remote,
                 history,
                 read,
+                names,
             }),
             Source::Local(_) => None,
         })
@@ -2985,15 +3046,21 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     remotes
 }
 
-/// What the lock pins for each `REPO`, `SKILL`, and `PLUGIN` with a remote
-/// source, in line order, one for each repository and ref. A source the lock
-/// doesn't pin resolves, and its commit is fetched into the download cache
-/// `cache`, with your git credentials if `approving` approves them. So is the
-/// commit of each `SKILL` and `PLUGIN` that the cache doesn't hold, with your
-/// credentials when the source needs them. An error comes with its line, and
-/// a refusal of your credentials with none.
+/// What the lock pins for each of `remotes`, and for each other repository
+/// that a marketplace in them names for `harness`, right after it. There is
+/// one for each repository and ref, in that order. `elsewhere` has those that
+/// the plan knows, for a marketplace on the host, or for each when the plan
+/// is `whole`. A source the lock doesn't pin resolves, and its commit is
+/// fetched into the download cache `cache`, with your git credentials if
+/// `approving` approves them. So is the commit of each `SKILL` and `PLUGIN`
+/// that the cache doesn't hold, with your credentials when the source needs
+/// them. An error comes with its line, and a refusal of your credentials with
+/// none.
 fn settle_sources(
-    instructions: &[Instruction],
+    remotes: Vec<RemoteLine>,
+    elsewhere: &[RemoteLine],
+    whole: bool,
+    harness: Harness,
     lock: &Lock,
     cache: &Path,
     approving: &mut Approving,
@@ -3001,21 +3068,36 @@ fn settle_sources(
     let mut settled: Vec<lock::Source> = Vec::new();
     // The line, repository, and commit of each `SKILL` and `PLUGIN`.
     let mut reads = Vec::new();
-    for RemoteLine {
+    // A marketplace that the plan may not have read is read here instead.
+    let unread = |line: usize| !whole && remotes.iter().any(|remote| remote.line == line);
+    let known = elsewhere.iter().filter(|other| !unread(other.line));
+    let mut lines: Vec<RemoteLine> = remotes.iter().chain(known).cloned().collect();
+    lines.sort_by_key(|remote| remote.line);
+    let mut lines = VecDeque::from(lines);
+    while let Some(RemoteLine {
         line,
         remote,
         history,
         read,
-    } in remotes(instructions)
+        names,
+    }) = lines.pop_front()
     {
         let repository = &remote.repository;
         let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
         let failed = |error: io::Error| (Some(line), format!("{repository}: {error}"));
+        let refused = |refused| (None, refused);
         let earlier = (settled.iter())
             .find(|source| &source.repository == repository && source.reference == reference);
-        let commit = match (earlier, lock.source(repository, reference)) {
-            (Some(earlier), _) => earlier.resolved.commit,
+        let pinned = match (earlier, lock.source(repository, reference)) {
+            (Some(earlier), _) => earlier.clone(),
             (None, locked) => {
+                // Only another repository that the first plan didn't know
+                // isn't approved yet.
+                if locked.is_some_and(|locked| locked.credentials)
+                    && approving.grants.credential(repository)
+                {
+                    approving.approve().map_err(refused)?;
+                }
                 let resolved = match locked {
                     Some(locked) => locked.resolved.clone(),
                     // A new resolution is fetched before the lock records
@@ -3033,21 +3115,38 @@ fn settle_sources(
                             )?;
                             Ok(resolved)
                         })
-                        .map_err(|refused| (None, refused))?)
+                        .map_err(refused)?)
                     .map_err(failed)?,
                 };
-                let commit = resolved.commit;
-                settled.push(lock::Source {
+                let source = lock::Source {
                     repository: repository.clone(),
                     reference: reference.to_string(),
                     resolved,
                     credentials: false,
-                });
-                commit
+                };
+                settled.push(source.clone());
+                source
             }
         };
+        let commit = pinned.resolved.commit;
+        if unread(line) && !names.is_empty() {
+            let fetched = approving
+                .fetch(repository, &commit, cache)
+                .map_err(refused)?
+                .map_err(failed)?;
+            let others = add::Layer::elsewhere(&remote, &pinned, &names, &fetched, harness);
+            for remote in others.into_iter().rev() {
+                lines.push_front(RemoteLine {
+                    line,
+                    remote,
+                    history: false,
+                    read: true,
+                    names: Vec::new(),
+                });
+            }
+        }
         if read {
-            reads.push((line, repository.clone(), commit));
+            reads.push((line, remote.repository, commit));
         }
     }
     // Each of those is read from a fetch of its one commit, which the cache
@@ -3056,14 +3155,10 @@ fn settle_sources(
     loop {
         let needed = approving.grants.credentials.len();
         for (line, repository, commit) in &reads {
-            let fetch = |credentials| source::fetch(repository, commit, false, cache, credentials);
-            let fetched = match approving.needs(repository) {
-                true => fetch(Credentials::Yours),
-                false => approving
-                    .anonymous_first(repository, fetch)
-                    .map_err(|refused| (None, refused))?,
-            };
-            fetched.map_err(|error| (Some(*line), format!("{repository}: {error}")))?;
+            approving
+                .fetch(repository, commit, cache)
+                .map_err(|refused| (None, refused))?
+                .map_err(|error| (Some(*line), format!("{repository}: {error}")))?;
         }
         if approving.grants.credentials.len() == needed {
             break;

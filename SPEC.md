@@ -2469,6 +2469,39 @@ PLUGIN anthropics/claude-plugins-official context7 github
 - `ap build` does not fetch a remote source's submodules, so the plugin is
   installed without their files.
 
+A marketplace's entry can name a plugin in another git repository.
+`ap build` fetches that repository as it fetches a remote source, and the
+lockfile records its commit.
+
+| Kind | Needs | Takes |
+|---|---|---|
+| `github` | `repo` | `ref`, `sha` |
+| `url` | `url` | `path`, `ref`, `sha` |
+| `git-subdir` | `url`, `path` | `ref`, `sha` |
+
+- A `sha` counts before a `ref`, and without either it is the default branch.
+- `path` is the plugin's directory in the repository.
+- `repo` is `owner/repo` on GitHub, and so can `url` be.
+- A plugin there with no manifest is named after its entry.
+- An error in a plugin there names that repository.
+- An entry with any other kind of source, such as an npm package, is an error
+  that names the plugin and the kind.
+- Your git credentials for that repository are a [grant](#grants) of its own,
+  which the grant for the marketplace doesn't cover.
+
+The keys `commands`, `agents`, `skills`, `hooks`, `outputStyles`, and `themes`
+of a Claude Code marketplace's entry add to its plugin's components, as Claude
+Code reads them.
+
+- The hooks on an event in the entry replace the plugin's own on that event.
+- When the plugin has no `.claude-plugin/plugin.json`, the entry is its
+  manifest, so its hooks replace all of the plugin's own, and its
+  `mcpServers`, `lspServers`, `userConfig`, and `channels` count too.
+- An entry that sets `strict` to false, and any of those keys, is an error
+  when its plugin has that manifest.
+- An entry whose source is the marketplace's root, and that sets `skills`,
+  gives its plugin only the skills that it lists.
+
 Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error
 that names the source.
 
@@ -2479,6 +2512,9 @@ that names the source.
 | 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too |
 | 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+
+For a `PLUGIN` whose names pick a plugin in another repository, the limits
+count that repository too.
 
 Recognized formats:
 

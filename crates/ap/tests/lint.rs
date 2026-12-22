@@ -502,6 +502,61 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     );
 }
 
+/// Another repository that a marketplace's entry names is read as one that a
+/// `PLUGIN` names, whether the marketplace is remote or local.
+// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
+// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+#[test]
+fn another_repository_that_a_marketplace_names_is_read_from_the_download_cache() {
+    let scratch = Scratch::new("elsewhere");
+    let long = skill_md("report", &numbered("R", 497));
+    let report = "tools/skills/report/SKILL.md";
+    let tools_url = "https://github.com/plugged/tools";
+    let tools = cached(&scratch, tools_url, &[&[(report, &long)]], false);
+    let private_url = "https://github.com/plugged/private";
+    let private = cached(&scratch, private_url, &[&[(report, &long)]], true);
+    let entry = |name: &str| {
+        format!(
+            r#"{{"name":"{name}","source":{{"source":"git-subdir","url":"plugged/{name}","path":"tools"}}}}"#
+        )
+    };
+    let entries = ["tools", "private", "other"].map(entry).join(",");
+    let marketplace = format!(r#"{{"name":"m","plugins":[{entries}]}}"#);
+    let file = ".claude-plugin/marketplace.json";
+    let url = "https://github.com/plugged/market";
+    let market = cached(&scratch, url, &[&[(file, &marketplace)]], false);
+    scratch.write(&[
+        (&format!("market/{file}"), &marketplace),
+        (
+            "Agentfile",
+            "AGENT claude\nPLUGIN plugged/market tools\nPLUGIN ./market private\n\
+             PLUGIN ./market other\n",
+        ),
+        (
+            "Agentfile.lock",
+            &format!(
+                "SOURCE {url} HEAD refs/heads/main {}\n\
+                 SOURCE {tools_url} HEAD refs/heads/main {}\n\
+                 SOURCE {private_url} HEAD refs/heads/main {} credentials\n",
+                market[0], tools[0], private[0]
+            ),
+        ),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
+            format!(
+                "Agentfile:3: warning: not checked: {private_url} needs your git credentials, and \
+                 the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
+            ),
+            "Agentfile:4: warning: not checked: Agentfile.lock doesn't pin \
+             https://github.com/plugged/other. Run `ap build` to fetch it"
+                .to_string(),
+        ]
+    );
+}
+
 // spec(ap lint): One thing gets one `not checked` warning, however many rules needed it.
 #[test]
 fn one_source_gets_one_not_checked_warning() {

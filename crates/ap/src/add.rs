@@ -10,11 +10,12 @@
 //! A `PLUGIN` with a remote source is read the same way from the commit's
 //! tree, which [`crate::source`] reads. A file of it that nothing here looks
 //! at stays the name of its blob, which the key takes in place of its bytes,
-//! and is read only as the image is written.
+//! and is read only as the image is written. So is a plugin in another
+//! repository, which an entry of a marketplace names.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::fs::File;
@@ -22,16 +23,17 @@ use std::io::{self, Cursor, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{Add, Harness};
+use extensions::plugin::CLAUDE_CODE;
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::gitignore::Gitignore;
 use crate::paths::HostPath;
 use crate::pending::{beneath, join};
-use crate::source::{self, Blobs, Tree};
+use crate::source::{self, Blobs, Budget, Fetched, Tree};
 
 /// The mode of a directory the guest path needs above the content.
 const PARENT: u16 = 0o755;
@@ -111,7 +113,7 @@ pub struct Layer {
     /// they were found, with as much of its `SKILL.md` as `ap lint` reads.
     pub texts: Vec<(String, Vec<u8>)>,
     root: BTreeMap<Vec<u8>, Entry>,
-    /// What reads the [`Data::Blob`]s of a remote `PLUGIN`.
+    /// What reads the [`Data::Blob`]s of a `PLUGIN`, when it has any.
     blobs: Option<Blobs>,
 }
 
@@ -126,8 +128,8 @@ pub(crate) enum Entry {
 #[derive(Clone)]
 pub(crate) enum Data {
     Read(Vec<u8>),
-    /// The blob of a remote `PLUGIN`'s commit that has the bytes.
-    Blob(git::Id),
+    /// The blob that has the bytes, in a repository that a `PLUGIN` reads.
+    Blob(Rc<Fetched>, git::Id),
 }
 
 /// A plugin that [`Layer::plugins_limited`] or [`Layer::remote_plugins`]
@@ -142,14 +144,48 @@ pub struct ReadPlugin {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// What the lock pins for another repository that a marketplace's entry
+/// names, and the fetch of its commit in the download cache. `None` when
+/// there is no such pin or fetch, so that the `PLUGIN` can't be read yet.
+pub type Elsewhere<'a, 'l> =
+    dyn FnMut(&agentfile::Remote) -> Option<(&'l crate::lock::Source, PathBuf)> + 'a;
+
 /// What a `PLUGIN` line's plugins put in the image.
+#[derive(Default)]
 struct Plugins {
-    /// The adapter's plugins directory.
-    content: Entry,
+    /// What the adapter's plugins directory holds.
+    children: BTreeMap<Vec<u8>, Entry>,
     /// What goes outside it, from the root.
     outside: BTreeMap<Vec<u8>, Entry>,
     warnings: Vec<String>,
     read: Vec<ReadPlugin>,
+    /// How many entries the plugins have.
+    placed: u64,
+    /// Each other repository that a plugin is from, and whether your
+    /// credentials fetched it.
+    elsewhere: Vec<(Tree, bool)>,
+    /// Whether any plugin can hold a blob of a repository.
+    is_remote: bool,
+}
+
+/// A tree that plugins are read from, whose top has the mode `mode`.
+#[derive(Clone, Copy)]
+struct Top<'a> {
+    origin: Origin<'a>,
+    mode: u16,
+    entries: &'a BTreeMap<Vec<u8>, Entry>,
+}
+
+/// A plugin to install.
+struct Pick {
+    /// The other repository that it is in, by its place in the list of them.
+    elsewhere: Option<usize>,
+    /// Its directory in the tree.
+    dir: String,
+    /// The name it takes without a manifest.
+    name: String,
+    /// What its marketplace's entry adds to it.
+    components: Option<extensions::plugin::Components>,
 }
 
 impl Layer {
@@ -335,8 +371,9 @@ impl Layer {
     /// `first` counts from 1. The directory is captured as [`Layer::read`]
     /// captures one for `ADD`. Without names, the source is one plugin.
     /// With names, it is a marketplace, read from the harness's own manifest
-    /// first, and the names pick its entries, each a directory in it. A
-    /// plugin in the harness's own format is put there as it is, with the
+    /// first, and the names pick its entries, each a directory in it, or in
+    /// another repository, which fails here. A plugin in the harness's own
+    /// format is put there as it is, with the
     /// manifest the adapter gives one that needs it, and one in another
     /// format as [`crate::adapter::plugin::translate`] renders it, as
     /// SPEC.md's `PLUGIN` says, which can put a component outside the plugins
@@ -351,7 +388,10 @@ impl Layer {
         harness: Harness,
         first: usize,
     ) -> io::Result<(Layer, Vec<extensions::plugin::Plugin>)> {
-        let (layer, read) = Layer::plugins_limited(source, names, host, harness, first, None)?;
+        let elsewhere = &mut |_: &_| None;
+        let read = Layer::plugins_limited(source, names, host, harness, first, None, elsewhere)?;
+        let missing = || io::Error::other("a plugin is in another repository");
+        let (layer, read) = read.ok_or_else(missing)?;
         Ok((layer, read.into_iter().map(|one| one.plugin).collect()))
     }
 
@@ -360,7 +400,9 @@ impl Layer {
     /// each up to `limit + 1` bytes. Any file other than a `SKILL.md` longer
     /// than `limit` fails with [`past_size`]. A `SKILL.md` longer than `limit`
     /// is kept in the plugin's `texts` for `ap lint`, and left out of its
-    /// `skills`.
+    /// `skills`. A plugin that an entry names in another repository is read
+    /// from where `elsewhere`, which is asked about each, has it. It is `None`
+    /// when `elsewhere` doesn't have them all.
     pub fn plugins_limited(
         source: &str,
         names: &[String],
@@ -368,30 +410,35 @@ impl Layer {
         harness: Harness,
         first: usize,
         limit: Option<usize>,
-    ) -> io::Result<(Layer, Vec<ReadPlugin>)> {
+        elsewhere: &mut Elsewhere,
+    ) -> io::Result<Option<(Layer, Vec<ReadPlugin>)>> {
         let (walk, mode, entries) = source_dir(host, limit)?;
-        let plugins = read_plugins(Origin::Host(&walk), mode, &entries, names, harness, first)?;
-        let mut layer = Layer::with_outside(
-            &walk.ignores,
-            crate::adapter::plugins(harness),
-            Some(plugins.content),
-            plugins.outside,
-            |hash| {
-                field(hash, b"PLUGIN");
-                field(hash, source.as_bytes());
-                field_each(hash, names);
-            },
-        );
-        layer.warnings = walk.warnings;
-        layer.warnings.extend(plugins.warnings);
-        Ok((layer, plugins.read))
+        let top = Top {
+            origin: Origin::Host(&walk),
+            mode,
+            entries: &entries,
+        };
+        let budget = Budget::new();
+        let Some(plugins) = read_plugins(top, &budget, names, harness, first, elsewhere)? else {
+            return Ok(None);
+        };
+        let head = |hash: &mut Sha256Context| {
+            field(hash, b"PLUGIN");
+            field(hash, source.as_bytes());
+            field_each(hash, names);
+        };
+        let (mut layer, read) = Layer::of_plugins(plugins, &walk.ignores, harness, source, head);
+        layer.warnings.splice(..0, walk.warnings);
+        Ok(Some((layer, read)))
     }
 
     /// As [`Layer::plugins_limited`], for a `PLUGIN` whose source is `remote`,
     /// which the lock pins as `locked`, read from the bare repository
     /// `fetched`, which holds its commit. The plugins are read from the
     /// commit's tree below the source's subdirectory, as [`source::Tree`]
-    /// reads it, which bounds what the remote sends.
+    /// reads it, which bounds what the remote sends. An error names the
+    /// repository that it is about.
+    #[allow(clippy::too_many_arguments)]
     pub fn remote_plugins(
         remote: &agentfile::Remote,
         locked: &crate::lock::Source,
@@ -400,34 +447,91 @@ impl Layer {
         harness: Harness,
         first: usize,
         limit: Option<usize>,
-    ) -> io::Result<(Layer, Vec<ReadPlugin>)> {
-        let commit = &locked.resolved.commit;
-        let (tree, entries) = Tree::read(remote, commit, fetched, limit)?;
-        let plugins = read_plugins(
-            Origin::Commit(&tree),
-            PARENT,
-            &entries,
-            names,
-            harness,
-            first,
-        )?;
-        let mut layer = Layer::with_outside(
+        elsewhere: &mut Elsewhere,
+    ) -> io::Result<Option<(Layer, Vec<ReadPlugin>)>> {
+        let budget = Budget::new();
+        let (tree, entries) = remote_tree(remote, locked, fetched, limit, &budget)?;
+        // One of its own is past the limit only if the tree wasn't read.
+        (budget.indexes(fetched)).map_err(|error| about(tree.url(), error))?;
+        let top = Top {
+            origin: Origin::Commit(&tree),
+            mode: PARENT,
+            entries: &entries,
+        };
+        let Some(plugins) = read_plugins(top, &budget, names, harness, first, elsewhere)? else {
+            return Ok(None);
+        };
+        let head = |hash: &mut Sha256Context| {
+            field(hash, b"remote PLUGIN");
+            tree_fields(hash, &tree, locked.credentials);
+            field_each(hash, names);
+        };
+        Ok(Some(Layer::of_plugins(
+            plugins,
             &[],
+            harness,
+            tree.url(),
+            head,
+        )))
+    }
+
+    /// The other repositories that the plugins `names` of the marketplace at
+    /// `remote` are in, which the lock pins as `locked`, read from the bare
+    /// repository `fetched`. What stops the marketplace from being read, or a
+    /// name from being found, is an error of [`Layer::remote_plugins`], and
+    /// gives none here.
+    pub fn elsewhere(
+        remote: &agentfile::Remote,
+        locked: &crate::lock::Source,
+        names: &[String],
+        fetched: &Path,
+        harness: Harness,
+    ) -> Vec<agentfile::Remote> {
+        let mut found = Vec::new();
+        if let Ok((tree, entries)) = remote_tree(remote, locked, fetched, None, &Budget::new()) {
+            let mut files = BTreeMap::new();
+            list_files(&entries, &mut Vec::new(), &mut files);
+            let top = Top {
+                origin: Origin::Commit(&tree),
+                mode: PARENT,
+                entries: &entries,
+            };
+            let reader = Reader::new(&files, top.origin);
+            let _ = pick_plugins(top, &reader, names, harness, &mut |remote| {
+                found.push(remote.clone());
+                None
+            });
+        }
+        found
+    }
+
+    /// The layer that puts `plugins` where `harness` keeps them, from a
+    /// `PLUGIN` whose source is shown as `source`. Its key starts with what
+    /// `head` adds.
+    fn of_plugins(
+        plugins: Plugins,
+        ignores: &[(Vec<u8>, Vec<u8>)],
+        harness: Harness,
+        source: &str,
+        head: impl FnOnce(&mut Sha256Context),
+    ) -> (Layer, Vec<ReadPlugin>) {
+        let elsewhere = plugins.elsewhere;
+        let mut layer = Layer::with_outside(
+            ignores,
             crate::adapter::plugins(harness),
-            Some(plugins.content),
+            Some(Entry::Dir(PARENT, plugins.children)),
             plugins.outside,
             |hash| {
-                field(hash, b"remote PLUGIN");
-                field(hash, tree.url().as_bytes());
-                field(hash, &commit.0);
-                field(hash, tree.subdirectory().as_bytes());
-                hash.update(&[u8::from(locked.credentials)]);
-                field_each(hash, names);
+                head(hash);
+                hash.update(&(elsewhere.len() as u64).to_le_bytes());
+                for (tree, credentials) in &elsewhere {
+                    tree_fields(hash, tree, *credentials);
+                }
             },
         );
         layer.warnings = plugins.warnings;
-        layer.blobs = Some(tree.blobs());
-        Ok((layer, plugins.read))
+        layer.blobs = plugins.is_remote.then(|| Blobs::new(source));
+        (layer, plugins.read)
     }
 
     /// Whether the content has a file or a symlink at `path`, which is
@@ -503,49 +607,136 @@ impl Layer {
         }
     }
 
-    /// The layer as an uncompressed EROFS image. That of a remote `PLUGIN`
-    /// fails when the plugins would take more than [`source::Blobs`] says,
-    /// with an error that names the source's repository.
+    /// The layer as an uncompressed EROFS image. That of a `PLUGIN` that reads
+    /// a repository fails when the plugins would take more than
+    /// [`source::Blobs`] says, with an error that names the source.
     pub fn image(mut self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let content = self.content;
         let owner = |path: &[u8]| entry_owner(&content, path);
-        let written = dir(PARENT, self.root, self.blobs.as_mut()).and_then(|root| {
-            erofs::write_owned(root, &owner, &mut out).map_err(|error| match error {
+        let root = dir(PARENT, self.root, self.blobs.as_mut())?;
+        erofs::write_owned(root, &owner, &mut out).map_err(|error| {
+            let error = match error {
                 erofs::Error::Io(error) => error,
                 error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
-            })
-        });
-        match (written, &self.blobs) {
-            (Ok(()), _) => Ok(out),
-            (Err(error), None) => Err(error),
-            (Err(error), Some(blobs)) => Err(io::Error::new(
-                error.kind(),
-                format!("{}: {error}", blobs.url()),
-            )),
-        }
+            };
+            match &self.blobs {
+                Some(blobs) => blobs.named(error),
+                None => error,
+            }
+        })?;
+        Ok(out)
     }
 }
 
-/// Reads the plugins that `names` pick from the tree `entries`, which came
-/// from `origin` with a top of mode `mode`, or the one plugin that it is
-/// without names, and puts each one where [`Layer::plugins`] says for
-/// `harness` and `first`.
+/// The plugins to install, and where `elsewhere` has each other repository
+/// that one is in.
+type Picks<'l> = (
+    Vec<Pick>,
+    Vec<(agentfile::Remote, &'l crate::lock::Source, PathBuf)>,
+);
+
+/// The files that make a directory a plugin, wherever they lead.
+const MANIFESTS: [&str; 5] = [
+    CLAUDE_CODE,
+    extensions::plugin::ROOT,
+    extensions::plugin::CODEX,
+    extensions::plugin::ANTIGRAVITY,
+    extensions::plugin::GEMINI,
+];
+
+/// Reads the plugins that `names` pick from the tree `top`, or the one plugin
+/// that it is without names, and puts each one where [`Layer::plugins`] says
+/// for `harness` and `first`. Every tree is read within `budget`. An error
+/// names the repository that it is about, if one, and `None` is as
+/// [`Layer::plugins_limited`] says.
 fn read_plugins(
-    origin: Origin,
-    mode: u16,
-    entries: &BTreeMap<Vec<u8>, Entry>,
+    top: Top,
+    budget: &Rc<Budget>,
     names: &[String],
     harness: Harness,
     first: usize,
-) -> io::Result<Plugins> {
+    elsewhere: &mut Elsewhere,
+) -> io::Result<Option<Plugins>> {
+    let mut files = BTreeMap::new();
+    list_files(top.entries, &mut Vec::new(), &mut files);
+    let reader = Reader::new(&files, top.origin);
+    let picked = pick_plugins(top, &reader, names, harness, elsewhere);
+    let Some((picks, found)) = picked.map_err(|error| top.origin.about(error))? else {
+        return Ok(None);
+    };
+    let mut trees = Vec::new();
+    for (remote, locked, fetched) in &found {
+        let limit = top.origin.limit();
+        (budget.indexes(fetched)).map_err(|error| about(&remote.repository, error))?;
+        trees.push(remote_tree(remote, locked, fetched, limit, budget)?);
+    }
+    let mut plugins = Plugins::default();
+    for (index, pick) in picks.iter().enumerate() {
+        let at = first + index;
+        let Some((tree, entries)) = pick.elsewhere.map(|at| &trees[at]) else {
+            let placed = place_plugin(top, &reader, pick, harness, at, &mut plugins);
+            placed.map_err(|error| top.origin.about(error))?;
+            continue;
+        };
+        let mut files = BTreeMap::new();
+        list_files(entries, &mut Vec::new(), &mut files);
+        let top = Top {
+            origin: Origin::Commit(tree),
+            mode: PARENT,
+            entries,
+        };
+        let reader = Reader::new(&files, top.origin);
+        let placed = place_plugin(top, &reader, pick, harness, at, &mut plugins);
+        placed.map_err(|error| top.origin.about(error))?;
+    }
+    plugins.is_remote = matches!(top.origin, Origin::Commit(_)) || !trees.is_empty();
+    plugins.elsewhere = (trees.into_iter().zip(&found))
+        .map(|((tree, _), (_, locked, _))| (tree, locked.credentials))
+        .collect();
+    Ok(Some(plugins))
+}
+
+/// The tree of `remote`, which the lock pins as `locked`, from the bare
+/// repository `fetched`, as [`Tree::read`] reads it.
+fn remote_tree(
+    remote: &agentfile::Remote,
+    locked: &crate::lock::Source,
+    fetched: &Path,
+    limit: Option<usize>,
+    budget: &Rc<Budget>,
+) -> io::Result<(Tree, BTreeMap<Vec<u8>, Entry>)> {
+    Tree::read(remote, &locked.resolved.commit, fetched, limit, budget)
+        .map_err(|error| about(&remote.repository, error))
+}
+
+/// `error` after the repository that it is about, unless a limited read stops
+/// with it, which [`past_size`] tells apart, and which names the repository
+/// itself.
+fn about(repository: &str, error: io::Error) -> io::Error {
+    match past_size(&error) {
+        Some(_) => error,
+        None => source::named(repository, error),
+    }
+}
+
+/// The plugins that `names` pick from the tree `top`, whose files `reader`
+/// has, or the one plugin that it is without names. `None` is as
+/// [`Layer::plugins_limited`] says.
+fn pick_plugins<'l>(
+    top: Top,
+    reader: &Reader,
+    names: &[String],
+    harness: Harness,
+    elsewhere: &mut Elsewhere<'_, 'l>,
+) -> io::Result<Option<Picks<'l>>> {
     use extensions::marketplace::{self, Source};
+    let Top {
+        origin, entries, ..
+    } = top;
+    let files = reader.files;
     let shown = origin.shown();
     let fail = |message: String| io::Error::other(format!("{shown}: {message}"));
-    let limited = origin.limit().is_some();
-    let mut files = BTreeMap::new();
-    list_files(entries, &mut Vec::new(), &mut files);
-    let reader = Reader::new(&files, origin);
     let at = |path: &str| origin.at(path);
     let found = crate::adapter::marketplace_formats(harness)
         .into_iter()
@@ -573,22 +764,14 @@ fn read_plugins(
             false => format!("it lists {}", names.join(", ")),
         }
     };
-    // Each plugin's directory in the source, and the name a plugin with
-    // no manifest takes.
-    let mut dirs: Vec<(String, String)> = Vec::new();
-    let manifests = [
-        extensions::plugin::CLAUDE_CODE,
-        extensions::plugin::ROOT,
-        extensions::plugin::CODEX,
-        extensions::plugin::ANTIGRAVITY,
-        extensions::plugin::GEMINI,
-    ];
+    let mut picks = Vec::new();
+    let mut found_elsewhere = Vec::new();
+    let mut is_missing = false;
     // Whether a manifest is a symlink, or in a folder that is one, where
     // the walk doesn't look but a harness could.
-    let linked = |tree: &_, path: &str| symlink_at(tree, path, 0).is_some();
-    let has = |path: &&str| files.contains_key(*path) || linked(entries, path);
+    let has = |path: &&str| files.contains_key(*path) || symlink_at(entries, path, 0).is_some();
     match (names.is_empty(), found) {
-        (true, Some(format)) if !manifests.iter().any(has) => {
+        (true, Some(format)) if !MANIFESTS.iter().any(has) => {
             let entries = read_marketplace(format)?;
             return Err(fail(format!(
                 "this is a marketplace, not a plugin, so name the plugins to install from \
@@ -597,7 +780,12 @@ fn read_plugins(
             )));
         }
         (true, _) => {
-            dirs.push((String::new(), origin.name()));
+            picks.push(Pick {
+                elsewhere: None,
+                dir: String::new(),
+                name: origin.name(),
+                components: None,
+            });
         }
         (false, None) => {
             return Err(fail(
@@ -613,221 +801,270 @@ fn read_plugins(
                         listed(&entries)
                     )));
                 };
-                if let Some(key) = entry.component {
-                    return Err(fail(format!(
-                        "the plugin `{name}` sets `{key}` in its marketplace entry, and `ap` \
-                         doesn't build a plugin from an entry's components yet"
-                    )));
-                }
-                let dir = match &entry.source {
-                    Source::Path(dir) => dir,
+                let (elsewhere, dir) = match &entry.source {
+                    Source::Path(dir) => (None, dir.clone()),
+                    Source::Git(remote) => {
+                        match elsewhere(remote) {
+                            Some((locked, fetched)) => {
+                                found_elsewhere.push((remote.clone(), locked, fetched));
+                            }
+                            None => is_missing = true,
+                        }
+                        (found_elsewhere.len().checked_sub(1), String::new())
+                    }
                     Source::Other(kind) => {
                         return Err(fail(format!(
-                            "the plugin `{name}` has a `{kind}` source, and `ap` builds a \
-                             marketplace's plugin only from a directory in it so far"
+                            "the source of the plugin `{name}` is of the kind `{kind}`, and `ap` \
+                             builds a marketplace's plugin only from a directory in it or a git \
+                             repository"
                         )));
                     }
                 };
-                dirs.push((dir.clone(), name.clone()));
+                picks.push(Pick {
+                    elsewhere,
+                    dir,
+                    name: name.clone(),
+                    components: entry.components.clone(),
+                });
             }
         }
     }
-    let mut children = BTreeMap::new();
-    // What goes outside the adapter's plugins directory, from the root.
-    let mut outside = BTreeMap::new();
-    let mut read = Vec::new();
-    let mut warnings = Vec::new();
-    // How many entries the plugins so far have.
-    let mut placed = 0;
-    for (index, (dir, name)) in dirs.into_iter().enumerate() {
-        let (dir_mode, tree) = match dir.as_str() {
-            "" => (mode, entries),
-            dir => match find(entries, dir) {
-                Some(Entry::Dir(mode, inside)) => (*mode, inside),
-                _ => {
-                    return Err(fail(format!(
-                        "the plugin `{name}` is at `./{dir}`, which isn't a directory in it"
-                    )));
-                }
-            },
-        };
-        origin.holds(placed + count(tree))?;
-        let mut tree = tree.clone();
-        let inside = |path: &str| match dir.as_str() {
-            "" => path.to_string(),
-            dir => format!("{dir}/{path}"),
-        };
-        let prefix = match dir.as_str() {
-            "" => String::new(),
-            dir => format!("{dir}/"),
-        };
-        let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
-        let paths = paths.chain((manifests.into_iter()).filter(|it| linked(&tree, it)));
-        let mut plugin = extensions::plugin::read(&name, paths, harness, |path| {
-            let full = inside(path);
-            reader.open(&full, extensions::skill::holder(&full).is_some())
-        })
-        .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
-        let as_written = |path: &str| reader.bytes(&inside(path), true);
-        let within = |one: &extensions::skill::Skill| {
-            !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
-        };
-        let mut plugin_texts = texts(&plugin.skills, as_written);
-        let mut component_files = BTreeMap::new();
-        if limited {
-            let commands = plugin
-                .commands
-                .iter()
-                .map(extensions::plugin::Command::file);
-            for file in commands.chain(plugin.agents.iter().map(|one| one.file.as_str())) {
-                if let Ok(text) = as_written(file) {
-                    component_files.insert(file.to_string(), text.into_owned());
-                }
-            }
-        }
-        if crate::adapter::plugin::own(harness, plugin.format) {
-            // The plugin goes in as it is, so the harness could read a
-            // component through a symlink that the reader didn't follow.
-            let link = crate::adapter::plugin::own_places(harness)
-                .find_map(|(place, depth)| symlink_at(&tree, place, depth));
-            if let Some(link) = link {
-                return Err(io::Error::other(format!(
-                    "{}: the plugin `{}` keeps components here, and `ap` reads none \
-                     through a symlink",
-                    at(&inside(&String::from_utf8_lossy(&link))),
-                    plugin.name
+    Ok((!is_missing).then_some((picks, found_elsewhere)))
+}
+
+/// Reads `pick` from the tree `top`, whose files `reader` has, and puts it in
+/// `plugins`, where the adapter keeps the plugin that `number` counts from 1.
+fn place_plugin(
+    top: Top,
+    reader: &Reader,
+    pick: &Pick,
+    harness: Harness,
+    number: usize,
+    plugins: &mut Plugins,
+) -> io::Result<()> {
+    let Top {
+        origin,
+        mode,
+        entries,
+    } = top;
+    let files = reader.files;
+    let (dir, name) = (&pick.dir, &pick.name);
+    let shown = origin.shown();
+    let fail = |message: String| io::Error::other(format!("{shown}: {message}"));
+    let limited = origin.limit().is_some();
+    let at = |path: &str| origin.at(path);
+    let placed = plugins.placed;
+    let (dir_mode, tree) = match dir.as_str() {
+        "" => (mode, entries),
+        dir => match find(entries, dir) {
+            Some(Entry::Dir(mode, inside)) => (*mode, inside),
+            _ => {
+                return Err(fail(format!(
+                    "the plugin `{name}` is at `./{dir}`, which isn't a directory in it"
                 )));
             }
-            let has_one = files.contains_key(&inside(extensions::plugin::CLAUDE_CODE));
-            if let Some((path, manifest)) =
-                crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
-            {
-                put(&mut tree, path, Entry::File(0o644, Data::Read(manifest)));
-            }
-            warnings.extend(crate::adapter::plugin::own_warnings(harness, &plugin));
-            plugin.skills.retain(within);
-        } else {
-            let rendering = crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
-            let skills = rendering.copied.clone();
-            let mut copied = Vec::new();
-            let mut copies = placed;
-            for (from, to) in rendering.copied {
-                let entry = match from.as_str() {
-                    "" => {
-                        copies += 1 + count(&tree);
-                        origin.holds(copies)?;
-                        Entry::Dir(dir_mode, tree.clone())
-                    }
-                    from => {
-                        let Some(entry) = find(&tree, from) else {
-                            continue;
-                        };
-                        copies += match entry {
-                            Entry::Dir(_, inside) => 1 + count(inside),
-                            _ => 1,
-                        };
-                        origin.holds(copies)?;
-                        entry.clone()
-                    }
-                };
-                copied.push((to, entry));
-            }
-            for path in rendering.removed {
-                clear(&mut tree, path);
-            }
-            let mut place = |path: &str, entry| match path.strip_prefix('/') {
-                Some(path) => put(&mut outside, path, entry),
-                None => put(&mut tree, path, entry),
-            };
-            for (path, mut entry) in copied {
-                let (front, text) = match &mut entry {
-                    Entry::File(_, text) => (
-                        rendering.fronts.iter().find(|(to, ..)| *to == path),
-                        Some(text),
-                    ),
-                    Entry::Dir(_, skill) => match skill.get_mut(&b"SKILL.md"[..]) {
-                        Some(Entry::File(_, text)) => (None, Some(text)),
-                        _ => (None, None),
-                    },
-                    Entry::Symlink(_) => (None, None),
-                };
-                // `ap lint` writes no layer, so it doesn't read what
-                // it copies.
-                if let Some(text) = text
-                    && !limited
-                    && (front.is_some() || rendering.root.is_some())
-                {
-                    let text = origin.load(text)?;
-                    if let Some((_, front, rest)) = front {
-                        text.splice(..*rest, front.bytes());
-                    }
-                    if let Some(root) = &rendering.root {
-                        crate::adapter::plugin::name_root(text, root);
-                    }
-                }
-                place(&path, entry);
-            }
-            for (path, content) in rendering.written {
-                place(&path, Entry::File(0o644, Data::Read(content)));
-            }
-            if let Some(servers) = rendering.registered {
-                plugin.servers = servers;
-            }
-            warnings.extend(rendering.warnings);
-            if rendering.nested {
-                // The harness lists each `SKILL.md` inside a copied
-                // skill as a skill, found where it is in the plugin as
-                // written.
-                origin.lists(&tree, 0)?;
-                let mut rendered = BTreeMap::new();
-                list_files(&tree, &mut Vec::new(), &mut rendered);
-                plugin
-                    .skills
-                    .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
-                plugin_texts = texts(&plugin.skills, as_written);
-                plugin.skills.retain(within);
-                for (from, to) in &skills {
-                    let original = |path: &str| match path.strip_prefix(to.as_str()) {
-                        Some(rest) if from.is_empty() => inside(&rest[1..]),
-                        Some(rest) => inside(&format!("{from}{rest}")),
-                        None => inside(path),
-                    };
-                    let written = |path: &str| at(&original(path));
-                    let read_nested = |path: &str| match rendered.get(path) {
-                        Some(Some(_)) => reader.bytes(&original(path), true),
-                        Some(None) => Err(io::Error::other("it is a symlink")),
-                        None => Err(io::ErrorKind::NotFound.into()),
-                    };
-                    let mut nested =
-                        nested_skills(&plugin.name, &rendered, to, &shown, written, |path| {
-                            read_nested(path).map(Cursor::new)
-                        })?;
-                    plugin_texts.extend(texts(&nested, read_nested));
-                    nested.retain(|one| {
-                        !reader.past_size(&original(&extensions::skill::skill_md(&one.directory)))
-                    });
-                    plugin.skills.extend(nested);
-                }
-            } else {
-                plugin.skills.retain(within);
+        },
+    };
+    origin.holds(placed + count(tree))?;
+    let mut tree = tree.clone();
+    let inside = |path: &str| match dir.as_str() {
+        "" => path.to_string(),
+        dir => format!("{dir}/{path}"),
+    };
+    let prefix = match dir.as_str() {
+        "" => String::new(),
+        dir => format!("{dir}/"),
+    };
+    let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
+    let linked = |path: &&str| symlink_at(&tree, path, 0).is_some();
+    let mut paths: BTreeSet<&str> = paths.chain(MANIFESTS.into_iter().filter(linked)).collect();
+    // A manifest that is the plugin's own and its entry's has both names.
+    let shown_at = |path: &str, is_merged: bool| match is_merged && path == CLAUDE_CODE {
+        true => format!("{}, with its marketplace entry", at(&inside(path))),
+        false => at(&inside(path)),
+    };
+    let merged = match &pick.components {
+        Some(components) => components
+            .merge(paths.iter().copied(), |path| {
+                reader.open(&inside(path), false)
+            })
+            .map_err(|error| plugin_error(error, |path| shown_at(path, true), &shown))?,
+        None => None,
+    };
+    if let Some(merged) = &merged {
+        for path in &merged.removed {
+            clear(&mut tree, path);
+            paths.remove(path.as_str());
+        }
+        let manifest = Data::Read(merged.manifest.clone());
+        put(&mut tree, CLAUDE_CODE, Entry::File(0o644, manifest));
+        paths.insert(CLAUDE_CODE);
+    }
+    let bytes = |path: &str, allow_past_size| match &merged {
+        Some(merged) if path == CLAUDE_CODE => Ok(Cow::Borrowed(merged.manifest.as_slice())),
+        _ => reader.bytes(&inside(path), allow_past_size),
+    };
+    let mut plugin = extensions::plugin::read(name, paths, harness, |path| {
+        let is_skill = extensions::skill::holder(&inside(path)).is_some();
+        bytes(path, is_skill).map(Cursor::new)
+    })
+    .map_err(|error| plugin_error(error, |path| shown_at(path, merged.is_some()), &shown))?;
+    let as_written = |path: &str| bytes(path, true);
+    let within = |one: &extensions::skill::Skill| {
+        !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
+    };
+    let mut plugin_texts = texts(&plugin.skills, as_written);
+    let mut component_files = BTreeMap::new();
+    if limited {
+        let commands = plugin
+            .commands
+            .iter()
+            .map(extensions::plugin::Command::file);
+        for file in commands.chain(plugin.agents.iter().map(|one| one.file.as_str())) {
+            if let Ok(text) = as_written(file) {
+                component_files.insert(file.to_string(), text.into_owned());
             }
         }
-        let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
-        placed += 1 + count(&tree);
-        origin.holds(placed + count(&outside))?;
-        put(&mut children, &place, Entry::Dir(dir_mode, tree));
-        read.push(ReadPlugin {
-            plugin,
-            texts: plugin_texts,
-            files: component_files,
-        });
     }
-    Ok(Plugins {
-        content: Entry::Dir(PARENT, children),
-        outside,
-        warnings,
-        read,
-    })
+    if crate::adapter::plugin::own(harness, plugin.format) {
+        // The plugin goes in as it is, so the harness could read a
+        // component through a symlink that the reader didn't follow.
+        let link = crate::adapter::plugin::own_places(harness)
+            .find_map(|(place, depth)| symlink_at(&tree, place, depth));
+        if let Some(link) = link {
+            return Err(io::Error::other(format!(
+                "{}: the plugin `{}` keeps components here, and `ap` reads none \
+                 through a symlink",
+                at(&inside(&String::from_utf8_lossy(&link))),
+                plugin.name
+            )));
+        }
+        let has_one = merged.is_some() || files.contains_key(&inside(CLAUDE_CODE));
+        if let Some((path, manifest)) =
+            crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
+        {
+            put(&mut tree, path, Entry::File(0o644, Data::Read(manifest)));
+        }
+        plugins
+            .warnings
+            .extend(crate::adapter::plugin::own_warnings(harness, &plugin));
+        plugin.skills.retain(within);
+    } else {
+        let rendering = crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
+        let skills = rendering.copied.clone();
+        let mut copied = Vec::new();
+        let mut copies = placed;
+        for (from, to) in rendering.copied {
+            let entry = match from.as_str() {
+                "" => {
+                    copies += 1 + count(&tree);
+                    origin.holds(copies)?;
+                    Entry::Dir(dir_mode, tree.clone())
+                }
+                from => {
+                    let Some(entry) = find(&tree, from) else {
+                        continue;
+                    };
+                    copies += match entry {
+                        Entry::Dir(_, inside) => 1 + count(inside),
+                        _ => 1,
+                    };
+                    origin.holds(copies)?;
+                    entry.clone()
+                }
+            };
+            copied.push((to, entry));
+        }
+        for path in rendering.removed {
+            clear(&mut tree, path);
+        }
+        let mut place = |path: &str, entry| match path.strip_prefix('/') {
+            Some(path) => put(&mut plugins.outside, path, entry),
+            None => put(&mut tree, path, entry),
+        };
+        for (path, mut entry) in copied {
+            let (front, text) = match &mut entry {
+                Entry::File(_, text) => (
+                    rendering.fronts.iter().find(|(to, ..)| *to == path),
+                    Some(text),
+                ),
+                Entry::Dir(_, skill) => match skill.get_mut(&b"SKILL.md"[..]) {
+                    Some(Entry::File(_, text)) => (None, Some(text)),
+                    _ => (None, None),
+                },
+                Entry::Symlink(_) => (None, None),
+            };
+            // `ap lint` writes no layer, so it doesn't read what
+            // it copies.
+            if let Some(text) = text
+                && !limited
+                && (front.is_some() || rendering.root.is_some())
+            {
+                let text = origin.load(text)?;
+                if let Some((_, front, rest)) = front {
+                    text.splice(..*rest, front.bytes());
+                }
+                if let Some(root) = &rendering.root {
+                    crate::adapter::plugin::name_root(text, root);
+                }
+            }
+            place(&path, entry);
+        }
+        for (path, content) in rendering.written {
+            place(&path, Entry::File(0o644, Data::Read(content)));
+        }
+        if let Some(servers) = rendering.registered {
+            plugin.servers = servers;
+        }
+        plugins.warnings.extend(rendering.warnings);
+        if rendering.nested {
+            // The harness lists each `SKILL.md` inside a copied
+            // skill as a skill, found where it is in the plugin as
+            // written.
+            origin.lists(&tree, 0)?;
+            let mut rendered = BTreeMap::new();
+            list_files(&tree, &mut Vec::new(), &mut rendered);
+            plugin
+                .skills
+                .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
+            plugin_texts = texts(&plugin.skills, as_written);
+            plugin.skills.retain(within);
+            for (from, to) in &skills {
+                let original = |path: &str| match path.strip_prefix(to.as_str()) {
+                    Some(rest) if from.is_empty() => inside(&rest[1..]),
+                    Some(rest) => inside(&format!("{from}{rest}")),
+                    None => inside(path),
+                };
+                let written = |path: &str| at(&original(path));
+                let read_nested = |path: &str| match rendered.get(path) {
+                    Some(Some(_)) => reader.bytes(&original(path), true),
+                    Some(None) => Err(io::Error::other("it is a symlink")),
+                    None => Err(io::ErrorKind::NotFound.into()),
+                };
+                let mut nested =
+                    nested_skills(&plugin.name, &rendered, to, &shown, written, |path| {
+                        read_nested(path).map(Cursor::new)
+                    })?;
+                plugin_texts.extend(texts(&nested, read_nested));
+                nested.retain(|one| {
+                    !reader.past_size(&original(&extensions::skill::skill_md(&one.directory)))
+                });
+                plugin.skills.extend(nested);
+            }
+        } else {
+            plugin.skills.retain(within);
+        }
+    }
+    let place = crate::adapter::plugin_dir(harness, number, &plugin.name);
+    plugins.placed += 1 + count(&tree);
+    origin.holds(plugins.placed + count(&plugins.outside))?;
+    put(&mut plugins.children, &place, Entry::Dir(dir_mode, tree));
+    plugins.read.push(ReadPlugin {
+        plugin,
+        texts: plugin_texts,
+        files: component_files,
+    });
+    Ok(())
 }
 
 /// What the directory `host`, a local `SKILL`, `MCP`, or `PLUGIN` source,
@@ -852,7 +1089,7 @@ fn source_dir(
 enum Origin<'a> {
     /// A directory on the host.
     Host(&'a Walk<'a>),
-    /// The commit of a remote `PLUGIN`.
+    /// A commit that a `PLUGIN` reads.
     Commit(&'a Tree),
 }
 
@@ -892,14 +1129,22 @@ impl Origin<'_> {
         }
     }
 
+    /// `error` as [`about`] gives it, when the tree is a repository's.
+    fn about(self, error: io::Error) -> io::Error {
+        match self {
+            Origin::Host(_) => error,
+            Origin::Commit(tree) => about(tree.url(), error),
+        }
+    }
+
     /// What `data` holds, read whole, to change it.
     fn load(self, data: &mut Data) -> io::Result<&mut Vec<u8>> {
-        if let (Origin::Commit(tree), Data::Blob(id)) = (self, &*data) {
+        if let (Origin::Commit(tree), Data::Blob(_, id)) = (self, &*data) {
             *data = Data::Read(tree.whole(id)?);
         }
         match data {
             Data::Read(bytes) => Ok(bytes),
-            Data::Blob(_) => unreachable!("only a commit's tree has blobs"),
+            Data::Blob(..) => unreachable!("only a commit's tree has blobs"),
         }
     }
 
@@ -959,7 +1204,7 @@ impl<'a> Reader<'a> {
             Some(data) => data,
             None => {
                 let data = match (self.origin, listed) {
-                    (Origin::Commit(tree), Data::Blob(id)) => tree.component(path, id)?,
+                    (Origin::Commit(tree), Data::Blob(_, id)) => tree.component(path, id)?,
                     (Origin::Commit(_), Data::Read(data)) => data.clone(),
                     (Origin::Host(walk), _) => {
                         let root = (walk.root_dir.as_ref())
@@ -1107,14 +1352,16 @@ fn dir(
                 take(bytes.len())?;
                 source::file(mode, bytes)
             }
-            Entry::File(mode, Data::Blob(id)) => source::file(mode, blob(&mut blobs, &id)?),
+            Entry::File(mode, Data::Blob(fetched, id)) => {
+                source::file(mode, blob(&mut blobs, &fetched, &id)?)
+            }
             Entry::Symlink(target) => {
                 let target = match target {
                     Data::Read(target) => {
                         take(target.len())?;
                         target
                     }
-                    Data::Blob(id) => blob(&mut blobs, &id)?.to_vec(),
+                    Data::Blob(fetched, id) => blob(&mut blobs, &fetched, &id)?.to_vec(),
                 };
                 erofs::Node::Symlink(erofs::Symlink {
                     mode: 0o777,
@@ -1130,11 +1377,11 @@ fn dir(
     })
 }
 
-/// The bytes of the blob `id`, once the layer has taken them.
-fn blob(blobs: &mut Option<&mut Blobs>, id: &git::Id) -> io::Result<Rc<[u8]>> {
-    let blobs =
-        (blobs.as_deref_mut()).expect("only a remote `PLUGIN` has blobs, and what reads them");
-    blobs.blob(id)
+/// The bytes of the blob `id` in `fetched`, once the layer has taken them.
+fn blob(blobs: &mut Option<&mut Blobs>, fetched: &Fetched, id: &git::Id) -> io::Result<Rc<[u8]>> {
+    let blobs = blobs.as_deref_mut();
+    let blobs = blobs.expect("only a `PLUGIN` that reads a repository has blobs");
+    blobs.blob(fetched, id)
 }
 
 /// How many files, directories, and symlinks are under `entries`.
@@ -1375,7 +1622,7 @@ fn manifest(
             Entry::File(mode, data) => {
                 hash.update(match data {
                     Data::Read(_) => b"f",
-                    Data::Blob(_) => b"F",
+                    Data::Blob(..) => b"F",
                 });
                 hash.update(&mode.to_le_bytes());
                 match data {
@@ -1384,20 +1631,28 @@ fn manifest(
                         file.update(bytes);
                         hash.update(&file.finish());
                     }
-                    Data::Blob(id) => hash.update(&id.0),
+                    Data::Blob(_, id) => hash.update(&id.0),
                 }
             }
             Entry::Symlink(Data::Read(target)) => {
                 hash.update(b"l");
                 field(hash, target);
             }
-            Entry::Symlink(Data::Blob(id)) => {
+            Entry::Symlink(Data::Blob(_, id)) => {
                 hash.update(b"L");
                 hash.update(&id.0);
             }
         }
         path.truncate(len);
     }
+}
+
+/// Adds which tree a `PLUGIN` reads, and whether your credentials fetched it.
+fn tree_fields(hash: &mut Sha256Context, tree: &Tree, credentials: bool) {
+    field(hash, tree.url().as_bytes());
+    field(hash, &tree.commit().0);
+    field(hash, tree.subdirectory().as_bytes());
+    hash.update(&[u8::from(credentials)]);
 }
 
 struct Walk<'a> {

@@ -1003,6 +1003,7 @@ fn run_agent(
         Arc::clone(&writer),
         terminal.map(|size| (Arc::clone(&keys), size)),
         share_with_attach(name, os, screens),
+        has_desktop("ap mcp", name, os),
     );
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
     // and its URL is printed before your terminal is in raw mode.
@@ -1407,15 +1408,10 @@ fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, 
 /// tier `os`, which has no desktop.
 fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
     let Some(screens) = screens else {
-        let refused = match os {
+        let refused = match has_desktop("ap attach --gui", agent, os) {
             // No window opens on macOS yet.
-            Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
-            Os::Minimal | Os::Standard => format!(
-                "`ap attach --gui` needs `OS {}`, and {} has `OS {}`",
-                Os::Desktop.name(),
-                called(name),
-                os.name()
-            ),
+            Ok(()) => "`ap attach --gui` is not built yet".to_owned(),
+            Err(refused) => refused,
         };
         return Box::new(move || Err(refused.clone()));
     };
@@ -1423,6 +1419,19 @@ fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::Shar
         let shared = screens.screen().map(<[OwnedFd; 2]>::from);
         shared.map_err(|error| format!("can't share the desktop's screen: {error}"))
     })
+}
+
+/// Why `command` can't use the desktop of the agent `agent`, if it can't:
+/// the agent has the tier `os`, which has no desktop.
+fn has_desktop(command: &str, agent: &str, os: Os) -> Result<(), String> {
+    match os {
+        Os::Desktop => Ok(()),
+        Os::Minimal | Os::Standard => Err(format!(
+            "`{command}` needs `OS {}`, and agent {agent} has `OS {}`",
+            Os::Desktop.name(),
+            os.name()
+        )),
+    }
 }
 
 /// Opens a window that shows `screen`, titled with the agent's name and the
@@ -6848,8 +6857,26 @@ mod tests {
                     runs::send_to_exec(&mut run_end, frame).unwrap();
                 }
                 drop(run_end);
-                let execs = serve_execs(&root);
-                let log_file = File::options()
+                // Bind through a short link in `/tmp`, because a socket's
+                // address holds about 104 bytes, fewer than a long `TMPDIR`
+                // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
+                let sock = root.join("exec.sock");
+                let _ = fs::remove_file(&sock);
+                let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
+                let _ = fs::remove_file(&link);
+                std::os::unix::fs::symlink(&root, &link).unwrap();
+                let listener = UnixListener::bind(link.join("exec.sock"));
+                fs::remove_file(&link).unwrap();
+                let listener = listener.unwrap();
+                let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
+                let execs = runs::Execs::serve(
+                    listener,
+                    Arc::new(Mutex::new(dummy_a)),
+                    None,
+                    share_with_attach("helper", Os::Minimal, None),
+                    has_desktop("ap mcp", "helper", Os::Minimal),
+                );
+                let mut log_file = File::options()
                     .create(true)
                     .truncate(true)
                     .write(true)

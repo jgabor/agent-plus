@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use netstack::{Config, Flow, Stack, Verdict};
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
@@ -834,7 +834,7 @@ fn a_forgotten_connection_sends_its_reset_once_the_guest_s_address_is_known_agai
     let connection = stack.accept().unwrap();
     // Long enough after the guest's last packet that the stack has forgotten
     // the guest's MAC address, however long the handshake took.
-    let later = Instant::now() + std::time::Duration::from_secs(61);
+    let later = Instant::now() + Duration::from_secs(61);
     stack.abort(connection.id);
     stack.forget(connection.id);
     stack.poll(later);
@@ -1489,13 +1489,16 @@ fn payload(len: usize) -> Vec<u8> {
 // spec(NETWORK): A reply larger than one frame reaches the guest in IP fragments.
 #[test]
 fn a_udp_reply_larger_than_one_frame_reaches_the_guest_in_fragments() {
-    // Around the most that one frame takes, and up to the most that a UDP
-    // datagram does, with the frames that each size needs.
+    // No bytes, around the most that one frame takes, and the most that a
+    // UDP datagram does, with the frames that each size needs.
     for (to, sizes) in [
-        ("1.1.1.1:53", [(1472, 1), (1473, 2), (2000, 2), (65507, 45)]),
+        (
+            "1.1.1.1:53",
+            [(0, 1), (1472, 1), (1473, 2), (2000, 2), (65507, 45)],
+        ),
         (
             "[2606:4700::1111]:53",
-            [(1452, 1), (1453, 2), (2000, 2), (65527, 46)],
+            [(0, 1), (1452, 1), (1453, 2), (2000, 2), (65527, 46)],
         ),
     ] {
         let to: SocketAddr = to.parse().unwrap();
@@ -1538,37 +1541,99 @@ fn large_udp_replies_sent_together_each_reach_the_guest_whole() {
     assert!(got == replies);
 }
 
+/// A stack that took a datagram to `to` from the guest and one from
+/// `silent`, whose MAC address it doesn't know, with the time, and where
+/// each came from.
+fn asked_by_silent(to: SocketAddr, silent: IpAddr) -> (Stack, Instant, SocketAddr, SocketAddr) {
+    let (mut stack, now, guest) = asked(&[to]);
+    let query = readdressed(&datagram_frame(to), Some(silent), None);
+    stack.receive(&query, now, allow);
+    let unknown = stack.recv_datagram().expect("the stack took the datagram");
+    assert_eq!(unknown.source.ip(), silent);
+    (stack, now, guest[0], unknown.source)
+}
+
+// spec(NETWORK): A reply to a guest address that answers no ARP request or neighbor solicitation is dropped after at most 10 seconds.
 #[test]
-fn a_large_udp_reply_to_a_silent_address_waits_and_holds_up_no_other() {
+fn a_udp_reply_to_a_silent_address_holds_up_no_other_and_is_dropped() {
+    // On the stack's subnet, where it asks for the address, and off it,
+    // where it doesn't, as when the guest routes a container's packets.
+    for (to, silent) in [
+        ("1.1.1.1:53", "10.0.2.99"),
+        ("1.1.1.1:53", "172.17.0.2"),
+        ("[2606:4700::1111]:53", "fd00::99"),
+        ("[2606:4700::1111]:53", "2001:db8::2"),
+    ] {
+        for size in [30, 3000] {
+            let to: SocketAddr = to.parse().unwrap();
+            let (mut stack, start, guest, unknown) = asked_by_silent(to, ip(silent));
+            assert!(stack.send_datagram(to, unknown, &payload(size)));
+            assert!(stack.send_datagram(to, guest, &payload(size + 1)));
+            stack.poll(start);
+            let sent = reassembled(&transmitted(&mut stack));
+            assert!(
+                sent == [(to, guest, payload(size + 1))],
+                "{size} to {silent}"
+            );
+
+            let mut now = start;
+            while let Some(wait) = stack.delay(now) {
+                assert!(!wait.is_zero(), "the stack would spin");
+                now += wait;
+                assert!(now <= start + Duration::from_secs(10), "{size} to {silent}");
+                stack.poll(now);
+                let sent = reassembled(&transmitted(&mut stack));
+                assert!(sent.is_empty(), "{size} to {silent}");
+            }
+            assert_eq!(now, start + Duration::from_secs(10), "{size} to {silent}");
+        }
+    }
+}
+
+#[test]
+fn a_udp_reply_goes_out_once_its_address_answers() {
     let silent = Ipv4Addr::new(10, 0, 2, 99);
     let to: SocketAddr = "1.1.1.1:53".parse().unwrap();
-    let (mut stack, now, guest) = asked(&[to]);
-    let query = readdressed(&datagram_frame(to), Some(IpAddr::V4(silent)), None);
-    stack.receive(&query, now, allow);
-    let unknown = stack.recv_datagram().unwrap().source;
+    for size in [30, 3000] {
+        let (mut stack, now, _, unknown) = asked_by_silent(to, IpAddr::V4(silent));
+        let asks =
+            |frame: &Vec<u8>| frame[12..14] == [0x08, 0x06] && frame[38..42] == silent.octets();
+        assert!(stack.send_datagram(to, unknown, &payload(size)));
+        stack.poll(now);
+        let sent = transmitted(&mut stack);
+        assert_eq!(sent.iter().filter(|frame| asks(frame)).count(), 1);
 
-    assert!(stack.send_datagram(to, unknown, &payload(3000)));
-    assert!(stack.send_datagram(to, guest[0], &payload(4000)));
-    stack.poll(now);
-    let sent = transmitted(&mut stack);
-    assert!(reassembled(&sent) == [(to, guest[0], payload(4000))]);
-    let asks = |frame: &Vec<u8>| frame[12..14] == [0x08, 0x06] && frame[38..42] == silent.octets();
-    assert_eq!(sent.iter().filter(|frame| asks(frame)).count(), 1);
+        // The stack asks for the address again when it says it will.
+        let now = now + stack.delay(now).expect("the stack asks again");
+        stack.poll(now);
+        assert!(transmitted(&mut stack).iter().any(asks));
 
-    // The stack asks for the address again when it says it will.
-    let wait = stack.delay(now).expect("the stack asks again");
-    assert!(!wait.is_zero(), "the stack would spin");
-    let now = now + wait;
-    stack.poll(now);
-    assert!(transmitted(&mut stack).iter().any(asks));
+        let mut answer = arp_reply();
+        answer[28..32].copy_from_slice(&silent.octets());
+        stack.receive(&answer, now, allow);
+        let sent = transmitted(&mut stack);
+        assert!(reassembled(&sent) == [(to, unknown, payload(size))]);
+        assert_eq!(stack.delay(now), None);
+    }
+}
 
-    // The reply goes out once the address answers.
-    let mut answer = arp_reply();
-    answer[28..32].copy_from_slice(&silent.octets());
-    stack.receive(&answer, now, allow);
-    let sent = transmitted(&mut stack);
-    assert!(reassembled(&sent) == [(to, unknown, payload(3000))]);
-    assert_eq!(stack.delay(now), None);
+#[test]
+fn udp_replies_to_a_silent_address_leave_room_for_others() {
+    // As many as a port holds, by their number and by their bytes.
+    for (count, size) in [(32, 30), (2, 32768)] {
+        let to: SocketAddr = "1.1.1.1:53".parse().unwrap();
+        let (mut stack, now, guest, unknown) = asked_by_silent(to, ip("10.0.2.99"));
+        for _ in 0..count {
+            assert!(stack.send_datagram(to, unknown, &payload(size)));
+        }
+        // The stack hasn't tried to send any yet, so none makes room.
+        assert!(!stack.send_datagram(to, guest, b"reply"));
+        stack.poll(now);
+        assert!(stack.send_datagram(to, guest, b"reply"));
+        stack.poll(now);
+        let sent = reassembled(&transmitted(&mut stack));
+        assert!(sent == [(to, guest, b"reply".to_vec())], "{count}");
+    }
 }
 
 #[test]

@@ -110,7 +110,8 @@ start() {
 
 # Sends `ap mcp` the request `$1` with the members `$2` of its params, as the
 # version `$version` has them, and writes the answer to the file `answer`.
-# Each request has an `ap mcp` of its own.
+# Each request has an `ap mcp` of its own, without `XDG_RUNTIME_DIR`, which
+# many apps leave out of a server's environment.
 ask() {
   meta=''
   if [ "$version" = 2026-07-28 ]; then
@@ -129,7 +130,7 @@ EOS
   printf '{"jsonrpc":"2.0","id":2,"method":"%s","params":{%s}}\n' \
     "$1" "$2$separator$meta" >>script
   status=0
-  timeout -k 5 60 fake-client -- ap mcp "$shown" \
+  timeout -k 5 60 env -u XDG_RUNTIME_DIR fake-client -- ap mcp "$shown" \
     <script >answers 2>mcp.err || status=$?
   if [ "$status" -ne 0 ] || [ -s mcp.err ]; then
     echo "ap mcp exited $status for $1 $2 in $version:" >&2

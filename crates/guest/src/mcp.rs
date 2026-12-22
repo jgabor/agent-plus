@@ -966,6 +966,7 @@ mod tests {
     use acp::Error;
     use extensions::json::{self, Value};
     use std::cell::RefCell;
+    use std::os::fd::OwnedFd;
 
     /// A connection whose client sends `sent`, at most `step` bytes a read,
     /// and whose answers collect in `answered`.
@@ -1160,6 +1161,30 @@ mod tests {
                     .clone()
             })
             .collect()
+    }
+
+    // spec(ap mcp): A pixel-level call that is cancelled before its turn does nothing, and one that has started goes on to its end, so no key or button stays pressed.
+    #[test]
+    fn a_click_whose_app_hung_up_before_its_turn_asks_the_host_for_nothing() {
+        let (mut app, init) = UnixStream::pair().unwrap();
+        app.shutdown(Shutdown::Write).unwrap();
+        let click = Tool::Host(Computer::Click {
+            at: Point { x: 1, y: 1 },
+            button: Button::Left,
+            count: 1,
+        });
+        let mut init = File::from(OwnedFd::from(init));
+        answer_app(&click, &mut init, &|_| panic!("a click launches nothing")).unwrap();
+        drop(init);
+        let mut answer = Vec::new();
+        while let Some(ToHost::Stdout(part)) = ToHost::read(&mut app).unwrap() {
+            answer.extend(part);
+        }
+        // A click that asks the host fails with why it can't reach it.
+        assert_eq!(
+            app_answer(&mut &answer[..], &click),
+            Err("the call was cancelled".to_owned())
+        );
     }
 
     /// The result of calling `tool` with `arguments`, as a model whose agent

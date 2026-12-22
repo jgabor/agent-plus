@@ -37,8 +37,9 @@ a VM, so the run goes on when the app quits.
   screenshots run one at a time for all of them.
 - Starting `ap mcp` is your approval, so nothing asks you before the app
   connects.
-- When the app cancels a call, the run stops waiting for it. A click or a
-  key press that has started is finished, so no button or key stays pressed.
+- A click or a key press that the app cancels does nothing if its turn hasn't
+  come. If it has started, it is finished, so no button or key stays pressed.
+  A program that a cancelled `launch` started goes on.
 
 What the guest shows reaches the app, in screenshots, window titles, and UI
 trees, and through the app, its model. Connect an app whose other tools you
@@ -64,10 +65,15 @@ Its own messages go to standard error, which most apps keep in a log.
 
 ## Examples
 
-Start an agent that has a desktop, and find the run's name:
+Start an agent that has a desktop:
 
 ```sh
 ap run browser
+```
+
+In another terminal, find the run's name:
+
+```sh
 ap ps
 ```
 
@@ -88,7 +94,8 @@ named `k3x9q2mf`, add:
 
 Quit Claude Desktop, start it again, and ask it to take a screenshot. An app
 may not have your shell's `PATH`. If it can't find `ap`, give `command` the
-full path that `command -v ap` prints.
+full path that `command -v ap` prints. If you set `XDG_DATA_HOME`, set it for
+the server too, in an `env` object beside `args`.
 
 Each run has a new name, so change the name when you start another run.
 

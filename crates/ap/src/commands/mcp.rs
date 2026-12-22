@@ -170,11 +170,15 @@ impl Server<'_> {
     /// first.
     fn answer(&self, call: &Arc<Call>, line: &[u8]) {
         let answer = mcp::answer(line, OFFERED, &|tool| self.carry_out(call, tool));
+        // The call counts as under way until its answer can be written, so
+        // an app that doesn't read has no more answers kept for it than
+        // calls. It stops counting before the app can have read the answer.
+        let stdout = output::stdout().lock();
         lock(&self.calls).retain(|other| !Arc::ptr_eq(other, call));
         if let Some(answer) = answer
             && !lock(&call.state).cancelled
         {
-            say(answer.json());
+            say_on(stdout, answer.json());
         }
     }
 
@@ -235,10 +239,14 @@ fn sent(line: &[u8]) -> Sent {
     }
 }
 
-/// Sends the app `message`, on a line of its own. An app that takes no more
-/// ends `ap mcp`.
+/// Sends the app `message`, on a line of its own.
 fn say(message: &str) {
-    let mut stdout = output::stdout().lock();
+    say_on(output::stdout().lock(), message);
+}
+
+/// Sends the app `message` on `stdout`, as [`say`] does. An app that takes no
+/// more ends `ap mcp`.
+fn say_on(mut stdout: io::StdoutLock, message: &str) {
     let written = (stdout.write_all(message.as_bytes()))
         .and_then(|()| stdout.write_all(b"\n"))
         .and_then(|()| stdout.flush());

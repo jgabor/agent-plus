@@ -421,6 +421,7 @@ fn ap_mcp_ends_with_the_run() {
     drop(app.to);
 }
 
+// spec(ap mcp): It answers no call that the app has cancelled.
 // spec(ap mcp): When its standard input closes, `ap mcp` answers each request it has read that the app hasn't cancelled, and exits 0.
 #[test]
 fn a_call_under_way_is_answered_once_the_input_closes_unless_it_was_cancelled() {

@@ -49,9 +49,12 @@ struct App {
 }
 
 impl App {
+    /// Starts `ap mcp` without the `XDG_RUNTIME_DIR` that the run has, as an
+    /// app that passes its servers few variables does.
     fn start(scratch: &Scratch, run: &str) -> App {
         let mut child = scratch
             .command(&["mcp", run])
+            .env_remove("XDG_RUNTIME_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -99,6 +102,7 @@ fn listed(scratch: &Scratch) -> String {
 
 // spec(ap mcp): `ap mcp <run>` lets an app on your host, such as Claude Desktop, Cursor, VS Code, or Codex, drive the desktop of an active run.
 // spec(ap mcp): It attaches to a run that is already going, and never starts or stops a VM.
+// spec(ap mcp): It finds the run even when the app starts it without the `XDG_RUNTIME_DIR` that `ap run` had.
 // spec(ap mcp): Ending `ap mcp` leaves the run running.
 // spec(ap mcp): If the run ends while the app is connected, `ap mcp` says so on standard error and exits with status 125.
 // spec(ap mcp): The agent and each app attached to its run share one desktop, so each sees what the others do there.

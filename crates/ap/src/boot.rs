@@ -4312,6 +4312,7 @@ mod tests {
 
     /// The init asks for an app's click on a connection of its own, so the
     /// host goes on with it when the app hangs up, and releases the button.
+    // spec(ap mcp): A pixel-level call that is cancelled before its turn does nothing, and one that has started goes on to its end, so no key or button stays pressed.
     #[test]
     fn a_click_that_its_app_cancels_is_carried_out_to_its_end() {
         let memory = memory();

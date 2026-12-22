@@ -1553,7 +1553,7 @@ fn asked_by_silent(to: SocketAddr, silent: IpAddr) -> (Stack, Instant, SocketAdd
     (stack, now, guest[0], unknown.source)
 }
 
-// spec(NETWORK): A reply to a guest address that doesn't answer is dropped after at most 10 seconds.
+// spec(NETWORK): A reply to a guest address that answers no ARP request or neighbor solicitation is dropped after at most 10 seconds.
 #[test]
 fn a_udp_reply_to_a_silent_address_holds_up_no_other_and_is_dropped() {
     // On the stack's subnet, where it asks for the address, and off it,

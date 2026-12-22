@@ -3814,8 +3814,8 @@ name resolves to as one of them.
   A UDP flow closes after 60 seconds with no datagram either way, as it
   would behind a NAT, and a reply that comes later is dropped.
   A reply larger than one frame reaches the guest in IP fragments.
-  A reply to a guest address that doesn't answer is dropped after at most
-  10 seconds.
+  A reply to a guest address that answers no ARP request or neighbor
+  solicitation is dropped after at most 10 seconds.
 - **ICMP** isn't carried, so `ping` gets no reply.
 - **Addresses that aren't unicast.** A TCP segment or UDP datagram that the
   guest sends to a broadcast, multicast, or unspecified address is dropped

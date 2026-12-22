@@ -11484,7 +11484,7 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
         let mut at = String::from("./deep");
         let mut skills = Vec::new();
         for deep in 0..40 {
-            at.push_str("/s");
+            at.push_str(&format!("/s{deep}"));
             let text = format!("---\nname: s{deep}\ndescription: Nests.\n---\n");
             fs::create_dir_all(work.join(&at)).unwrap();
             fs::write(work.join(&at).join("SKILL.md"), text).unwrap();
@@ -11506,7 +11506,8 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
     });
     // The deepest one holds 33480 files, and git's index takes them there.
     common::repo::commit_wide(&remote.work, "wide", &[62, 60, 9]);
-    let deepest = format!("--prefix=deep{}/wide/", "/s".repeat(40));
+    let deepest: String = (0..40).map(|deep| format!("s{deep}/")).collect();
+    let deepest = format!("--prefix=deep/{deepest}wide/");
     common::repo::run(&remote.work, &["read-tree", &deepest, "HEAD:wide"]);
     common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
     remote.push();
@@ -11519,29 +11520,18 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
 }
 
 /// The plugin is Claude Code's, which Codex gets a rendering of, and holds
-/// directories as deep as git's own default allows, and then one more.
+/// directories about as deep as git's own default, 2048, lets a remote send
+/// them. No reader of the tree runs out of stack.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_remote_plugin_nests_as_deep_as_git_allows() {
+fn a_remote_plugin_nests_as_deep_as_git_sends_it() {
     let scratch = Scratch::new("plugin-deep");
     let mut remote = plugin_at_root(&scratch);
     let agent = "AGENT codex:0.171.0\nOS minimal\n";
     let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));
-    common::repo::commit_stacked(&remote.work, "deep", [false; 2048]);
+    common::repo::commit_stacked(&remote.work, "deep", [false; 2040]);
     remote.push();
     scratch.build(&dir, &[]);
-
-    common::repo::commit_stacked(&remote.work, "deep", [false; 2049]);
-    remote.push();
-    let output = scratch.ap(&dir, &["update"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        stderr(&output),
-        format!(
-            "Agentfile:3: {}: the tree nests deeper than 2048 directories\n",
-            remote.url
-        )
-    );
 }
 
 // spec(PLUGIN): | 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |

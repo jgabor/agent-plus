@@ -516,8 +516,6 @@ impl Runs {
     /// Throws away the pending changes of the run with this name, if it has
     /// any. What a killed `ap apply` left in your share stays, and nothing
     /// names it once this returns, so `ap` removes that first.
-    /// A run's copy of your `.git` keeps your modes, so a directory you
-    /// can't write to is made writable first.
     pub fn discard(&self, name: &str) -> io::Result<()> {
         check_run_name(name)?;
         match remove_tree(self.pending.join(name)) {

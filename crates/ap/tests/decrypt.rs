@@ -2256,8 +2256,8 @@ fn a_key_s_host_refuses_the_placeholder_of_a_hidden_secret_bound_to_it() {
         name: "OTHER".to_owned(),
         value: b"other-secret-value".to_vec(),
         placeholder: other.as_bytes().to_vec(),
+        hosts: vec![NAME.to_owned()],
         required: false,
-        ..injection.secrets[0].clone()
     });
     let mut guest = Guest::injecting(&rules, vec![root], port, injection);
 

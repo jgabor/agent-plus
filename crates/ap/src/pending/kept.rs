@@ -15,7 +15,6 @@
 //! reads no file of the agent's past [`MAX_OBJECT`].
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -236,11 +235,12 @@ impl Copy<'_> {
             .collect();
         let mut seen = BTreeMap::new();
         // Each directory comes before what is in it.
+        let root = self.records.view_under(Above::Open, &self.path).1;
         let mut within: HashMap<&[u8], Above> = HashMap::new();
         for path in paths {
             let dir = path.iter().rposition(|&byte| byte == b'/');
             let above = dir.and_then(|end| within.get(&path[..end]));
-            let above = above.copied().unwrap_or(Above::Open);
+            let above = above.copied().unwrap_or(root);
             let (view, above) = self.records.view_under(above, &self.at(path));
             within.insert(path, above);
             let entry = match view {

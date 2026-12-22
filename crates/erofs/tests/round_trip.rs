@@ -514,10 +514,22 @@ fn walks_the_tree(img: &[u8], tree: &Tree) {
         assert_eq!(path, b"");
         Some(root)
     }
-    assert_eq!(walk(img, b"/").as_ref(), Some(tree));
+    fn same(walked: &Tree, tree: &Tree) -> bool {
+        match (walked, tree) {
+            (Tree::Dir(mode, walked), Tree::Dir(expected, tree)) => {
+                mode == expected
+                    && walked.keys().eq(tree.keys())
+                    && (walked.values().zip(tree.values())).all(|(walked, tree)| same(walked, tree))
+            }
+            (Tree::Symlink(_, walked), Tree::Symlink(_, tree)) => walked == tree,
+            _ => walked == tree,
+        }
+    }
+    assert!(walk(img, b"/").is_some_and(|walked| same(&walked, tree)));
     if let Tree::Dir(_, entries) = tree {
         for (name, entry) in entries {
-            assert_eq!(walk(img, name).as_ref(), Some(entry), "{name:?}");
+            let walked = walk(img, name).expect("it is there");
+            assert!(same(&walked, entry), "{name:?}");
         }
         assert_eq!(walk(img, b"\0"), None);
         // It goes into no directory that is refused.

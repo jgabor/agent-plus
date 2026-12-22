@@ -1187,7 +1187,7 @@ impl KeptRepo {
             .unwrap();
         let mut layers = agent.layers.into_iter();
         let layer = layers.find(|layer| layer.instruction.starts_with("REPO "))?;
-        Some(store::Layers::new(self.store()).path(&layer.digest))
+        Some(self.store().join("zstd-layers").join(&layer.digest))
     }
 
     /// Puts what the layer of the agent's `REPO` holds at `to`, which goes
@@ -1232,7 +1232,7 @@ impl KeptRepo {
             match word {
                 "MOVE" | "MOVED" => {}
                 "DELETE" => {
-                    found.retain(|other, _| {
+                    found.retain(|other: &String, _| {
                         other != path && other.trim_end_matches(':') != path && !beneath(other)
                     });
                 }

@@ -4074,12 +4074,17 @@ fn host_git(dir: &Path, args: &[&str]) -> String {
 /// fetches it from `url`, and returns the commit and the lockfile line that
 /// pins it, so that a build fetches nothing.
 fn cached_repo(scratch: &Scratch, url: &str) -> (String, String) {
+    host_git(&scratch.root, &["init", "-q", "repo-work"]);
+    cached_commit(scratch, url, "one")
+}
+
+/// Adds a commit named `name` to the repository of [`cached_repo`], and puts
+/// it in the download cache as that does. `README.md` holds the name.
+fn cached_commit(scratch: &Scratch, url: &str, name: &str) -> (String, String) {
     let work = scratch.root.join("repo-work");
-    fs::create_dir_all(&work).unwrap();
-    host_git(&work, &["init", "-q"]);
-    fs::write(work.join("README.md"), "one\n").unwrap();
-    host_git(&work, &["add", "README.md"]);
-    host_git(&work, &["commit", "-q", "-m", "one"]);
+    fs::write(work.join("README.md"), format!("{name}\n")).unwrap();
+    host_git(&work, &["add", "."]);
+    host_git(&work, &["commit", "-q", "-m", name]);
     let commit = host_git(&work, &["rev-parse", "HEAD"]);
     let cache = scratch.home.join(".cache/ap/git");
     fs::create_dir_all(&cache).unwrap();
@@ -4137,6 +4142,76 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     printed(&git("rev-parse HEAD"), &format!("{commit}\n"));
     printed(&git("status --porcelain --untracked-files=all"), "");
     drop(run);
+}
+
+// spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
+// spec(REPO): With work, the agent keeps its copy at the old commit: `ap` moves the old repository into the persisted home, so it no longer depends on the old layer.
+// spec(PERSIST): A repository from `REPO` counts as one file here (see [REPO](#repo)).
+#[test]
+fn persist_home_keeps_a_repo_whole_across_rebuilds() {
+    let scratch = scratch("persist-repo");
+    let url = "https://localhost:1/tools.git";
+    let work = scratch.root.join("repo-work");
+    fs::create_dir_all(work.join("src")).unwrap();
+    for (path, text) in [
+        (".gitignore", "*.log\n"),
+        ("src/a.c", "a\n"),
+        ("src/b.c", "b\n"),
+    ] {
+        fs::write(work.join(path), text).unwrap();
+    }
+    let agentfile = fake(&format!(
+        "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+    ));
+    // One run of the agent, in which a shell in its repository prints this.
+    let run = |script: &str, prints: &str| {
+        let (mut run, name) = start_headless(&scratch, "kept");
+        let script = format!(
+            "cd /home/agent/git/tools && export GIT_CONFIG_COUNT=2 \
+             GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=agent \
+             GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=agent@localhost && {script}"
+        );
+        printed(&scratch.exec(&name, &["sh", "-c", &script], b""), prints);
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+    };
+    let (one, source) = cached_repo(&scratch, url);
+    scratch.build_locked("kept", &agentfile, &source);
+    run(
+        "git status --porcelain && echo log > src/build.log && git rev-parse HEAD",
+        &format!("{one}\n"),
+    );
+    // What the agent did is there in the next run, but isn't work.
+    run("git status --porcelain && cat src/build.log", "log\n");
+
+    let (two, source) = cached_commit(&scratch, url, "two");
+    scratch.build_locked("kept", &agentfile, &source);
+    run(
+        "git status --porcelain --ignored && cat README.md && git rev-parse HEAD",
+        &format!("two\n{two}\n"),
+    );
+
+    // The agent commits, with a file gone and a directory in place of one.
+    run(
+        "git rm -q src/a.c && rm src/b.c && mkdir src/b.c && echo c > src/b.c/c \
+         && git add -A && git commit -q -m mine && echo later > later && git status --porcelain",
+        "?? later\n",
+    );
+    let (_, source) = cached_commit(&scratch, url, "three");
+    scratch.build_locked("kept", &agentfile, &source);
+    let whole = "git fsck --full 2>&1 && git status --porcelain && cat README.md \
+                 && git log --format=%s && find src | sort && git rev-parse HEAD~";
+    let shows = format!("?? later\ntwo\nmine\ntwo\nsrc\nsrc/b.c\nsrc/b.c/c\n{two}\n");
+    run(whole, &shows);
+    // Every change that a repository's own files take works on the copy: a
+    // rename and a removal of a directory from the image, and git's own.
+    run(
+        "mv src moved && mv moved src && rm -rf .git/hooks && git gc -q && git stash -q -u \
+         && git stash pop -q && git checkout -q HEAD~ && cat src/a.c src/b.c \
+         && git checkout -q -",
+        "a\nb\n",
+    );
+    run(whole, &shows);
 }
 
 // spec(MCP): MCP servers run inside the guest, never on your host.

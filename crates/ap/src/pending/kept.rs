@@ -786,9 +786,7 @@ mod tests {
     // spec(REPO): With `PERSIST home`, a persisted repository is replaced or kept whole, never file by file.
     #[test]
     fn a_repository_is_whole_wherever_the_move_into_the_home_stops() {
-        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/tmp/kept")
-            .join(std::process::id().to_string());
+        let scratch = std::env::temp_dir().join(format!("ap-kept-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
         let (root, repo) = (scratch.join("store"), scratch.join("repo"));
         fs::create_dir_all(repo.join("src")).unwrap();

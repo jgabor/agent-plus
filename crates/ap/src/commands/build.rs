@@ -25,18 +25,19 @@
 //! remote `SKILL` resolves as a `REPO` does, and its commit is fetched into
 //! the download cache unless the cache holds it, because its skills are read
 //! from there, on every build, to find two with one name. When a `REPO`'s
-//! layer finds that its source needs your credentials, a `SKILL` from the
-//! same repository is fetched again with them, and the layers are planned
-//! again. Each `MCP` with a local source is a layer that captures its
-//! directory, as `ap::add` says, and the harness configuration holds the
-//! servers of every `MCP` line, in the file the adapter manages. Each
-//! `PLUGIN` with a local source is a layer that puts its plugins, each in
-//! the harness's own format, where the adapter keeps them, as `ap::add`
-//! says, and the harness configuration turns them on for a harness that
-//! reads that from a file. Two components that the harness shows by one
+//! layer finds that its source needs your credentials, a `SKILL` or a
+//! `PLUGIN` from the same repository is fetched again with them, and the
+//! layers are planned again. Each `MCP` with a local source is a layer that
+//! captures its directory, as `ap::add` says, and the harness configuration
+//! holds the servers of every `MCP` line, in the file the adapter manages. Each
+//! `PLUGIN` is a layer that puts its plugins, each in the harness's own
+//! format, where the adapter keeps them, as `ap::add` says, and the harness
+//! configuration turns them on for a harness that reads that from a file. A
+//! remote one resolves, is fetched, and is read from the download cache as a
+//! remote `SKILL` is. Two components that the harness shows by one
 //! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a
-//! local source, an `MCP` or `PLUGIN` with a remote one, and the instructions
-//! that need any other fetch, fail. The build lists the hosts in the URLs
+//! local source, an `MCP` with a remote one, and the instructions that need
+//! any other fetch, fail. The build lists the hosts in the URLs
 //! of the servers the harness registers, each with a rule for it if
 //! `NETWORK` denies it.
 //!
@@ -211,7 +212,8 @@ struct Planned {
 }
 
 enum Content {
-    /// An `ADD` or a `SKILL`, from what it read on the host.
+    /// An `ADD`, an `MCP`, or a `SKILL`, from what it read on the host, or a
+    /// `PLUGIN`, from there or from its fetch in the download cache.
     Add(add::Layer),
     /// A `SKILL` with a remote source, from its fetch in the download cache.
     Skills(source::Skills),
@@ -913,8 +915,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     }
 
     // A changed lock plans the layers again, with the harness it locks, and
-    // so does a plan that left out a remote `SKILL` that only now is in the
-    // download cache.
+    // so does a plan that left out a remote `SKILL` or `PLUGIN` that only now
+    // is in the download cache.
     let mut planned = (!changed && first.left_out.is_none()).then_some((
         first.layers,
         first.prompted,
@@ -942,7 +944,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                         "the download cache doesn't hold the commit that was just fetched";
                     return Err(at(line, &missing));
                 }
-                // A remote `SKILL` that was left out can warn only now.
+                // What was left out can warn only now.
                 let new: Vec<Error> = (again.warnings.into_iter())
                     .filter(|warning| !warned.contains(warning))
                     .collect();
@@ -984,10 +986,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             }
         }
         marked |= !needed.is_empty();
-        // A `SKILL` from it was read from a fetch without them, so it is
-        // fetched again with them, and the layers are planned again.
-        let skill = |line: &RemoteLine| line.skill && needed.contains(&line.remote.repository);
-        if remotes(&instructions).iter().any(skill) {
+        // A `SKILL` or a `PLUGIN` from it was read from a fetch without them,
+        // so it is fetched again with them, and the layers are planned again.
+        let read = |line: &RemoteLine| line.read && needed.contains(&line.remote.repository);
+        if remotes(&instructions).iter().any(read) {
             lock.sources = settle(&lock, &mut approving)?;
             continue;
         }
@@ -1391,25 +1393,6 @@ fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
     }
 }
 
-/// Reads a plugin Markdown component file (`rel_file`) under `plugin_root` up
-/// to `limit`, without following symlinks or expanding `~/`.
-fn read_plugin_markdown(
-    plugin_root: Option<&Path>,
-    rel_file: &str,
-    limit: Option<usize>,
-) -> Option<Vec<u8>> {
-    let root = plugin_root?;
-    if !unignored_file(root, rel_file, None) {
-        return None;
-    }
-    let rel = format!("./{rel_file}");
-    let host = HostPath::resolve(&rel, root, root).ok()?;
-    if host.outside() {
-        return None;
-    }
-    read_bounded(&host, limit).ok()
-}
-
 /// Extracts `description` from Claude-compatible YAML front matter in `trimmed`
 /// (which starts after any BOM), handling non-strict YAML such as list-valued
 /// `allowed-tools`, unquoted colons in `description`, and `:\t` separators.
@@ -1519,21 +1502,20 @@ fn parse_command_markdown(raw: &[u8], manifest_desc: Option<&str>) -> (Option<St
     (desc, trimmed.len().saturating_sub(body))
 }
 
-/// Computes `(description, body)` for a plugin command.
+/// Computes `(description, body)` for a plugin command, whose file is in
+/// `files`.
 fn command_cost(
-    plugin_root: Option<&Path>,
+    files: &BTreeMap<String, Vec<u8>>,
     command: &extensions::plugin::Command,
     limit: Option<usize>,
 ) -> (Option<String>, ComponentBody) {
-    let owned;
     let raw = match &command.body {
         extensions::plugin::Body::Inline(text) => text.as_bytes(),
         extensions::plugin::Body::File(file, _) => {
-            let Some(bytes) = read_plugin_markdown(plugin_root, file, limit) else {
+            let Some(bytes) = files.get(file) else {
                 return (command.description.clone(), ComponentBody::Unreadable);
             };
-            owned = bytes;
-            &owned
+            bytes
         }
     };
     if limit.is_some_and(|max| raw.len() > max) {
@@ -1543,97 +1525,20 @@ fn command_cost(
     (desc, ComponentBody::Bytes(body_bytes))
 }
 
-/// Computes the body byte length of a plugin subagent after its front matter.
+/// Computes the body byte length of a plugin subagent, whose file is in
+/// `files`, after its front matter.
 fn agent_body(
-    plugin_root: Option<&Path>,
+    files: &BTreeMap<String, Vec<u8>>,
     agent: &extensions::plugin::Agent,
     limit: Option<usize>,
 ) -> ComponentBody {
-    let Some(bytes) = read_plugin_markdown(plugin_root, &agent.file, limit) else {
+    let Some(bytes) = files.get(&agent.file) else {
         return ComponentBody::Unreadable;
     };
     if limit.is_some_and(|max| bytes.len() > max) {
         return ComponentBody::OverLimit;
     }
     ComponentBody::Bytes(bytes.len().saturating_sub(agent.body))
-}
-
-/// Whether `rel` under `host` is a non-symlink regular file whose parent
-/// directories are not symlinks and that `ignore` does not ignore.
-fn unignored_file(host: &Path, rel: &str, ignore: Option<&ap::gitignore::Gitignore>) -> bool {
-    if ignore.is_some_and(|ignore| ignore.is_ignored(Path::new(rel), false)) {
-        return false;
-    }
-    let mut cur = host.to_path_buf();
-    let parts: Vec<&str> = rel.split('/').collect();
-    for (idx, part) in parts.iter().enumerate() {
-        cur.push(part);
-        let Ok(meta) = fs::symlink_metadata(&cur) else {
-            return false;
-        };
-        let is_dir = idx + 1 < parts.len();
-        if (is_dir && !meta.is_dir()) || (!is_dir && !meta.is_file()) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Resolves the root directories of marketplace entries named `entry_names`
-/// inside `host`, respecting `.gitignore` and refusing symlinks just as
-/// `add::Layer::plugins_limited` does.
-fn marketplace_plugin_roots(
-    host: &Path,
-    harness: Harness,
-    entry_names: &[String],
-    limit: Option<usize>,
-) -> Vec<Option<PathBuf>> {
-    use extensions::marketplace::{self, Source};
-    let ignore = ap::gitignore::Gitignore::load(host).ok();
-    for format in ap::adapter::marketplace_formats(harness) {
-        if !unignored_file(host, format.file(), ignore.as_ref()) {
-            continue;
-        }
-        let Ok(entries) = marketplace::read(format, |path| {
-            let file = HostPath::resolve(path, host, host)?;
-            if file.outside() {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "outside"));
-            }
-            read_bounded(&file, limit)
-        }) else {
-            continue;
-        };
-        return entry_names
-            .iter()
-            .map(|name| {
-                let entry = entries.iter().find(|entry| entry.name == *name)?;
-                match &entry.source {
-                    Source::Path(dir) => Some(host.join(dir)),
-                    Source::Other(_) => None,
-                }
-            })
-            .collect();
-    }
-    vec![None; entry_names.len()]
-}
-
-/// Returns whether `root` holds an unignored, non-symlink oversized `SKILL.md`
-/// for skill `name` in standard skill locations (`skills/<name>/SKILL.md`,
-/// `<name>/SKILL.md`, or root `SKILL.md` when `root` itself is named `name`).
-fn has_oversized_skill(root: &Path, name: &str, max: usize) -> bool {
-    let ignore = ap::gitignore::Gitignore::load(root).ok();
-    let mut candidates = vec![
-        format!("skills/{name}/SKILL.md"),
-        format!("{name}/SKILL.md"),
-    ];
-    if root.file_name().and_then(|dir| dir.to_str()) == Some(name) {
-        candidates.push("SKILL.md".to_owned());
-    }
-    candidates.iter().any(|rel| {
-        unignored_file(root, rel, ignore.as_ref())
-            && fs::symlink_metadata(root.join(rel))
-                .is_ok_and(|meta| meta.is_file() && meta.len() > max as u64)
-    })
 }
 
 /// Formats a remote source for a `not checked` row in `ap lint --cost`.
@@ -1648,6 +1553,69 @@ fn remote_source(remote: &agentfile::Remote) -> String {
         out.push_str(reference);
     }
     out
+}
+
+/// What the lock pins for `remote`, the source of the `kind` on `line`, and
+/// the fetch of its commit in the download cache, for what is read from
+/// there. `ap build` fetches what isn't there after approval, and plans
+/// again, so then `left_out` is the first such line. `None` comes with a `not
+/// checked` warning.
+fn fetched<'a>(
+    resolved: &mut Resolved,
+    cached: &Cached<'a>,
+    left_out: &mut Option<usize>,
+    line: usize,
+    kind: &'static str,
+    remote: &agentfile::Remote,
+) -> Option<(&'a lock::Source, PathBuf)> {
+    let repository = &remote.repository;
+    let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
+    let Some(locked) = cached.lock.source(repository, reference) else {
+        left_out.get_or_insert(line);
+        let message = match (cached.unread, &remote.reference) {
+            (Some(unread), _) => unread.to_string(),
+            (None, Some(reference)) => format!(
+                "not checked: Agentfile.lock doesn't pin {repository}@{reference}. Run `ap build` to fetch it"
+            ),
+            (None, None) => format!(
+                "not checked: Agentfile.lock doesn't pin {repository}. Run `ap build` to fetch it"
+            ),
+        };
+        resolved.unread(line, message);
+        resolved.cost_not_checked(line, kind, &remote_source(remote));
+        return None;
+    };
+    if locked.credentials && !resolved.reach.credentials(repository) {
+        resolved.unread(
+            line,
+            format!(
+                "not checked: {repository} needs your git credentials, and the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
+            ),
+        );
+        resolved.cost_not_checked(line, kind, &remote_source(remote));
+        return None;
+    }
+    let credentials = match locked.credentials {
+        true => Credentials::Yours,
+        false => Credentials::Off,
+    };
+    let commit = &locked.resolved.commit;
+    let fetched = (cached.cache)
+        .and_then(|cache| source::cached(repository, commit, false, cache, credentials));
+    if fetched.is_none() {
+        left_out.get_or_insert(line);
+        // With no download cache, the harness fails the plan.
+        if cached.cache.is_some() {
+            resolved.unread(
+                line,
+                format!(
+                    "not checked: the download cache doesn't hold {repository} at {commit}. Run `ap build` to fetch it"
+                ),
+            );
+            resolved.cost_not_checked(line, kind, &remote_source(remote));
+        }
+    }
+    Some((locked, fetched?))
 }
 
 /// Checks each `PERMISSIONS` rule against the guest paths of `shares`,
@@ -1749,8 +1717,8 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
 
 /// Checks the Agentfile against the host, and plans its layers: the OS
 /// image's first, lowest first, then the locked harness, one for each `ADD`,
-/// `REPO`, `SKILL`, `MCP`, and `PLUGIN` with a local source, in line order,
-/// and the harness configuration last.
+/// `REPO`, `SKILL`, and `PLUGIN`, and each `MCP` with a local source, in line
+/// order, and the harness configuration last.
 /// It returns every error it finds, or the plan.
 fn plan(
     instructions: &[Instruction],
@@ -2070,55 +2038,9 @@ fn plan(
                 }
             }
             Source::Remote(remote) => {
-                let repository = &remote.repository;
-                let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
-                // `ap build` fetches what isn't in the download cache after
-                // approval, and plans again.
-                let Some(locked) = cached.lock.source(repository, reference) else {
-                    left_out.get_or_insert(skill.line);
-                    let message = match (cached.unread, &remote.reference) {
-                        (Some(unread), _) => unread.to_string(),
-                        (None, Some(reference)) => format!(
-                            "not checked: Agentfile.lock doesn't pin {repository}@{reference}. Run `ap build` to fetch it"
-                        ),
-                        (None, None) => format!(
-                            "not checked: Agentfile.lock doesn't pin {repository}. Run `ap build` to fetch it"
-                        ),
-                    };
-                    resolved.unread(skill.line, message);
-                    resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
-                    continue;
-                };
-                if locked.credentials && !resolved.reach.credentials(repository) {
-                    resolved.unread(
-                        skill.line,
-                        format!(
-                            "not checked: {repository} needs your git credentials, and the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
-                        ),
-                    );
-                    resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
-                    continue;
-                }
-                let credentials = match locked.credentials {
-                    true => Credentials::Yours,
-                    false => Credentials::Off,
-                };
-                let commit = &locked.resolved.commit;
-                let fetched = (cached.cache).and_then(|cache| {
-                    source::cached(repository, commit, false, cache, credentials)
-                });
-                let Some(fetched) = fetched else {
-                    left_out.get_or_insert(skill.line);
-                    // With no download cache, the harness fails the plan.
-                    if cached.cache.is_some() {
-                        resolved.unread(
-                            skill.line,
-                            format!(
-                                "not checked: the download cache doesn't hold {repository} at {commit}. Run `ap build` to fetch it"
-                            ),
-                        );
-                        resolved.cost_not_checked(skill.line, "SKILL", &remote_source(remote));
-                    }
+                let Some((locked, fetched)) =
+                    fetched(resolved, cached, &mut left_out, skill.line, "SKILL", remote)
+                else {
                     continue;
                 };
                 let read = source::Skills::read_limited(
@@ -2300,47 +2222,49 @@ fn plan(
     let mut registered_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
-        let path = match &plugin.source {
-            Source::Local(path) => path,
-            Source::Remote(remote) => {
-                let error = fail(
-                    line,
-                    format!(
-                        "`PLUGIN` with a remote source, `{}`, is not built yet",
-                        remote.repository
-                    ),
-                );
-                resolved.stopped(std::slice::from_ref(&error));
-                errors.push(error);
-                continue;
-            }
-        };
         let first = plugins.len() + 1;
-        let Some(host) = resolved.read(path, line) else {
-            unread_servers = true;
-            resolved.cost_not_checked(line, "PLUGIN", path);
-            continue;
-        };
-        let layer = host
-            .as_ref()
-            .map_err(|e| io::Error::other(e.to_string()))
-            .and_then(|host| {
-                add::Layer::plugins_limited(
-                    path,
+        let limit = resolved.limit();
+        let (layer, shown) = match &plugin.source {
+            Source::Local(path) => {
+                let Some(host) = resolved.read(path, line) else {
+                    unread_servers = true;
+                    resolved.cost_not_checked(line, "PLUGIN", path);
+                    continue;
+                };
+                let layer = host.and_then(|host| {
+                    add::Layer::plugins_limited(path, &plugin.names, &host, harness, first, limit)
+                });
+                (layer, path.clone())
+            }
+            Source::Remote(remote) => {
+                let Some((locked, fetched)) =
+                    fetched(resolved, cached, &mut left_out, line, "PLUGIN", remote)
+                else {
+                    unread_servers = true;
+                    continue;
+                };
+                let layer = add::Layer::remote_plugins(
+                    remote,
+                    locked,
                     &plugin.names,
-                    host,
+                    &fetched,
                     harness,
                     first,
-                    resolved.limit(),
-                )
-            });
-        let host_root = host.as_ref().ok().map(|host| host.path().to_path_buf());
+                    limit,
+                );
+                let layer = layer.map_err(|error| match add::past_size(&error) {
+                    Some(_) => error,
+                    None => io::Error::other(format!("{}: {error}", remote.repository)),
+                });
+                (layer, remote_source(remote))
+            }
+        };
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
                 if resolved.past_size(line, &error) {
                     unread_servers = true;
-                    resolved.cost_not_checked(line, "PLUGIN", path);
+                    resolved.cost_not_checked(line, "PLUGIN", &shown);
                 } else {
                     let error = fail(line, error.to_string());
                     resolved.stopped(std::slice::from_ref(&error));
@@ -2349,88 +2273,20 @@ fn plan(
                 continue;
             }
         };
-        resolved.skills(line, harness, &layer.texts);
-        let plugin_roots: Vec<Option<PathBuf>> = if !matches!(resolved.reach, Reach::All) {
-            if plugin.names.is_empty() {
-                vec![host_root.clone(); found.len()]
-            } else {
-                let needs_roots = layer.texts.iter().any(|(_, t)| t.len() > lint::MAX_FILE)
-                    || found.iter().any(|one| {
-                        (ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command)
-                            && ap::adapter::plugin::taken_commands(harness, one)
-                                .iter()
-                                .any(|c| matches!(c.body, extensions::plugin::Body::File(..))))
-                            || (ap::adapter::takes_part(
-                                harness,
-                                ap::adapter::ContextPart::Subagent,
-                            ) && !ap::adapter::plugin::taken_agents(harness, one).is_empty())
-                    });
-                if needs_roots {
-                    host_root
-                        .as_deref()
-                        .map(|root| {
-                            marketplace_plugin_roots(root, harness, &plugin.names, resolved.limit())
-                        })
-                        .unwrap_or_else(|| vec![None; found.len()])
-                } else {
-                    vec![None; found.len()]
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        if !matches!(resolved.reach, Reach::All)
-            && ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill)
-        {
-            let mut non_oversized = found
-                .iter()
-                .enumerate()
-                .flat_map(|(idx, one)| one.skills.iter().map(move |skill| (idx, one, skill)));
-            let mut cur_plugin = 0usize;
-            let mut matched_oversized: BTreeSet<(usize, String)> = BTreeSet::new();
-            for (name, text) in &layer.texts {
-                let shown = if text.len() > lint::MAX_FILE {
-                    match found.as_slice() {
-                        [only] => ap::adapter::shown(harness, &only.name, Kind::Skill, name),
-                        _ => {
-                            let owner =
-                                (cur_plugin..found.len()).chain(0..cur_plugin).find(|&idx| {
-                                    !matched_oversized.contains(&(idx, name.clone()))
-                                        && plugin_roots
-                                            .get(idx)
-                                            .and_then(Option::as_deref)
-                                            .is_some_and(|root| {
-                                                has_oversized_skill(root, name, lint::MAX_FILE)
-                                            })
-                                });
-                            match owner {
-                                Some(idx) => {
-                                    cur_plugin = idx;
-                                    matched_oversized.insert((idx, name.clone()));
-                                    ap::adapter::shown(harness, &found[idx].name, Kind::Skill, name)
-                                }
-                                None => name.clone(),
-                            }
-                        }
-                    }
-                } else if let Some((idx, one, _)) = non_oversized.next() {
-                    cur_plugin = idx;
-                    ap::adapter::shown(harness, &one.name, Kind::Skill, name)
-                } else {
-                    name.clone()
-                };
-                resolved.texts.cost.skills.push(SkillText {
-                    line,
-                    name: shown,
-                    text: text.clone(),
-                });
-            }
-        }
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
-        for (index, one) in found.into_iter().enumerate() {
+        for read in found {
+            let one = read.plugin;
+            resolved.skills(line, harness, &read.texts);
             if !matches!(resolved.reach, Reach::All) {
-                let limit = resolved.limit();
-                let plugin_root = plugin_roots.get(index).and_then(Option::as_deref);
+                if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill) {
+                    for (name, text) in read.texts {
+                        resolved.texts.cost.skills.push(SkillText {
+                            line,
+                            name: ap::adapter::shown(harness, &one.name, Kind::Skill, &name),
+                            text,
+                        });
+                    }
+                }
                 let commands =
                     if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
                         ap::adapter::plugin::taken_commands(harness, &one)
@@ -2444,7 +2300,7 @@ fn plan(
                         Vec::new()
                     };
                 for command in commands {
-                    let (description, body) = command_cost(plugin_root, command, limit);
+                    let (description, body) = command_cost(&read.files, command, limit);
                     resolved.texts.cost.commands.push(CostComponent {
                         line,
                         name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
@@ -2453,7 +2309,7 @@ fn plan(
                     });
                 }
                 for agent in subagents {
-                    let body = agent_body(plugin_root, agent, limit);
+                    let body = agent_body(&read.files, agent, limit);
                     resolved.texts.cost.subagents.push(CostComponent {
                         line,
                         name: ap::adapter::shown_agent(harness, &one.name, agent),
@@ -3087,38 +2943,40 @@ struct Plan {
     warnings: Vec<Error>,
     /// Whether the agent has a non-empty prompt.
     prompted: bool,
-    /// The line of the first remote `SKILL` that the plan left out, because
-    /// the lock doesn't pin it or the download cache doesn't hold its
-    /// commit, and only a fetch can read its skills.
+    /// The line of the first remote `SKILL` or `PLUGIN` that the plan left
+    /// out, because the lock doesn't pin it or the download cache doesn't
+    /// hold its commit, and only a fetch can read it.
     left_out: Option<usize>,
     /// What `ap build` prints after the layers, from [`hints`].
     hints: Vec<String>,
 }
 
-/// A `REPO` or `SKILL` line with a remote source.
+/// A `REPO`, `SKILL`, or `PLUGIN` line with a remote source.
 struct RemoteLine {
     line: usize,
     remote: agentfile::Remote,
     /// Whether it keeps the whole history, which only a `REPO` can.
     history: bool,
-    /// Whether it is a `SKILL`, whose skills are read from its fetch.
-    skill: bool,
+    /// Whether it is a `SKILL` or a `PLUGIN`, which is read from its fetch to
+    /// plan the layers.
+    read: bool,
 }
 
-/// Each `REPO` and `SKILL` with a remote source, in line order.
+/// Each `REPO`, `SKILL`, and `PLUGIN` with a remote source, in line order.
 fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     let sources = Sources::read(instructions).unwrap_or_default();
     let repos =
         (sources.repo.into_iter()).map(|repo| (repo.line, repo.source, repo.history, false));
     let skills = (sources.skill.into_iter()).map(|skill| (skill.line, skill.source, false, true));
-    let mut remotes: Vec<RemoteLine> = repos
-        .chain(skills)
-        .filter_map(|(line, source, history, skill)| match source {
+    let plugins =
+        (sources.plugin.into_iter()).map(|plugin| (plugin.line, plugin.source, false, true));
+    let mut remotes: Vec<RemoteLine> = (repos.chain(skills).chain(plugins))
+        .filter_map(|(line, source, history, read)| match source {
             Source::Remote(remote) => Some(RemoteLine {
                 line,
                 remote,
                 history,
-                skill,
+                read,
             }),
             Source::Local(_) => None,
         })
@@ -3127,13 +2985,13 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     remotes
 }
 
-/// What the lock pins for each `REPO` and `SKILL` with a remote source, in
-/// line order, one for each repository and ref. A source the lock doesn't
-/// pin resolves, and its commit is fetched into the download cache `cache`,
-/// with your git credentials if `approving` approves them. So is the commit
-/// of each `SKILL` that the cache doesn't hold, with your credentials when
-/// the source needs them. An error comes with its line, and a refusal of
-/// your credentials with none.
+/// What the lock pins for each `REPO`, `SKILL`, and `PLUGIN` with a remote
+/// source, in line order, one for each repository and ref. A source the lock
+/// doesn't pin resolves, and its commit is fetched into the download cache
+/// `cache`, with your git credentials if `approving` approves them. So is the
+/// commit of each `SKILL` and `PLUGIN` that the cache doesn't hold, with your
+/// credentials when the source needs them. An error comes with its line, and
+/// a refusal of your credentials with none.
 fn settle_sources(
     instructions: &[Instruction],
     lock: &Lock,
@@ -3141,13 +2999,13 @@ fn settle_sources(
     approving: &mut Approving,
 ) -> Result<Vec<lock::Source>, (Option<usize>, String)> {
     let mut settled: Vec<lock::Source> = Vec::new();
-    // Each `SKILL`'s line, repository, and commit.
-    let mut skills = Vec::new();
+    // The line, repository, and commit of each `SKILL` and `PLUGIN`.
+    let mut reads = Vec::new();
     for RemoteLine {
         line,
         remote,
         history,
-        skill,
+        read,
     } in remotes(instructions)
     {
         let repository = &remote.repository;
@@ -3188,16 +3046,16 @@ fn settle_sources(
                 commit
             }
         };
-        if skill {
-            skills.push((line, repository.clone(), commit));
+        if read {
+            reads.push((line, repository.clone(), commit));
         }
     }
-    // A `SKILL`'s skills are read from a fetch of its one commit, which the
-    // cache keeps apart by whether your credentials fetched it. A fetch that
+    // Each of those is read from a fetch of its one commit, which the cache
+    // keeps apart by whether your credentials fetched it. A fetch that
     // finds a repository needs them makes each fetch of it again, with them.
     loop {
         let needed = approving.grants.credentials.len();
-        for (line, repository, commit) in &skills {
+        for (line, repository, commit) in &reads {
             let fetch = |credentials| source::fetch(repository, commit, false, cache, credentials);
             let fetched = match approving.needs(repository) {
                 true => fetch(Credentials::Yours),

@@ -2,8 +2,9 @@
 set -eu
 
 # Builds one agent for Claude Code and one for Codex, each with a local
-# `PLUGIN` written for the other harness, a local `SKILL`, and a local `MCP`
-# source. Each server is a shell script, because `OS minimal` has no Node.
+# `PLUGIN` written for the other harness, a `PLUGIN` from GitHub, a local
+# `SKILL`, and a local `MCP` source. Each server is a shell script, because
+# `OS minimal` has no Node.
 # Then it starts each harness with no credentials, as step 8 does, and reads
 # what the harness lists before sign-in. Each harness is built at the version
 # that `crates/t2/harnesses.lock` pins, which step 8 downloaded already.
@@ -200,6 +201,11 @@ if [ "${EXTENSIONS_HELPERS_ONLY-}" = 1 ]; then
   return 0
 fi
 
+# A real plugin for Claude Code, in a subdirectory of its repository, at a
+# commit that stays the same. It has one skill, `frontend-design`.
+agent_lines="$agent_lines
+PLUGIN https://github.com/anthropics/claude-plugins-official/tree/c9308d8f85c0dd11919e9c9620743e5246980241/plugins/frontend-design"
+
 # Claude Code gets a plugin written for Codex, which has no commands, so
 # nothing is left out, and the build doesn't warn.
 build claude codex
@@ -266,6 +272,7 @@ says claude.init '{"name":"notes","status":"connected"' "$ended"
 says claude.init '"mcp__notes__note"' "$ended"
 # The plugin's skill is a command the user can run, under the plugin's name.
 says claude.init '"tools:tidy-plugin"' "$ended"
+says claude.init '"frontend-design:frontend-design"' "$ended"
 # The plugin's server ran in the guest, in the plugin, and listed its tool.
 says claude.init '{"name":"plugin:tools:jot","status":"connected"' "$ended"
 says claude.init 'jot__memo' "$ended"
@@ -305,6 +312,7 @@ if ! grep -q '"result"' codex.skills || ! grep -q '"result"' codex.servers; then
 fi
 says codex.skills '"name":"tidy-notes"'
 says codex.skills '"name":"tools:tidy-plugin"'
+says codex.skills '"name":"frontend-design:frontend-design"'
 says codex.servers '"name":"notes"'
 says codex.servers '"name":"jot"'
 # Each server ran in the guest, and listed its tool.

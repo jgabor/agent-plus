@@ -35,7 +35,16 @@
 //! [`MAX_OBJECT`], finding the skills reads at most [`MAX_BLOCKS`] of the
 //! tree, at most [`MAX_SKILLS`] are read, and their layer takes at most
 //! [`MAX_BLOCKS`].
+//!
+//! [`Tree`] is the same part of a commit for a `PLUGIN` with a remote
+//! source, whose plugins [`crate::add::Layer::remote_plugins`] finds and
+//! renders as it does a local one's. It holds the name of each blob, and
+//! reads one only when a reader asks for it, or, through [`Blobs`], when
+//! the layer is written. It reads no object larger than [`MAX_OBJECT`], at
+//! most [`MAX_TREE`] of the tree, and [`MAX_COMPONENTS`] of manifests and
+//! components, and the plugins' layer takes at most [`MAX_BLOCKS`].
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -52,13 +61,15 @@ use agentfile::printable;
 use git::{Id, Kind, Repository};
 use graviola::hashing::sha2::Sha256Context;
 
+use crate::add::{Data, Entry};
+
 /// The ref a source without one names: the remote's default branch.
 pub const DEFAULT: &str = "HEAD";
 
 /// How deep a tree may nest, as git's default `core.maxTreeDepth`.
 const MAX_DEPTH: usize = 2048;
 
-/// The largest object a `REPO` or a `SKILL` reads, 512 MiB.
+/// The largest object a `REPO`, a `SKILL`, or a `PLUGIN` reads, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
 
 /// A block of a layer, where each file, directory, and symlink takes whole
@@ -73,6 +84,23 @@ const MAX_BLOCKS: u64 = (4 << 30) / BLOCK;
 /// The most skills a `SKILL` installs. A skill's front matter holds at
 /// most 64 KiB, which takes up to 1.2 MB once it is read.
 const MAX_SKILLS: usize = 256;
+
+/// The most blocks of its tree that a `PLUGIN` reads, 1 GiB, as the paths
+/// are held in memory.
+const MAX_TREE: u64 = (1 << 30) / BLOCK;
+
+/// The most blocks of manifests and components that a `PLUGIN` reads, 16
+/// MiB. Each is held in memory, and what a reader makes of it takes more.
+const MAX_COMPONENTS: u64 = (16 << 20) / BLOCK;
+
+/// The most bytes of a manifest or a component that a reader looks at.
+const MAX_COMPONENT: usize = extensions::mcp::MAX_FILE;
+
+/// What the plugins' layer would do past [`MAX_BLOCKS`].
+const PLUGINS: &str = "the plugins would take";
+
+/// What finding the plugins would do past [`MAX_TREE`].
+const FINDING: &str = "finding the plugins would read";
 
 /// The file whose directory is a skill.
 const SKILL_MD: &str = "SKILL.md";
@@ -804,20 +832,8 @@ impl Skills {
     ) -> io::Result<Skills> {
         let bounded = limit.map(|max| (max, remote.repository.as_str()));
         let repository = Repository::at(fetched).with_limit(limit.unwrap_or(MAX_OBJECT));
-        let mut tree = (repository
-            .object(commit)
-            .map_err(|error| read_failed_limited(error, bounded))?)
-        .ok_or_else(|| missing(commit))?
-        .commit()
-        .map_err(read_failed)?
-        .tree;
+        let tree = source_tree(&repository, remote, commit, bounded)?;
         let subdirectory = remote.subdirectory.as_deref().unwrap_or("");
-        tree = subtree(&repository, &tree, subdirectory, bounded)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{commit} has no directory `{}`", printable(subdirectory)),
-            )
-        })?;
         let mut files = BTreeMap::new();
         let mut read = Layer::new(MAX_BLOCKS, "finding the skills would read");
         list(
@@ -829,11 +845,7 @@ impl Skills {
             &mut files,
             bounded,
         )?;
-        let root = match subdirectory.rsplit_once('/') {
-            Some((_, last)) => last,
-            None if subdirectory.is_empty() => remote.name(),
-            None => subdirectory,
-        };
+        let root = root_name(remote);
         // Each `SKILL.md` is a skill's, as none is listed below another. One
         // that isn't asked for is kept, so that a name no skill has is the
         // error.
@@ -858,21 +870,10 @@ impl Skills {
         // by its path.
         let read_mds = std::cell::RefCell::new(BTreeMap::new());
         let read_md = |path: &str, id: &Id| -> io::Result<io::Cursor<Vec<u8>>> {
-            let data = match blob_limited(&repository, id, bounded)? {
-                Some(data) => {
-                    let head = lint::head(&data).to_vec();
-                    read_mds.borrow_mut().insert(path.to_string(), head);
-                    data
-                }
-                None => {
-                    let max = limit.expect("only a limited read skips a large SKILL.md");
-                    let name = path.rsplit('/').nth(1).unwrap_or(root);
-                    read_mds
-                        .borrow_mut()
-                        .insert(path.to_string(), vec![0; max + 1]);
-                    format!("---\nname: {}\ndescription: x\n---\n", yaml_quoted(name)).into_bytes()
-                }
-            };
+            let data = blob_limited(&repository, id, bounded)?
+                .unwrap_or_else(|| stand_in(path, root, limit));
+            let head = lint::head(&data).to_vec();
+            read_mds.borrow_mut().insert(path.to_string(), head);
             Ok(io::Cursor::new(data))
         };
         let at = |path: &str| match subdirectory {
@@ -1029,6 +1030,229 @@ impl Skills {
     }
 }
 
+/// The tree below the subdirectory of `remote`, a `SKILL` or `PLUGIN`
+/// source that resolved to `commit`. A subdirectory that the commit doesn't
+/// have is an error that names it.
+fn source_tree(
+    repository: &Repository,
+    remote: &agentfile::Remote,
+    commit: &Id,
+    limit: Option<(usize, &str)>,
+) -> io::Result<Id> {
+    let tree = (repository
+        .object(commit)
+        .map_err(|error| read_failed_limited(error, limit))?)
+    .ok_or_else(|| missing(commit))?
+    .commit()
+    .map_err(read_failed)?
+    .tree;
+    let subdirectory = remote.subdirectory.as_deref().unwrap_or("");
+    subtree(repository, &tree, subdirectory, limit)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{commit} has no directory `{}`", printable(subdirectory)),
+        )
+    })
+}
+
+/// The name of the directory that a `SKILL` or `PLUGIN` source `remote`
+/// names: the last part of its subdirectory, or else the repository's name.
+fn root_name(remote: &agentfile::Remote) -> &str {
+    match remote.subdirectory.as_deref() {
+        None | Some("") => remote.name(),
+        Some(subdirectory) => subdirectory.rsplit('/').next().unwrap_or(subdirectory),
+    }
+}
+
+/// What `ap lint` reads in place of the `SKILL.md` at `path` that is larger
+/// than its `limit`: a byte more than that, with the name of the skill's
+/// directory, which is `root` for one at the top.
+fn stand_in(path: &str, root: &str, limit: Option<usize>) -> Vec<u8> {
+    let max = limit.expect("only a limited read leaves out a large blob");
+    let name = yaml_quoted(path.rsplit('/').nth(1).unwrap_or(root));
+    let mut text = format!("---\nname: {name}\ndescription: x\n---\n").into_bytes();
+    text.resize(text.len().max(max + 1), b'\n');
+    text
+}
+
+/// The tree of a `PLUGIN` line's remote source below its subdirectory, as
+/// this module says.
+pub(crate) struct Tree {
+    repository: Repository,
+    /// The source's repository, as its line names it.
+    url: String,
+    commit: Id,
+    subdirectory: String,
+    name: String,
+    limit: Option<usize>,
+    /// What finding the plugins may still read of the tree.
+    finding: RefCell<Layer>,
+    /// What the manifests and components may still take.
+    components: RefCell<Layer>,
+}
+
+impl Tree {
+    /// Reads the names, the modes, and the blobs' names of the tree below
+    /// the subdirectory of `remote`, which resolved to `commit`, from the
+    /// bare repository `fetched`. With `limit` set, no object or pack index
+    /// larger than `limit` bytes is read, and one that is needed fails with
+    /// [`crate::add::past_size`].
+    pub(crate) fn read(
+        remote: &agentfile::Remote,
+        commit: &Id,
+        fetched: &Path,
+        limit: Option<usize>,
+    ) -> io::Result<(Tree, BTreeMap<Vec<u8>, Entry>)> {
+        let tree = Tree {
+            repository: Repository::at(fetched).with_limit(limit.unwrap_or(MAX_OBJECT)),
+            url: remote.repository.clone(),
+            commit: *commit,
+            subdirectory: remote.subdirectory.clone().unwrap_or_default(),
+            name: root_name(remote).to_string(),
+            limit,
+            finding: RefCell::new(Layer::new(MAX_TREE, FINDING)),
+            components: RefCell::new(Layer::new(
+                MAX_COMPONENTS,
+                "the plugins' manifests and components would take",
+            )),
+        };
+        let id = source_tree(&tree.repository, remote, commit, tree.bounded())?;
+        let entries = tree.entries(&id, 0, 0)?;
+        Ok((tree, entries))
+    }
+
+    /// The limit, with the repository that its error names.
+    fn bounded(&self) -> Option<(usize, &str)> {
+        self.limit.map(|max| (max, self.url.as_str()))
+    }
+
+    /// The entries of the tree `id`, whose path is `rel` bytes long, as `git
+    /// checkout` would write them.
+    fn entries(&self, id: &Id, rel: usize, depth: usize) -> io::Result<BTreeMap<Vec<u8>, Entry>> {
+        if depth > MAX_DEPTH {
+            return Err(too_deep());
+        }
+        let read = {
+            let mut finding = self.finding.borrow_mut();
+            read_tree(&self.repository, id, rel, &mut finding, self.bounded())?
+        };
+        let mut placed = BTreeMap::new();
+        for entry in read {
+            check_name(&entry.name)?;
+            let placed_entry = match entry.mode {
+                0o40000 => {
+                    let rel = path_len(rel, entry.name.len());
+                    Entry::Dir(0o755, self.entries(&entry.id, rel, depth + 1)?)
+                }
+                0o160000 => Entry::Dir(0o755, BTreeMap::new()),
+                0o120000 => Entry::Symlink(Data::Blob(entry.id)),
+                0o100755 => Entry::File(0o755, Data::Blob(entry.id)),
+                0o100644 | 0o100664 => Entry::File(0o644, Data::Blob(entry.id)),
+                mode => return Err(unknown_mode(mode)),
+            };
+            placed.insert(entry.name, placed_entry);
+        }
+        Ok(placed)
+    }
+
+    pub(crate) fn limit(&self) -> Option<usize> {
+        self.limit
+    }
+
+    /// The source's repository, as its line names it.
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn commit(&self) -> &Id {
+        &self.commit
+    }
+
+    /// The subdirectory that the source names, or an empty string.
+    pub(crate) fn subdirectory(&self) -> &str {
+        &self.subdirectory
+    }
+
+    /// The name of the directory it is the tree of.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// As much as a reader looks at of the manifest or component at `path`,
+    /// whose blob is `id`: a byte more than [`MAX_COMPONENT`], or all of it
+    /// with a limit, past which a [`stand_in`] takes its place. It takes its
+    /// size up to [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
+    pub(crate) fn component(&self, path: &str, id: &Id) -> io::Result<Vec<u8>> {
+        let mut data = blob_limited(&self.repository, id, self.bounded())?
+            .unwrap_or_else(|| stand_in(path, &self.name, self.limit));
+        let len = data.len().min(MAX_COMPONENT);
+        self.components.borrow_mut().take(len as u64)?;
+        if self.limit.is_none() {
+            data.truncate(MAX_COMPONENT + 1);
+            data.shrink_to_fit();
+        }
+        Ok(data)
+    }
+
+    /// All of the blob `id`, for a component that `ap` changes for the
+    /// harness, which can make it longer. It takes its size of
+    /// [`MAX_COMPONENTS`].
+    pub(crate) fn whole(&self, id: &Id) -> io::Result<Vec<u8>> {
+        let data = blob(&self.repository, id)?;
+        self.components.borrow_mut().take(data.len() as u64)?;
+        Ok(data)
+    }
+
+    /// Fails when a layer of `entries` files, directories, and symlinks
+    /// would take more than [`MAX_BLOCKS`], as each takes at least one.
+    pub(crate) fn holds(&self, entries: u64) -> io::Result<()> {
+        Layer::new(MAX_BLOCKS, PLUGINS).take_blocks(entries)
+    }
+
+    /// Takes the path of an entry, `len` bytes long, before it is listed
+    /// where the plugins put it.
+    pub(crate) fn finds(&self, len: usize) -> io::Result<()> {
+        self.finding.borrow_mut().take(len as u64)
+    }
+
+    /// What reads the blobs that the plugins' layer holds.
+    pub(crate) fn blobs(self) -> Blobs {
+        Blobs {
+            url: self.url,
+            repository: self.repository,
+            layer: Layer::new(MAX_BLOCKS, PLUGINS),
+        }
+    }
+}
+
+/// The blobs that a `PLUGIN` layer holds, which are read as it is written.
+pub(crate) struct Blobs {
+    url: String,
+    repository: Repository,
+    layer: Layer,
+}
+
+impl Blobs {
+    /// The bytes of the blob `id`, read once, for a file or symlink that
+    /// takes them in the layer.
+    pub(crate) fn blob(&mut self, id: &Id) -> io::Result<Rc<[u8]>> {
+        let data = self.layer.blob(&self.repository, id)?;
+        self.take(data.len())?;
+        Ok(data)
+    }
+
+    /// Takes what a file or symlink of `len` bytes takes in the layer, or a
+    /// directory with `len` 0.
+    pub(crate) fn take(&mut self, len: usize) -> io::Result<()> {
+        self.layer.take(len as u64)
+    }
+
+    /// The source's repository, which an error from writing the layer names.
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+}
+
 /// The entries of the tree `id`.
 fn entries(
     repository: &Repository,
@@ -1145,7 +1369,7 @@ fn list(
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    let entries = read_tree(repository, id, rel, read, limit)?;
+    let entries = read_tree(repository, id, rel.len(), read, limit)?;
     let skill = (entries.iter()).find(|entry| {
         entry.name == SKILL_MD.as_bytes() && !matches!(entry.mode, 0o40000 | 0o160000)
     });
@@ -1192,7 +1416,7 @@ fn inside(
     files: &mut BTreeMap<String, Id>,
     limit: Option<(usize, &str)>,
 ) -> io::Result<()> {
-    let entries = read_tree(repository, id, rel, read, limit)?;
+    let entries = read_tree(repository, id, rel.len(), read, limit)?;
     let own = rel.as_str() == skill;
     let at = rel.len();
     for entry in entries {
@@ -1218,21 +1442,26 @@ fn inside(
     Ok(())
 }
 
-/// The entries of the tree `id`, which is `rel` below the top, once `read`
+/// The entries of the tree `id`, whose path is `rel` bytes long, once `read`
 /// has taken the length of each one's path.
 fn read_tree(
     repository: &Repository,
     id: &Id,
-    rel: &str,
+    rel: usize,
     read: &mut Layer,
     limit: Option<(usize, &str)>,
 ) -> io::Result<Vec<git::TreeEntry>> {
     let entries = entries(repository, id, limit)?;
-    let prefix = rel.len() + usize::from(!rel.is_empty());
     for entry in &entries {
-        read.take((prefix + entry.name.len()) as u64)?;
+        read.take(path_len(rel, entry.name.len()) as u64)?;
     }
     Ok(entries)
+}
+
+/// The length of the path of an entry whose name is `name` bytes long, in a
+/// directory whose path is `rel` bytes long, and empty at the top.
+pub(crate) fn path_len(rel: usize, name: usize) -> usize {
+    rel + usize::from(rel > 0) + name
 }
 
 fn too_deep() -> io::Error {
@@ -1301,6 +1530,8 @@ fn read(path: &Path, take: impl FnOnce(u64) -> io::Result<()>) -> io::Result<Vec
 /// A layer as it is read: the blocks it may still take, and its blobs.
 struct Layer {
     left: u64,
+    /// The blocks that it may take in all.
+    most: u64,
     /// What would take more blocks than are left, such as "the clone would
     /// take", which the error says before how many.
     exceeded: &'static str,
@@ -1321,6 +1552,7 @@ impl Layer {
     fn new(blocks: u64, exceeded: &'static str) -> Layer {
         Layer {
             left: blocks,
+            most: blocks,
             exceeded,
             // The root tree's line too.
             index: 40 + 63,
@@ -1336,11 +1568,15 @@ impl Layer {
 
     /// Takes `blocks`, or fails when fewer are left.
     fn take_blocks(&mut self, blocks: u64) -> io::Result<()> {
-        let exceeded = self.exceeded;
+        let (exceeded, most) = (self.exceeded, self.most * BLOCK);
         self.left = self.left.checked_sub(blocks).ok_or_else(|| {
+            let most = match most >> 30 {
+                0 => format!("{} MiB", most >> 20),
+                gib => format!("{gib} GiB"),
+            };
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{exceeded} more than {} GiB", (MAX_BLOCKS * BLOCK) >> 30),
+                format!("{exceeded} more than {most}"),
             )
         })?;
         Ok(())
@@ -1394,12 +1630,38 @@ fn dir(entries: BTreeMap<Vec<u8>, erofs::Node>) -> erofs::Dir {
     }
 }
 
-fn file(mode: u16, data: impl AsRef<[u8]> + 'static) -> erofs::Node {
+pub(crate) fn file(mode: u16, data: impl AsRef<[u8]> + 'static) -> erofs::Node {
     erofs::Node::File(erofs::File {
         mode,
         size: data.as_ref().len() as u64,
         content: Box::new(Cursor::new(data)),
     })
+}
+
+/// An error for a `name` in a tree that git wouldn't check out, such as
+/// `.git`, or that a layer can't hold.
+fn check_name(name: &[u8]) -> io::Result<()> {
+    let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    if matches!(name, b"" | b"." | b"..")
+        || name.eq_ignore_ascii_case(b".git")
+        || name.contains(&b'/')
+    {
+        return refused(format!(
+            "the tree has an entry git won't check out, `{}`",
+            printable(&String::from_utf8_lossy(name))
+        ));
+    }
+    if name.len() > 255 {
+        return refused("the tree has an entry with a name longer than 255 bytes".to_string());
+    }
+    Ok(())
+}
+
+fn unknown_mode(mode: u32) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("the tree has an entry with mode {mode:o}"),
+    )
 }
 
 /// The working tree of the tree `id`, as `git checkout` writes it. A
@@ -1429,25 +1691,7 @@ fn worktree(
             0o40000 => len + 63,
             _ => 62 + prefix + len + 8,
         };
-        if matches!(&name[..], b"" | b"." | b"..")
-            || name.eq_ignore_ascii_case(b".git")
-            || name.contains(&b'/')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the tree has an entry git won't check out, `{}`",
-                    printable(&String::from_utf8_lossy(&name))
-                ),
-            ));
-        }
-        // A layer can't hold a longer name, so none is kept.
-        if name.len() > 255 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the tree has an entry with a name longer than 255 bytes",
-            ));
-        }
+        check_name(&name)?;
         let node = match entry.mode {
             0o40000 => {
                 let below = prefix + len + 1;
@@ -1460,12 +1704,7 @@ fn worktree(
             }),
             0o100755 => file(0o755, layer.blob(repository, &entry.id)?),
             0o100644 | 0o100664 => file(0o644, layer.blob(repository, &entry.id)?),
-            mode => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the tree has an entry with mode {mode:o}"),
-                ));
-            }
+            mode => return Err(unknown_mode(mode)),
         };
         layer.take_blocks(match &node {
             erofs::Node::File(file) => blocks(file.size) - 1,

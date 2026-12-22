@@ -2733,7 +2733,7 @@ const TARGETS: [Target; 53] = [
             // A resumed run, which adds one turn to the one it had, and signs
             // in only once the harness asks.
             concat!(
-                "resume auth target\n",
+                "resume auth\n",
                 r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#,
@@ -2755,6 +2755,29 @@ const TARGETS: [Target; 53] = [
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"new"}}}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+            ),
+            // A run that resumes a session that the harness doesn't list, and
+            // that ends before the turn it adds has an answer.
+            concat!(
+                "resume target\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n---\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"new"}}}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
                 "\n",
@@ -10408,7 +10431,14 @@ mod tests {
             .collect();
         assert_eq!(
             replayed,
-            [(0, true), (9, false), (5, true), (3, false), (0, true)]
+            [
+                (0, true),
+                (9, false),
+                (5, true),
+                (3, false),
+                (1, false),
+                (0, true)
+            ]
         );
     }
 

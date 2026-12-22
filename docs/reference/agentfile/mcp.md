@@ -46,8 +46,8 @@ registers one remote server, named `example`.
   `NETWORK` rule must allow (see [`NETWORK`](network.md#your-host)).
 - Commands such as `npx` and `uvx` use the OS's toolchains. The packages
   they download at run time need `NETWORK` to allow the registry, and
-  aren't in the lockfile. Locking them at build time is proposed for
-  later.
+  aren't in the lockfile. Locking them at build time is planned for
+  after v0.1.0.
 - The proxy carries the connections to a remote server, under `NETWORK`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.

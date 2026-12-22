@@ -9,12 +9,14 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Lines, Read};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::net::TcpListener;
 use std::ops::Range;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -223,6 +225,88 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
             .join(digest);
         assert_eq!(sha256(&copy), digest, "{name}");
     }
+}
+
+/// A package registry on your host that has no package. It notes each
+/// request's target.
+fn registry() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&seen);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let noted = Arc::clone(&noted);
+            thread::spawn(move || {
+                stream.set_read_timeout(Some(WAIT)).unwrap();
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let Some(request) = lines.next() else { return };
+                let target = request.split(' ').nth(1).unwrap_or_default();
+                noted.lock().unwrap().push(target.to_owned());
+                let _ = lines.find(String::is_empty);
+                let _ = (&stream).write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            });
+        }
+    });
+    (port, seen)
+}
+
+// spec(MCP): Commands like `npx` and `uvx` use the OS toolchains.
+// spec(MCP): Packages they download at run time need `NETWORK` to allow the registry, and they are not in the lockfile.
+#[test]
+fn an_mcp_server_s_npx_or_uvx_downloads_only_where_network_allows() {
+    let scratch = scratch("mcp-npx");
+    let (allowed, asked) = registry();
+    let (denied, refused) = registry();
+    let servers = [("allowed", allowed), ("denied", denied)].map(|(name, port)| {
+        let registry = format!("http://host.ap.internal:{port}");
+        format!(
+            r#""npx-{name}": {{"command": "npx", "args": ["--yes", "--fetch-retries=0", "--registry={registry}/", "ap-no-package"]}},
+               "uvx-{name}": {{"command": "uvx", "args": ["--default-index={registry}/simple", "ap-no-package"], "env": {{"UV_HTTP_RETRIES": "0"}}}}"#
+        )
+    });
+    let source = scratch.root.join("tools/servers");
+    fs::create_dir_all(&source).unwrap();
+    let found = r#""found": {"command": "sh", "args": ["-c", "command -v npx; command -v uvx"]}"#;
+    let manifest = format!(r#"{{"mcpServers": {{{found}, {}}}}}"#, servers.join(", "));
+    fs::write(source.join(".mcp.json"), manifest).unwrap();
+    scratch.build(
+        "tools",
+        &format!(
+            "AGENT claude:0.0.0\nOS standard\nMCP ./servers\n\
+             NETWORK -\nNETWORK +host.ap.internal:{allowed}\n"
+        ),
+    );
+    let lock = scratch.lock("tools");
+    assert!(!lock.contains("ap-no-package"), "{lock}");
+
+    // In each run, the harness starts a server that says where `PATH` finds
+    // both commands, and then one that fails, since no registry has its
+    // package.
+    for server in ["npx-allowed", "uvx-allowed", "npx-denied", "uvx-denied"] {
+        let prompt = format!("mcp found\nmcp {server}");
+        let run = scratch.ap(&["run", "tools", "-p", &prompt]);
+        assert_eq!(run.status.code(), Some(1), "{server}: {run:?}");
+        let stdout = String::from_utf8(run.stdout).unwrap();
+        let lines: Vec<&str> = stdout.lines().skip(1).take(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "/home/agent/.local/share/vite-plus/bin/npx",
+                "/home/agent/.local/bin/uvx",
+            ],
+            "{stdout}"
+        );
+    }
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["/ap-no-package", "/simple/ap-no-package/"]
+    );
+    assert_eq!(*refused.lock().unwrap(), [""; 0]);
+    assert_eq!(scratch.lock("tools"), lock);
 }
 
 /// Prints how many bytes of the guest's memory are online, from its memory

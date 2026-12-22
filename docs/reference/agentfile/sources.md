@@ -18,12 +18,37 @@ SKILL anthropics/skills/skills/algorithmic-art@main
 | Form | Example | What it names |
 |---|---|---|
 | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A repository on GitHub, as `owner/repo`, then a subdirectory and an `@ref`, which are both optional |
-| Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | A page of a repository. `ap` reads the ref and the subdirectory from the URL |
+| Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo. `ap` reads the ref and the subdirectory from the URL |
 | Git URL | `https://codeberg.org/forgejo/forgejo` | The root of a repository, at its default branch, with an optional `@ref` |
 | Local path | `./my-plugin` | A directory on your host |
 
-Which forges' URL layouts `ap` reads is still a proposal: GitHub's,
-GitLab's, and Forgejo's, Codeberg included.
+## Forge URLs
+
+To name a directory, open its page on the forge, and copy the URL:
+
+```
+SKILL https://github.com/anthropics/skills/tree/main/skills/algorithmic-art
+SKILL https://gitlab.com/my-group/my-project/-/tree/main/skills/review
+SKILL https://codeberg.org/my-name/my-repo/src/branch/main/skills/review
+```
+
+| Forge | Layout |
+|---|---|
+| GitHub | `https://github.com/<owner>/<repo>/tree/<ref>/<subdirectory>` |
+| GitLab | `https://<host>/<group>/<project>/-/tree/<ref>/<subdirectory>` |
+| Forgejo, such as Codeberg | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, or `src/tag` or `src/commit` |
+
+- The subdirectory is optional. A query, such as GitLab's
+  `?ref_type=heads`, and a fragment are ignored.
+- `ap` tells GitLab and Forgejo by the layout, so the page of one that you
+  host works too.
+- The ref is one part of the path. When a branch or a tag has a `/` in its
+  name, the URL you copied has one too, so write it as `%2F`:
+  `/src/branch/release%2Fv1/docs`.
+- `ap build` fetches a GitLab page's repository from its URL with `.git` at
+  the end, because GitLab redirects the URL without it.
+- Any other page on `github.com`, such as a file's, is an error, and so is
+  any other page with GitLab's `/-/` in its path.
 
 ## Refs
 

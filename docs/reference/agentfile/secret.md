@@ -87,7 +87,7 @@ system store.
 A hidden secret doesn't stop misuse during a run: the agent can still
 call the bound hosts with it. Narrow what it can reach with `NETWORK` URL
 rules (see [`NETWORK`](network.md#rules)). Limits on the methods a secret
-allows, such as a read-only GitHub token, are proposed for later.
+allows, such as a read-only GitHub token, are planned for after v0.1.0.
 
 ## Bound hosts
 

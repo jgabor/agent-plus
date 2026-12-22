@@ -138,6 +138,21 @@ fn a_trailing_slash_is_not_part_of_a_source() {
     );
 }
 
+/// Each page of `pages`, on a forge whose repository to clone is
+/// `repository`, gives the ref and the subdirectory beside it.
+fn pages_give(repository: &str, pages: &[(&str, &str, Option<&str>)]) {
+    for (page, reference, subdirectory) in pages {
+        assert_eq!(
+            source_of(page),
+            remote(Form::Forge, repository, *subdirectory, Some(reference)),
+            "{page}"
+        );
+    }
+}
+
+// spec(Sources): | Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo, which Codeberg runs; the ref and subdirectory are read from the URL |
+// spec(Sources): | GitHub | `https://github.com/<owner>/<repo>/tree/<ref>/<subdirectory>` |
+// spec(Sources): The subdirectory is optional.
 #[test]
 fn a_github_tree_url_names_its_ref_and_subdirectory() {
     let skills = "https://github.com/anthropics/skills";
@@ -165,9 +180,229 @@ fn a_github_tree_url_names_its_ref_and_subdirectory() {
     );
 }
 
+// spec(Sources): | Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo, which Codeberg runs; the ref and subdirectory are read from the URL |
+// spec(Sources): | GitLab | `https://<host>/<group>/<project>/-/tree/<ref>/<subdirectory>`, where a group can be in other groups |
+// spec(Sources): The subdirectory is optional.
+// spec(Sources): `ap build` fetches a GitLab page's repository from its URL with `.git` at the end, because GitLab redirects the URL without it.
+#[test]
+fn a_gitlab_page_names_its_ref_and_subdirectory() {
+    pages_give(
+        "https://gitlab.com/gitlab-org/cli.git",
+        &[
+            (
+                "https://gitlab.com/gitlab-org/cli/-/tree/main/docs/source",
+                "main",
+                Some("docs/source"),
+            ),
+            (
+                "https://gitlab.com/gitlab-org/cli/-/tree/v1.2",
+                "v1.2",
+                None,
+            ),
+            (
+                "https://gitlab.com/gitlab-org/cli/-/tree/main/",
+                "main",
+                None,
+            ),
+            // `@` after the ref's place is no Git URL's ref.
+            (
+                "https://gitlab.com/gitlab-org/cli/-/tree/cli@1.2/packages/@scope/a",
+                "cli@1.2",
+                Some("packages/@scope/a"),
+            ),
+        ],
+    );
+    pages_give(
+        "https://gitlab.com/gitlab-org/api/client-go.git",
+        &[(
+            "https://gitlab.com/gitlab-org/api/client-go/-/tree/main/examples",
+            "main",
+            Some("examples"),
+        )],
+    );
+}
+
+// spec(Sources): | Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo, which Codeberg runs; the ref and subdirectory are read from the URL |
+// spec(Sources): | Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, with `tag` or `commit` in place of `branch` for one of those |
+// spec(Sources): The subdirectory is optional.
+#[test]
+fn a_forgejo_page_names_its_ref_and_subdirectory() {
+    let commit = "fbd10bc8fd3bc027c4ba8477a8058d681fa7fdbe";
+    pages_give(
+        "https://codeberg.org/forgejo/forgejo",
+        &[
+            (
+                "https://codeberg.org/forgejo/forgejo/src/branch/forgejo/models/git",
+                "forgejo",
+                Some("models/git"),
+            ),
+            (
+                "https://codeberg.org/forgejo/forgejo/src/tag/v17.0.4",
+                "v17.0.4",
+                None,
+            ),
+            (
+                &format!("https://codeberg.org/forgejo/forgejo/src/commit/{commit}/models"),
+                commit,
+                Some("models"),
+            ),
+            // The first layout in the path is the page's.
+            (
+                "https://codeberg.org/forgejo/forgejo/src/branch/main/src/branch/-/tree/x",
+                "main",
+                Some("src/branch/-/tree/x"),
+            ),
+        ],
+    );
+}
+
+// spec(Sources): The layout says which forge a page is on, and its host's name doesn't.
+// spec(Sources): So a page on a GitLab or a Forgejo that you host, even under a path of its host, is read as one on `gitlab.com` or `codeberg.org` is.
+#[test]
+fn a_page_on_a_forge_you_host_is_read_by_its_layout() {
+    for (repository, page) in [
+        (
+            "https://git@code.example.com:8443/team/tool.git",
+            "https://git@code.example.com:8443/team/tool/-/tree/main/docs",
+        ),
+        (
+            "https://example.com/gitlab/team/tool.git",
+            "https://example.com/gitlab/team/tool/-/tree/main/docs",
+        ),
+        (
+            "https://code.example.com:8443/team/tool",
+            "https://code.example.com:8443/team/tool/src/branch/main/docs",
+        ),
+        (
+            "https://example.com/git/team/tool",
+            "https://example.com/git/team/tool/src/branch/main/docs",
+        ),
+    ] {
+        pages_give(repository, &[(page, "main", Some("docs"))]);
+    }
+}
+
+/// A path that has no layout's every part, or has it after a Git URL's `@`,
+/// names a repository.
+#[test]
+fn a_url_that_only_looks_like_a_page_is_a_git_url() {
+    for url in [
+        "https://code.example.com/src/branch/main",
+        "https://code.example.com/team/src/branch",
+        "https://code.example.com/team/tool/src/main/docs",
+        "https://code.example.com/team/tool/tree/main/docs",
+        "ssh://git@code.example.com/team/tool/src/branch/main",
+    ] {
+        assert_eq!(source_of(url), remote(Form::Git, url, None, None), "{url}");
+    }
+    for reference in ["release/src/branch/main", "release/-/tree/main"] {
+        assert_eq!(
+            source_of(&format!("https://code.example.com/team/tool@{reference}")),
+            remote(
+                Form::Git,
+                "https://code.example.com/team/tool",
+                None,
+                Some(reference)
+            )
+        );
+    }
+}
+
+// spec(Sources): The ref is one part of the path, so a `/` in it is written `%2F`, as in `/-/tree/release%2Fv1/docs`.
+#[test]
+fn a_slash_in_the_ref_of_a_page_is_an_escape() {
+    for (repository, page) in [
+        (
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo/tree",
+        ),
+        (
+            "https://gitlab.com/group/project.git",
+            "https://gitlab.com/group/project/-/tree",
+        ),
+        (
+            "https://codeberg.org/owner/repo",
+            "https://codeberg.org/owner/repo/src/branch",
+        ),
+    ] {
+        pages_give(
+            repository,
+            &[
+                (
+                    &format!("{page}/release%2Fv1/docs"),
+                    "release/v1",
+                    Some("docs"),
+                ),
+                (
+                    &format!("{page}/release/v1/docs"),
+                    "release",
+                    Some("v1/docs"),
+                ),
+            ],
+        );
+    }
+}
+
+// spec(Sources): A page's query and fragment, such as GitLab's `?ref_type=heads`, are ignored.
+#[test]
+fn a_page_s_query_and_fragment_are_ignored() {
+    for (repository, page) in [
+        (
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo/tree/main/docs",
+        ),
+        (
+            "https://gitlab.com/group/project.git",
+            "https://gitlab.com/group/project/-/tree/main/docs",
+        ),
+        (
+            "https://codeberg.org/owner/repo",
+            "https://codeberg.org/owner/repo/src/branch/main/docs",
+        ),
+    ] {
+        for rest in [
+            "?ref_type=heads",
+            "/?ref_type=heads",
+            "#usage",
+            "?path=a/-/b@c#usage",
+        ] {
+            pages_give(
+                repository,
+                &[(&format!("{page}{rest}"), "main", Some("docs"))],
+            );
+        }
+    }
+    let root = "https://github.com/owner/repo";
+    assert_eq!(
+        source_of("https://github.com/owner/repo?tab=readme-ov-file#usage"),
+        remote(Form::Git, root, None, None)
+    );
+}
+
+// spec(Sources): So is any other page with `/-/` in its path, which is GitLab's.
+#[test]
+fn a_gitlab_page_that_names_no_repository_or_tree_is_an_error() {
+    for url in [
+        "https://gitlab.com/gitlab-org/cli/-/blob/main/README.md",
+        "https://gitlab.com/gitlab-org/cli/-/issues",
+        "https://gitlab.com/gitlab-org/cli/-/tree",
+        "https://gitlab.com/gitlab-org/cli/-/tree//docs",
+        "https://gitlab.com/groups/gitlab-org/-/issues",
+        "https://gitlab.com/gitlab-org/-/tree/main",
+        "https://gitlab.com//cli/-/tree/main",
+        "https://code.example.com/team/tool/-/blob/main/README.md",
+    ] {
+        let message = message_of(&format!("REPO {url}\n"));
+        assert!(message.contains(&format!("`{url}`")), "{url}: {message}");
+        assert!(message.contains("/-/tree/"), "{url}: {message}");
+    }
+}
+
+// spec(Sources): Any other page on `github.com`, such as a file's, is an error.
 #[test]
 fn a_github_url_that_names_no_repository_or_tree_is_an_error() {
     for url in [
+        "https://github.com/anthropics/skills/blob/main/README.md",
         "https://github.com/anthropics",
         "https://github.com/anthropics/skills/pulls",
         "https://github.com/anthropics/skills/tree",

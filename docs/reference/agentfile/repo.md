@@ -67,8 +67,8 @@ It is replaced or kept whole, never file by file.
   persisted state with `ap reset <agent>`. Until then, it stays the agent's
   copy through every rebuild. A copy that the agent deleted stays deleted.
 - When a rebuild removes the `REPO`, the repository goes too, unless the
-  agent left work in it. What the agent itself made at a new `REPO`'s path
-  stays in the repository's place.
+  agent left work in it. Files that the agent itself made at a new `REPO`'s
+  path stay in the repository's place.
 - `ap` reads the agent's repository with its own code. It never runs the
   repository's hooks, or uses its config or attributes. A repository that
   it can't read counts as one with work.

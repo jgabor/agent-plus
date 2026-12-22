@@ -1754,7 +1754,7 @@ fn a_repository_that_the_agent_deleted_stays_deleted() {
 }
 
 // spec(REPO): When a rebuild removes a `REPO`, its repository leaves the persisted home too, unless the agent left work in it.
-// spec(REPO): What the agent itself made at a new `REPO`'s path stays in the repository's place.
+// spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_rebuild_with_no_repo_removes_a_repository_with_no_work() {

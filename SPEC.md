@@ -2440,8 +2440,8 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   home, it stays the agent's copy through every later rebuild. A repository
   that the agent deleted stays deleted. When a rebuild removes a `REPO`, its
   repository leaves the persisted home too, unless the agent left work in it.
-  What the agent itself made at a new `REPO`'s path stays in the repository's
-  place.
+  Files that the agent itself made at a new `REPO`'s path stay in the
+  repository's place.
 
 ### PLUGIN
 

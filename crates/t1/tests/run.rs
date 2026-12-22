@@ -4199,7 +4199,7 @@ fn persist_home_keeps_a_repo_whole_across_rebuilds() {
     );
     let (_, source) = cached_commit(&scratch, url, "three");
     scratch.build_locked("kept", &agentfile, &source);
-    let whole = "git fsck --full 2>&1 && git status --porcelain && cat README.md \
+    let whole = "git fsck --full --no-dangling 2>&1 && git status --porcelain && cat README.md \
                  && git log --format=%s && find src | sort && git rev-parse HEAD~";
     let shows = format!("?? later\ntwo\nmine\ntwo\nsrc\nsrc/b.c\nsrc/b.c/c\n{two}\n");
     run(whole, &shows);

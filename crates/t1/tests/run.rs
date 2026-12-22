@@ -4207,7 +4207,7 @@ fn persist_home_keeps_a_repo_whole_across_rebuilds() {
     // rename and a removal of a directory from the image, and git's own.
     run(
         "mv src moved && mv moved src && rm -rf .git/hooks && git gc -q && git stash -q -u \
-         && git stash pop -q && git checkout -q HEAD~ && cat src/a.c src/b.c \
+         && git stash pop -q > /dev/null && git checkout -q HEAD~ && cat src/a.c src/b.c \
          && git checkout -q -",
         "a\nb\n",
     );

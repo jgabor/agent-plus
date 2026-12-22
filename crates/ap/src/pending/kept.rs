@@ -209,13 +209,8 @@ impl Copy<'_> {
     fn settle(&self) -> io::Result<()> {
         let seen = self.seen();
         let work = match &self.layer {
-            Some(layer) => match self.has_work(layer, &seen) {
-                // What can't be read could be work.
-                Err(git::Error::Corrupt(_)) => true,
-                Err(git::Error::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge => true,
-                Err(git::Error::Io(error)) => return Err(error),
-                Ok(work) => work,
-            },
+            // What can't be read could be work, and keeping it loses nothing.
+            Some(layer) => self.has_work(layer, &seen).unwrap_or(true),
             None => !seen.is_empty(),
         };
         match work {

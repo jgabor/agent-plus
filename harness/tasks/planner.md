@@ -425,6 +425,13 @@ Drafter targets, in order:
       -F sub_issue_id="$(gh api 'repos/{owner}/{repo}/issues/<n>' --jq .id)" &&
       gh issue edit <n> --add-label <the parent's auto:* label>
     ```
+
+    When the parent is #1709, and the issue's `Definition of done` names a
+    check that only a Mac can run, add `--add-label host:macos` to that same
+    `gh issue edit`, so that no worker on Linux can claim the issue first.
+    Add `host:macos` to no other issue, such as a blocker from step 1, and
+    never to one that you filed or adopted earlier, because the worker on the
+    Mac removes the label when it hands the issue to Linux.
 11. File or adopt at most the smaller of 10 minus the sum from step 5, and 5
     minus the count from step 7. File each new one as a sub-issue of the
     parent, with `gh issue create --parent <parent>`. Follow Issues in
@@ -443,5 +450,6 @@ Drafter targets, in order:
     - End with `Blocked by #<n>.` when one issue needs another first.
     - Add the parent's `auto:*` label, whatever paths the work will touch.
       `merge` decides from the diff whether the PR waits for the owner.
+    - Add `host:macos` in the same `gh issue create`, by the rule in step 10.
 12. List the drafts, the issues you filed, and the issues you adopted, then
     stop.

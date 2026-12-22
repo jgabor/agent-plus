@@ -113,9 +113,9 @@ fn a_proof_builds_no_crate_from_outside_that_the_last_one_built() {
 #[test]
 fn a_killed_proof_leaves_the_next_one_what_cargo_finished() {
     let repo = with_outside("kept-killed");
-    // Nothing else runs once the second lint has ended.
+    // Nothing else runs once the last lint has ended.
     let killed = repo.merge_killed(
-        "clippy --workspace --all-targets --locked --target",
+        "clippy --workspace --all-targets --locked --target aarch64-unknown-linux-musl",
         "after",
     );
     assert_eq!(killed.status.code(), None, "{}", stderr(&killed));

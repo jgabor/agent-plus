@@ -1105,12 +1105,12 @@ impl Drop for Status {
     }
 }
 
-/// How long a call that failed after the proof waits for its second try.
+/// How long a call that failed waits for its second try.
 const AGAIN: Duration = Duration::from_secs(2);
 
 /// GitHub can fail a call that it takes a moment later. Once the proof has
-/// passed, each call that can fail this way gets a second try, so the call
-/// must be safe to make twice.
+/// passed, each call that can fail this way gets a second try, and `update`
+/// gives a fetch one. So the call must be safe to make twice.
 fn again<T>(mut call: impl FnMut() -> Result<T, Problem>) -> Result<T, Problem> {
     call().or_else(|Problem(why)| {
         eprintln!("merge: {why}, so it is tried again");
@@ -1841,7 +1841,7 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
     let remote = format!("refs/remotes/origin/{branch}");
     let main = format!("+refs/heads/main:{MAIN}");
     let spec = format!("+refs/heads/{branch}:{remote}");
-    base::git_text(root, &["fetch", "-q", "origin", &main, &spec])?;
+    update(root, &[&main, &spec])?;
     Ok(Fetched {
         main: resolve(root, MAIN)?,
         branch: resolve(root, &remote)?,
@@ -1858,8 +1858,17 @@ pub fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
 /// Updates `main`'s remote-tracking branch, and says where it is now.
 pub fn fetch_main(root: &Path) -> Result<String, Problem> {
     let spec = format!("+refs/heads/main:{MAIN}");
-    base::git_text(root, &["fetch", "-q", "origin", &spec])?;
+    update(root, &[&spec])?;
     resolve(root, MAIN)
+}
+
+/// Fetches into refs that every worktree shares. Git fails a fetch when
+/// another one moves a ref that it is about to move. The other one may have
+/// read an older commit from GitHub, so this fetches again, and doesn't take
+/// what the ref says.
+fn update(root: &Path, specs: &[&str]) -> Result<(), Problem> {
+    again(|| base::git_text(root, &[&["fetch", "-q", "origin"], specs].concat()))?;
+    Ok(())
 }
 
 /// Where a ref is on GitHub now, or `None` if it isn't there.

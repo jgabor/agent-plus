@@ -1758,8 +1758,8 @@ const VIDEO_TOOLS: [(&str, &str, &str); 4] = [
 ];
 
 /// Fails before any check runs when a tool, a program that a test runs, or a
-/// target of [`LINTS`] is missing, or when `git` is older than a test needs, because
-/// none of these says anything about the change.
+/// target of [`LINTS`] is missing, or when `git` is older than a test needs,
+/// because none of these says anything about the change.
 pub fn require_tools(root: &Path) -> Result<(), Problem> {
     for (tool, component) in [("fmt", "rustfmt"), ("clippy", "clippy")] {
         let output = Command::new("cargo")

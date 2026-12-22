@@ -378,7 +378,9 @@ impl Work {
                     // remote asks for one. For a URL that names a user, and
                     // a redirect can lead to one, it does so whatever this
                     // setting says. So it gets an empty ticket cache, and an
-                    // empty keytab, which could otherwise fill the cache.
+                    // empty keytab, which could otherwise fill the cache. A
+                    // proxy that asks for a ticket gets none either, because
+                    // one cache serves both.
                     .args(["-c", "http.emptyAuth=false"])
                     .env("KRB5CCNAME", "MEMORY:none")
                     .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
@@ -1516,6 +1518,7 @@ mod tests {
     /// A fetch without credentials drops the variables that name your
     /// configuration directory and your netrc file, and names an empty
     /// Kerberos ticket cache and keytab. One with yours keeps them all.
+    // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));

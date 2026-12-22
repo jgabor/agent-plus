@@ -200,14 +200,15 @@ impl Reader {
                 let over = string(&entry, "subtype") == Some("turn_duration")
                     && !pending("pendingBackgroundAgentCount")
                     && !pending("pendingWorkflowCount");
-                match self.turn.as_ref().filter(|_| over) {
-                    // A hook or a tool can end a turn with no last answer.
-                    Some(turn) => {
-                        let outcome = turn.outcome().unwrap_or(Ok(StopReason::EndTurn));
-                        self.close_turn(outcome)
-                    }
-                    None => Vec::new(),
+                if !over {
+                    return Vec::new();
                 }
+                let closed = self.close_if_finished();
+                // A hook or a tool can end a turn with no last answer. The
+                // turn stays open, because Claude Code can also write this
+                // entry late, in the next turn.
+                self.stops(StopReason::EndTurn);
+                closed
             }
             kind if IGNORED_TYPES.contains(&kind) => Vec::new(),
             _ => vec![Event::LeftOut],
@@ -231,10 +232,12 @@ impl Reader {
             .filter(|block| string(block, "type") == Some("tool_result"))
             .collect();
         if !results.is_empty() {
-            let ends = is_true(entry, "toolEndsTurn")
-                || is_true(entry, "toolDenialEndsTurn")
+            let asks = is_true(entry, "toolEndsTurn")
                 || (entry.get("mcpMeta").and_then(|meta| meta.get("_meta")))
                     .is_some_and(|meta| is_true(meta, "claude/endTurn"));
+            // A tool that failed ends no turn, but a denied one can.
+            let failed = results.iter().any(|result| is_true(result, "is_error"));
+            let ends = asks && !failed || is_true(entry, "toolDenialEndsTurn");
             if ends {
                 self.stops(StopReason::EndTurn);
             }
@@ -269,10 +272,12 @@ impl Reader {
                 }
             }
             Some("max_turns_reached") => {
-                self.stops(StopReason::MaxTurnRequests);
+                if let Some(turn) = &mut self.turn {
+                    turn.pending_stop = Some(StopReason::MaxTurnRequests);
+                }
                 Vec::new()
             }
-            Some("hook_stopped_continuation") => {
+            Some("hook_stopped_continuation" | "hook_deferred_tool") => {
                 self.stops(StopReason::EndTurn);
                 Vec::new()
             }
@@ -281,7 +286,7 @@ impl Reader {
     }
 
     /// Notes why Claude Code ends a turn whose last answer called a tool. An
-    /// answer that comes all the same says for itself.
+    /// response that comes all the same says for itself.
     fn stops(&mut self, reason: StopReason) {
         if let Some(turn) = &mut self.turn {
             turn.pending_stop.get_or_insert(reason);
@@ -381,6 +386,8 @@ impl Reader {
                     message: text.unwrap_or_else(|| "Claude Code's turn failed".to_owned()),
                     data: None,
                 });
+            } else {
+                out.push(Event::LeftOut);
             }
             return out;
         }
@@ -413,6 +420,11 @@ impl Reader {
                 Some(usage @ Value::Object(_)) => request_usage(usage),
                 _ => TurnUsage::default(),
             };
+            // Claude Code can keep a call's result before the next call of the
+            // same response.
+            let same = key.is_some_and(|key| {
+                (turn.requests.last()).is_some_and(|(last, _)| last.as_deref() == Some(key))
+            });
             record_request(&mut turn.requests, key, usage);
             let model = string(message, "model")
                 .filter(|m| !m.is_empty())
@@ -425,6 +437,7 @@ impl Reader {
                     turn.pending_stop = Some(StopReason::MaxTokens);
                 }
                 Some("refusal") => turn.pending_stop = Some(StopReason::Refusal),
+                Some("tool_use" | "pause_turn") | None if same => {}
                 Some("tool_use" | "pause_turn") | None => turn.pending_stop = None,
                 Some(_) => {
                     turn.pending_stop = Some(StopReason::EndTurn);

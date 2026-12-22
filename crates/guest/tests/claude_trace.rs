@@ -258,6 +258,11 @@ fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
             Ok(StopReason::EndTurn),
             Ok(StopReason::EndTurn),
             Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::MaxTurnRequests),
         ]
     );
     // The turn with a background agent counts the answer to its notice.

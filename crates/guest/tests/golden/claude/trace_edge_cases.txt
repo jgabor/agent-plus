@@ -149,17 +149,67 @@ file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content
 file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t18","content":"ok"}]}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"t18","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}
 file> {"type":"system","subtype":"turn_duration","durationMs":5}
+# Turn 19: a `turn_duration` that Claude Code writes late, in the next turn, leaves that turn open.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Go on."}}
   to host: {"jsonrpc":"2.0","id":18,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"ap/model":"fake"}}}
+  to host: {"jsonrpc":"2.0","id":19,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Go on."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"tool_use","id":"t19","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_n31"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"t19","title":"true","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"true"}}}}
+file> {"type":"system","subtype":"turn_duration","durationMs":5}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t19","content":"ok"}]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"t19","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"text","text":"Went on."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_n32"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Went on."}}}}
+# Turn 20: a hook ends the turn after the first of two calls in one response.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Two calls."}}
+  to host: {"jsonrpc":"2.0","id":19,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":2,"outputTokens":4,"totalTokens":6},"ap/model":"fake"}}}
+  to host: {"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Two calls."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"tool_use","id":"t20a","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_two"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"t20a","title":"true","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"true"}}}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t20a","content":"ok"}]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"t20a","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}
+file> {"type":"attachment","attachment":{"type":"hook_stopped_continuation"}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"tool_use","id":"t20b","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_two"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"t20b","title":"true","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"true"}}}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t20b","content":"ok"}]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"t20b","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}
+# Turn 21: a hook puts a call off. Turn 22: a tool that failed ends no turn, so the next prompt cuts it short.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Put it off."}}
+  to host: {"jsonrpc":"2.0","id":20,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"ap/model":"fake"}}}
+  to host: {"jsonrpc":"2.0","id":21,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Put it off."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"tool_use","id":"t21","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_n35"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"t21","title":"true","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"true"}}}}
+file> {"type":"attachment","attachment":{"type":"hook_deferred_tool"}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Fail a tool."}}
+  to host: {"jsonrpc":"2.0","id":21,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"ap/model":"fake"}}}
+  to host: {"jsonrpc":"2.0","id":22,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Fail a tool."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"tool_use","id":"t22","name":"Bash","input":{"command":"true"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_n36"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"t22","title":"true","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"true"}}}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t22","content":"ok","is_error":true}]},"mcpMeta":{"_meta":{"claude/endTurn":true}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"t22","status":"failed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}
+# Turn 23: a Stop hook asks for more after the last answer, past `--max-turns`.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"One turn."}}
+  to host: {"jsonrpc":"2.0","id":22,"result":{"stopReason":"cancelled","_meta":{"ap/usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"ap/model":"fake"}}}
+  to host: {"jsonrpc":"2.0","id":23,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"One turn."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"model":"fake","content":[{"type":"text","text":"Answered."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_n37"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Answered."}}}}
+file> {"type":"attachment","attachment":{"type":"max_turns_reached"}}
+file> {"type":"system","subtype":"turn_duration","durationMs":5}
+  to host: {"jsonrpc":"2.0","id":23,"result":{"stopReason":"max_turn_requests","_meta":{"ap/usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"ap/model":"fake"}}}
+# An API error after the turn is part of no turn.
+file> {"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"server_error","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 500"}],"stop_reason":"stop_sequence","usage":{"input_tokens":0,"output_tokens":0}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"API Error: 500"}}}}
+  left_out
 # Records that Claude Code keeps for itself, such as an interactive session's title, leave nothing out.
 file> {"type":"ai-title","aiTitle":"Delegate work","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
 file> {"type":"file-history-delta","messageId":"m1","delta":{}}
 file> {"type":"bridge-session","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
 file> {"type":"isolation-latch","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
-# Unknown record type reports left_out; Turn 19 is cut short by a shutdown, and has no answer and no cost.
+# Unknown record type reports left_out; Turn 24 is cut short by a shutdown, and has no answer and no cost.
 file> {"type":"future-record-kind","payload":123}
   left_out
 file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Killed mid-turn."},"uuid":"u16"}
-  to host: {"jsonrpc":"2.0","id":19,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Killed mid-turn."}]}}
+  to host: {"jsonrpc":"2.0","id":24,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Killed mid-turn."}]}}
 file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_k","model":"fake","content":[{"type":"tool_use","id":"toolu_k","name":"Bash","input":{"command":"sleep 60"}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":5}},"requestRef":"r_k","uuid":"u17"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_k","title":"sleep 60","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"sleep 60"}}}}
 file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"[Request interrupted by user for tool use]"},"interruptedByShutdown":true}

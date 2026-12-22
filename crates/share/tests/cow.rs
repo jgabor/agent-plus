@@ -198,9 +198,8 @@ fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     assert_eq!(guest.lookup(1, b"hello.txt"), Err(ESTALE));
     assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
     // What was open still shows, reads, and locks the file it opened, and
-    // nothing is pending.
-    assert_eq!(guest.call(GETATTR, hello, &[0; 16]).0, ESTALE);
-    let (error, attr) = guest.getattr_open(hello, reader);
+    // nothing is pending. An `fstat` names no handle.
+    let (error, attr) = guest.call(GETATTR, hello, &[0; 16]);
     assert_eq!(error, 0);
     let size = u64::from_le_bytes(attr[24..32].try_into().unwrap());
     assert_eq!(size, INSIDE.len() as u64);
@@ -743,7 +742,11 @@ fn every_handle_of_a_removed_file_sees_its_mode() {
     assert_eq!(guest.setattr(file, FATTR_MODE, 0, 0o640), 0);
     assert_eq!(guest.remove(UNLINK, 1, b"temp"), 0);
     let mode_of = |guest: &mut Guest, handle: u64| {
-        let (error, attr) = guest.getattr_open(file, handle);
+        // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH`.
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend([0; 4]);
+        body.extend(handle.to_le_bytes());
+        let (error, attr) = guest.call(GETATTR, file, &body);
         assert_eq!(error, 0);
         u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
     };

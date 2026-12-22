@@ -1933,33 +1933,34 @@ impl Cow {
         }
     }
 
-    /// `struct fuse_getattr_in`. A node that is gone, or whose file your
-    /// host replaced in a file share, still has the file a handle holds open.
+    /// `struct fuse_getattr_in`. A node that is gone still has the file a
+    /// handle holds open. A file share's node is its file even once your host
+    /// replaced it, because an `fstat` in the guest names no handle.
     fn getattr(&self, node: u64, body: &[u8]) -> Answer {
-        let by_handle = u32_at(body, 0).ok_or(libc::EINVAL)? & GETATTR_FH != 0;
-        let stat = match self.path(node) {
-            Err(libc::ENOENT) if by_handle => self.held_attributes(node, body)?,
-            path => match self.view(&path?) {
-                Err(libc::ESTALE) if by_handle => self.held_attributes(node, body)?,
-                view => self.attributes(node, &view?)?,
-            },
-        };
-        Ok(attr_out(&stat, self.owner))
-    }
-
-    /// The attributes of the file that the handle in `body` holds open as
-    /// `node`. `struct fuse_getattr_in` and `struct fuse_setattr_in` have it
-    /// at the same place.
-    fn held_attributes(&self, node: u64, body: &[u8]) -> Result<libc::stat, i32> {
-        let Some(Handle::File { fd, mode, .. }) =
-            self.handles.get(&u64_at(body, 8).ok_or(libc::EINVAL)?)
-        else {
-            return Err(libc::ENOENT);
-        };
-        let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-        stat.st_mode = *mode;
-        stat.st_ino = node;
-        Ok(stat)
+        match self.path(node) {
+            Ok(path) => {
+                let mut stat = match (self.view(&path), &self.only) {
+                    (Err(libc::ESTALE), Some(only)) => {
+                        sys::fstat(only.file.as_fd()).map_err(errno)?
+                    }
+                    (view, _) => view?.stat()?,
+                };
+                stat.st_ino = node;
+                Ok(attr_out(&stat, self.owner))
+            }
+            Err(libc::ENOENT) if u32_at(body, 0).ok_or(libc::EINVAL)? & GETATTR_FH != 0 => {
+                let Some(Handle::File { fd, mode, .. }) =
+                    self.handles.get(&u64_at(body, 8).ok_or(libc::EINVAL)?)
+                else {
+                    return Err(libc::ENOENT);
+                };
+                let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+                stat.st_mode = *mode;
+                stat.st_ino = node;
+                Ok(attr_out(&stat, self.owner))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn add_handle(&mut self, handle: Handle) -> u64 {
@@ -2787,10 +2788,16 @@ impl Cow {
                 .times
                 .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
+        let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+        stat.st_ino = node;
         if valid & FATTR_MODE != 0 {
             self.set_handle_modes(node, libc::S_IFREG | word(68)? & PERMISSIONS);
         }
-        Ok(attr_out(&self.held_attributes(node, body)?, self.owner))
+        let Some(Handle::File { mode, .. }) = self.handles.get(&handle) else {
+            return Err(libc::EIO);
+        };
+        stat.st_mode = *mode;
+        Ok(attr_out(&stat, self.owner))
     }
 
     /// Gives each handle the guest has open on `node` the mode `mode`, for

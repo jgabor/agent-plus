@@ -17,32 +17,32 @@ use std::process::{self, Command, Stdio};
 use std::rc::Rc;
 use std::{env, fs, io};
 
-/// A lint of the whole workspace but the package `without`, for this machine
+/// A lint of the whole workspace but the packages `without`, for this machine
 /// or for `target`. It needn't link, so Linux can lint what only another host
 /// builds.
 struct Lint {
     name: &'static str,
     target: Option<&'static str>,
-    without: Option<&'static str>,
+    without: &'static [&'static str],
 }
 
 const LINTS: [Lint; 3] = [
     Lint {
         name: "lint",
         target: None,
-        without: None,
+        without: &[],
     },
     Lint {
         name: "lint-macos",
         target: Some("aarch64-apple-darwin"),
-        without: None,
+        without: &[],
     },
-    // The init of a Mac's guest. The T1 checks run on a host, and don't build
-    // for musl.
+    // The init of a Mac's guest. The T1 and T2 checks run on a host, and don't
+    // build for musl.
     Lint {
         name: "lint-arm64",
         target: Some("aarch64-unknown-linux-musl"),
-        without: Some(T1_PACKAGE),
+        without: &[T1_PACKAGE, T2_PACKAGE],
     },
 ];
 
@@ -52,7 +52,7 @@ impl Lint {
         if let Some(target) = self.target {
             args.extend(["--target", target]);
         }
-        if let Some(package) = self.without {
+        for package in self.without {
             args.extend(["--exclude", package]);
         }
         args.extend(["--", "-D", "warnings"]);

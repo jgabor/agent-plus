@@ -526,7 +526,10 @@ fn every_part_uses_one_reading_of_the_approval() {
     // The stored approval covers the file, and is read through a FIFO.
     let path = scratch.agent().join("Agentfile");
     let grants = |text: &str| agentfile::Grants::from_str(text).unwrap();
-    let covers = grants(&format!("PATH {}\nPOLICY -\n", outside.display()));
+    let covers = grants(&format!(
+        "PATH {}\nNETWORK -\nPOLICY -\n",
+        outside.display()
+    ));
     scratch.approvals().put(&path, &covers).unwrap();
     let stored = scratch
         .home()
@@ -556,7 +559,7 @@ fn every_part_uses_one_reading_of_the_approval() {
     // an approval that covers nothing is in its place by then.
     let mut fifo = fifo.unwrap();
     fifo.write_all(&approval).unwrap();
-    let nothing = grants("POLICY -\n");
+    let nothing = grants("NETWORK -\nPOLICY -\n");
     scratch.approvals().put(&path, &nothing).unwrap();
     drop(fifo);
 

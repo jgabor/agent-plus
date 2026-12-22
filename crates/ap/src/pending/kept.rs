@@ -291,7 +291,7 @@ impl Copy<'_> {
         let held = held.map(|(path, held)| (path.as_slice(), Seen::Layer(held)));
         self.copy_refs(layer, held, &base)?;
         let open = |dir: &Path| Repository::at(dir).with_limit(MAX_OBJECT);
-        let (ours, base) = (open(&ours), open(&base));
+        let (ours, base) = (open(&ours).with_total(MAX_OBJECTS), open(&base));
         let head = |repository: &Repository| -> Result<_, git::Error> {
             Ok((repository.find_ref("HEAD")?, repository.resolve("HEAD")?))
         };
@@ -318,8 +318,22 @@ impl Copy<'_> {
             return Ok(true);
         }
 
-        let written = open(&self.tree(b".git")).with_total(MAX_OBJECTS);
-        let mut commits = written.commits()?;
+        // The tree holds an empty file for a pack that the agent removed, so
+        // only the files that the agent sees are linked, and none is copied.
+        for (path, seen) in seen {
+            let Some(name) = path.strip_prefix(b".git/") else {
+                continue;
+            };
+            match seen {
+                Seen::Agent(Entry::File { .. }) if beneath(name, b"objects") => {
+                    let to = scratch.0.join("agent").join(bytes_path(name));
+                    fs::create_dir_all(to.parent().expect("it is beneath the scratch"))?;
+                    fs::hard_link(self.tree(path), to)?;
+                }
+                _ => {}
+            }
+        }
+        let mut commits = ours.commits()?;
         if !commits.is_empty() {
             // The agent's git may have packed the layer's commits again.
             let objects = &layer.at(b".git/objects");

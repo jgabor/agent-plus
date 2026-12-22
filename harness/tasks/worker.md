@@ -291,9 +291,9 @@ exist, with no parent and no label, and add `Blocked by #<n>.` to the body of
 yours. Name an issue, never a PR. Set your status to parked, then run `gh
 issue edit <issue> --remove-label in-progress`, and run it again until it
 succeeds. `cargo xtask next` offers your issue again on its branch once that
-issue closes; until #2909 lands, an unlabeled blocker waits for the owner to
-label it. A new thread continues your issue, so settle this one, unless the
-last paragraph says not to.
+issue closes, and the planner gives the issue you filed a label. A new thread
+continues your issue, so settle this one, unless the last paragraph says not
+to.
 
 When you stop for good and this thread has no open PR, as after a lost claim,
 a lost lease, or parking before a PR, settle it, before you remove any

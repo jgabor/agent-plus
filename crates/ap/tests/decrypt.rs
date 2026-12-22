@@ -2244,6 +2244,48 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert!(seen[0].contains(&swapped), "{seen:?}");
 }
 
+// spec(NETWORK): On a key's host, each header on the adapter's allowlist that a request carries must hold the key's placeholder.
+#[test]
+fn a_key_s_host_refuses_the_placeholder_of_a_hidden_secret_bound_to_it() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let other = "fedcba9876543210fedcba9876543210";
+    let mut injection = key_for(NAME);
+    injection.secrets.push(Hidden {
+        name: "OTHER".to_owned(),
+        value: b"other-secret-value".to_vec(),
+        placeholder: other.as_bytes().to_vec(),
+        required: false,
+        ..injection.secrets[0].clone()
+    });
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
+
+    // The key's own placeholder still gets the key's value.
+    let answer = sent(&mut guest, &format!("X-Api-Key: {PLACEHOLDER}\r\n"));
+    assert!(answer.is_ok(), "{answer:?}");
+
+    // The secret's placeholder lets no request through, alone or beside the
+    // key's.
+    let passed: Vec<_> = [
+        format!("X-Api-Key: {other}\r\n"),
+        format!("Authorization: Bearer {other}\r\n"),
+        format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Api-Key: {other}\r\n"),
+    ]
+    .into_iter()
+    .filter(|headers| sent(&mut guest, headers).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first request reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
+        "{seen:?}"
+    );
+}
+
 // spec(NETWORK): There, an `Authorization` header holds only the placeholder, alone or after `Bearer` in any case, and any other header on the allowlist holds only the placeholder.
 // spec(NETWORK): So the proxy refuses `Basic` credentials there, because they can hold a second key.
 #[test]

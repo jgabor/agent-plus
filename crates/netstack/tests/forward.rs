@@ -5,7 +5,9 @@
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,9 @@ const STACK_V4: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 const TO: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), 443);
 /// How long a test waits for something to happen.
 const WAIT: Duration = Duration::from_secs(5);
+/// More bytes than a pipe holds, and fewer than it and the stack hold
+/// together.
+const UPLOAD: usize = 64 * 1024;
 
 #[derive(Default)]
 struct Link {
@@ -74,6 +79,8 @@ impl Device for Link {
 /// held, and the pipe of the one connection.
 struct Net {
     start: Instant,
+    /// How far the clock of the guest and the stack is ahead of the host's.
+    ahead: Duration,
     iface: Interface,
     sockets: SocketSet<'static>,
     link: Link,
@@ -108,6 +115,7 @@ impl Net {
         });
         Net {
             start: Instant::now(),
+            ahead: Duration::ZERO,
             iface,
             sockets: SocketSet::new(Vec::new()),
             link,
@@ -135,7 +143,7 @@ impl Net {
     /// Moves frames both ways, and pumps the pipe, once. Each new flow is
     /// held.
     fn step(&mut self) {
-        let now = Instant::now();
+        let now = Instant::now() + self.ahead;
         let millis = i64::try_from(now.duration_since(self.start).as_millis()).unwrap();
         self.iface.poll(
             SmolInstant::from_millis(millis),
@@ -196,8 +204,8 @@ fn destination() -> (TcpListener, TcpStream) {
 }
 
 /// The guest's connection to `TO`, held, then released and taken, with its
-/// pipe to a destination, and the destination's end of it.
-fn forwarded() -> (Net, SocketHandle, TcpStream) {
+/// pipe to `upstream`.
+fn forwarded_to(upstream: TcpStream) -> (Net, SocketHandle) {
     let mut net = Net::new();
     let handle = net.connect();
     net.until("held the SYN", |net| !net.held.is_empty());
@@ -208,15 +216,22 @@ fn forwarded() -> (Net, SocketHandle, TcpStream) {
     }
     assert_eq!(net.asked, 1);
     assert_eq!(net.guest(handle).state(), tcp::State::SynSent);
-    let (listener, upstream) = destination();
-    let (server, _) = listener.accept().unwrap();
-    server.set_read_timeout(Some(WAIT)).unwrap();
     net.upstream = Some(upstream);
     let flow = net.held[0];
     net.stack.release(flow, true, Instant::now());
     net.until("established", |net| {
         net.guest(handle).state() == tcp::State::Established && net.pipe.is_some()
     });
+    (net, handle)
+}
+
+/// A connection that [`forwarded_to`] a destination, and the destination's
+/// end of it.
+fn forwarded() -> (Net, SocketHandle, TcpStream) {
+    let (listener, upstream) = destination();
+    let (server, _) = listener.accept().unwrap();
+    server.set_read_timeout(Some(WAIT)).unwrap();
+    let (net, handle) = forwarded_to(upstream);
     (net, handle, server)
 }
 
@@ -247,6 +262,79 @@ fn read_server(net: &mut Net, server: &mut TcpStream, want: usize) -> Vec<u8> {
         got.len() >= want
     });
     got
+}
+
+/// A connection that both sides closed, the destination first if
+/// `destination_first`, after the guest sent an upload while the
+/// destination's stream was full.
+struct Unread {
+    net: Net,
+    server: UnixStream,
+    /// The bytes that filled the stream, before the upload.
+    filled: usize,
+    upload: Vec<u8>,
+}
+
+fn closed_unread(destination_first: bool) -> Unread {
+    // A Unix socket makes room only when its other end reads. TCP's makes
+    // some whenever an acknowledgement comes.
+    let (mut upstream, server) = UnixStream::pair().unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let mut filled = 0;
+    while let Ok(n) = upstream.write(&[0; 4096]) {
+        filled += n;
+    }
+    let (mut net, handle) = forwarded_to(OwnedFd::from(upstream).into());
+    if destination_first {
+        server.shutdown(Shutdown::Write).unwrap();
+        net.until("closed the guest's receive half", |net| {
+            !net.guest(handle).may_recv()
+        });
+    }
+    let upload: Vec<u8> = (0..UPLOAD).map(|i| (i % 251) as u8).collect();
+    let mut sent = 0;
+    net.until("took the upload", |net| {
+        sent += net.guest(handle).send_slice(&upload[sent..]).unwrap();
+        sent == upload.len()
+    });
+    net.guest(handle).close();
+    if !destination_first {
+        net.until("took the guest's close", |net| {
+            net.guest(handle).state() == tcp::State::FinWait2
+        });
+        server.shutdown(Shutdown::Write).unwrap();
+    }
+    net.until("closed both sides", |net| {
+        let state = net.guest(handle).state();
+        matches!(state, tcp::State::Closed | tcp::State::TimeWait)
+    });
+    Unread {
+        net,
+        server,
+        filled,
+        upload,
+    }
+}
+
+impl Unread {
+    /// Reads the destination's end to its end, and checks that it got the
+    /// whole upload, and that the pipe then ended.
+    #[track_caller]
+    fn passes_whole(mut self) {
+        let mut got = Vec::new();
+        self.net.until("read to the end", |_| {
+            match self.server.read_to_end(&mut got) {
+                Ok(_) => true,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+                Err(error) => panic!("{error}"),
+            }
+        });
+        assert_eq!(got.len() - self.filled, UPLOAD, "bytes were lost");
+        assert!(got[self.filled..] == self.upload, "the bytes changed");
+        self.net.until("ended the connection", |net| net.ended);
+        assert_eq!(self.net.stack.sockets(), 0);
+    }
 }
 
 /// Whether the server's end has read to the end.
@@ -325,6 +413,52 @@ fn a_close_from_the_destination_reaches_the_guest() {
     });
     net.guest(handle).close();
     net.until("ended the connection", |net| net.ended);
+}
+
+#[test]
+fn an_upload_passes_whole_after_the_destination_closed_first() {
+    closed_unread(true).passes_whole();
+}
+
+#[test]
+fn an_upload_passes_whole_after_the_guest_closed_first() {
+    closed_unread(false).passes_whole();
+}
+
+#[test]
+fn an_upload_passes_whole_after_the_stack_s_time_wait() {
+    let mut unread = closed_unread(true);
+    // The socket leaves TIME-WAIT after 10 seconds, and drops what it holds.
+    unread.net.ahead = Duration::from_secs(60);
+    unread.net.step();
+    unread.passes_whole();
+}
+
+#[test]
+fn a_connection_ends_only_once_what_the_guest_sent_is_read() {
+    let mut net = Net::new();
+    let handle = net.connect();
+    net.until("held the SYN", |net| !net.held.is_empty());
+    let flow = net.held[0];
+    net.stack.release(flow, true, Instant::now());
+    net.until("accepted", |net| net.pending.is_some());
+    let id = net.pending.unwrap();
+    net.stack.close(id);
+    net.until("closed the guest's receive half", |net| {
+        !net.guest(handle).may_recv()
+    });
+    net.guest(handle).send_slice(b"last words").unwrap();
+    net.guest(handle).close();
+    net.until("closed both sides", |net| {
+        net.guest(handle).state() == tcp::State::Closed
+    });
+    let mut buffer = [0; 5];
+    for part in [b"last ", b"words"] {
+        assert!(!net.stack.ended(id));
+        assert_eq!(net.stack.recv(id, &mut buffer), part.len());
+        assert_eq!(&buffer, part);
+    }
+    assert!(net.stack.ended(id));
 }
 
 #[test]

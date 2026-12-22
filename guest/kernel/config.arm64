@@ -28,6 +28,9 @@ CONFIG_RTC_CLASS=y
 CONFIG_RTC_HCTOSYS=y
 CONFIG_RTC_DRV_PL031=y
 
+# Performance events, which x86_64 always has.
+CONFIG_PERF_EVENTS=y
+
 # arm64 has no probe interface for memory, so a virtio-mem device adds it. The
 # driver needs the options before it.
 CONFIG_COMPACTION=y

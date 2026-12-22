@@ -6,7 +6,6 @@
 CONFIG_64BIT=y
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_MODULES is not set
-# CONFIG_ACPI is not set
 # CONFIG_PCI is not set
 
 # An uncompressed initramfs, and the ELF binaries in it.

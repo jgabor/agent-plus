@@ -9,15 +9,16 @@
 //! SHA-256 of the URL, so that only a source you approved them for finds
 //! what they fetched. Each runs with the [`Credentials`] it is given. With them
 //! off, `git` has no configuration but its defaults, no credential helper, no
-//! `.netrc`, no ssh key or agent, and no prompt, and a remote that asks for
-//! credentials fails it with an error that [`needs_credentials`] tells
-//! apart. With yours, it also has your home and your system and global
-//! configuration, so their credential helpers find what they keep, and your
-//! ssh-agent, and it follows no redirect, and downloads no pack from a URI
-//! that the remote names. Either way `git` may use only the `https` and
-//! `ssh` transports, asks no other remote for an object, checks every object
-//! it receives, checks nothing out, runs no hook, and holds no object larger
-//! than [`MAX_OBJECT`] in memory.
+//! `.netrc` or file that `NETRC` names, no Kerberos ticket, no ssh key or
+//! agent, and no prompt, and a remote that asks for credentials fails it with
+//! an error that [`needs_credentials`] tells apart. With yours, it also has
+//! your home and your system and global configuration, so their credential
+//! helpers find what they keep, and your ssh-agent, and it follows no
+//! redirect, and downloads no pack from a URI that the remote names. Either
+//! way `git` may use only the `https` and `ssh` transports, asks no other
+//! remote for an object, checks every object it receives, checks nothing
+//! out, runs no hook, and holds no object larger than [`MAX_OBJECT`] in
+//! memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -372,6 +373,9 @@ impl Work {
             Credentials::Off => {
                 command
                     .args(["-c", "credential.helper="])
+                    // By default, `git` tries your Kerberos ticket when the
+                    // remote asks for one.
+                    .args(["-c", "http.emptyAuth=false"])
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and
@@ -384,6 +388,8 @@ impl Work {
                     )
                     // An empty home, so no `.netrc` gives git a password, and
                     // an older git finds no configuration there either.
+                    // `NETRC` can name such a file anywhere.
+                    .env_remove("NETRC")
                     .env("HOME", self.dir.join("home"));
             }
             Credentials::Yours => {

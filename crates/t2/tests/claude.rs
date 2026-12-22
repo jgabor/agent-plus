@@ -1025,3 +1025,252 @@ fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         );
     }
 }
+
+/// The single new run name of `agent` listed by `ap ps -a` that `seen` doesn't
+/// already contain, added to `seen`.
+#[cfg(target_os = "linux")]
+fn next_run(scratch: &Scratch, agent: &str, seen: &mut Vec<String>) -> String {
+    let ps = scratch.ap(&["ps", "-a"]);
+    assert_eq!(ps.status.code(), Some(0), "{ps:?}");
+    let out = String::from_utf8(ps.stdout).unwrap();
+    let mut found = out.lines().skip(1).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let run = fields.next()?;
+        let row_agent = fields.next()?;
+        (row_agent == agent && !seen.iter().any(|known| known == run)).then(|| run.to_owned())
+    });
+    let (Some(run), None) = (found.next(), found.next()) else {
+        panic!("expected one new run of {agent} in ap ps -a:\n{out}\nseen={seen:?}");
+    };
+    seen.push(run.clone());
+    run
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_headless_and_resumed_runs_have_transcripts() {
+    let scratch = Scratch::new("claude-trace");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    scratch.build(
+        "claude",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE full\nPERSIST sessions\nAUTH key\n\
+             ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+
+    let mut seen = Vec::new();
+    let mut run_headless = |args: &[&str]| -> String {
+        let cmd = scratch.ap_command(args);
+        let ran = reaching(cmd, &upstream)
+            .env("ANTHROPIC_API_KEY", FAKE_KEY)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert_eq!(ran.stdout, b"done\n", "{ran:?}");
+        next_run(&scratch, "claude", &mut seen)
+    };
+
+    // 1. Headless run with a Bash tool call and final text (2 API requests).
+    let run1 = run_headless(&["run", "claude", "-p", "Run the tool."]);
+
+    let trace1_json = scratch.ap(&["trace", "--json", &run1]);
+    assert_eq!(trace1_json.status.code(), Some(0), "{trace1_json:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&trace1_json.stderr),
+        "",
+        "{trace1_json:?}"
+    );
+    let json1 = String::from_utf8(trace1_json.stdout).unwrap();
+    let lines1: Vec<Value> = json1
+        .lines()
+        .map(|line| json::parse(line).unwrap_or_else(|| panic!("bad JSON: {line}")))
+        .collect();
+    let prompts1: Vec<&Value> = lines1
+        .iter()
+        .filter(|m| at(m, &["method"]).as_deref() == Some("session/prompt"))
+        .collect();
+    assert_eq!(prompts1.len(), 1, "expected 1 prompt in run1:\n{json1}");
+    assert_eq!(
+        at(prompts1[0], &["params", "sessionId"]).as_deref(),
+        Some(run1.as_str())
+    );
+    let updates1: Vec<&Value> = lines1
+        .iter()
+        .filter(|m| at(m, &["method"]).as_deref() == Some("session/update"))
+        .collect();
+    let tool_call1 = updates1
+        .iter()
+        .find(|m| at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call"))
+        .unwrap_or_else(|| panic!("missing tool_call:\n{json1}"));
+    let tool_id1 = at(tool_call1, &["params", "update", "toolCallId"]).unwrap();
+    assert_eq!(
+        at(tool_call1, &["params", "update", "title"]).as_deref(),
+        Some("echo the tool ran > tool-ran")
+    );
+    let tool_end1 = updates1
+        .iter()
+        .find(|m| {
+            at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call_update")
+                && at(m, &["params", "update", "toolCallId"]).as_deref() == Some(tool_id1.as_str())
+        })
+        .unwrap_or_else(|| panic!("missing tool_call_update:\n{json1}"));
+    assert_eq!(
+        at(tool_end1, &["params", "update", "status"]).as_deref(),
+        Some("completed"),
+        "{json1}"
+    );
+    assert!(
+        updates1.iter().any(|m| {
+            at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("agent_message_chunk")
+                && at(m, &["params", "update", "content", "text"]).as_deref() == Some("done")
+        }),
+        "missing agent_message_chunk 'done':\n{json1}"
+    );
+    let cost_update1 = updates1
+        .iter()
+        .find(|m| at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update"))
+        .unwrap_or_else(|| panic!("missing usage_update cost:\n{json1}"));
+    assert_eq!(
+        at(cost_update1, &["params", "update", "cost", "currency"]).as_deref(),
+        Some("USD"),
+        "{json1}"
+    );
+    let answers1: Vec<&Value> = lines1
+        .iter()
+        .filter(|m| m.get("result").is_some())
+        .collect();
+    assert_eq!(answers1.len(), 1, "expected 1 turn answer:\n{json1}");
+    let (ans1, meta1) =
+        acp::Answer::read_with_meta(acp::Method::Prompt, answers1[0].get("result").unwrap())
+            .unwrap_or_else(|e| panic!("invalid turn answer: {e:?}\n{json1}"));
+    assert_eq!(
+        ans1,
+        acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn
+        }
+    );
+    assert_eq!(meta1.model.as_deref(), Some("fake"), "{json1}");
+    assert_eq!(
+        meta1.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(2),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(6),
+            thought_tokens: None,
+        }),
+        "run1 ap/usage mismatch:\n{json1}"
+    );
+
+    let trace1 = scratch.ap(&["trace", &run1]);
+    assert_eq!(trace1.status.code(), Some(0), "{trace1:?}");
+    assert_eq!(String::from_utf8_lossy(&trace1.stderr), "", "{trace1:?}");
+    let rendered1 = String::from_utf8(trace1.stdout).unwrap();
+    assert!(
+        rendered1.starts_with(
+            "> Run the tool.\ntool: echo the tool ran > tool-ran (completed)\ndone\n\
+             turn: 2 in, 6 out, 8 total, model fake\n\
+             run: 2 in, 6 out, 8 total, cost "
+        ),
+        "unexpected ap trace run1:\n{rendered1}"
+    );
+    assert!(rendered1.ends_with(" USD\n"), "{rendered1}");
+
+    // 2. Resumed run appends a multi-block thinking + text turn (1 API request
+    //    sharing one requestRef). Its transcript keeps only the new turn.
+    let run2 = run_headless(&[
+        "run",
+        "--resume",
+        "claude",
+        "-p",
+        "thinking: consider the options",
+    ]);
+
+    let trace2_json = scratch.ap(&["trace", "--json", &run2]);
+    assert_eq!(trace2_json.status.code(), Some(0), "{trace2_json:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&trace2_json.stderr),
+        "",
+        "{trace2_json:?}"
+    );
+    let json2 = String::from_utf8(trace2_json.stdout).unwrap();
+    let lines2: Vec<Value> = json2
+        .lines()
+        .map(|line| json::parse(line).unwrap_or_else(|| panic!("bad JSON: {line}")))
+        .collect();
+    let prompts2: Vec<&Value> = lines2
+        .iter()
+        .filter(|m| at(m, &["method"]).as_deref() == Some("session/prompt"))
+        .collect();
+    assert_eq!(
+        prompts2.len(),
+        1,
+        "resumed run must keep only its new turn:\n{json2}"
+    );
+    assert!(
+        !json2.contains("Run the tool."),
+        "resumed transcript leaked earlier turn:\n{json2}"
+    );
+    assert!(
+        !json2.contains(r#""sessionUpdate":"tool_call""#),
+        "resumed transcript leaked earlier tool call:\n{json2}"
+    );
+    assert!(
+        lines2.iter().any(|m| {
+            at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("agent_thought_chunk")
+                && at(m, &["params", "update", "content", "text"]).as_deref()
+                    == Some("consider the options")
+        }),
+        "missing agent_thought_chunk:\n{json2}"
+    );
+    let answers2: Vec<&Value> = lines2
+        .iter()
+        .filter(|m| m.get("result").is_some())
+        .collect();
+    assert_eq!(
+        answers2.len(),
+        1,
+        "expected 1 turn answer in run2:\n{json2}"
+    );
+    let (ans2, meta2) =
+        acp::Answer::read_with_meta(acp::Method::Prompt, answers2[0].get("result").unwrap())
+            .unwrap_or_else(|e| panic!("invalid turn answer in run2: {e:?}\n{json2}"));
+    assert_eq!(
+        ans2,
+        acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn
+        }
+    );
+    assert_eq!(meta2.model.as_deref(), Some("fake"), "{json2}");
+    assert_eq!(
+        meta2.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(1),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(3),
+            thought_tokens: None,
+        }),
+        "run2 ap/usage mismatch (same requestRef counted once):\n{json2}"
+    );
+
+    let trace2 = scratch.ap(&["trace", &run2]);
+    assert_eq!(trace2.status.code(), Some(0), "{trace2:?}");
+    assert_eq!(String::from_utf8_lossy(&trace2.stderr), "", "{trace2:?}");
+    let rendered2 = String::from_utf8(trace2.stdout).unwrap();
+    assert!(
+        rendered2.starts_with(
+            "> thinking: consider the options\ndone\n\
+             turn: 1 in, 3 out, 4 total, model fake\n\
+             run: 1 in, 3 out, 4 total, cost "
+        ),
+        "unexpected ap trace run2:\n{rendered2}"
+    );
+    assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
+}

@@ -1035,8 +1035,10 @@ fn say(text: &str) -> Result<(), String> {
         }
         false => {
             let file = session_file(id, String::new())?;
+            // `isMeta` keeps the guest from reading a turn here, because the
+            // harness writes each turn itself in its `.acp.jsonl` file.
             let message = format!(
-                "{{\"type\":\"user\",\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
+                "{{\"type\":\"user\",\"isMeta\":true,\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
             );
             append(&file, None, &message)
         }

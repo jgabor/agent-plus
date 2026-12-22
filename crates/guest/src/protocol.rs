@@ -490,10 +490,10 @@ pub struct Start {
     /// what the model answered, as [`crate::antigravity`] says. Only a
     /// harness with pipes takes it, and a session doesn't.
     pub transcripts: Option<Vec<u8>>,
-    /// The directory, which is absolute, that the harness keeps this run's
-    /// session file in, when the guest reads the run's turns from it, as
+    /// The directory and format that the harness keeps this run's session file
+    /// in, when the guest reads the run's turns from it, as
     /// [`crate::transcript`] says. A session doesn't take it.
-    pub session_files: Option<Vec<u8>>,
+    pub session_files: Option<SessionFiles>,
     /// How the guest replays a finished headless or interactive run's
     /// transcript through the harness's ACP server, as [`crate::replay`] says.
     /// A session doesn't take it, and neither does a start with
@@ -505,6 +505,44 @@ pub struct Start {
     /// The size of the terminal the harness starts in. Without one, it
     /// starts with pipes.
     pub terminal: Option<Size>,
+}
+
+/// How the guest translates session files in [`SessionFiles::directory`], as
+/// [`crate::transcript`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFormat {
+    /// Pass-through `.acp.jsonl` messages only.
+    PassThrough,
+    /// Claude Code `<session-id>.jsonl` files (and `.acp.jsonl`).
+    Claude,
+}
+
+impl SessionFormat {
+    fn tag(self) -> &'static [u8] {
+        match self {
+            SessionFormat::PassThrough => b"passthrough",
+            SessionFormat::Claude => b"claude",
+        }
+    }
+
+    fn from_tag(tag: &[u8]) -> Result<SessionFormat, ProtocolError> {
+        match tag {
+            b"passthrough" => Ok(SessionFormat::PassThrough),
+            b"claude" => Ok(SessionFormat::Claude),
+            _ => Err(ProtocolError::Malformed),
+        }
+    }
+}
+
+/// Where a headless or interactive harness keeps this run's session files,
+/// and which format the guest translates there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFiles {
+    /// The absolute guest directory where the harness writes its session
+    /// files.
+    pub directory: Vec<u8>,
+    /// Which harness format the guest reads in [`Self::directory`].
+    pub format: SessionFormat,
 }
 
 /// How the guest replays a finished headless or interactive run's transcript
@@ -1338,7 +1376,8 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// from the image, then an empty string, each file's guest path and
 /// contents, each file's written only when absent likewise, the directory,
 /// the run's certificate authority, the transcripts' directory and then the
-/// session files', each empty when there is none, the replay fields when
+/// session files' directory (followed by its format name when non-empty), each
+/// empty when there is none, the replay fields when
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
 /// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, and
 /// absolute paths to preserve across each pass ended by an empty string), and
@@ -1361,10 +1400,14 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
         || start.env.iter().any(|(key, _)| !is_key(key))
         || !start.shares.iter().all(Share::is_valid)
         || !(start.files.iter().chain(&start.absent_files)).all(|file| file.path.starts_with(b"/"))
-        || ([&start.transcripts, &start.session_files]
-            .into_iter()
-            .flatten())
-        .any(|path| !path.starts_with(b"/"))
+        || start
+            .transcripts
+            .as_deref()
+            .is_some_and(|path| !path.starts_with(b"/"))
+        || start
+            .session_files
+            .as_ref()
+            .is_some_and(|sf| !sf.directory.starts_with(b"/"))
         || (start.session_files.is_some() && start.replay.is_some())
         || start.replay.as_ref().is_some_and(|r| !valid_replay(r))
     {
@@ -1426,6 +1469,10 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
         replay_strings.extend(replay.preserve_files.iter().cloned());
         replay_strings.push(Vec::new());
     }
+    let session_file_strings: Vec<Vec<u8>> = match &start.session_files {
+        Some(sf) => vec![sf.directory.clone(), sf.format.tag().to_vec()],
+        None => vec![Vec::new()],
+    };
     let strings = (start.argv.iter().cloned())
         .chain(variables)
         .chain(start.shares.iter().flat_map(|share| {
@@ -1447,8 +1494,8 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             start.directory.clone(),
             start.authority.clone(),
             start.transcripts.clone().unwrap_or_default(),
-            start.session_files.clone().unwrap_or_default(),
         ])
+        .chain(session_file_strings)
         .chain(replay_strings)
         .chain(start.prompt.clone());
     for text in strings {
@@ -1541,7 +1588,15 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         path if path.starts_with(b"/") => Ok(Some(path)),
         _ => Err(ProtocolError::Malformed),
     };
-    let (transcripts, session_files) = (path()?, path()?);
+    let transcripts = path()?;
+    let session_files = match path()? {
+        None => None,
+        Some(directory) => {
+            let tag = strings.next().ok_or(ProtocolError::Malformed)?;
+            let format = SessionFormat::from_tag(&tag)?;
+            Some(SessionFiles { directory, format })
+        }
+    };
     let replay = if replay_argc == 0 {
         None
     } else {

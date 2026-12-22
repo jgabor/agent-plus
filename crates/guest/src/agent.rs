@@ -118,13 +118,15 @@
 //! for a command beside it.
 
 use crate::antigravity::Transcripts;
+use crate::claude_trace;
 use crate::linux::{
     self, O_NOFOLLOW, O_NONBLOCK, bytes_waiting, program_has_ended, readable_within,
 };
 use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
-    PassThroughConfig, ProtocolError, Replay, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
+    PassThroughConfig, ProtocolError, Replay, Servers, SessionFiles, SessionFormat, Size, Start,
+    ToCompositor, ToGuest, ToHost,
 };
 use crate::replay;
 use crate::session::{self, Drive, Out};
@@ -383,11 +385,11 @@ pub fn serve(
             });
         // Before anything of the agent's starts, and once what it writes in is mounted.
         // The run goes on without a transcript of its turns.
-        let follower = (start.session_files.as_deref())
+        let follower = (start.session_files.as_ref())
             .filter(|_| started.is_ok())
-            .map(|path| Path::new(OsStr::from_bytes(path)))
-            .and_then(|path| {
-                Follower::before_run(path)
+            .and_then(|session_files| {
+                let path = resolve_session_files(session_files, &start.directory);
+                Follower::before_run(&path, session_files.format)
                     .inspect_err(|error| {
                         eprintln!(
                             "ap: can't follow the sessions in {}: {error}",
@@ -1800,6 +1802,34 @@ fn emit_replay(
     Ok(())
 }
 
+/// Resolves the watched session-file directory for `session_files`. When
+/// `directory` resolves through a symlink and Claude Code's session folder was
+/// derived from the unresolved path, Claude Code writes under the resolved
+/// working directory's folder instead.
+fn resolve_session_files(session_files: &SessionFiles, directory: &[u8]) -> PathBuf {
+    let raw = PathBuf::from(OsStr::from_bytes(&session_files.directory));
+    if session_files.format != SessionFormat::Claude {
+        return raw;
+    }
+    let dir = Path::new(OsStr::from_bytes(directory));
+    let Ok(real) = fs::canonicalize(dir) else {
+        return raw;
+    };
+    if real.as_os_str() == dir.as_os_str() {
+        return raw;
+    }
+    let (Some(dir_str), Some(real_str)) = (dir.to_str(), real.to_str()) else {
+        return raw;
+    };
+    let expected = claude_trace::session_directory(dir_str);
+    if raw.file_name().and_then(OsStr::to_str) == Some(expected.as_str())
+        && let Some(parent) = raw.parent()
+    {
+        return parent.join(claude_trace::session_directory(real_str));
+    }
+    raw
+}
+
 /// Passes the turns that `follower` reads to `updates`, until the program
 /// has `ended`.
 fn follow(
@@ -2723,7 +2753,8 @@ mod tests {
                 .join(format!("ap-followed-{interactive}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&directory);
             fs::create_dir(&directory).unwrap();
-            let follower = Some(Follower::before_run(&directory).unwrap());
+            let follower =
+                Some(Follower::before_run(&directory, SessionFormat::PassThrough).unwrap());
             let mut command = Command::new("sh");
             command
                 .args([
@@ -3412,5 +3443,38 @@ mod tests {
             total += bytes.len();
         }
         total
+    }
+
+    #[test]
+    fn claude_code_s_sessions_are_in_the_folder_of_the_real_directory() {
+        let root = std::env::temp_dir().join(format!("ap-session-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("link")).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let folder = |directory: &Path| {
+            let name = claude_trace::session_directory(directory.to_str().unwrap());
+            Path::new("/projects").join(name)
+        };
+        let resolved = |named: PathBuf, format, directory: &Path| {
+            let directory_of_files = named.into_os_string().into_encoded_bytes();
+            let files = SessionFiles {
+                directory: directory_of_files,
+                format,
+            };
+            resolve_session_files(&files, directory.as_os_str().as_bytes())
+        };
+        let (real, link) = (root.join("real"), root.join("link"));
+        let claude = SessionFormat::Claude;
+        assert_eq!(resolved(folder(&link), claude, &link), folder(&real));
+        assert_eq!(resolved(folder(&real), claude, &real), folder(&real));
+        // Any other folder, format, or directory stays as the host named it.
+        let other = PathBuf::from("/projects/other");
+        assert_eq!(resolved(other.clone(), claude, &link), other);
+        let passed = SessionFormat::PassThrough;
+        assert_eq!(resolved(folder(&link), passed, &link), folder(&link));
+        let gone = root.join("gone");
+        assert_eq!(resolved(folder(&gone), claude, &gone), folder(&gone));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

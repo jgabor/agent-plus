@@ -73,15 +73,14 @@ pub struct Claude {
     /// Whether Claude Code said, since the last turn ended, that it couldn't
     /// sign in.
     signed_out: bool,
-    /// The tool calls of the turn that haven't ended, by Claude Code's ID.
-    calls: BTreeMap<String, Call>,
+    /// The tool calls and plan tasks of the turn, shared with
+    /// [`crate::claude_trace`].
+    blocks: Blocks,
     /// Claude Code's questions that the host hasn't answered, by the ID of
     /// the driver's request to the host.
     asked: BTreeMap<i64, Asked>,
     /// The ID of the driver's last request, to either side.
     sent: i64,
-    /// The tasks that `TaskCreate` made, with each one's ID, in order.
-    tasks: Vec<(String, PlanEntry)>,
     /// Whether the first `system/init` event of the session has been seen.
     init_seen: bool,
     /// The model reported by `system/init`, used to look up `contextWindow`.
@@ -95,10 +94,141 @@ pub struct Claude {
     closing: Closing,
 }
 
+/// Tracks open tool calls and plan tasks across Claude Code's `assistant` and
+/// `user` (`tool_result`) blocks, shared by the live `stream-json` driver and
+/// the session-file transcript reader.
+#[derive(Default)]
+pub(crate) struct Blocks {
+    /// The tool calls of the turn that haven't ended, by Claude Code's ID.
+    calls: BTreeMap<String, Call>,
+    /// The tasks that `TaskCreate` made, with each one's ID, in order.
+    tasks: Vec<(String, PlanEntry)>,
+}
+
 /// A tool call that the model made.
 struct Call {
     name: String,
     input: Value,
+}
+
+impl Blocks {
+    pub(crate) fn clear_calls(&mut self) {
+        self.calls.clear();
+    }
+
+    /// Translates one `assistant` content block (`text`, `thinking`, or
+    /// `tool_use`) into an ACP [`SessionUpdate`].
+    pub(crate) fn assistant_block(&mut self, block: &Value, main: bool) -> Option<SessionUpdate> {
+        let chunk = |key| {
+            let said = string(block, key).filter(|said| !said.is_empty())?;
+            Some(Content::Text(said.to_owned()))
+        };
+        match string(block, "type")? {
+            "text" if main => Some(SessionUpdate::AgentMessage(chunk("text")?)),
+            "thinking" if main => Some(SessionUpdate::AgentThought(chunk("thinking")?)),
+            "tool_use" => {
+                let id = string(block, "id")?.to_owned();
+                let name = string(block, "name")?.to_owned();
+                let input = block.get("input").cloned().unwrap_or(Value::Null);
+                let call = PLAN_TOOLS
+                    .iter()
+                    .all(|tool| *tool != name)
+                    .then(|| started(&id, &name, &input));
+                self.calls.insert(id, Call { name, input });
+                Some(SessionUpdate::ToolCall(call?))
+            }
+            _ => None,
+        }
+    }
+
+    /// Translates one `user` `tool_result` block into a `tool_call_update` or
+    /// `plan` [`SessionUpdate`]. `output` is what Claude Code gives beside it
+    /// (`tool_use_result` in `stream-json`, `toolUseResult` in session files).
+    pub(crate) fn tool_result(
+        &mut self,
+        block: &Value,
+        output: Option<&Value>,
+    ) -> Option<SessionUpdate> {
+        if string(block, "type")? != "tool_result" {
+            return None;
+        }
+        let id = string(block, "tool_use_id")?;
+        let failed = matches!(block.get("is_error"), Some(Value::Bool(true)));
+        let call = self.calls.remove(id);
+        if let Some(call) = call
+            .as_ref()
+            .filter(|call| PLAN_TOOLS.contains(&&*call.name))
+        {
+            return match failed {
+                true => None,
+                false => self.planned(call, output),
+            };
+        }
+        let changed = (call.as_ref())
+            .filter(|_| !failed)
+            .and_then(|call| changed(call, output));
+        let content = match changed {
+            Some(diff) => vec![diff],
+            None => texts(block.get("content")),
+        };
+        Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: id.to_owned(),
+            status: Some(match failed {
+                true => ToolStatus::Failed,
+                false => ToolStatus::Completed,
+            }),
+            content: Some(content),
+            ..ToolCallUpdate::default()
+        }))
+    }
+
+    /// The plan, once a call to one of [`PLAN_TOOLS`] has changed it.
+    fn planned(&mut self, call: &Call, output: Option<&Value>) -> Option<SessionUpdate> {
+        let entries = match &*call.name {
+            "TodoWrite" => {
+                let todos = call.input.get("todos").and_then(Value::as_array);
+                let entry = |todo: &Value| entry(string(todo, "content")?, todo.get("status"));
+                todos?.iter().filter_map(entry).collect()
+            }
+            "TaskCreate" => {
+                let task = output?.get("task")?;
+                let id = task_id(task.get("id")?)?;
+                let created = entry(string(task, "subject")?, None)?;
+                self.tasks.push((id, created));
+                self.entries()
+            }
+            _ => {
+                let id = task_id(call.input.get("taskId")?)?;
+                let at = self.tasks.iter().position(|(task, _)| *task == id)?;
+                match string(&call.input, "status") {
+                    Some("deleted") => drop(self.tasks.remove(at)),
+                    status => {
+                        let task = &mut self.tasks[at].1;
+                        task.status = status
+                            .and_then(PlanStatus::from_name)
+                            .unwrap_or(task.status);
+                        if let Some(subject) = string(&call.input, "subject") {
+                            task.content = subject.to_owned();
+                        }
+                    }
+                }
+                self.entries()
+            }
+        };
+        Some(SessionUpdate::Plan(entries))
+    }
+
+    fn entries(&self) -> Vec<PlanEntry> {
+        self.tasks.iter().map(|(_, entry)| entry.clone()).collect()
+    }
+}
+
+/// What an update from [`Blocks`] sends to the host.
+pub(crate) fn encode(sent: SessionUpdate) -> Option<Out> {
+    match sent {
+        SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => call_update(sent),
+        other => update(other),
+    }
 }
 
 /// A question of Claude Code's about a tool call.
@@ -118,10 +248,9 @@ impl Claude {
             queued: VecDeque::new(),
             turn: None,
             signed_out: false,
-            calls: BTreeMap::new(),
+            blocks: Blocks::default(),
             asked: BTreeMap::new(),
             sent: 0,
-            tasks: Vec::new(),
             init_seen: false,
             model: None,
             context_size: 0,
@@ -276,109 +405,20 @@ impl Claude {
 
     /// What one block of the model's message sends.
     fn said(&mut self, block: &Value, main: bool) -> Option<Out> {
-        let chunk = |key| {
-            let said = string(block, key).filter(|said| !said.is_empty())?;
-            Some(Content::Text(said.to_owned()))
-        };
-        match string(block, "type")? {
-            "text" if main => update(SessionUpdate::AgentMessage(chunk("text")?)),
-            "thinking" if main => update(SessionUpdate::AgentThought(chunk("thinking")?)),
-            "tool_use" => {
-                let id = string(block, "id")?.to_owned();
-                let name = string(block, "name")?.to_owned();
-                let input = block.get("input").cloned().unwrap_or(Value::Null);
-                let call = PLAN_TOOLS
-                    .iter()
-                    .all(|tool| *tool != name)
-                    .then(|| started(&id, &name, &input));
-                self.calls.insert(id, Call { name, input });
-                call_update(SessionUpdate::ToolCall(call?))
-            }
-            _ => None,
-        }
+        encode(self.blocks.assistant_block(block, main)?)
     }
 
     /// What the result of a tool call sends. `output` is what Claude Code
     /// gives beside it, such as a file's content before `Write`.
     fn tool_result(&mut self, block: &Value, output: Option<&Value>) -> Option<Out> {
-        if string(block, "type")? != "tool_result" {
-            return None;
-        }
-        let id = string(block, "tool_use_id")?;
-        let failed = matches!(block.get("is_error"), Some(Value::Bool(true)));
-        let call = self.calls.remove(id);
-        if let Some(call) = call
-            .as_ref()
-            .filter(|call| PLAN_TOOLS.contains(&&*call.name))
-        {
-            return match failed {
-                true => None,
-                false => self.planned(call, output),
-            };
-        }
-        let changed = (call.as_ref())
-            .filter(|_| !failed)
-            .and_then(|call| changed(call, output));
-        let content = match changed {
-            Some(diff) => vec![diff],
-            None => texts(block.get("content")),
-        };
-        call_update(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
-            id: id.to_owned(),
-            status: Some(match failed {
-                true => ToolStatus::Failed,
-                false => ToolStatus::Completed,
-            }),
-            content: Some(content),
-            ..ToolCallUpdate::default()
-        }))
-    }
-
-    /// The plan, once a call to one of [`PLAN_TOOLS`] has changed it.
-    fn planned(&mut self, call: &Call, output: Option<&Value>) -> Option<Out> {
-        let entries = match &*call.name {
-            "TodoWrite" => {
-                let todos = call.input.get("todos").and_then(Value::as_array);
-                let entry = |todo: &Value| entry(string(todo, "content")?, todo.get("status"));
-                todos?.iter().filter_map(entry).collect()
-            }
-            "TaskCreate" => {
-                let task = output?.get("task")?;
-                let id = task_id(task.get("id")?)?;
-                let created = entry(string(task, "subject")?, None)?;
-                self.tasks.push((id, created));
-                self.entries()
-            }
-            _ => {
-                let id = task_id(call.input.get("taskId")?)?;
-                let at = self.tasks.iter().position(|(task, _)| *task == id)?;
-                match string(&call.input, "status") {
-                    Some("deleted") => drop(self.tasks.remove(at)),
-                    status => {
-                        let task = &mut self.tasks[at].1;
-                        task.status = status
-                            .and_then(PlanStatus::from_name)
-                            .unwrap_or(task.status);
-                        if let Some(subject) = string(&call.input, "subject") {
-                            task.content = subject.to_owned();
-                        }
-                    }
-                }
-                self.entries()
-            }
-        };
-        update(SessionUpdate::Plan(entries))
-    }
-
-    fn entries(&self) -> Vec<PlanEntry> {
-        self.tasks.iter().map(|(_, entry)| entry.clone()).collect()
+        encode(self.blocks.tool_result(block, output)?)
     }
 
     /// What a `result` sends: a `usage_update` when cost or context window is
     /// reported, the answer to the prompt whose turn it ends (carrying
     /// `ap/usage` when tokens were reported), and the next prompt.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
-        self.calls.clear();
+        self.blocks.clear_calls();
         let signed_out = mem::take(&mut self.signed_out);
         let Some((id, cancelled)) = self.turn.take() else {
             return Vec::new();
@@ -711,7 +751,7 @@ fn success(request_id: &Value, response: Value) -> Value {
 /// What the model read for one of Claude Code's `usage` objects: its
 /// `input_tokens` are only those that it neither read from its cache nor
 /// wrote to it.
-fn input_tokens(usage: &Value) -> Option<u64> {
+pub(crate) fn input_tokens(usage: &Value) -> Option<u64> {
     let count = |name| usage.get(name).and_then(acp::uint);
     count("input_tokens")?
         .checked_add(count("cache_read_input_tokens").unwrap_or(0))?

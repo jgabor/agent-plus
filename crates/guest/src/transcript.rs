@@ -16,8 +16,9 @@
 //! of it, and reads each message again.
 
 use crate::agent::{ID, open_unfollowed};
+use crate::claude_trace;
 use crate::linux::{Changes, Watch, program_has_ended};
-use crate::protocol::{MAX_ACP, ToHost};
+use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
 use acp::{Message, Notification, Request};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -47,13 +48,33 @@ pub struct Follower {
     /// by then.
     directory: fs::File,
     watch: Watch,
+    format: SessionFormat,
     files: BTreeMap<OsString, Followed>,
+    /// Next turn ID shared across all followed files so turns never collide.
+    next_id: i64,
     /// How much more can be read.
     left: u64,
 }
 
+/// How lines of one followed file are translated into ACP transcript messages.
+enum Parser {
+    PassThrough,
+    Claude(Box<claude_trace::Reader>),
+}
+
+impl Parser {
+    fn for_name(name: &OsStr, format: SessionFormat) -> Parser {
+        if name.as_bytes().ends_with(PASSED.as_bytes()) {
+            return Parser::PassThrough;
+        }
+        match format {
+            SessionFormat::PassThrough => Parser::PassThrough,
+            SessionFormat::Claude => Parser::Claude(Box::default()),
+        }
+    }
+}
+
 /// A file of the run's.
-#[derive(Default)]
 struct Followed {
     /// How many of its bytes are read.
     read: u64,
@@ -62,6 +83,22 @@ struct Followed {
     /// Whether that line is longer than any message, so that the rest of it
     /// is passed over.
     too_long: bool,
+    /// Whether the run wrote in it.
+    written: bool,
+    /// Per-file line translator.
+    parser: Parser,
+}
+
+impl Followed {
+    fn new(read: u64, parser: Parser) -> Followed {
+        Followed {
+            read,
+            line: Vec::new(),
+            too_long: false,
+            written: false,
+            parser,
+        }
+    }
 }
 
 /// What takes a run's messages for the host.
@@ -77,8 +114,8 @@ struct Gone;
 
 impl Follower {
     /// Watches `directory`, which it makes, for what a harness that hasn't
-    /// started writes there.
-    pub fn before_run(directory: &Path) -> io::Result<Follower> {
+    /// started writes there, translating files according to `format`.
+    pub fn before_run(directory: &Path, format: SessionFormat) -> io::Result<Follower> {
         make(directory)?;
         // The dot refuses what another run puts there instead, such as a FIFO,
         // whose opening would wait.
@@ -88,7 +125,7 @@ impl Follower {
         for entry in fs::read_dir(path_of(&directory))? {
             let entry = entry?;
             let name = entry.file_name();
-            if !is_followed(&name) {
+            if !is_followed(&name, format) {
                 continue;
             }
             let metadata = match entry.metadata() {
@@ -97,17 +134,16 @@ impl Follower {
                 metadata => metadata?,
             };
             if metadata.is_file() {
-                let before = Followed {
-                    read: metadata.len(),
-                    ..Followed::default()
-                };
-                files.insert(name, before);
+                let parser = Parser::for_name(&name, format);
+                files.insert(name, Followed::new(metadata.len(), parser));
             }
         }
         Ok(Follower {
             directory,
             watch,
+            format,
             files,
+            next_id: 0,
             left: MOST_READ,
         })
     }
@@ -124,11 +160,31 @@ impl Follower {
                 let Ok(changes) = self.watch.changes() else {
                     return;
                 };
-                if self.read(changes, &mut taker).is_err() || over {
+                if self.read(changes, &mut taker).is_err() {
+                    return;
+                }
+                if over {
+                    let _ = self.finish(&mut taker);
                     return;
                 }
             }
         });
+    }
+
+    /// Flushes any completed pending turn in each followed file when the
+    /// harness exits. A file of the run's that is gone was moved elsewhere,
+    /// with the turns that came after.
+    fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
+        for (name, file) in &mut self.files {
+            let path = path_of(&self.directory).join(name);
+            if file.written && fs::symlink_metadata(path).is_err() {
+                taker.left_out()?;
+            }
+            if let Parser::Claude(reader) = &mut file.parser {
+                emit_claude_events(reader.finish(), taker)?;
+            }
+        }
+        Ok(())
     }
 
     /// Reads on in each file that `changes` name.
@@ -142,14 +198,15 @@ impl Follower {
             names.extend(self.files.keys().cloned());
             taker.left_out()?;
         }
-        for name in names.into_iter().filter(|name| is_followed(name)) {
+        let format = self.format;
+        for name in names.into_iter().filter(|name| is_followed(name, format)) {
             let path = path_of(&self.directory).join(&name);
-            let file = self.files.entry(name).or_insert_with(|| {
+            let file = self.files.entry(name.clone()).or_insert_with(|| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::default()
+                Followed::new(0, Parser::for_name(&name, format))
             });
             // A file that is gone, or can't be read, has no more turns.
-            let _ = file.read(&path, &mut self.left, taker)?;
+            let _ = file.read(&path, &mut self.left, &mut self.next_id, taker)?;
             if self.left == 0 {
                 taker.left_out()?;
                 return Err(Gone);
@@ -167,6 +224,7 @@ impl Followed {
         &mut self,
         path: &Path,
         left: &mut u64,
+        next_id: &mut i64,
         taker: &mut Taker<F>,
     ) -> Result<io::Result<()>, Gone> {
         let opened = open_unfollowed(path).and_then(|file| Ok((file.metadata()?, file)));
@@ -176,10 +234,9 @@ impl Followed {
             Err(error) => return Ok(Err(error)),
         };
         if length < self.read {
-            *self = Followed {
-                read: length,
-                ..Followed::default()
-            };
+            self.read = length;
+            self.line.clear();
+            self.too_long = false;
             taker.left_out()?;
         }
         if let Err(error) = file.seek(SeekFrom::Start(self.read)) {
@@ -194,10 +251,11 @@ impl Followed {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Ok(Err(error)),
             };
+            self.written |= count > 0;
             self.read += count as u64;
             *left -= count as u64;
             for piece in part[..count].split_inclusive(|byte| *byte == b'\n') {
-                self.add(piece, taker)?;
+                self.add(piece, next_id, taker)?;
             }
         }
     }
@@ -206,6 +264,7 @@ impl Followed {
     fn add<F: FnMut(ToHost) -> bool>(
         &mut self,
         piece: &[u8],
+        next_id: &mut i64,
         taker: &mut Taker<F>,
     ) -> Result<(), Gone> {
         let text = piece.strip_suffix(b"\n").unwrap_or(piece);
@@ -218,11 +277,30 @@ impl Followed {
             return Ok(());
         }
         let line = mem::take(&mut self.line);
-        match mem::take(&mut self.too_long) || !is_of_a_turn(&line) {
-            true => taker.left_out(),
-            false => taker.send(ToHost::Acp(line)),
+        if mem::take(&mut self.too_long) {
+            return taker.left_out();
+        }
+        match &mut self.parser {
+            Parser::PassThrough => match !is_of_a_turn(&line) {
+                true => taker.left_out(),
+                false => taker.send(ToHost::Acp(line)),
+            },
+            Parser::Claude(reader) => emit_claude_events(reader.feed(&line, next_id), taker),
         }
     }
+}
+
+fn emit_claude_events<F: FnMut(ToHost) -> bool>(
+    events: Vec<claude_trace::Event>,
+    taker: &mut Taker<F>,
+) -> Result<(), Gone> {
+    for event in events {
+        match event {
+            claude_trace::Event::Acp(line) => taker.send(ToHost::Acp(line))?,
+            claude_trace::Event::LeftOut => taker.left_out()?,
+        }
+    }
+    Ok(())
 }
 
 impl<F: FnMut(ToHost) -> bool> Taker<F> {
@@ -247,9 +325,15 @@ fn path_of(directory: &fs::File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-/// Whether the file named `name` holds messages that pass as they are.
-fn is_followed(name: &OsStr) -> bool {
-    name.as_bytes().ends_with(PASSED.as_bytes())
+/// Whether the file named `name` is followed under `format`.
+fn is_followed(name: &OsStr, format: SessionFormat) -> bool {
+    if name.as_bytes().ends_with(PASSED.as_bytes()) {
+        return true;
+    }
+    match format {
+        SessionFormat::PassThrough => false,
+        SessionFormat::Claude => claude_trace::is_session_file(name),
+    }
 }
 
 /// Whether `line` is a message that a transcript holds: a turn's prompt, an
@@ -333,7 +417,7 @@ mod tests {
         fn run_reading(&self, most: u64) -> (PipeWriter, Receiver<ToHost>) {
             let (ended, running) = io::pipe().unwrap();
             let (sent, received) = channel();
-            let mut follower = Follower::before_run(&self.0).unwrap();
+            let mut follower = Follower::before_run(&self.0, SessionFormat::PassThrough).unwrap();
             follower.left = most;
             follower.follow(ended, move |message| sent.send(message).is_ok());
             (running, received)

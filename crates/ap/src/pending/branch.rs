@@ -1039,9 +1039,10 @@ impl Import<'_> {
         fs::write(&names, lines)?;
         let mut pack = your_git(self.share.root);
         pack.args(["-c", "core.fsync=pack,pack-metadata"])
+            .args(["-c", "core.fsyncMethod=fsync"])
             .args(["-c", "core.bigFileThreshold=16m"])
             .args(["-c", "pack.packSizeLimit=0"])
-            .args(["pack-objects", "-q", "--index-version=2"])
+            .args(["pack-objects", "--index-version=2"])
             .args(["--window=10", "--window-memory=64m"])
             .arg(packs.join("pack"))
             .env(

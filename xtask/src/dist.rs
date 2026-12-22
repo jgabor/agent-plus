@@ -1,0 +1,495 @@
+//! `cargo xtask dist`: a release's archive for a host, which is the same
+//! bytes each time one commit is built.
+
+use crate::workspace::{self, no_cargo};
+use crate::{Problem, Verdict, base, bench, floors, journey, lock};
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The host whose archive this builds, which [`journey::build_ap`] builds for.
+const LINUX: &str = journey::STATIC_TARGET;
+/// The license that a crate can leave to the archive's own copy, because its
+/// text is the same for everyone.
+const OURS: &str = "Apache-2.0";
+/// The musl that Rust's target links. Rust ships its code, but not its
+/// notices, which are in [`LICENSES`].
+const MUSL: &str = "musl-1.2.5";
+/// Texts that nothing we build from ships.
+const LICENSES: &str = "harness/licenses";
+
+/// Builds the archive, and prints its digest and where it is. Fails when
+/// `tag` isn't a tag of `ap`'s version, or a crate in `ap` has no license
+/// text.
+pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let crates = crates_in_ap(&root, LINUX)?;
+    let version = crates
+        .iter()
+        .find(|package| package.name == "ap")
+        .map(|package| package.version.as_str())
+        .ok_or_else(|| Problem("`cargo tree` left out `ap`".to_string()))?;
+    if let Some(tag) = tag.filter(|tag| !is_tag_of(tag, version)) {
+        eprintln!("dist: the tag is {tag}, but the version in crates/ap/Cargo.toml is {version}");
+        return Ok(Verdict::Fail);
+    }
+    let license = read(&root.join("LICENSE"))?;
+    let mut notices = Notices::default();
+    let bare = notices.add_crates(&crates, &license)?;
+    if !bare.is_empty() {
+        for Package { name, version, .. } in bare {
+            eprintln!("dist: the crate {name} {version} has no license text");
+        }
+        return Ok(Verdict::Fail);
+    }
+    notices.add_runtime(&root, &license)?;
+
+    let _hold = lock::testing(&root)?;
+    let target = lock::target(&root);
+    let ap = journey::build_ap(&root, &target)?;
+    let archive = pack(
+        &root,
+        &target.join("dist"),
+        &format!("ap-{version}-{LINUX}"),
+        &ap,
+        &license,
+        &notices.text(&crates),
+    )?;
+    let digest = bench::sha256(&archive)?;
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    // As `sha256sum --check` reads it, beside the archive.
+    let sum = archive.with_file_name(format!("{name}.sha256"));
+    fs::write(&sum, format!("{digest}  {name}\n"))
+        .map_err(|e| Problem(format!("couldn't write {}: {e}", sum.display())))?;
+    println!("{digest}  {}", archive.display());
+    Ok(Verdict::Pass)
+}
+
+/// Whether `tag` is the tag of `version`, or of a candidate for it, such as
+/// `v0.1.0-rc.1` for `0.1.0`.
+fn is_tag_of(tag: &str, version: &str) -> bool {
+    let rest = tag.strip_prefix('v').and_then(|t| t.strip_prefix(version));
+    match rest {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix("-rc.")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
+struct Package {
+    name: String,
+    version: String,
+    /// Its license, as an SPDX expression.
+    license: Option<String>,
+    directory: PathBuf,
+}
+
+/// The crates whose code is in an `ap` that is built for `target`, in name
+/// order. A proc macro, a build script, and what they use run only while
+/// `ap` builds.
+fn crates_in_ap(root: &Path, target: &str) -> Result<Vec<Package>, Problem> {
+    let output = Command::new("cargo")
+        .args(["tree", "--locked", "--package", "ap", "--target", target])
+        .args(["--edges", "normal,no-proc-macro"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .current_dir(root)
+        .output()
+        .map_err(no_cargo)?;
+    if !output.status.success() {
+        return Err(Problem(format!(
+            "`cargo tree` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let built = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(floors::tree_line_key)
+        .collect::<Result<HashSet<_>, _>>()?;
+    let metadata = floors::read_metadata(root, Some(target))?;
+    let unexpected = |e: String| Problem(format!("unexpected `cargo metadata` output: {e}"));
+    let mut known = HashSet::new();
+    let mut crates = Vec::new();
+    for package in floors::list(&metadata, "packages").map_err(unexpected)? {
+        let text = |key: &str| floors::text(package, key).map_err(unexpected);
+        let key = floors::package_key(package).map_err(unexpected)?;
+        if built.contains(&key) {
+            crates.push(Package {
+                name: text("name")?.to_string(),
+                version: text("version")?.to_string(),
+                license: text("license").ok().map(str::to_string),
+                directory: Path::new(text("manifest_path")?).with_file_name(""),
+            });
+        }
+        known.insert(key);
+    }
+    floors::check_known(&built, &known)?;
+    crates.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    Ok(crates)
+}
+
+/// The license texts of a crate, each with the path of its file. There are
+/// none unless one covers the whole crate: a license file at its root, or
+/// `ours`, for a crate that ships no file but offers our license. Files
+/// deeper in it cover what it took from elsewhere.
+fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>, Problem> {
+    let mut files = Vec::new();
+    find_notices(&package.directory, "", &mut files)?;
+    files.sort();
+    let mut texts = Vec::new();
+    if !files.iter().any(|file| covers_the_crate(file)) {
+        if !package.license.as_deref().is_some_and(offers_ours) {
+            return Ok(texts);
+        }
+        texts.push((OURS.to_string(), ours.to_string()));
+    }
+    for file in files {
+        let text = read(&package.directory.join(&file))?;
+        texts.push((file, text));
+    }
+    Ok(texts)
+}
+
+/// Whether `license`, an SPDX expression or Cargo's older form with `/`, lets
+/// you choose ours alone. One with parentheses doesn't count.
+fn offers_ours(license: &str) -> bool {
+    !license.contains('(')
+        && license
+            .split(" OR ")
+            .flat_map(|part| part.split('/'))
+            .any(|part| part.trim() == OURS)
+}
+
+/// Whether the file at `path` from a crate's root is the crate's license, and
+/// not the settings or the script of a tool that checks licenses.
+fn covers_the_crate(path: &str) -> bool {
+    let extension = Path::new(path).extension().and_then(OsStr::to_str);
+    !path.contains('/')
+        && !path.starts_with('.')
+        && matches!(extension, None | Some("md" | "txt"))
+        && is_license(path)
+}
+
+/// Adds the files under `directory` that hold a license or a notice, each by
+/// its path from the crate's root, where `within` is the directory's. No crate
+/// is built from its `tests/`.
+fn find_notices(directory: &Path, within: &str, files: &mut Vec<String>) -> Result<(), Problem> {
+    let problem = |e: io::Error| Problem(format!("couldn't read {}: {e}", directory.display()));
+    for entry in fs::read_dir(directory).map_err(problem)? {
+        let entry = entry.map_err(problem)?;
+        let path = format!("{within}{}", entry.file_name().to_string_lossy());
+        let kind = entry.file_type().map_err(problem)?;
+        if kind.is_dir() {
+            if path != "tests" {
+                find_notices(&entry.path(), &format!("{path}/"), files)?;
+            }
+        } else if !path.ends_with(".rs") && (is_license(&path) || is_notice(&path)) {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the file at `path`, or a directory it is in, is named as a license.
+fn is_license(path: &str) -> bool {
+    let path = path.to_uppercase();
+    ["LICENSE", "LICENCE", "COPYING"]
+        .iter()
+        .any(|word| path.contains(word))
+}
+
+/// Whether the file at `path` says who a license is from.
+fn is_notice(path: &str) -> bool {
+    let path = path.to_uppercase();
+    ["NOTICE", "COPYRIGHT", "AUTHORS"]
+        .iter()
+        .any(|word| path.contains(word))
+}
+
+/// License texts, each once, with what it covers.
+#[derive(Default)]
+struct Notices(Vec<(Vec<String>, String)>);
+
+impl Notices {
+    fn add(&mut self, covers: String, text: &str) {
+        let text = text.replace("\r\n", "\n");
+        let text = text.trim_matches('\n');
+        match self.0.iter_mut().find(|(_, known)| known == text) {
+            Some((covered, _)) => covered.push(covers),
+            None => self.0.push((vec![covers], text.to_string())),
+        }
+    }
+
+    /// Adds the texts of `crates`, and returns each crate that has none.
+    fn add_crates<'a>(
+        &mut self,
+        crates: &'a [Package],
+        ours: &str,
+    ) -> Result<Vec<&'a Package>, Problem> {
+        let mut bare = Vec::new();
+        for package in crates {
+            let texts = license_texts(package, ours)?;
+            if texts.is_empty() {
+                bare.push(package);
+            }
+            for (file, text) in texts {
+                self.add(
+                    format!("{} {} ({file})", package.name, package.version),
+                    &text,
+                );
+            }
+        }
+        Ok(bare)
+    }
+
+    /// Adds the texts of what the toolchain links into every program.
+    /// LLVM's license is ours, with an exception.
+    fn add_runtime(&mut self, root: &Path, ours: &str) -> Result<(), Problem> {
+        let toolchain = sysroot(root)?;
+        let documents = toolchain.join("share/doc/rust");
+        let library = read(&documents.join("COPYRIGHT-library.html"))?;
+        self.add(
+            "the Rust standard library, and the crates in it".to_string(),
+            &plain(&library),
+        );
+        let exception = read(&documents.join("licenses/LLVM-exception.txt"))?;
+        self.add(format!("LLVM's libunwind ({OURS})"), ours);
+        self.add("LLVM's libunwind (LLVM-exception)".to_string(), &exception);
+        let (_, version) = MUSL.split_once('-').expect("MUSL has a version");
+        let musl = toolchain.join(format!("lib/rustlib/{LINUX}/lib/self-contained/libc.a"));
+        if !read(&musl)?.contains(&format!("{version}\0")) {
+            return Err(Problem(format!(
+                "{} isn't {MUSL}, so {LICENSES}/ needs the COPYRIGHT of the musl it is",
+                musl.display()
+            )));
+        }
+        let text = read(&root.join(LICENSES).join(format!("{MUSL}.txt")))?;
+        self.add(MUSL.to_string(), &text);
+        Ok(())
+    }
+
+    fn text(&self, crates: &[Package]) -> String {
+        let mut out = String::from(
+            "`ap` is built from these crates, the Rust standard library, LLVM's libunwind,\n\
+             and musl. The license texts follow, each after what it covers.\n\n",
+        );
+        for package in crates {
+            let license = package.license.as_deref().unwrap_or("see its text");
+            out += &format!("{} {}: {license}\n", package.name, package.version);
+        }
+        for (covered, text) in &self.0 {
+            out += &format!("\n{}\n", "=".repeat(78));
+            for covers in covered {
+                out += &format!("{covers}\n");
+            }
+            out += &format!("{}\n\n{text}\n", "-".repeat(78));
+        }
+        out
+    }
+}
+
+/// The text of an HTML page that Rust's own tool wrote, with no more than one
+/// blank line in a row.
+fn plain(html: &str) -> String {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some((before, tag)) = rest.split_once('<') {
+        text += before;
+        rest = tag.split_once('>').map_or("", |(_, after)| after);
+    }
+    text += rest;
+    for (entity, character) in [
+        ("&#60;", "<"),
+        ("&#62;", ">"),
+        ("&#34;", "\""),
+        ("&#39;", "'"),
+        // Last, so that what it writes isn't read as an entity.
+        ("&#38;", "&"),
+    ] {
+        text = text.replace(entity, character);
+    }
+    let mut out = String::new();
+    for line in text.lines().map(str::trim_end) {
+        if !line.is_empty() || !out.ends_with("\n\n") {
+            out += line;
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Where the toolchain that builds `root` is.
+fn sysroot(root: &Path) -> Result<PathBuf, Problem> {
+    let output = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| Problem(format!("couldn't run `rustc`: {e}")))?;
+    if !output.status.success() {
+        return Err(Problem(format!(
+            "`rustc --print sysroot` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim_end(),
+    ))
+}
+
+fn read(path: &Path) -> Result<String, Problem> {
+    let bytes =
+        fs::read(path).map_err(|e| Problem(format!("couldn't read {}: {e}", path.display())))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Writes `<name>.tar.gz` in `dist`, which it empties first, with a directory
+/// `name` that holds the release's files. What could differ from one build to
+/// the next is fixed: the order, the owner, the modes, and the time, which is
+/// the commit's.
+fn pack(
+    root: &Path,
+    dist: &Path,
+    name: &str,
+    ap: &Path,
+    license: &str,
+    notices: &str,
+) -> Result<PathBuf, Problem> {
+    let archive = dist.join(format!("{name}.tar.gz"));
+    let problem = |e: io::Error| Problem(format!("couldn't write {}: {e}", archive.display()));
+    if dist.exists() {
+        fs::remove_dir_all(dist).map_err(problem)?;
+    }
+    let files = dist.join(name);
+    fs::create_dir_all(&files).map_err(problem)?;
+    fs::copy(ap, files.join("ap")).map_err(problem)?;
+    fs::write(files.join("LICENSE"), license).map_err(problem)?;
+    fs::write(files.join("NOTICES"), notices).map_err(problem)?;
+    // Each of these reads settings that could change what it writes.
+    let unsigned = "log.showSignature=false";
+    let time = base::git_text(root, &["-c", unsigned, "log", "-1", "--format=%ct"])?;
+    let mut tar = Command::new("tar")
+        .env_remove("TAR_OPTIONS")
+        .args(["-c", "--format=ustar", "--sort=name"])
+        .args(["--numeric-owner", "--owner=0", "--group=0"])
+        .arg("--mode=u=rwX,go=rX")
+        .arg(format!("--mtime=@{}", time.trim()))
+        .arg("-C")
+        .arg(dist)
+        .arg(name)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(problem)?;
+    let stream = tar.stdout.take().expect("stdout is piped");
+    let packed = Command::new("gzip")
+        .env_remove("GZIP")
+        .args(["-9", "--no-name"])
+        .stdin(stream)
+        .stdout(File::create(&archive).map_err(problem)?)
+        .status()
+        .map_err(problem)?;
+    let listed = tar.wait().map_err(problem)?;
+    if !listed.success() || !packed.success() {
+        return Err(Problem(format!(
+            "couldn't write {}: tar {listed}, gzip {packed}",
+            archive.display()
+        )));
+    }
+    fs::remove_dir_all(&files).map_err(problem)?;
+    Ok(archive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notices, covers_the_crate, is_tag_of, offers_ours, plain};
+
+    #[test]
+    fn a_tag_is_its_versions_or_a_candidates() {
+        for tag in ["v0.1.0", "v0.1.0-rc.1", "v0.1.0-rc.12"] {
+            assert!(is_tag_of(tag, "0.1.0"), "{tag}");
+        }
+        for tag in [
+            "0.1.0",
+            "v0.1.1",
+            "v0.1.00",
+            "v0.1",
+            "v0.1.0-",
+            "v0.1.0-rc.",
+            "v0.1.0-rc.1a",
+            "v0.1.0-beta.1",
+            "",
+        ] {
+            assert!(!is_tag_of(tag, "0.1.0"), "{tag}");
+        }
+        assert!(is_tag_of("v0.1.0-rc.1", "0.1.0-rc.1"));
+    }
+
+    #[test]
+    fn a_license_offers_ours_only_when_ours_alone_is_enough() {
+        for license in [
+            "Apache-2.0",
+            "MIT OR Apache-2.0",
+            "MIT/Apache-2.0",
+            "MIT / Apache-2.0",
+        ] {
+            assert!(offers_ours(license), "{license}");
+        }
+        for license in [
+            "MIT",
+            "MIT AND Apache-2.0",
+            "MIT OR Apache-2.0 AND Zlib",
+            "Apache-2.0 WITH LLVM-exception",
+            "(MIT OR Apache-2.0 OR Zlib) AND Unicode-3.0",
+        ] {
+            assert!(!offers_ours(license), "{license}");
+        }
+    }
+
+    #[test]
+    fn a_tools_settings_are_no_license() {
+        for path in [
+            "LICENSE",
+            "MIT-LICENSE",
+            "LICENSE-0BSD.txt",
+            "COPYING",
+            "license.md",
+        ] {
+            assert!(covers_the_crate(path), "{path}");
+        }
+        for path in [
+            ".licenserc.yaml",
+            ".license",
+            "check-licenses.sh",
+            "AUTHORS",
+            "a/LICENSE",
+        ] {
+            assert!(!covers_the_crate(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_given_once_with_everything_it_covers() {
+        let mut notices = Notices::default();
+        notices.add("a 1".to_string(), "\nOne.\r\nTwo.\r\n");
+        notices.add("b 1".to_string(), "Three.");
+        notices.add("c 1".to_string(), "One.\nTwo.");
+        let text = notices.text(&[]);
+        assert_eq!(text.matches("One.\nTwo.\n").count(), 1, "{text}");
+        assert!(text.contains("=\na 1\nc 1\n-"), "{text}");
+        assert!(text.contains("=\nb 1\n-"), "{text}");
+    }
+
+    #[test]
+    fn a_page_keeps_its_text_and_its_brackets() {
+        let page = "<h3>a-1</h3>\n\n\n  <p><b>By:</b> A &#60;a@example.com&#62;</p>\n\
+                    <pre>\n&#34;As is&#34;, it&#39;s &#38;#60;</pre>";
+        assert_eq!(
+            plain(page),
+            "a-1\n\n  By: A <a@example.com>\n\n\"As is\", it's &#60;\n"
+        );
+    }
+}

@@ -128,7 +128,7 @@ struct Built<'a> {
 
 /// A line no package matches means Cargo's format moved, and a package that
 /// fails to match would escape the floor.
-fn check_known(built: &HashSet<String>, known: &HashSet<String>) -> Result<(), Problem> {
+pub fn check_known(built: &HashSet<String>, known: &HashSet<String>) -> Result<(), Problem> {
     match built.iter().find(|key| !known.contains(*key)) {
         Some(key) => Err(Problem(format!(
             "`cargo tree` names a package `cargo metadata` doesn't: `{key}`"
@@ -137,7 +137,7 @@ fn check_known(built: &HashSet<String>, known: &HashSet<String>) -> Result<(), P
     }
 }
 
-fn read_metadata(root: &Path, target: Option<&str>) -> Result<Json, Problem> {
+pub fn read_metadata(root: &Path, target: Option<&str>) -> Result<Json, Problem> {
     let mut command = Command::new("cargo");
     command.args([
         "metadata",
@@ -270,7 +270,7 @@ pub fn stand_in_for_rustc() -> Option<ExitCode> {
 
 /// Turns `name v1.0.0 (proc-macro) (source) (*)` into the key `package_key`
 /// makes for the same package.
-fn tree_line_key(line: &str) -> Result<String, Problem> {
+pub fn tree_line_key(line: &str) -> Result<String, Problem> {
     let unexpected = || Problem(format!("unexpected `cargo tree` line: `{line}`"));
     let line = line.strip_suffix(" (*)").unwrap_or(line);
     let (name, rest) = line.split_once(" v").ok_or_else(unexpected)?;
@@ -287,7 +287,7 @@ fn tree_line_key(line: &str) -> Result<String, Problem> {
 /// `cargo tree` prints a source. All registries share a key, because `cargo
 /// tree` prints a registry's name and metadata its URL. Sharing can only
 /// reject too much.
-fn package_key(package: &Json) -> Result<String, String> {
+pub fn package_key(package: &Json) -> Result<String, String> {
     let label = format!("{} {}", text(package, "name")?, text(package, "version")?);
     let source = field(package, "source")?.as_str();
     Ok(match source {
@@ -341,13 +341,13 @@ fn field<'a>(value: &'a Json, key: &str) -> Result<&'a Json, String> {
     value.get(key).ok_or_else(|| format!("missing `{key}`"))
 }
 
-fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, String> {
+pub fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, String> {
     field(value, key)?
         .as_str()
         .ok_or_else(|| format!("`{key}` isn't a string"))
 }
 
-fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], String> {
+pub fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], String> {
     field(value, key)?
         .as_arr()
         .ok_or_else(|| format!("`{key}` isn't a list"))

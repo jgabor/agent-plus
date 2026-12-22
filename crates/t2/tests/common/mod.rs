@@ -7,8 +7,10 @@
     reason = "each integration test uses a subset of the shared helpers"
 )]
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read};
+use std::net::SocketAddr;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use acp::{Message, Notification, Request};
 use ap::fetch;
 use ap::store::Store;
 use extensions::json::{self, Value};
@@ -558,6 +561,14 @@ const UPSTREAM_TIMEOUT: &str = "1200";
 /// Starts the fake upstream in `directory`, and returns it with the port
 /// its HTTPS listener took.
 pub fn start_upstream(directory: &Path) -> (Started, u16) {
+    let (upstream, port, _) = start_proxy_upstream(directory);
+    (upstream, port)
+}
+
+/// Starts the fake upstream in `directory`, and returns it with the port its
+/// HTTPS listener took, and the address where it stands in for any host as an
+/// HTTP proxy.
+pub fn start_proxy_upstream(directory: &Path) -> (Started, u16, SocketAddr) {
     fs::create_dir_all(directory).unwrap();
     let mut upstream = Started(
         Command::new("timeout")
@@ -575,8 +586,11 @@ pub fn start_upstream(directory: &Path) -> (Started, u16) {
         .read_line(&mut line)
         .unwrap();
     let words: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(words.get(2), Some(&"tls"), "{line}");
-    (upstream, words[3].parse().unwrap())
+    let ["plain", _, "tls", port, "address", address, outward] = words[..] else {
+        panic!("{line}");
+    };
+    let outward = SocketAddr::new(address.parse().unwrap(), outward.parse().unwrap());
+    (upstream, port.parse().unwrap(), outward)
 }
 
 /// The lines that let an agent reach the fake upstream, and nothing else,
@@ -602,6 +616,99 @@ pub fn run_with_upstream(scratch: &Scratch, name: &str, upstream: &Path) -> (Int
     let mut run = Interactive::start(reaching(scratch.run(name), upstream));
     let name = listed(scratch, &mut run);
     (run, name)
+}
+
+/// The name of the one run of `agent` that `ap ps -a` lists and `seen` doesn't
+/// hold yet, which it adds to `seen`.
+pub fn next_run(scratch: &Scratch, agent: &str, seen: &mut Vec<String>) -> String {
+    let ps = scratch.ap(&["ps", "-a"]);
+    assert_eq!(ps.status.code(), Some(0), "{ps:?}");
+    let out = String::from_utf8(ps.stdout).unwrap();
+    let mut found = out.lines().skip(1).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let run = fields.next()?;
+        let row_agent = fields.next()?;
+        (row_agent == agent && !seen.iter().any(|known| known == run)).then(|| run.to_owned())
+    });
+    let (Some(run), None) = (found.next(), found.next()) else {
+        panic!("expected one new run of {agent} in ap ps -a:\n{out}\nseen={seen:?}");
+    };
+    seen.push(run.clone());
+    run
+}
+
+/// The transcript of `run`, which has one turn.
+pub struct TracedTurn {
+    /// The whole transcript, as `ap trace --json` prints it.
+    pub json: String,
+    /// The prompt.
+    pub prompt: Vec<acp::Content>,
+    /// The updates between the prompt and its answer.
+    pub updates: Vec<acp::SessionUpdate>,
+    /// The turn's answer.
+    pub answer: acp::Answer,
+    /// What the answer's `_meta` holds.
+    pub meta: acp::TranscriptMeta,
+}
+
+impl TracedTurn {
+    /// Reads the transcript of `run`. Fails unless it is one whole turn, each
+    /// of its messages names the run, and nothing was left out of it.
+    pub fn read(scratch: &Scratch, run: &str) -> TracedTurn {
+        let traced = scratch.ap(&["trace", "--json", run]);
+        assert_eq!(traced.status.code(), Some(0), "{traced:?}");
+        assert_eq!(String::from_utf8_lossy(&traced.stderr), "", "{traced:?}");
+        let json = String::from_utf8(traced.stdout).unwrap();
+        let mut messages: VecDeque<_> = (json.lines())
+            .map(|line| {
+                acp::read_with_meta(line.as_bytes())
+                    .unwrap_or_else(|error| panic!("{error:?}: {line}"))
+                    .0
+            })
+            .collect();
+        let Some(Message::Request {
+            request: Request::Prompt { session_id, prompt },
+            ..
+        }) = messages.pop_front()
+        else {
+            panic!("no prompt first:\n{json}");
+        };
+        assert_eq!(session_id, run, "{json}");
+        let Some(Message::Response {
+            result: Ok(result), ..
+        }) = messages.pop_back()
+        else {
+            panic!("no answer last:\n{json}");
+        };
+        let (answer, meta) =
+            acp::Answer::read_with_meta(acp::Method::Prompt, &result).expect("a turn's answer");
+        let updates = (messages.into_iter())
+            .map(|message| match message {
+                Message::Notification(Notification::Update { session_id, update })
+                    if session_id == run =>
+                {
+                    update
+                }
+                other => panic!("{other:?} is no update of the turn:\n{json}"),
+            })
+            .collect();
+        TracedTurn {
+            json,
+            prompt,
+            updates,
+            answer,
+            meta,
+        }
+    }
+}
+
+/// What `ap trace` prints of `run`. Fails if it says that anything was left
+/// out.
+pub fn rendered(scratch: &Scratch, run: &str) -> String {
+    let trace = scratch.ap(&["trace", run]);
+    assert_eq!(trace.status.code(), Some(0), "{trace:?}");
+    assert_eq!(String::from_utf8_lossy(&trace.stderr), "", "{trace:?}");
+    String::from_utf8(trace.stdout).unwrap()
 }
 
 /// The requests that the fake upstream in `upstream` kept.

@@ -4279,6 +4279,16 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// What ACP's own types write of `written`, a message that ours wrote, which
+/// they must take. This build's serde_json keeps the text of a whole number
+/// past `u64`, which those types can't hold, so they get it as the float that
+/// serde_json reads it as elsewhere.
+fn by_theirs(method: acp::Method, written: &str) -> serde_json::Value {
+    let json = canonical(serde_json::from_str(written).unwrap());
+    theirs::written(method, &json.to_string())
+        .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"))
+}
+
 /// ACP's own types take `written`, a message that ours wrote, and ours reads
 /// what they write of it as it reads `written`, but for the text of a number
 /// in a raw value. A client's MCP servers and system prompt are left out,
@@ -4296,9 +4306,7 @@ fn same_as_theirs(method: acp::Method, written: &str) {
         }) if !load.mcp_servers.is_empty() || load.system_prompt.is_some() => return,
         _ => {}
     }
-    let theirs = theirs::written(method, written)
-        .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"));
-    let rewritten = canonical(theirs).to_string();
+    let rewritten = canonical(by_theirs(method, written)).to_string();
     let read = |text: &str| match acp::read(text.as_bytes()) {
         Ok(acp::Message::Response {
             id,
@@ -5537,9 +5545,7 @@ fn replay_input(input: &str) -> (usize, bool) {
     let (titles, turns): (Vec<_>, Vec<_>) =
         messages.into_iter().partition(|message| is_title(message));
     for title in titles {
-        let title = std::str::from_utf8(&title).unwrap();
-        let read = theirs::written(acp::Method::Update, title);
-        assert!(read.is_ok(), "{read:?}: {title}");
+        by_theirs(acp::Method::Update, std::str::from_utf8(&title).unwrap());
     }
     read_turns(&turns, input);
     (count, outcome.left_out)
@@ -10302,7 +10308,7 @@ mod tests {
     fn a_number_serde_json_writes_anew_reads_the_same() {
         same_as_theirs(
             acp::Method::Update,
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2,18446744073709551616]}}}"#,
         );
     }
 

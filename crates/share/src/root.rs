@@ -171,12 +171,19 @@ impl<F: AsFd> Root<F> {
 }
 
 pub(crate) const DOT_GIT: &str = ".git";
-/// The entries git finds a bare repository by, folded.
-const BARE: [&str; 4] = ["head", "objects", "refs", "commondir"];
+/// The entries git finds a bare repository by.
+const BARE: [&str; 4] = ["HEAD", "objects", "refs", "commondir"];
 /// The entries of a git directory that git reads to run hooks and
-/// configured commands, folded.
+/// configured commands.
 const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
-const AGENTFILES: [&str; 2] = ["agentfile", "agentfile.lock"];
+/// The entries of a git directory that hold other git directories.
+const HOLDERS: [&str; 2] = ["modules", "worktrees"];
+const AGENTFILES: [&str; 2] = ["Agentfile", "Agentfile.lock"];
+
+/// Which of `names` the name that folds to `folded` is.
+fn among(names: &[&'static str], folded: &str) -> Option<&'static str> {
+    (names.iter().copied()).find(|name| name.eq_ignore_ascii_case(folded))
+}
 
 /// Where a file sits, for what an `rw` share protects. It follows from the
 /// place of the directory above, and the file's name.
@@ -203,15 +210,39 @@ impl Place {
         let folded = fold(name);
         match (self, folded.as_deref()) {
             (Place::Fixed, _) => Place::Fixed,
-            (_, Some(name)) if AGENTFILES.contains(&name) => Place::Fixed,
+            (_, Some(name)) if among(&AGENTFILES, name).is_some() => Place::Fixed,
             (_, Some(DOT_GIT)) => Place::Git { nested: false },
-            (Place::Git { .. } | Place::Bare, Some(name)) if GIT_FILES.contains(&name) => {
+            (Place::Git { .. } | Place::Bare, Some(name)) if among(&GIT_FILES, name).is_some() => {
                 Place::Fixed
             }
-            (Place::Git { .. } | Place::Bare, Some("modules" | "worktrees")) => Place::Holder,
+            (Place::Git { .. } | Place::Bare, Some(name)) if among(&HOLDERS, name).is_some() => {
+                Place::Holder
+            }
             (Place::Holder | Place::Git { nested: true }, _) => Place::Git { nested: true },
             _ => Place::Plain,
         }
+    }
+
+    /// The names that a directory at this place protects, or whose place
+    /// says what is protected beneath them, as git and `ap` spell them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
+        let (everywhere, git, bare) = match self {
+            Place::Fixed => (false, false, false),
+            Place::Plain | Place::Holder => (true, false, false),
+            Place::Git { .. } => (true, true, false),
+            Place::Bare => (true, true, true),
+        };
+        let of = |here: bool, names: &'static [&'static str]| match here {
+            true => names,
+            false => &[],
+        };
+        (of(everywhere, &AGENTFILES).iter())
+            .chain(of(everywhere, &[DOT_GIT]))
+            .chain(of(git, &GIT_FILES))
+            .chain(of(git, &HOLDERS))
+            .chain(of(bare, &BARE))
+            .copied()
     }
 
     /// Whether the entry `name` in a directory at this place can't be made,
@@ -262,7 +293,8 @@ fn is_bare_dir(dir: &Path) -> bool {
 impl Root {
     /// Whether `SHARE` keeps `relative` (a path beneath an `rw` share at
     /// `host`, which is a directory when `directory` is true) read-only, by
-    /// the same rules the `rw` share server enforces.
+    /// the rules the `rw` share server enforces, but by each name alone. The
+    /// server also protects a second name of a protected entry.
     pub fn read_only_in_rw(host: Option<&Path>, directory: bool, relative: &Path) -> bool {
         if !directory {
             let Some(host) = host else {
@@ -307,10 +339,10 @@ pub fn is_dot_git(name: &[u8]) -> bool {
     fold(name).as_deref() == Some(DOT_GIT)
 }
 
-/// Which of the entries git finds a bare repository by `name` is, folded.
+/// Which of the entries git finds a bare repository by `name` matches, once
+/// folded, as git spells it.
 pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
-    let name = fold(name)?;
-    BARE.into_iter().find(|entry| *entry == name)
+    among(&BARE, &fold(name)?)
 }
 
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,
@@ -422,6 +454,31 @@ mod tests {
             (b"\xffX/A.b.", b"\xffx/a.b/"),
         ] {
             assert_eq!(fold_dir(path), folded, "{path:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_place_names_each_entry_it_protects() {
+        let all = (AGENTFILES.iter().chain(&[DOT_GIT]))
+            .chain(&GIT_FILES)
+            .chain(&HOLDERS)
+            .chain(&BARE);
+        for place in [
+            Place::Plain,
+            Place::Git { nested: false },
+            Place::Git { nested: true },
+            Place::Bare,
+            Place::Holder,
+            Place::Fixed,
+        ] {
+            for name in all.clone() {
+                let bytes = name.as_bytes();
+                let differs = place.of(bytes) != place.of(b"other")
+                    || place == Place::Bare && bare_entry(bytes).is_some();
+                let named = place.names().any(|one| one == *name);
+                assert_eq!(named, differs, "{name} in {place:?}");
+            }
         }
     }
 

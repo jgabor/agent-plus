@@ -9,15 +9,16 @@
 //! SHA-256 of the URL, so that only a source you approved them for finds
 //! what they fetched. Each runs with the [`Credentials`] it is given. With them
 //! off, `git` has no configuration but its defaults, no credential helper, no
-//! `.netrc`, no ssh key or agent, and no prompt, and a remote that asks for
-//! credentials fails it with an error that [`needs_credentials`] tells
-//! apart. With yours, it also has your home and your system and global
-//! configuration, so their credential helpers find what they keep, and your
-//! ssh-agent, and it follows no redirect, and downloads no pack from a URI
-//! that the remote names. Either way `git` may use only the `https` and
-//! `ssh` transports, asks no other remote for an object, checks every object
-//! it receives, checks nothing out, runs no hook, and holds no object larger
-//! than [`MAX_OBJECT`] in memory.
+//! `.netrc` or file that `NETRC` names, no Kerberos ticket, no ssh key or
+//! agent, and no prompt, and a remote that asks for credentials fails it with
+//! an error that [`needs_credentials`] tells apart. With yours, it also has
+//! your home and your system and global configuration, so their credential
+//! helpers find what they keep, and your ssh-agent, and it follows no
+//! redirect, and downloads no pack from a URI that the remote names. Either
+//! way `git` may use only the `https` and `ssh` transports, asks no other
+//! remote for an object, checks every object it receives, checks nothing
+//! out, runs no hook, and holds no object larger than [`MAX_OBJECT`] in
+//! memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -81,7 +82,8 @@ const SKILL_MD: &str = "SKILL.md";
 pub enum Credentials {
     Off,
     /// Your ssh-agent, and your system and global git configuration, with
-    /// their credential helpers, and your `.netrc`.
+    /// their credential helpers, and your `.netrc` or the file that `NETRC`
+    /// names.
     Yours,
 }
 
@@ -372,6 +374,16 @@ impl Work {
             Credentials::Off => {
                 command
                     .args(["-c", "credential.helper="])
+                    // By default, `git` tries your Kerberos ticket when the
+                    // remote asks for one. For a URL that names a user, and
+                    // a redirect can lead to one, it does so whatever this
+                    // setting says. So it gets an empty ticket cache, and an
+                    // empty keytab, which could otherwise fill the cache. A
+                    // proxy that asks for a ticket gets none either, because
+                    // one cache serves both.
+                    .args(["-c", "http.emptyAuth=false"])
+                    .env("KRB5CCNAME", "MEMORY:none")
+                    .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and
@@ -384,6 +396,8 @@ impl Work {
                     )
                     // An empty home, so no `.netrc` gives git a password, and
                     // an older git finds no configuration there either.
+                    // `NETRC` can name such a file anywhere.
+                    .env_remove("NETRC")
                     .env("HOME", self.dir.join("home"));
             }
             Credentials::Yours => {
@@ -1501,25 +1515,44 @@ mod tests {
         }
     }
 
-    /// A fetch without credentials drops `XDG_CONFIG_HOME`, and one with
-    /// yours keeps it.
+    /// A fetch without credentials drops the variables that name your
+    /// configuration directory and your netrc file, and names an empty
+    /// Kerberos ticket cache and keytab. One with yours keeps them all.
+    // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
     #[test]
-    fn git_finds_your_configuration_directory_only_with_your_credentials() {
-        let dir = std::env::temp_dir().join(format!("ap-source-xdg-{}", std::process::id()));
+    fn git_finds_what_your_environment_names_only_with_your_credentials() {
+        let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
         let work = Work::new(&dir).unwrap();
         // `None` is inherited, and `Some(None)` is removed.
         let set = |credentials| {
             let command = work.git(credentials);
-            let mut envs = command.get_envs();
-            envs.find(|(name, _)| *name == "XDG_CONFIG_HOME")
-                .map(|(_, value)| value.map(OsStr::to_owned))
+            [
+                "XDG_CONFIG_HOME",
+                "NETRC",
+                "KRB5CCNAME",
+                "KRB5_CLIENT_KTNAME",
+            ]
+            .map(|wanted| {
+                let mut envs = command.get_envs();
+                envs.find(|(name, _)| *name == wanted)
+                    .map(|(_, value)| value.map(|value| value.to_str().unwrap().to_string()))
+            })
         };
         let (off, yours) = (set(Credentials::Off), set(Credentials::Yours));
         drop(work);
         fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(off, Some(None));
-        assert_eq!(yours, None);
+        let named = |value: &str| Some(Some(value.to_string()));
+        assert_eq!(
+            off,
+            [
+                Some(None),
+                Some(None),
+                named("MEMORY:none"),
+                named("FILE:/dev/null"),
+            ]
+        );
+        assert_eq!(yours, [None, None, None, None]);
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

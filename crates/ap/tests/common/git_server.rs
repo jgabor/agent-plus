@@ -20,6 +20,8 @@ pub enum Access {
     /// No one. Every request gets a 401, as a host answers for a private
     /// repository when a client sends no credentials.
     Private,
+    /// No one. Every request gets a 401 that asks for a Kerberos ticket.
+    Kerberos,
     /// A client that sends this `Authorization` header. Any other request
     /// gets a 401.
     Password(&'static str),
@@ -145,15 +147,21 @@ fn serve(
         let sent = header("authorization");
         requests.lock().unwrap().push(sent.clone());
 
-        let unauthorized =
-            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\n\
-              Content-Length: 0\r\n\r\n";
+        let unauthorized = |challenge: &str| {
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\n\
+                 Content-Length: 0\r\n\r\n"
+            )
+            .into_bytes()
+        };
+        let basic = "Basic realm=\"git\"";
         let reply = match access {
-            Access::Private => unauthorized.to_vec(),
+            Access::Private => unauthorized(basic),
+            Access::Kerberos => unauthorized("Negotiate"),
             Access::Password(signed_in) | Access::PackfileUris(signed_in)
                 if sent.as_deref() != Some(signed_in) =>
             {
-                unauthorized.to_vec()
+                unauthorized(basic)
             }
             Access::Forbidden => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
             Access::Redirect(port) => format!(

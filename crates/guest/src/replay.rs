@@ -471,6 +471,10 @@ struct LoadTarget {
 struct Turn {
     session_id: String,
     prompt: Vec<Content>,
+    /// The `messageId` of the chunks in `prompt`, when the server sends one.
+    /// ACP says that a chunk with another ID starts a new message, so a prompt
+    /// that got no answer stays apart from the next one.
+    message_id: Option<String>,
     updates: Vec<Vec<u8>>,
     /// True once any non-user update has been attached to this turn, so a
     /// subsequent `user_message_chunk` begins the next turn.
@@ -682,7 +686,7 @@ impl Replayer {
                 {
                     let skip = target.skip_updates;
                     let target_id = target.id.clone();
-                    self.record_update(&target_id, skip, update, emit);
+                    self.record_update(&target_id, skip, update, line, emit);
                 }
                 Vec::new()
             }
@@ -1073,6 +1077,7 @@ impl Replayer {
         session_id: &str,
         skip_updates: usize,
         update: SessionUpdate,
+        line: &[u8],
         emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) {
         self.seen_updates += 1;
@@ -1091,8 +1096,10 @@ impl Replayer {
                     return;
                 }
                 self.emitted_bytes += size;
+                let message_id = message_id(line);
                 if let Some(turn) = self.turns.last_mut()
                     && !turn.has_updates
+                    && turn.message_id == message_id
                 {
                     match (turn.prompt.last_mut(), content) {
                         (Some(Content::Text(existing)), Content::Text(more)) => {
@@ -1121,6 +1128,7 @@ impl Replayer {
                 self.turns.push(Turn {
                     session_id: session_id.to_owned(),
                     prompt: vec![content],
+                    message_id,
                     updates: Vec::new(),
                     has_updates: false,
                     open_tool_calls: BTreeSet::new(),
@@ -1560,6 +1568,14 @@ fn parse_session_info_update(line: &[u8], expected_session_id: &str) -> Option<V
     ]);
     let text = json::line(&normalized)?;
     (text.len() <= MAX_MESSAGE).then(|| text.into_bytes())
+}
+
+/// The `messageId` of the `session/update` in `line`, which `crates/acp`'s
+/// `SessionUpdate` leaves out.
+fn message_id(line: &[u8]) -> Option<String> {
+    let value = json::object(line, MAX_MESSAGE).ok()?;
+    let id = value.get("params")?.get("update")?.get("messageId")?;
+    id.as_str().map(str::to_owned)
 }
 
 fn content_size(content: &Content) -> usize {

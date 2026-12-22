@@ -3,7 +3,8 @@
 //! against `crates/acp`'s published JSON schema and the `agent-client-protocol`
 //! Rust SDK.
 //!
-//! What the real Antigravity replays is in `golden/antigravity/`.
+//! What the real Antigravity and OpenCode replay is in `golden/antigravity/` and
+//! `golden/opencode/`.
 //!
 //! Its tests read the whole tree, because they build guest programs with cargo.
 
@@ -1251,35 +1252,37 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
     );
 }
 
-/// `cat` of what `agy acp` sent in the golden file `name` of Antigravity. The
-/// replay numbers its requests from 1, as the recorded one did, so the
-/// answers in the file answer them.
-fn recorded_agy(dir: &Path, name: &str) -> Command {
-    let sent: String = (fs::read_to_string(agy_golden(name)).unwrap().lines())
-        .filter_map(|line| line.strip_prefix("agy> "))
-        .flat_map(|line| [line, "\n"])
+/// `cat` of what the harness's ACP server sent in the golden file `name`, such
+/// as `antigravity/headless`, on the lines that start with the harness's
+/// prompt. The replay numbers its requests from 1, as the recorded one did, so
+/// the answers in the file answer them.
+fn recorded(dir: &Path, name: &str) -> Command {
+    let sent: String = (fs::read_to_string(golden(name)).unwrap().lines())
+        .filter(|line| !line.starts_with(['#', ' ']))
+        .filter_map(|line| line.split_once("> "))
+        .flat_map(|(_, line)| [line, "\n"])
         .collect();
-    let path = dir.join(name);
+    let path = dir.join("sent");
     fs::write(&path, sent).unwrap();
     let mut command = Command::new("cat");
     command.arg(path);
     command
 }
 
-fn agy_golden(name: &str) -> PathBuf {
+fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/antigravity")
+        .join("tests/golden")
         .join(format!("{name}.txt"))
 }
 
 /// Replays the golden file `name` after `snapshot`, and checks that the
 /// messages that come out are those that the file holds, which `AP_BLESS=1`
 /// writes.
-fn assert_agy_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot) {
-    let outcome = replay::run(recorded_agy(dir, name), options, snapshot, HANG_GUARD);
+fn assert_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot) {
+    let outcome = replay::run(recorded(dir, name), options, snapshot, HANG_GUARD);
     assert!(outcome.completed && !outcome.left_out, "{outcome:?}");
     assert_valid_acp_messages(&outcome.messages);
-    let path = agy_golden(name);
+    let path = golden(name);
     let expected = fs::read_to_string(&path).unwrap();
     let mut played: String = (expected.lines())
         .filter(|line| !line.starts_with("  "))
@@ -1304,19 +1307,55 @@ fn replay_reads_what_antigravity_replays() {
         auth_method: Some("gemini-api-key".to_owned()),
         ..default_options("/home/agent/work")
     };
-    assert_agy_golden(&dir, "headless", &options, &Snapshot::empty());
+    assert_golden(&dir, "antigravity/headless", &options, &Snapshot::empty());
 
     // The next run resumes that session, so the guest replays it before the
     // run too, and keeps only what the run added.
     options.resume = true;
-    let snapshot = replay::snapshot(recorded_agy(&dir, "headless"), &options, HANG_GUARD)
+    let snapshot = replay::snapshot(recorded(&dir, "antigravity/headless"), &options, HANG_GUARD)
         .expect("the snapshot before the run succeeds");
-    assert_agy_golden(&dir, "resume", &options, &snapshot);
+    assert_golden(&dir, "antigravity/resume", &options, &snapshot);
 
     options.resume = false;
-    assert_agy_golden(&dir, "left-out", &options, &Snapshot::empty());
-    let kept = fs::read_to_string(agy_golden("left-out")).unwrap();
+    assert_golden(&dir, "antigravity/left-out", &options, &Snapshot::empty());
+    let kept = fs::read_to_string(golden("antigravity/left-out")).unwrap();
     for left_out in ["From the helper.", "What came before, in short."] {
+        assert_eq!(kept.matches(left_out).count(), 1, "only the header has it");
+    }
+}
+
+// spec(ap trace): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+// spec(ap trace): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
+// spec(ap trace): OpenCode doesn't replay whether you interrupted a turn, its run's end cut it short, or an error ended it.
+// spec(ap trace): So, even then, the turn has stop reason `end_turn`, if the agent sent an update in it and left no tool call unfinished.
+// spec(ap trace): A `!` command that you give OpenCode isn't in the transcript, because OpenCode doesn't replay it.
+#[test]
+fn replay_reads_what_opencode_replays() {
+    let (_turn, _) = turn();
+    let dir = temp_dir("opencode");
+    let mut options = Options {
+        read_model: true,
+        ..default_options("/home/agent/work")
+    };
+    let empty = Snapshot::empty();
+    assert_golden(&dir, "opencode/headless", &options, &empty);
+
+    // The next run resumes that session, with another model.
+    options.resume = true;
+    let before = recorded(&dir, "opencode/headless");
+    let snapshot = replay::snapshot(before, &options, HANG_GUARD)
+        .expect("the snapshot before the run succeeds");
+    assert_golden(&dir, "opencode/resume", &options, &snapshot);
+
+    options.resume = false;
+    assert_golden(&dir, "opencode/cut-short", &options, &empty);
+    assert_golden(&dir, "opencode/left-out", &options, &empty);
+    let kept = fs::read_to_string(golden("opencode/left-out")).unwrap();
+    for left_out in [
+        "From the helper to its",
+        "echo typed",
+        "What came before, in short.",
+    ] {
         assert_eq!(kept.matches(left_out).count(), 1, "only the header has it");
     }
 }

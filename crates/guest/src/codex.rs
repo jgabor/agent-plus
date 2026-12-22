@@ -1077,14 +1077,16 @@ fn hunks(diff: &str) -> Vec<(String, String)> {
         let Some((old, new)) = &mut hunk else {
             continue;
         };
-        let (mark, rest) = line.split_at(line.len().min(1));
+        let mut rest = line.chars();
+        let mark = rest.next();
+        let rest = rest.as_str();
         match mark {
-            " " => {
+            Some(' ') => {
                 old.push_str(rest);
                 new.push_str(rest);
             }
-            "-" => old.push_str(rest),
-            "+" => new.push_str(rest),
+            Some('-') => old.push_str(rest),
+            Some('+') => new.push_str(rest),
             _ => {}
         }
     }

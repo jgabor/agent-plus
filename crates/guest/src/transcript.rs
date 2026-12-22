@@ -46,7 +46,8 @@ const PART: usize = 64 << 10;
 /// How much of its files a run can have read, where each file counts as one
 /// part more: twice what a transcript holds. The harness's user can make a
 /// file of any length at no cost, and any number of files, and neither may
-/// hold up the run's end or fill the guest's memory.
+/// hold up the run's end or fill the guest's memory. A directory, which holds
+/// a name here and a watch in the kernel, isn't counted.
 const MOST_READ: u64 = 512 << 20;
 
 /// One item that a [`Reader`] gives.
@@ -406,7 +407,10 @@ impl Followed {
             self.too_long = false;
             taker.left_out()?;
         }
+        // Of a file that is older than the run, what is read already never
+        // reached the reader.
         if let Some(reader) = &mut self.reader
+            && !self.written
             && self.read > 0
             && reader.wants_first_line()
         {
@@ -779,6 +783,31 @@ mod tests {
             look(&mut follower, true);
             assert_eq!(got, [acp(PROMPT), acp(ANSWER)], "{each}");
         }
+    }
+
+    #[test]
+    fn a_first_line_that_comes_in_parts_says_whose_session_it_is() {
+        let sessions = Sessions::new("parts");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        let name = "rollout-2026-12-22T11-42-46-01a29d8f-a657-7a42-bf1e-b1ed5ff646c5.jsonl";
+        let message = r#"{"type":"UserMessage","content":[{"type":"text","text":"Go"}]}"#;
+        let asked = format!(
+            r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{message}}}}}"#
+        );
+        let mut got = Vec::new();
+        // The guest looks after each part.
+        for part in [
+            r#"{"type":"session"#,
+            r#"_meta","payl"#,
+            "oad\":{}}\n",
+            &asked,
+            "\n",
+        ] {
+            sessions.add(&format!("2026/12/22/{name}"), part);
+            got.extend(sent(&mut follower));
+        }
+        assert!(matches!(&got[..], [ToHost::Acp(_)]), "{got:?}");
     }
 
     #[test]

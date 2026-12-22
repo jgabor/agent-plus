@@ -1323,11 +1323,17 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - A `!` command that you give Codex starts no turn, and is a tool call that is
   part of none. Neither does a slash command that Codex runs itself, such as
   `/compact`.
-- No total counts the tokens that Codex uses when no turn is open, as
-  `/compact` does, and `ap trace` says on standard error that the transcript
-  leaves something out.
+- When Codex goes on by itself towards a goal that you gave it with `/goal`,
+  what it says and does is in the transcript, but is part of no turn.
+- No total counts the tokens that Codex uses when no turn is open, as it does
+  for `/compact` and for a goal, and `ap trace` says on standard error that
+  the transcript leaves something out.
 - A tool call of Codex's comes once it ends, so one of a command that Codex
   left running can come in a later turn, or after the last one.
+- A call that starts, messages, or interrupts a subagent of Codex's is a tool
+  call.
+- The transcript leaves out an image that Codex makes, a pause that it takes,
+  and what a hook tells it.
 - A turn that an error ends in Codex has that error as its answer, with ACP's
   code for a missing sign-in when Codex isn't signed in.
 - A `/review` in Codex is a turn that reports no tokens and no model, because

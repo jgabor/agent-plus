@@ -44,6 +44,8 @@ fn codex_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     }
 }
 
+// spec(ap trace): A call that starts, messages, or interrupts a subagent of Codex's is a tool call.
+// spec(ap trace): The transcript leaves out an image that Codex makes, a pause that it takes, and what a hook tells it.
 #[test]
 fn codex_tool_calls_come_whole_once_they_end() {
     let got = answers(&play_golden("trace_tools"));
@@ -55,7 +57,8 @@ fn codex_tool_calls_come_whole_once_they_end() {
 // spec(ap trace): A turn that such a message cuts short, or that you interrupt, has stop reason `cancelled`.
 // spec(ap trace): A `!` command that you give Codex starts no turn, and is a tool call that is part of none.
 // spec(ap trace): Neither does a slash command that Codex runs itself, such as `/compact`.
-// spec(ap trace): No total counts the tokens that Codex uses when no turn is open, as `/compact` does, and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace): When Codex goes on by itself towards a goal that you gave it with `/goal`, what it says and does is in the transcript, but is part of no turn.
+// spec(ap trace): No total counts the tokens that Codex uses when no turn is open, as it does for `/compact` and for a goal, and `ap trace` says on standard error that the transcript leaves something out.
 // spec(ap trace): A tool call of Codex's comes once it ends, so one of a command that Codex left running can come in a later turn, or after the last one.
 // spec(ap trace): A `/review` in Codex is a turn that reports no tokens and no model, because a subagent does the review.
 #[test]
@@ -129,6 +132,22 @@ fn what_codex_keeps_nowhere_is_left_out() {
     let mut reader = Reader::default();
     assert_eq!(reader.feed(ASKED.as_bytes(), &mut 0), [Event::LeftOut]);
     assert_eq!(reader.feed(ASKED.as_bytes(), &mut 0), []);
+}
+
+#[test]
+fn a_line_that_codex_didnt_write_stops_no_reader() {
+    let mut reader = Reader::default();
+    reader.feed(br#"{"type":"session_meta","payload":{}}"#, &mut 0);
+    let call = r#"{"type":"CollabAgentToolCall","id":"1","tool":"send_\u00e9"}"#;
+    let diff = r#"{"type":"update","unified_diff":"@@\n\u00e9\n","move_path":null}"#;
+    let patch = format!(r#"{{"type":"FileChange","id":"2","changes":{{"/a":{diff}}}}}"#);
+    for item in [call, &patch] {
+        let line = format!(
+            r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{item}}}}}"#
+        );
+        let events = reader.feed(line.as_bytes(), &mut 0);
+        assert!(matches!(&events[..], [Event::Acp(_)]), "{item}: {events:?}");
+    }
 }
 
 /// The first line of a session of the user's, and of a subagent's.

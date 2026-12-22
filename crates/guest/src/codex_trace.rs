@@ -85,7 +85,6 @@ const IGNORED_ITEMS: &[&str] = &[
     "FunctionCallOutput",
     "HookPrompt",
     "ImageGeneration",
-    "SubAgentActivity",
 ];
 
 /// Translates one of Codex's session files.
@@ -208,6 +207,8 @@ impl Reader {
                 said(parts.join("\n\n"), SessionUpdate::AgentThought)
             }
             Some("Extension") if is_quiet_extension(item) => Vec::new(),
+            // A subagent that ended is no call.
+            Some("SubAgentActivity") if string(item, "kind") == Some("completed") => Vec::new(),
             Some(kind) if IGNORED_ITEMS.contains(&kind) => Vec::new(),
             _ => {
                 // A patch that failed says why on its standard error.
@@ -326,6 +327,16 @@ fn live(item: &Value) -> Option<Value> {
             let tool = text(&camel(string(item, "tool")?));
             ("collabAgentToolCall", vec![("tool", tool)])
         }
+        // Codex's newer tools for subagents, each kept once it succeeded.
+        "SubAgentActivity" => {
+            let tool = match string(item, "kind")? {
+                "started" => "spawnAgent",
+                "interacted" => "sendMessage",
+                "interrupted" => "interruptAgent",
+                _ => return None,
+            };
+            ("collabAgentToolCall", vec![("tool", text(tool))])
+        }
         "WebSearch" => ("webSearch", vec![("query", same("query"))]),
         "ImageView" => {
             let path = text(&path(string(item, "path")?));
@@ -371,9 +382,9 @@ fn camel(name: &str) -> String {
     let mut words = name.split('_');
     let mut camel = words.next().unwrap_or_default().to_owned();
     for word in words {
-        let (first, rest) = word.split_at(word.len().min(1));
-        camel.push_str(&first.to_ascii_uppercase());
-        camel.push_str(rest);
+        let mut rest = word.chars();
+        camel.extend(rest.next().map(|first| first.to_ascii_uppercase()));
+        camel.push_str(rest.as_str());
     }
     camel
 }

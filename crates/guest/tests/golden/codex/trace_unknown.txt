@@ -26,6 +26,8 @@ file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","p
   left_out
 file> {"timestamp":"2026-12-22T11:43:02.800Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d8f-e3ef-75d3-bb4d-b5528416ff3a","turn_id":"01a29d8f-e3fb-7091-a56e-20e31d7cfc35","item":{"id":"n"},"started_at_ms":1797939782800,"completed_at_ms":1797939782800}}
   left_out
+file> {"timestamp":"2026-12-22T11:44:26.700Z","ordinal":99,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a29d90-5dd5-7ad1-998b-3ab2633e092d","turn_id":"01a29d91-2c00-7000-8000-000000000001","item":{"type":"SubAgentActivity","model":null,"reasoning_effort":null,"id":"sa3","kind":"paused","agent_thread_id":"01a29d90-da5d-72a0-88e2-34b5f04ce462","agent_path":"/root/child"},"started_at_ms":1797939866700,"completed_at_ms":1797939866700}}
+  left_out
 # An event of the format before 0.171.0's.
 file> {"timestamp":"2026-12-22T11:43:02.900Z","ordinal":99,"type":"event_msg","payload":{"type":"user_message","message":"Old.","images":[]}}
   left_out

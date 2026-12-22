@@ -1525,8 +1525,8 @@ A worker that another issue blocks, and not a question for the owner, files
 that issue if it doesn't exist, and adds `Blocked by` to its own. It parks
 its status and removes `in-progress`, with no `answer-needed`. The issue is
 Blocked, and the first dispatch after the other issue closes continues it on
-its branch. Until #2909 lands, an unlabeled blocker waits for the owner to
-label it.
+its branch. The planner gives the blocker a label if it has none, as
+[Planning](#planning) says.
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
 because the gate and `cargo xtask journey <step>` need Linux, KVM, and systemd.

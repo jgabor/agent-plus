@@ -1327,6 +1327,13 @@ without `land-needed`, whether they are blocked or not, because a sub-issue
 filed far ahead is written before the work it builds on exists. A prepared PR
 waiting for the owner doesn't count.
 
+When the planner files or adopts a sub-issue of #1709 whose definition of done
+names a check that only a Mac can run, it adds `host:macos` too. It does so in
+the same command that adds the `auto:*` label, so that no worker on Linux can
+claim the issue first. It adds the label to nothing else, and never to an issue
+that it didn't file or adopt there. An issue with the label takes no worker
+slot on Linux, so the planner's count of those leaves it out.
+
 Every run starts by adopting the issues that hold up labeled work: each open
 issue with no parent and no label, filed by the owner's account, that an open
 issue with `auto:pr` or `auto:merge` names in its `Blocked by` line. The

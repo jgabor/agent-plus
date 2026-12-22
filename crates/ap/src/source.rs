@@ -82,7 +82,8 @@ const SKILL_MD: &str = "SKILL.md";
 pub enum Credentials {
     Off,
     /// Your ssh-agent, and your system and global git configuration, with
-    /// their credential helpers, and your `.netrc`.
+    /// their credential helpers, and your `.netrc` or the file that `NETRC`
+    /// names.
     Yours,
 }
 
@@ -374,8 +375,13 @@ impl Work {
                 command
                     .args(["-c", "credential.helper="])
                     // By default, `git` tries your Kerberos ticket when the
-                    // remote asks for one.
+                    // remote asks for one. For a URL that names a user, and
+                    // a redirect can lead to one, it does so whatever this
+                    // setting says. So it gets an empty ticket cache, and an
+                    // empty keytab, which could otherwise fill the cache.
                     .args(["-c", "http.emptyAuth=false"])
+                    .env("KRB5CCNAME", "MEMORY:none")
+                    .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and
@@ -1508,27 +1514,42 @@ mod tests {
     }
 
     /// A fetch without credentials drops the variables that name your
-    /// configuration directory and your netrc file, and one with yours
-    /// keeps them.
+    /// configuration directory and your netrc file, and names an empty
+    /// Kerberos ticket cache and keytab. One with yours keeps them all.
     #[test]
-    fn git_finds_your_configuration_and_netrc_file_only_with_your_credentials() {
+    fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
         let work = Work::new(&dir).unwrap();
         // `None` is inherited, and `Some(None)` is removed.
         let set = |credentials| {
             let command = work.git(credentials);
-            ["XDG_CONFIG_HOME", "NETRC"].map(|wanted| {
+            [
+                "XDG_CONFIG_HOME",
+                "NETRC",
+                "KRB5CCNAME",
+                "KRB5_CLIENT_KTNAME",
+            ]
+            .map(|wanted| {
                 let mut envs = command.get_envs();
                 envs.find(|(name, _)| *name == wanted)
-                    .map(|(_, value)| value.map(OsStr::to_owned))
+                    .map(|(_, value)| value.map(|value| value.to_str().unwrap().to_string()))
             })
         };
         let (off, yours) = (set(Credentials::Off), set(Credentials::Yours));
         drop(work);
         fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(off, [Some(None), Some(None)]);
-        assert_eq!(yours, [None, None]);
+        let named = |value: &str| Some(Some(value.to_string()));
+        assert_eq!(
+            off,
+            [
+                Some(None),
+                Some(None),
+                named("MEMORY:none"),
+                named("FILE:/dev/null"),
+            ]
+        );
+        assert_eq!(yours, [None, None, None, None]);
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

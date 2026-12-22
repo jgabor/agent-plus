@@ -4086,8 +4086,8 @@ fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
 }
 
 /// A server that asks for a login gets none from the file that `NETRC` names,
-/// and one that asks for a Kerberos ticket isn't asked again with one, which
-/// `git` does even when you have no ticket.
+/// and one that asks for a Kerberos ticket gets no second request. By
+/// default, `git` makes one even when you have no ticket.
 // spec(Sources): `ap build` fetches each source without credentials first.
 #[test]
 fn a_fetch_without_credentials_uses_neither_your_netrc_variable_nor_kerberos() {

@@ -165,7 +165,9 @@ ap build ~/agents/coder
 A wider network policy is a grant, so the build shows what changed, and
 asks you to approve it. Any change to the rules widens the policy, apart
 from removing a `+` rule or adding a `-` rule, and a build that only
-narrows it doesn't ask.
+narrows it doesn't ask. Removing a `+` rule asks too when it makes the
+proxy check less of what goes to a host that stays allowed: when it was the
+host's last URL rule, or when it had a narrower `-` rule under it.
 
 ## Reach a service on your host
 

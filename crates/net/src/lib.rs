@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
     Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
-    name_under, normal_host, refused, unescape_unreserved,
+    normal_host, refused, unescape_unreserved,
 };
 
 /// A connection the agent makes.

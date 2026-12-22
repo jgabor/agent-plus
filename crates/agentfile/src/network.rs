@@ -268,17 +268,12 @@ impl Network {
             // it that one does, so these are every name `gone` covers.
             Destination::Host { name: broad, .. } => {
                 let (ports, _) = before.cases();
-                let names = before
-                    .rules
-                    .iter()
-                    .filter_map(|rule| match &rule.destination {
-                        Destination::Host { name, .. } if name == broad || under(name, broad) => {
-                            Some(name)
-                        }
-                        _ => None,
-                    });
-                names.into_iter().any(|name| {
-                    !self.denies(name)
+                before.rules.iter().any(|rule| {
+                    let Destination::Host { name, .. } = &rule.destination else {
+                        return false;
+                    };
+                    (name == broad || under(name, broad))
+                        && !self.denies(name)
                         && ports.iter().any(|&port| {
                             let now = name_rule(&self.rules, name, port, None);
                             now.map_or(self.default, |rule| rule.sign) == Sign::Allow
@@ -460,7 +455,7 @@ pub fn name_rule<'a>(
 
 /// Whether the name `host` is a subdomain of `name`. Both are
 /// [`crate::normal_host`].
-pub fn under(host: &str, name: &str) -> bool {
+fn under(host: &str, name: &str) -> bool {
     host.strip_suffix(name)
         .is_some_and(|start| start.ends_with('.'))
 }

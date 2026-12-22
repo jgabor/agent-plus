@@ -7885,8 +7885,8 @@ fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() 
 
 /// Writes a marketplace at `dir` in `format`, `claude` or `codex`, that
 /// lists `tools` and `tidy`, each a plugin in that harness's own format in
-/// `plugins/`, `remote`, from GitHub, and `lsp`, whose entry adds LSP
-/// servers to it.
+/// `plugins/`, `remote`, from npm, and `both`, whose entry adds commands to
+/// a plugin with a manifest, which `strict` doesn't let it.
 fn marketplace(dir: &Path, format: &str) {
     let file = match format {
         "claude" => ".claude-plugin/marketplace.json",
@@ -7900,10 +7900,11 @@ fn marketplace(dir: &Path, format: &str) {
         .iter()
         .map(|name| format!("{{\"name\": \"{name}\", \"source\": {}}}", path(name)))
         .chain([
-            "{\"name\": \"remote\", \"source\": {\"source\": \"github\", \"repo\": \"me/remote\"}}"
+            "{\"name\": \"remote\", \"source\": {\"source\": \"npm\", \"package\": \"remote\"}}"
                 .to_string(),
             format!(
-                "{{\"name\": \"lsp\", \"source\": {}, \"lspServers\": {{}}}}",
+                "{{\"name\": \"both\", \"source\": {}, \"strict\": false, \
+                 \"commands\": \"./commands\"}}",
                 path("tools")
             ),
         ])
@@ -8000,13 +8001,15 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
     scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./market\n");
     let message = stderr(&scratch.ap(&dir, &["build"]));
     assert!(
-        message.contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        message.contains("it lists `tools`, `tidy`, `remote`, `both`"),
         "{message}"
     );
 }
 
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
 // spec(PLUGIN): A source that is only a marketplace is an error that lists its plugins.
+// spec(PLUGIN): An entry with any other kind of source, such as an npm package, is an error that names the plugin and the kind.
+// spec(PLUGIN): An entry that sets `strict` to false, and any of those keys, is an error when its plugin has that manifest.
 #[test]
 fn a_marketplace_without_names_or_names_without_one_fail() {
     let scratch = Scratch::new("plugin-marketplace-bad");
@@ -8017,7 +8020,7 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
          PLUGIN ./tools lint\n\
          PLUGIN ./market nope\n\
          PLUGIN ./market remote\n\
-         PLUGIN ./market lsp\n",
+         PLUGIN ./market both\n",
     );
     marketplace(&dir.join("market"), "claude");
     claude_plugin(&dir.join("tools"), Some("tools"));
@@ -8034,19 +8037,25 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
     }
     assert!(lines[0].contains("marketplace"), "{message}");
     assert!(
-        lines[0].contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        lines[0].contains("it lists `tools`, `tidy`, `remote`, `both`"),
         "{message}"
     );
     assert!(lines[1].contains("isn't a marketplace"), "{message}");
     assert!(lines[2].contains("`nope`"), "{message}");
     assert!(
-        lines[2].contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        lines[2].contains("it lists `tools`, `tidy`, `remote`, `both`"),
         "{message}"
     );
     assert!(lines[3].contains("`remote`"), "{message}");
-    assert!(lines[3].contains("`github`"), "{message}");
-    // An entry that adds components fails only when it is picked.
-    assert!(lines[4].contains("`lspServers`"), "{message}");
+    assert!(lines[3].contains("`npm`"), "{message}");
+    // An entry that can't add components fails only when it is picked.
+    assert!(
+        lines[4].ends_with(
+            "plugins/tools/.claude-plugin/plugin.json, with its marketplace entry: both set \
+             components of `both`, which the entry's `strict` doesn't allow"
+        ),
+        "{message}"
+    );
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
@@ -11283,14 +11292,14 @@ fn names_select_plugins_from_a_remote_marketplace() {
     scratch.write_agentfile(&dir, &with_repo(&lines.concat()));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
-    let all = "it lists `linked`, `tools`, `tidy`, `remote`, `lsp`";
+    let all = "it lists `linked`, `tools`, `tidy`, `remote`, `both`";
     let expected = [
         format!(
             "this is a marketplace, not a plugin, so name the plugins to install from it, and {all}"
         ),
         format!("the marketplace has no plugin named `nope`, and {all}"),
-        "the plugin `remote` has a `github` source, and `ap` builds a marketplace's plugin only \
-         from a directory in it so far"
+        "the source of the plugin `remote` is of the kind `npm`, and `ap` builds a marketplace's \
+         plugin only from a directory in it or a git repository"
             .to_string(),
         "the plugin `linked` is at `./plugins/linked`, which isn't a directory in it".to_string(),
     ];
@@ -11298,6 +11307,433 @@ fn names_select_plugins_from_a_remote_marketplace() {
         .map(|(why, line)| format!("Agentfile:{line}: {url}: {}: {why}\n", remote.head()))
         .collect();
     assert_eq!(stderr(&output), expected);
+}
+
+/// Writes a marketplace's manifest in `format`, `claude` or `codex`, at
+/// `dir`, with `entries`, each a JSON object.
+fn listing(dir: &Path, format: &str, entries: &[String]) {
+    let file = dir.join(match format {
+        "claude" => ".claude-plugin/marketplace.json",
+        _ => ".agents/plugins/marketplace.json",
+    });
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let entries = entries.join(", ");
+    let text = format!("{{\"name\": \"m\", \"plugins\": [{entries}]}}\n");
+    fs::write(file, text).unwrap();
+}
+
+/// The entry that names the plugin `name`, whose source is the JSON object
+/// `source`.
+fn entry_from(name: &str, source: &str) -> String {
+    format!("{{\"name\": \"{name}\", \"source\": {source}}}")
+}
+
+/// Each kind of git source that Claude Code's and Codex's marketplaces have
+/// installs the same plugin, at the commit that its `sha`, its `ref`, or the
+/// default branch names.
+// spec(PLUGIN): A marketplace's entry can name a plugin in another git repository.
+// spec(PLUGIN): `ap build` fetches that repository as it fetches a remote source, and the lockfile records its commit.
+// spec(PLUGIN): | `github` | `repo` | `ref`, `sha` |
+// spec(PLUGIN): | `url` | `url` | `path`, `ref`, `sha` |
+// spec(PLUGIN): | `git-subdir` | `url`, `path` | `ref`, `sha` |
+// spec(PLUGIN): A `sha` counts before a `ref`, and without either it is the default branch.
+// spec(PLUGIN): `path` is the plugin's directory in the repository.
+// spec(PLUGIN): `repo` is `owner/repo` on GitHub, and so can `url` be.
+#[test]
+fn a_marketplace_s_plugin_can_be_in_another_repository() {
+    for (format, agent) in [("claude", "claude:2.1.3"), ("codex", "codex:0.171.0")] {
+        let scratch = Scratch::new(&format!("plugin-elsewhere-{format}"));
+        let fill = |dir: &Path| match format {
+            "claude" => claude_plugin(dir, Some("tools")),
+            _ => agent_plugin(dir, "tools"),
+        };
+        let remote = plugin_remote(&scratch, "plugged/many", |work| {
+            fill(work);
+            fill(&work.join("external/tools"));
+            fs::write(work.join("external/tools/inside"), "").unwrap();
+        });
+        let (first, main) = (remote.commits[0].clone(), remote.head().to_string());
+        common::repo::run(&remote.bare, &["tag", "v1", &first]);
+        let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());
+        let (url, github) = (&remote.url, "https://github.com/plugged/many");
+        let head = format!("HEAD refs/heads/main {main}");
+        let v1 = format!("v1 refs/tags/v1 {first}");
+        let sha = format!("{first} - {first}");
+        let git = |kind: &str, rest: String| format!("{{\"source\": \"{kind}\", {rest}}}");
+        let path = "\"path\": \"external/tools\"";
+        let mut cases = vec![
+            (git("url", format!("\"url\": \"{url}\"")), url, &head, false),
+            (
+                git(
+                    "url",
+                    format!("\"url\": \"{url}\", {path}, \"ref\": \"v1\""),
+                ),
+                url,
+                &v1,
+                true,
+            ),
+            (
+                git("git-subdir", format!("\"url\": \"{url}\", {path}")),
+                url,
+                &head,
+                true,
+            ),
+        ];
+        let github = github.to_string();
+        let shorthand = "\"url\": \"plugged/many\", \"path\": \"./external/tools/\"";
+        let shorthand = format!("{shorthand}, \"ref\": \"main\", \"sha\": \"{first}\"");
+        cases.push((git("git-subdir", shorthand), &github, &sha, true));
+        if format == "claude" {
+            let repo = "\"repo\": \"plugged/many\", \"ref\": \"v1\"".to_string();
+            cases.push((git("github", repo), &github, &v1, false));
+        }
+        for (number, (source, repository, locked, below)) in cases.into_iter().enumerate() {
+            let name = format!("notes-{number}");
+            let label = "PLUGIN ./market tools";
+            let dir = scratch.project(&name, &format!("AGENT {agent}\nOS minimal\n{label}\n"));
+            listing(
+                &dir.join("market"),
+                format,
+                &[entry_from("tools", &source), entry_from("other", "\"./x\"")],
+            );
+            let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{source}: {}",
+                stderr(&output)
+            );
+            assert_eq!(
+                source_lines(&dir),
+                [format!("SOURCE {repository} {locked}")],
+                "{source}"
+            );
+            let at = match format {
+                "claude" => format!("{CLAUDE_PLUGINS}/1"),
+                _ => format!("{CODEX_PLUGINS}/tools/local"),
+            };
+            let found = plugin_files(&scratch, &name, label, &at);
+            assert!(found.contains_key("skills/lint/SKILL.md"), "{source}");
+            assert_eq!(found.contains_key("inside"), below, "{source}");
+            assert_eq!(found.contains_key("README.md"), !below, "{source}");
+            rebuild_hits(&scratch, &dir, &remote.server);
+        }
+    }
+}
+
+/// The marketplace is in one repository, and lists a plugin in it and one in
+/// another. The lockfile keeps both at their commits, even when the download
+/// cache is gone, until `ap update`.
+// spec(PLUGIN): `ap build` fetches that repository as it fetches a remote source, and the lockfile records its commit.
+// spec(PLUGIN): A plugin there with no manifest is named after its entry.
+// spec(PLUGIN): An error in a plugin there names that repository.
+// spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+#[test]
+fn a_remote_marketplace_s_plugin_in_another_repository_stays_at_its_locked_commit() {
+    let scratch = Scratch::new("plugin-elsewhere-remote");
+    let mut other = plugin_remote(&scratch, "plugged/other", |work| {
+        claude_plugin(&work.join("deep/x"), None);
+        rename_components(&work.join("deep/x"));
+    });
+    let source = |path: &str| {
+        let url = &other.url;
+        format!("{{\"source\": \"git-subdir\", \"url\": \"{url}\", \"path\": \"{path}\"}}")
+    };
+    let entries = [
+        entry_from("tools", "\"./plugins/tools\""),
+        entry_from("tidy", &source("deep/x")),
+        entry_from("gone", &source("deep/gone")),
+    ];
+    let market = plugin_remote(&scratch, "plugged/market", |work| {
+        listing(work, "claude", &entries);
+        claude_plugin(&work.join("plugins/tools"), Some("tools"));
+    });
+    let label = format!("PLUGIN {} tools tidy", market.url);
+    let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
+    scratch.build(&dir, &[]);
+    let locked = |other_at: &str| {
+        [(&market.url, market.head()), (&other.url, other_at)]
+            .map(|(url, commit)| format!("SOURCE {url} HEAD refs/heads/main {commit}"))
+    };
+    let first = other.head().to_string();
+    let before = locked(&first);
+    assert_eq!(source_lines(&dir), before);
+    let found = plugin_files(&scratch, "notes", &label, &format!("{CLAUDE_PLUGINS}/2"));
+    assert_eq!(
+        file_text(&found, ".claude-plugin/plugin.json"),
+        "{\n  \"name\": \"tidy\"\n}\n"
+    );
+    assert!(found.contains_key("skills/sweep/SKILL.md"), "{found:?}");
+    rebuild_hits(&scratch, &dir, &market.server);
+    rebuild_hits(&scratch, &dir, &other.server);
+
+    let agent = scratch.agent("notes");
+    fs::remove_dir_all(scratch.home.join(".cache/ap/git")).unwrap();
+    let url = other.url.clone();
+    let moved = {
+        fs::write(other.work.join("deep/x/new"), "").unwrap();
+        common::repo::run(&other.work, &["add", "."]);
+        other.advance("three\n")
+    };
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
+        "{out}"
+    );
+    assert_eq!(source_lines(&dir), before);
+    assert_eq!(scratch.agent("notes").layers, agent.layers);
+
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        source_lines(&dir)[1],
+        format!("SOURCE {url} HEAD refs/heads/main {moved}")
+    );
+    let found = plugin_files(&scratch, "notes", &label, &format!("{CLAUDE_PLUGINS}/2"));
+    assert!(found.contains_key("new"), "{found:?}");
+
+    scratch.write_agentfile(&dir, &with_repo(&format!("PLUGIN {} gone\n", market.url)));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!("Agentfile:3: {url}: {moved} has no directory `deep/gone`\n")
+    );
+}
+
+/// Your approval of your git credentials for a marketplace's repository
+/// covers no other repository that its entries name.
+// spec(PLUGIN): Your git credentials for that repository are a [grant](#grants) of its own, which the grant for the marketplace doesn't cover.
+// spec(Sources): The lockfile records it, so a later build asks before it fetches.
+#[test]
+fn a_private_repository_that_an_entry_names_asks_for_your_credentials_too() {
+    let scratch = Scratch::new("plugin-elsewhere-private");
+    plugin_remote(&scratch, "plugged/hidden", |work| {
+        claude_plugin(work, Some("tools"));
+    });
+    // One server, which serves both only with credentials.
+    let served = scratch.root.join("served");
+    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let (url, hidden) = (private.url("plugged/market"), private.url("plugged/hidden"));
+    let source = format!("{{\"source\": \"url\", \"url\": \"{hidden}\"}}");
+    plugin_remote(&scratch, "plugged/market", |work| {
+        listing(work, "claude", &[entry_from("tools", &source)]);
+    });
+    let marker = credential_helper(&scratch);
+    let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {url} tools\n")));
+    let grant = |url: &str| format!("CREDENTIALS {url}\n");
+
+    let asks = |also: &str, url: &str| {
+        let output = scratch.ap_granting(&dir, &["build"], &[], also);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        assert!(
+            message.contains(&format!("\n  {}", grant(url))),
+            "{message}"
+        );
+        assert!(source_lines(&dir).is_empty());
+    };
+    asks("", &url);
+    assert!(!marker.exists(), "a credential helper ran");
+    let before = private.authorizations().len();
+    asks(&grant(&url), &hidden);
+    let sent = private.authorizations().split_off(before);
+    assert_eq!(
+        sent.last(),
+        Some(&None),
+        "the credentials reached {hidden}: {sent:?}"
+    );
+
+    let both = grant(&url) + &grant(&hidden);
+    let output = scratch.ap_granting(&dir, &["build"], &[], &both);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let locked = source_lines(&dir);
+    assert_eq!(locked.len(), 2, "{locked:?}");
+    assert!(
+        locked.iter().all(|line| line.ends_with(" credentials")),
+        "{locked:?}"
+    );
+    let _ = fs::remove_file(&marker);
+    rebuild_hits(&scratch, &dir, &private);
+
+    // On another machine, with the same lockfile, the build asks before it
+    // runs `git`, as soon as it knows the repository.
+    fs::remove_dir_all(scratch.home.join(".cache/ap/git")).unwrap();
+    fs::remove_dir_all(scratch.store().join("approvals")).unwrap();
+    let before = private.authorizations().len();
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant(&url));
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(
+        message.contains(&format!("\n  {}", grant(&hidden))),
+        "{message}"
+    );
+    let sent = private.authorizations().split_off(before);
+    assert!(
+        sent.iter().all(Option::is_some),
+        "{hidden} was asked first: {sent:?}"
+    );
+    assert_eq!(source_lines(&dir), locked);
+}
+
+/// Claude Code gives a plugin the components that its entry sets, and the
+/// plugin that `ap` installs has them in its manifest, in every harness's
+/// rendering.
+// spec(PLUGIN): The keys `commands`, `agents`, `skills`, `hooks`, `outputStyles`, and `themes` of a Claude Code marketplace's entry add to its plugin's components, as Claude Code reads them.
+// spec(PLUGIN): The hooks on an event in the entry replace the plugin's own on that event.
+// spec(PLUGIN): When the plugin has no `.claude-plugin/plugin.json`, the entry is its manifest, so its hooks replace all of the plugin's own, and its `mcpServers`, `lspServers`, `userConfig`, and `channels` count too.
+#[test]
+fn a_marketplace_entry_s_components_are_its_plugin_s() {
+    let scratch = Scratch::new("plugin-entry");
+    let entry = "{\"name\": \"tidy\", \"source\": \"./plugins/tidy\", \"version\": \"1.2.0\", \
+                 \"strict\": false, \"commands\": [\"./extra/deploy.md\"], \
+                 \"skills\": \"./extra/skills\", \"agents\": \"./extra/judge.md\", \
+                 \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \
+                 \"command\": \"entry\"}]}]}, \
+                 \"mcpServers\": {\"entry\": {\"command\": \"./server.sh\"}}, \
+                 \"lspServers\": {\"rust\": {\"command\": \"rust-analyzer\", \
+                 \"extensionToLanguage\": {\".rs\": \"rust\"}}}}";
+    let fill = |market: &Path| {
+        let tidy = market.join("plugins/tidy");
+        listing(market, "claude", &[entry.to_string()]);
+        claude_plugin(&tidy, None);
+        plugin_hooks(&tidy, &["Stop", "SessionStart"]);
+        skill(&tidy.join("extra/skills/polish"));
+        fs::write(tidy.join("extra/deploy.md"), "Deploy.\n").unwrap();
+        let judge = "---\nname: judge\ndescription: Judges.\n---\nJudge.\n";
+        fs::write(tidy.join("extra/judge.md"), judge).unwrap();
+    };
+    let label = "PLUGIN ./market tidy";
+    let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
+    fill(&dir.join("market"));
+    scratch.build(&dir, &[]);
+    let found = plugin_files(&scratch, "notes", label, &format!("{CLAUDE_PLUGINS}/1"));
+    let manifest = file_text(&found, ".claude-plugin/plugin.json");
+    let value = extensions::json::object(manifest.as_bytes(), 1 << 20).unwrap();
+    let text = |key: &str| {
+        let value = value
+            .get(key)
+            .unwrap_or_else(|| panic!("{key}: {manifest}"));
+        extensions::json::text(value, extensions::json::Layout::Compact)
+    };
+    assert_eq!(text("name"), "\"tidy\"");
+    assert_eq!(text("version"), "\"1.2.0\"");
+    assert_eq!(text("commands"), "[\"./commands\",\"./extra/deploy.md\"]");
+    assert_eq!(text("agents"), "[\"./extra/judge.md\"]");
+    assert_eq!(text("skills"), "[\"./extra/skills\"]");
+    assert_eq!(
+        text("hooks"),
+        "{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"entry\"}]}]}"
+    );
+    assert!(text("lspServers").contains("rust-analyzer"), "{manifest}");
+    assert!(text("mcpServers").contains("\"entry\""), "{manifest}");
+    assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
+    assert!(found.contains_key("commands/hello.md"), "{found:?}");
+
+    // A change to the entry alone makes the layer again.
+    let file = dir.join("market/.claude-plugin/marketplace.json");
+    let changed = fs::read_to_string(&file).unwrap().replace("1.2.0", "1.3.0");
+    fs::write(&file, changed).unwrap();
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), label.to_string())),
+        "{out}"
+    );
+
+    let dir = scratch.project(
+        "codex",
+        &format!("AGENT codex:0.171.0\nOS minimal\n{label}\n"),
+    );
+    fill(&dir.join("market"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    for warned in ["`hello`", "`deploy`", "`judge`"] {
+        assert!(message.contains(warned), "{message}");
+    }
+    let found = plugin_files(
+        &scratch,
+        "codex",
+        label,
+        &format!("{CODEX_PLUGINS}/tidy/local"),
+    );
+    for path in ["skills/lint/SKILL.md", "skills/polish/SKILL.md"] {
+        assert!(found.contains_key(path), "{found:?}");
+    }
+    let servers = file_text(&found, ".mcp.json");
+    assert!(servers.contains("\"entry\""), "{servers}");
+    assert!(servers.contains("\"notes\""), "{servers}");
+}
+
+/// Three entries share one root, as in `anthropics/skills`, and each lists
+/// its own skills.
+// spec(PLUGIN): An entry whose source is the marketplace's root, and that sets `skills`, gives its plugin only the skills that it lists.
+#[test]
+fn entries_that_share_the_marketplace_s_root_each_get_the_skills_they_list() {
+    let scratch = Scratch::new("plugin-entry-root");
+    let label = "PLUGIN ./market documents examples";
+    let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
+    let market = dir.join("market");
+    let entry = |name: &str, skills: &str| {
+        format!(
+            "{{\"name\": \"{name}\", \"source\": \"./\", \"strict\": false, \"skills\": [{skills}]}}"
+        )
+    };
+    let entries = [
+        entry("documents", "\"./skills/pdf\", \"./skills/docx\""),
+        entry("examples", "\"./skills/art\""),
+    ];
+    listing(&market, "claude", &entries);
+    for name in ["pdf", "docx", "art"] {
+        skill(&market.join("skills").join(name));
+    }
+    scratch.build(&dir, &[]);
+    for (index, name, skills) in [
+        (1, "documents", vec!["docx", "pdf"]),
+        (2, "examples", vec!["art"]),
+    ] {
+        let at = format!("{CLAUDE_PLUGINS}/{index}");
+        let found = plugin_files(&scratch, "notes", label, &at);
+        let manifest = file_text(&found, ".claude-plugin/plugin.json");
+        assert!(manifest.contains(name), "{manifest}");
+        let has: Vec<&str> = (found.keys())
+            .filter_map(|path| path.strip_prefix("skills/")?.strip_suffix("/SKILL.md"))
+            .collect();
+        assert_eq!(has, skills, "{name}");
+    }
+}
+
+/// Each of two repositories has a plugin whose components take a little more
+/// than half of what one `PLUGIN` line may read.
+// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too.
+#[test]
+fn a_plugin_s_repositories_share_its_limits() {
+    let scratch = Scratch::new("plugin-elsewhere-limits");
+    let remotes = ["one", "two"].map(|name| {
+        plugin_remote(&scratch, &format!("plugged/{name}"), |work| {
+            claude_plugin(work, Some(name));
+            for at in 0..32 {
+                let text = format!("Say {at}.\n").repeat(1 << 16);
+                fs::write(work.join(format!("commands/c{at:02}.md")), text).unwrap();
+            }
+        })
+    });
+    let entry = |(remote, name): (&Remote, &str)| {
+        let source = format!("{{\"source\": \"url\", \"url\": \"{}\"}}", remote.url);
+        entry_from(name, &source)
+    };
+    let entries: Vec<String> = remotes.iter().zip(["one", "two"]).map(entry).collect();
+    let dir = scratch.project("notes", &with_repo("PLUGIN ./market one\n"));
+    listing(&dir.join("market"), "claude", &entries);
+    scratch.build(&dir, &[]);
+    scratch.write_agentfile(&dir, &with_repo("PLUGIN ./market one two\n"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let start = format!("Agentfile:3: {}: couldn't read ", remotes[1].url);
+    assert!(message.starts_with(&start), "{message}");
+    let exceeded = ": the plugins' manifests and components would take more than 16 MiB\n";
+    assert!(message.ends_with(exceeded), "{message}");
 }
 
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.

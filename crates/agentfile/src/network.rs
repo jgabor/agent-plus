@@ -252,18 +252,10 @@ impl Network {
     /// Whether the proxy checks less of some traffic that these rules still
     /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
     /// was its host's last URL rule, or it had a narrower `-` rule beneath
-    /// it. `harness` is the harness's hosts, which stay allowed wherever no
-    /// rule decides.
-    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule, harness: &[&str]) -> bool {
+    /// it. A harness's own host never had either, or its rules were an error.
+    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule) -> bool {
         match &gone.destination {
-            Destination::Url { host, .. } => {
-                let own = harness.iter().any(|own| own.eq_ignore_ascii_case(host));
-                let now = Network {
-                    default: if own { Sign::Allow } else { self.default },
-                    rules: self.rules.clone(),
-                };
-                !url_rules(&self.rules, host) && !now.denies(host)
-            }
+            Destination::Url { host, .. } => !url_rules(&self.rules, host) && !self.denies(host),
             // A name that no rule names is decided as the nearest name above
             // it that one does, so these are every name `gone` covers.
             Destination::Host { name: broad, .. } => {

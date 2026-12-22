@@ -426,11 +426,10 @@ impl Grants {
                 .filter(|rule| rule.sign == Sign::Deny && !now.contains(rule))
                 .map(|rule| Widening::Unblock(rule.clone())),
         );
-        let hosts = now_kept.as_ref().map_or(&[][..], |kept| kept.hosts);
         wider.extend(
             old.iter()
                 .filter(|rule| rule.sign == Sign::Allow && !now.contains(rule))
-                .filter(|rule| self.network.unchecks(&approved.network, rule, hosts))
+                .filter(|rule| self.network.unchecks(&approved.network, rule))
                 .map(|rule| Widening::Uncheck(rule.clone())),
         );
         // Agents that no rule names follow the default, so only the default

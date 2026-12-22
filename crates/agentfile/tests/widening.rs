@@ -622,13 +622,6 @@ fn removing_the_last_url_rule_of_a_host_that_stays_allowed_widens() {
         let now = format!("{approved}{now}");
         assert_eq!(shown(&format!("{approved}{url}"), &now), [gone], "{now}");
     }
-    // A harness host stays allowed under `NETWORK -`.
-    assert_eq!(
-        shown("NETWORK +https://model.test/x\n", ""),
-        [
-            "NETWORK +https://model.test/x is gone, so the proxy checks less of what goes to model.test"
-        ]
-    );
     // Each `+` URL rule that went is one line.
     assert_eq!(
         shown(
@@ -656,14 +649,6 @@ fn removing_a_url_rule_narrows_when_its_host_keeps_another_or_is_denied() {
     ] {
         assert_eq!(shown(&format!("{rest}{url}"), rest), [""; 0], "{rest}");
     }
-    let harness = "NETWORK -model.test\n";
-    assert_eq!(
-        shown(
-            &format!("{harness}NETWORK +https://model.test/x\n"),
-            harness
-        ),
-        [""; 0]
-    );
 }
 
 #[test]

@@ -192,7 +192,8 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
-    fn bind(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
+    #[link_name = "bind"]
+    fn bind_socket(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -798,7 +799,7 @@ pub fn connect_reserved(port: u32) -> io::Result<File> {
         let from = 1 + NEXT.fetch_add(1, Ordering::Relaxed) % RESERVED;
         let (address, length) = vsock_address(ANY_CID, from);
         // SAFETY: `address` outlives the call, and `length` is its size.
-        taken = checked(unsafe { bind(stream.as_raw_fd(), &address, length) }).map(drop);
+        taken = checked(unsafe { bind_socket(stream.as_raw_fd(), &address, length) }).map(drop);
         if !matches!(&taken, Err(error) if error.kind() == io::ErrorKind::AddrInUse) {
             break;
         }

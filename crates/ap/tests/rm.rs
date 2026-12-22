@@ -235,8 +235,8 @@ fn rm_removes_persisted_state_in_a_directory_you_can_t_write_to() {
     let store = scratch.store();
     let dir = scratch.project("one", SIMPLE, "one");
     scratch.build(&dir, SIMPLE_GRANTS);
-    // The agent's `chmod` is only a record, and each directory here is 0700
-    // on the host, but something else on the host can change its mode.
+    // The agent's `chmod` is only a record, and a run makes each directory
+    // of the state 0700, but something else on the host can change a mode.
     let home = ap::store::home(&store, "one").unwrap();
     for (path, mode) in [("upper/read-only", 0o555), ("upper/closed", 0)] {
         let made = home.join(path);

@@ -9,7 +9,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::Mutex;
 
 use agentfile::Os;
@@ -471,11 +471,30 @@ fn replace_takes_over_a_name_from_a_moved_directory() {
     );
 }
 
+/// The directory of the history of `agent` for the host directory `host`,
+/// made if it is missing, as a run that starts there makes it.
+fn history_of(scratch: &Scratch, agent: &str, host: &Path) -> PathBuf {
+    ap::store::sessions(&scratch.store(), agent, "claude", Some(host)).unwrap()
+}
+
+/// The lock that a run holds on `history` while it is active in it.
+fn active_in(history: &Path) -> fs::File {
+    let lock = fs::File::create(ap::store::state_lock(history)).unwrap();
+    lock.lock_shared().unwrap();
+    lock
+}
+
+/// Whether a run is active in `history`.
+fn is_active(history: &Path) -> bool {
+    let lock = fs::File::open(ap::store::state_lock(history)).unwrap();
+    matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
 /// Keeps a session named `session` in the history of `agent` for the host
 /// directory `host`, as a run that starts in it does, and returns the
 /// history's directory.
 fn keep_session(scratch: &Scratch, host: &Path, session: &str) -> PathBuf {
-    let history = ap::store::sessions(&scratch.store(), "agent", "claude", Some(host)).unwrap();
+    let history = history_of(scratch, "agent", host);
     fs::create_dir_all(history.join("tree")).unwrap();
     fs::write(history.join("tree").join(session), session).unwrap();
     let record = format!("FILE \"{session}\" 600\n");
@@ -486,7 +505,7 @@ fn keep_session(scratch: &Scratch, host: &Path, session: &str) -> PathBuf {
 /// The names of the sessions that a run of `agent` finds when it starts in
 /// the host directory `host`.
 fn sessions_in(scratch: &Scratch, host: &Path) -> Vec<String> {
-    let history = ap::store::sessions(&scratch.store(), "agent", "claude", Some(host)).unwrap();
+    let history = history_of(scratch, "agent", host);
     let sessions = fs::read_dir(history.join("tree")).into_iter().flatten();
     sessions
         .map(|session| session.unwrap().file_name().into_string().unwrap())
@@ -505,6 +524,7 @@ fn run_that_deleted_data(scratch: &Scratch, agent: &str, root: &Path) -> String 
 }
 
 // spec(Build): If you moved the directory, `ap build --replace` takes over the name and keeps the agent's persisted state, and history and pending changes for paths under the old directory move to the new one.
+// spec(Build): Another agent's history and pending changes stay.
 #[test]
 fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     let scratch = Scratch::new("replace-moves");
@@ -518,28 +538,22 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     }
     scratch.build(&old, &["-t", "agent"]);
     let history = keep_session(&scratch, &old.join("project"), "project");
-    // A run holds this while it is active.
-    let active = fs::File::create(ap::store::state_lock(&history)).unwrap();
-    active.lock_shared().unwrap();
+    let _active = active_in(&history);
     // `--share` can share the directory itself.
-    keep_session(&scratch, &old, "itself");
+    let itself = keep_session(&scratch, &old, "itself");
+    let _active_in_itself = active_in(&itself);
     keep_session(&scratch, &beside, "beside");
     let run = run_that_deleted_data(&scratch, "agent", &old.join("project"));
     let run_beside = run_that_deleted_data(&scratch, "agent", &beside);
     let run_of_another = run_that_deleted_data(&scratch, "another", &old.join("project"));
+    let history_of_another = history_of(&scratch, "another", &old.join("project"));
 
     let moved = scratch.root.join("moved");
     fs::rename(&old, &moved).unwrap();
     // Another directory can be at the old path by now.
     fs::create_dir_all(old.join("project")).unwrap();
     // A run that kept nothing leaves an empty history.
-    ap::store::sessions(
-        &scratch.store(),
-        "agent",
-        "claude",
-        Some(&moved.join("project")),
-    )
-    .unwrap();
+    history_of(&scratch, "agent", &moved.join("project"));
     scratch.build(&moved, &["--replace", "-t", "agent"]);
 
     assert_eq!(sessions_in(&scratch, &moved.join("project")), ["project"]);
@@ -548,14 +562,8 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     assert_eq!(sessions_in(&scratch, &old.join("project")), [""; 0]);
     assert_eq!(sessions_in(&scratch, &old), [""; 0]);
     // The run is still active in the history, where the next run looks.
-    let history = ap::store::sessions(
-        &scratch.store(),
-        "agent",
-        "claude",
-        Some(&moved.join("project")),
-    );
-    let lock = fs::File::open(ap::store::state_lock(&history.unwrap())).unwrap();
-    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    let history = history_of(&scratch, "agent", &moved.join("project"));
+    assert!(is_active(&history));
 
     let diff = scratch.ap(&scratch.root, &["diff", &run]);
     assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
@@ -567,18 +575,20 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     assert_eq!(root(&run), moved.join("project"));
     assert_eq!(root(&run_beside), beside);
     assert_eq!(root(&run_of_another), old.join("project"));
+    assert!(history_of_another.is_dir());
 
     // It moves again, before a run starts where it is.
     let again = scratch.root.join("again");
     fs::rename(&moved, &again).unwrap();
-    // A build that was killed had moved this history already.
-    let histories = [&moved, &again]
-        .map(|host| ap::store::sessions(&scratch.store(), "agent", "claude", Some(host)).unwrap());
+    // A build that was killed had moved this history already, and not its
+    // lock.
+    let histories = [&moved, &again].map(|host| history_of(&scratch, "agent", host));
     fs::remove_dir(&histories[1]).unwrap();
     fs::rename(&histories[0], &histories[1]).unwrap();
     scratch.build(&again, &["--replace", "-t", "agent"]);
     assert_eq!(sessions_in(&scratch, &again.join("project")), ["project"]);
     assert_eq!(sessions_in(&scratch, &again), ["itself"]);
+    assert!(is_active(&histories[1]));
     assert_eq!(root(&run), again.join("project"));
 }
 
@@ -596,14 +606,7 @@ fn replace_keeps_the_history_that_the_new_directory_has() {
     // As `ap run --share .` there keeps it.
     keep_session(&scratch, &moved, "after");
     // A run is active here, and has kept nothing yet.
-    let kept = ap::store::sessions(
-        &scratch.store(),
-        "agent",
-        "claude",
-        Some(&moved.join("active")),
-    );
-    let active = fs::File::create(ap::store::state_lock(&kept.unwrap())).unwrap();
-    active.lock_shared().unwrap();
+    let _active = active_in(&history_of(&scratch, "agent", &moved.join("active")));
     scratch.build(&moved, &["--replace", "-t", "agent"]);
 
     assert_eq!(sessions_in(&scratch, &moved), ["after"]);
@@ -658,7 +661,8 @@ fn replace_waits_for_an_apply_that_is_landing_the_changes() {
     starting.lock_shared().unwrap();
     let args = ["build", "--replace", "-t", "agent"];
     let mut build = scratch.command(&moved, &args, &[], "");
-    build.stdout(Stdio::piped()).stderr(Stdio::piped());
+    build.stdout(std::process::Stdio::piped());
+    build.stderr(std::process::Stdio::piped());
     let mut build = build.spawn().unwrap();
     common::wait_until("ap build", || {
         build.try_wait().unwrap().is_some()

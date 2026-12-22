@@ -2,10 +2,10 @@
 //! finished run's pending changes as files, refuses while the run is active,
 //! and leaves pending only what it couldn't apply. It waits for any other
 //! `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, or
-//! `ap build --replace`, of any run. [`ap::pending`] says how it applies each share. A share whose root
-//! holds a `.git` directory comes back as the branch `ap/<agent>/<run>`.
-//! Each branch import is checked before anything lands, so one that fails
-//! keeps everything pending.
+//! `ap build --replace`, of any run. [`ap::pending`] says how it applies each
+//! share. A share whose root holds a `.git` directory comes back as the
+//! branch `ap/<agent>/<run>`. Each branch import is checked before anything
+//! lands, so one that fails keeps everything pending.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};

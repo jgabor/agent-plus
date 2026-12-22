@@ -1105,12 +1105,12 @@ impl Drop for Status {
     }
 }
 
-/// How long a call that failed after the proof waits for its second try.
+/// How long a call that failed waits for its second try.
 const AGAIN: Duration = Duration::from_secs(2);
 
 /// GitHub can fail a call that it takes a moment later. Once the proof has
-/// passed, each call that can fail this way gets a second try, so the call
-/// must be safe to make twice.
+/// passed, each call that can fail this way gets a second try, and `update`
+/// gives a fetch one. So the call must be safe to make twice.
 fn again<T>(mut call: impl FnMut() -> Result<T, Problem>) -> Result<T, Problem> {
     call().or_else(|Problem(why)| {
         eprintln!("merge: {why}, so it is tried again");
@@ -1841,7 +1841,7 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
     let remote = format!("refs/remotes/origin/{branch}");
     let main = format!("+refs/heads/main:{MAIN}");
     let spec = format!("+refs/heads/{branch}:{remote}");
-    base::git_text(root, &["fetch", "-q", "origin", &main, &spec])?;
+    update(root, &[&main, &spec])?;
     Ok(Fetched {
         main: resolve(root, MAIN)?,
         branch: resolve(root, &remote)?,
@@ -1858,8 +1858,17 @@ pub fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
 /// Updates `main`'s remote-tracking branch, and says where it is now.
 pub fn fetch_main(root: &Path) -> Result<String, Problem> {
     let spec = format!("+refs/heads/main:{MAIN}");
-    base::git_text(root, &["fetch", "-q", "origin", &spec])?;
+    update(root, &[&spec])?;
     resolve(root, MAIN)
+}
+
+/// Fetches into refs that every worktree shares. Git fails a fetch when
+/// another one moves a ref that it is about to move. The other one may have
+/// read an older commit from GitHub, so this fetches again, and doesn't take
+/// what the ref says.
+fn update(root: &Path, specs: &[&str]) -> Result<(), Problem> {
+    again(|| base::git_text(root, &[&["fetch", "-q", "origin"], specs].concat()))?;
+    Ok(())
 }
 
 /// Where a ref is on GitHub now, or `None` if it isn't there.
@@ -3661,9 +3670,10 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, keep_target, left_after,
-        long, run_timeout, spent_on, with_score,
+        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, fetch, fetch_main,
+        keep_target, left_after, long, run_timeout, spent_on, with_score,
     };
+    use crate::base::{MAIN, git_text};
     use crate::lock::Wait;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -3898,6 +3908,53 @@ mod tests {
         tx.send(TimeoutEvent::ClockClosed).unwrap();
         handle.join().unwrap();
         assert!(closed_out.load(Ordering::SeqCst));
+    }
+
+    /// The remote runs its hook to make the pack that it sends. By then the
+    /// fetch has read where `main` was, and hasn't moved it yet. So the hook
+    /// is another worktree's fetch, which read the remote before `newest` was
+    /// there.
+    #[test]
+    fn a_fetch_goes_on_when_another_one_moves_main_meanwhile() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/fetch");
+        let remote = directory.join("remote");
+        let root = directory.join("root");
+        let git = |at: &Path, args: &[&str]| git_text(at, args).unwrap().trim().to_string();
+        let fetch_both = |root: &Path| fetch(root, "branch").map(|fetched| fetched.main);
+        for fetched in [fetch_main, fetch_both] {
+            let _ = fs::remove_dir_all(&directory);
+            for repository in [&remote, &root] {
+                fs::create_dir_all(repository).unwrap();
+                git(repository, &["init", "-q"]);
+            }
+            let tree = git(&remote, &["write-tree"]);
+            let commit = |parent: &[&str]| {
+                let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let commit = ["commit-tree", "-m", "a commit", &tree];
+                let made = git(&remote, &[&names, &commit[..], parent].concat());
+                for branch in ["refs/heads/main", "refs/heads/branch"] {
+                    git(&remote, &["update-ref", branch, &made]);
+                }
+                made
+            };
+            let first = commit(&[]);
+            let second = commit(&["-p", &first]);
+            git(&root, &["config", "core.logAllRefUpdates", "true"]);
+            git(&root, &["fetch", "-q", "../remote", "main"]);
+            git(&root, &["update-ref", MAIN, &first]);
+            let newest = commit(&["-p", &second]);
+            let hook = format!(
+                "git --git-dir='{}/.git' update-ref {MAIN} {second} &&",
+                root.display()
+            );
+            let served = format!("git -c uploadpack.packObjectsHook=\"{hook}\" upload-pack");
+            git(&root, &["remote", "add", "origin", "../remote"]);
+            git(&root, &["config", "remote.origin.uploadpack", &served]);
+
+            assert_eq!(fetched(&root).unwrap(), newest);
+            let moves = git(&root, &["reflog", "--format=%H", MAIN]);
+            assert_eq!(moves, [newest, second, first].join("\n"));
+        }
     }
 
     #[test]

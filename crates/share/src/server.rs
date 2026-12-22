@@ -166,13 +166,12 @@ impl Place {
         self.fixes(name) || self == Place::Bare && bare_entry(name).is_some()
     }
 
-    /// The name to protect the entry `name` in `directory`, at this place,
-    /// by. A filesystem can give an entry a second name with no second
-    /// link, as vfat gives `.git` the short name `GIT~1`, so this is the
-    /// protected name that leads to the same file, if one does. A name that
-    /// is protected itself stays. `stat` is the entry's, if it is there. The
-    /// caller holds the entry open, so that no other file takes its inode
-    /// number.
+    /// The name whose protection the entry `name` in `directory`, at this
+    /// place, gets. It is a protected name that leads to the same file, if
+    /// there is one, and otherwise `name`. A filesystem can give an entry a
+    /// second name with no second link, as vfat gives `.git` the short name
+    /// `GIT~1`. `stat` is the entry's, if it is there. The caller holds the
+    /// entry open, so that no other file takes its inode number.
     fn known_as<'a>(
         self,
         directory: BorrowedFd,
@@ -272,8 +271,8 @@ fn visit_entries<T>(
     Some(None)
 }
 
-/// Which of the entries git finds a bare repository by `directory` holds,
-/// folded, or `None` if it can't be listed.
+/// Which of the entries git finds a bare repository by `directory` holds
+/// under any name that folds to one, or `None` if it can't be listed.
 fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<&'static str>> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY;
     let fd = sys::open_beneath(directory, c".", flags).ok()?;

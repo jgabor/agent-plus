@@ -225,6 +225,7 @@ impl Place {
 
     /// The names that a directory at this place protects, or whose place
     /// says what is protected beneath them, as git and `ap` spell them.
+    #[cfg(target_os = "linux")]
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
         let (everywhere, git, bare) = match self {
             Place::Fixed => (false, false, false),
@@ -292,7 +293,8 @@ fn is_bare_dir(dir: &Path) -> bool {
 impl Root {
     /// Whether `SHARE` keeps `relative` (a path beneath an `rw` share at
     /// `host`, which is a directory when `directory` is true) read-only, by
-    /// the same rules the `rw` share server enforces.
+    /// the rules the `rw` share server enforces, but by each name alone. The
+    /// server also protects a second name of a protected entry.
     pub fn read_only_in_rw(host: Option<&Path>, directory: bool, relative: &Path) -> bool {
         if !directory {
             let Some(host) = host else {
@@ -337,7 +339,8 @@ pub fn is_dot_git(name: &[u8]) -> bool {
     fold(name).as_deref() == Some(DOT_GIT)
 }
 
-/// Which of the entries git finds a bare repository by `name` is, folded.
+/// Which of the entries git finds a bare repository by `name` matches, once
+/// folded, as git spells it.
 pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
     among(&BARE, &fold(name)?)
 }
@@ -451,6 +454,31 @@ mod tests {
             (b"\xffX/A.b.", b"\xffx/a.b/"),
         ] {
             assert_eq!(fold_dir(path), folded, "{path:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_place_names_each_entry_it_protects() {
+        let all = (AGENTFILES.iter().chain(&[DOT_GIT]))
+            .chain(&GIT_FILES)
+            .chain(&HOLDERS)
+            .chain(&BARE);
+        for place in [
+            Place::Plain,
+            Place::Git { nested: false },
+            Place::Git { nested: true },
+            Place::Bare,
+            Place::Holder,
+            Place::Fixed,
+        ] {
+            for name in all.clone() {
+                let bytes = name.as_bytes();
+                let differs = place.of(bytes) != place.of(b"other")
+                    || place == Place::Bare && bare_entry(bytes).is_some();
+                let named = place.names().any(|one| one == *name);
+                assert_eq!(named, differs, "{name} in {place:?}");
+            }
         }
     }
 

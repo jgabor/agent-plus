@@ -643,7 +643,8 @@ pub struct TracedTurn {
     pub json: String,
     /// The prompt.
     pub prompt: Vec<acp::Content>,
-    /// The updates between the prompt and its answer.
+    /// The updates after the prompt. What the run cost can come after the
+    /// answer.
     pub updates: Vec<acp::SessionUpdate>,
     /// The turn's answer.
     pub answer: acp::Answer,
@@ -674,11 +675,12 @@ impl TracedTurn {
             panic!("no prompt first:\n{json}");
         };
         assert_eq!(session_id, run, "{json}");
+        let answer = (messages.iter()).position(|m| matches!(m, Message::Response { .. }));
         let Some(Message::Response {
             result: Ok(result), ..
-        }) = messages.pop_back()
+        }) = answer.and_then(|at| messages.remove(at))
         else {
-            panic!("no answer last:\n{json}");
+            panic!("no answer:\n{json}");
         };
         let (answer, meta) =
             acp::Answer::read_with_meta(acp::Method::Prompt, &result).expect("a turn's answer");

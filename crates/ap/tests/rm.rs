@@ -21,12 +21,11 @@ mod common;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use common::{wait_until, waits_for_a_lock};
+use common::{mkfifo, stderr, stdout, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs};
 
 /// A test's own directory, with a home directory in it.
@@ -148,20 +147,6 @@ impl Drop for Started {
             let _ = child.wait();
         }
     }
-}
-
-fn mkfifo(path: &Path) {
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a valid C string.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// The OS and the locked harness, which every agent here shares, one layer

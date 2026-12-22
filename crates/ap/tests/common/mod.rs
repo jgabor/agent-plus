@@ -6,12 +6,17 @@
 pub mod erofs;
 pub mod fake_run;
 pub mod git_server;
+pub mod linted;
 pub mod repo;
 
+use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -365,6 +370,46 @@ pub fn trusting_client() -> Client {
         .add(CertificateDer::from_pem_slice(CERT.as_bytes()).unwrap())
         .unwrap();
     Client::with_roots(roots)
+}
+
+/// What `ap` printed on standard output.
+pub fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// What `ap` printed on standard error.
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Creates a FIFO at `path`.
+pub fn mkfifo(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is a valid C string that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+}
+
+/// Opens the FIFO at `path` to write it, once a process has it open to read,
+/// or gives `None` if `ended` is true first. `what` names the wait, as for
+/// [`wait_until`].
+pub fn open_once_read(
+    what: &str,
+    path: &Path,
+    mut ended: impl FnMut() -> bool,
+) -> Option<fs::File> {
+    let mut opened = None;
+    wait_until(what, || {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).custom_flags(libc::O_NONBLOCK);
+        match options.open(path) {
+            Ok(file) => opened = Some(file),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) => panic!("{error}"),
+        }
+        opened.is_some() || ended()
+    });
+    opened
 }
 
 /// Waits until `done` is true, and fails the test after a minute.

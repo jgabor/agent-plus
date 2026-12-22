@@ -306,7 +306,7 @@ fn widened_with(approved: (&str, &str), now: (&str, &str)) -> Vec<Widening> {
     grants(now).widening(&grants(approved), adapter)
 }
 
-// spec(Grants): any network change other than removing a `+` rule or adding a `-` rule, including a change in the harness hosts that stay allowed under `NETWORK -`
+// spec(Grants): any network change other than adding a `-` rule, or removing a `+` rule outside the next two cases, including a change in the harness hosts that stay allowed under `NETWORK -`
 #[test]
 fn another_harness_under_network_deny_widens_by_its_new_hosts() {
     assert_eq!(

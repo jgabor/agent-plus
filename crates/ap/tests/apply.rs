@@ -545,7 +545,7 @@ fn a_file_in_place_of_your_directory_where_you_changed_a_file_stays_pending() {
 /// and a symlink in place of another. You set the time of the first, and
 /// removed the one file in the second. Once `ap apply` removes the file the
 /// agent deleted, both are empty, and both stay, each time it runs.
-// spec(SHARE): It changed too where you changed only the directory itself, such as by removing a file from it.
+// spec(SHARE): A change to only the directory itself, such as removing a file from it, counts too.
 // spec(SHARE): Your directory stays, even where nothing is left in it.
 #[test]
 fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {

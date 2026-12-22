@@ -4,17 +4,17 @@
 
 mod common;
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
 use std::str::FromStr;
 
 use common::linted::{
     MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md, snapshot,
 };
-use common::{mkfifo, stderr, wait_until};
+use common::{mkfifo, open_once_read, stderr};
 
 // spec(ap check): `ap check [--strict] [dir]` checks the agent in `dir` in one pass, without building it, and changes nothing.
 // spec(ap check): **Format.** What `ap fmt --check` finds, printed as `ap fmt --check` prints it.
@@ -539,29 +539,22 @@ fn every_part_uses_one_reading_of_the_approval() {
     fs::remove_file(&stored).unwrap();
     mkfifo(&stored);
 
-    let check = scratch
+    let mut check = scratch
         .command(&scratch.agent(), &["check"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut fifo = None;
-    wait_until("opening the approval", || {
-        // It fails until `ap check` has the FIFO open to read it.
-        fifo = File::options()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&stored)
-            .ok();
-        fifo.is_some()
+    let fifo = open_once_read("reading the approval", &stored, || {
+        check.try_wait().unwrap().is_some()
     });
     // `ap check` reads the approval to its end only once the FIFO closes, and
     // an approval that covers nothing is in its place by then.
-    let mut fifo = fifo.unwrap();
-    fifo.write_all(&approval).unwrap();
-    let nothing = grants("NETWORK -\nPOLICY -\n");
-    scratch.approvals().put(&path, &nothing).unwrap();
-    drop(fifo);
+    if let Some(mut fifo) = fifo {
+        fifo.write_all(&approval).unwrap();
+        let nothing = grants("NETWORK -\nPOLICY -\n");
+        scratch.approvals().put(&path, &nothing).unwrap();
+    }
 
     assert_eq!(
         printed(&check.wait_with_output().unwrap(), 0),

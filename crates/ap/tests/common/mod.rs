@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -387,6 +388,27 @@ pub fn mkfifo(path: &Path) {
     // SAFETY: the name is a valid C string that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
+}
+
+/// Opens the FIFO at `path` to write it, once `what` has it open to read, or
+/// gives `None` if `ended` is true first.
+pub fn open_once_read(
+    what: &str,
+    path: &Path,
+    mut ended: impl FnMut() -> bool,
+) -> Option<fs::File> {
+    let mut opened = None;
+    wait_until(what, || {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).custom_flags(libc::O_NONBLOCK);
+        match options.open(path) {
+            Ok(file) => opened = Some(file),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) => panic!("{error}"),
+        }
+        opened.is_some() || ended()
+    });
+    opened
 }
 
 /// Waits until `done` is true, and fails the test after a minute.

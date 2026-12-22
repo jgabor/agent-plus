@@ -2450,6 +2450,19 @@ PLUGIN anthropics/claude-plugins-official context7 github
   select the plugins to install.
 - Without names, `<source>` must be a plugin. A source that is only a
   marketplace is an error that lists its plugins.
+- A subdirectory that a remote source's commit doesn't have is an error that
+  names it.
+
+Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error
+that names the source.
+
+| Limit | Rule |
+|---|---|
+| 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |
+| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `PLUGIN`'s pack indexes are larger than 512 MiB in all |
+| 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one |
+| 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+| 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 
 Recognized formats:
 
@@ -2476,8 +2489,9 @@ as one with either `$schema`, because `ap` can't see which it has.
 
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default
-locations, and is named after its directory. A source with nothing in
-those locations either is an error.
+locations, and is named after its directory. At the root of a remote
+source, that is the repository's name. A source with nothing in those
+locations either is an error.
 
 A root `plugin.json` with the Agent Plugins 1.0 `$schema` is read as Codex
 reads it, whatever the target harness.

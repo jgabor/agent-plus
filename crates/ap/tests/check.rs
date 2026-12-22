@@ -1255,6 +1255,47 @@ fn check_warns_on_unregistered_and_unoffered_mcp_tools_like_build() {
         "{remote_checked:?}"
     );
 
+    // So does a remote cached `PLUGIN`, whose own server has no warning. One
+    // that isn't read may have any server.
+    let plugin_url = "https://github.com/example/remote-tools";
+    let commits = cached(
+        &scratch,
+        plugin_url,
+        &[&[
+            (
+                "skills/deploy/SKILL.md",
+                "---\nname: deploy\ndescription: Deploys.\nallowed-tools: mcp__plugin_remote-tools_ship__go mcp__gone__go\n---\nShip.\n",
+            ),
+            (
+                ".mcp.json",
+                "{\"mcpServers\": {\"ship\": {\"command\": \"ship\"}}}\n",
+            ),
+        ]],
+        false,
+    );
+    let lock = format!(
+        "LOCK 1\nSOURCE {plugin_url} main refs/heads/main {}\n",
+        commits[0]
+    );
+    let agentfile = "AGENT claude\nOS minimal\nPLUGIN example/remote-tools@main\n";
+    scratch.write(&[("Agentfile", agentfile), ("Agentfile.lock", &lock)]);
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("Agentfile:3: warning: ")
+            && checked[0].contains("skills/deploy/SKILL.md")
+            && checked[0].contains("mcp__gone__go"),
+        "{checked:?}"
+    );
+    let unread = format!("{agentfile}PLUGIN example/unpinned@main\n");
+    scratch.write(&[("Agentfile", &unread)]);
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("Agentfile:4: warning: not checked: "),
+        "{checked:?}"
+    );
+
     // An unread `MCP` source outside the build context suppresses
     // unregistered-server warnings (its servers aren't known), while `ap`'s
     // own unoffered tools still warn.

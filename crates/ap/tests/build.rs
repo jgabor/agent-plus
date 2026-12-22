@@ -11058,6 +11058,7 @@ fn plugin_remote(scratch: &Scratch, path: &str, fill: impl FnOnce(&Path)) -> Rem
 }
 
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
+// spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
 // spec(PLUGIN): At the root of a remote source, that is the repository's name.
 // spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
 // spec(Sources): `ap build` fetches a remote source, which is any form but a local path, with the `git` on your host.
@@ -11442,7 +11443,7 @@ fn plugin_at_root(scratch: &Scratch) -> Remote {
 /// 62, and so on, four deep: about 15 million entries from a few small
 /// objects. The CPU limit only stops a hang.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+// spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_plugin_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -11458,10 +11459,7 @@ fn a_remote_plugin_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 }
 
 /// The plugin names one file of 256 MiB from 17 entries, which takes more
-/// than 4 GiB in the layer, and is read once. Then each skill is inside the
-/// one before it, so a plugin that names each of them as a skill of its own
-/// has a copy of the last one in each, which `ap` counts before it makes
-/// them.
+/// than 4 GiB in the layer, and is read once.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
@@ -11473,50 +11471,66 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
     common::repo::commit_wide(&remote.work, "wide", &[17]);
     remote.push();
     let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
-    let exceeded = "the plugins would take more than 4 GiB";
     assert_eq!(
         bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600),
-        exceeded
+        "the plugins would take more than 4 GiB"
     );
+}
 
-    let scratch = Scratch::new("plugin-nested-copies");
-    let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
-        let mut at = String::from("./deep");
-        let mut skills = Vec::new();
-        for deep in 0..40 {
-            at.push_str(&format!("/s{deep}"));
-            let text = format!("---\nname: s{deep}\ndescription: Nests.\n---\n");
-            fs::create_dir_all(work.join(&at)).unwrap();
-            fs::write(work.join(&at).join("SKILL.md"), text).unwrap();
-            skills.push(format!("\"{at}\""));
-        }
-        // The deepest first, because a skill inside one read before belongs
-        // to it.
-        skills.reverse();
-        fs::create_dir_all(work.join(".claude-plugin")).unwrap();
-        fs::write(
-            work.join(".claude-plugin/plugin.json"),
-            format!(
-                "{{\"name\": \"tools\", \"skills\": [{}]}}",
-                skills.join(", ")
-            ),
-        )
-        .unwrap();
-        fs::write(work.join("README"), "").unwrap();
-    });
-    // The deepest one holds 33480 files, and git's index takes them there.
-    common::repo::commit_wide(&remote.work, "wide", &[62, 60, 9]);
-    let deepest: String = (0..40).map(|deep| format!("s{deep}/")).collect();
-    let deepest = format!("--prefix=deep/{deepest}wide/");
-    common::repo::run(&remote.work, &["read-tree", &deepest, "HEAD:wide"]);
-    common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
-    remote.push();
-    let agent = "AGENT codex:0.171.0\nOS minimal\n";
-    let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));
-    assert_eq!(
-        bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600),
-        exceeded
-    );
+/// Each skill of the plugin is inside the one before it, and the last one
+/// holds 33480 files. The manifest names each as a skill of its own, so a
+/// rendering for Codex has a copy of the last one in each. `ap` counts the
+/// copies before it makes them, so 40 would take more than a layer may. 10
+/// fit there, and Codex looks for a skill in each, so `ap` counts their paths
+/// before it lists them.
+// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
+// spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
+    for (count, exceeded) in [
+        (40, "the plugins would take more than 4 GiB"),
+        (10, "finding the plugins would read more than 1 GiB"),
+    ] {
+        let scratch = Scratch::new(&format!("plugin-nested-{count}"));
+        let mut deepest = "deep".to_string();
+        let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
+            let mut skills = Vec::new();
+            for at in 0..count {
+                deepest.push_str(&format!("/s{at}"));
+                let text = format!("---\nname: s{at}\ndescription: Nests.\n---\n");
+                fs::create_dir_all(work.join(&deepest)).unwrap();
+                fs::write(work.join(&deepest).join("SKILL.md"), text).unwrap();
+                skills.push(format!("\"./{deepest}\""));
+            }
+            // The deepest first, because a skill inside one read before
+            // belongs to it.
+            skills.reverse();
+            fs::create_dir_all(work.join(".claude-plugin")).unwrap();
+            fs::write(
+                work.join(".claude-plugin/plugin.json"),
+                format!(
+                    "{{\"name\": \"tools\", \"skills\": [{}]}}",
+                    skills.join(", ")
+                ),
+            )
+            .unwrap();
+            // Codex looks for a skill inside a skill of a plugin with a hook.
+            plugin_hooks(work, &["Stop"]);
+            fs::write(work.join("README"), "").unwrap();
+        });
+        common::repo::commit_wide(&remote.work, "wide", &[62, 60, 9]);
+        let below = format!("--prefix={deepest}/wide/");
+        common::repo::run(&remote.work, &["read-tree", &below, "HEAD:wide"]);
+        common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
+        remote.push();
+        let agent = "AGENT codex:0.171.0\nOS minimal\n";
+        let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));
+        assert_eq!(
+            bounded_error(&scratch, &dir, &remote.url, 2 << 30, 600),
+            exceeded
+        );
+    }
 }
 
 /// The plugin is Claude Code's, which Codex gets a rendering of, and holds

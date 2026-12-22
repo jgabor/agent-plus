@@ -169,9 +169,10 @@ impl Place {
     /// The name to protect the entry `name` in `directory`, at this place,
     /// by. A filesystem can give an entry a second name with no second
     /// link, as vfat gives `.git` the short name `GIT~1`, so this is the
-    /// protected name that leads to the same file, if one does. `stat` is
-    /// the entry's, if it is there. The caller holds the entry open, so that
-    /// no other file takes its inode number.
+    /// protected name that leads to the same file, if one does. A name that
+    /// is protected itself stays. `stat` is the entry's, if it is there. The
+    /// caller holds the entry open, so that no other file takes its inode
+    /// number.
     fn known_as<'a>(
         self,
         directory: BorrowedFd,
@@ -184,7 +185,9 @@ impl Place {
                 sys::stat_entry(directory, name).is_ok_and(|found| id(&found) == id(stat))
             })
         };
-        stat.and_then(same).unwrap_or(name.to_bytes())
+        let name = name.to_bytes();
+        let stat = stat.filter(|_| !self.keeps(name));
+        stat.and_then(same).unwrap_or(name)
     }
 
     /// Whether making the entry `name` in `directory`, at this place, makes

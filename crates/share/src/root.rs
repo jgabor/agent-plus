@@ -324,7 +324,7 @@ pub fn bare(mut holds: impl FnMut(&CStr) -> bool) -> bool {
 /// lowercase, the characters that fold to ASCII letters or sequences of
 /// them, and without Unicode `Default_Ignorable_Code_Point`s that HFS+,
 /// APFS, and Linux casefold ignore.
-pub(crate) fn fold_str(name: &str, out: &mut Vec<u8>) {
+fn fold_str(name: &str, out: &mut Vec<u8>) {
     let mut utf8 = [0; 4];
     for c in name.chars() {
         match c {
@@ -367,22 +367,63 @@ pub(crate) fn fold_str(name: &str, out: &mut Vec<u8>) {
     }
 }
 
-/// A name as a case-insensitive filesystem compares it, as far as the names
-/// protected here go, without trailing dots, which vfat and exFAT ignore.
-/// `None` for a name that isn't UTF-8, which is none of them.
-pub(crate) fn fold(name: &[u8]) -> Option<String> {
-    let name = std::str::from_utf8(name).ok()?;
+/// `name` folded for case-insensitive comparison, keeping any non-UTF-8
+/// bytes as they are.
+pub(crate) fn fold_bytes(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
-    fold_str(name, &mut out);
+    for chunk in name.utf8_chunks() {
+        fold_str(chunk.valid(), &mut out);
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
+}
+
+/// `name`, folded, without trailing dots, which vfat and exFAT ignore.
+fn fold_undotted(name: &[u8]) -> Vec<u8> {
+    let mut out = fold_bytes(name);
     while out.last() == Some(&b'.') {
         out.pop();
     }
-    String::from_utf8(out).ok()
+    out
+}
+
+/// A name as a case-insensitive filesystem compares it, as far as the names
+/// protected here go. `None` for a name that isn't UTF-8, which is none of
+/// them.
+pub(crate) fn fold(name: &[u8]) -> Option<String> {
+    std::str::from_utf8(name).ok()?;
+    String::from_utf8(fold_undotted(name)).ok()
+}
+
+/// A directory's `path` beneath a share's root, to compare it with another:
+/// each name folded, without trailing dots, and followed by `/`, so that
+/// only the root is empty, and not a name that is all dots. It doesn't
+/// normalize Unicode, so a filesystem can match two paths this tells apart.
+pub fn fold_dir(path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len() + 1);
+    for name in path.split(|&byte| byte == b'/').filter(|n| !n.is_empty()) {
+        out.extend(fold_undotted(name));
+        out.push(b'/');
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_folds_name_by_name() {
+        for (path, folded) in [
+            (&b""[..], &b""[..]),
+            (b"...", b"/"),
+            (b"Lib./X", b"lib/x/"),
+            ("li\u{200c}b/X.\u{200c}".as_bytes(), b"lib/x/"),
+            (b"\xffX/A.b.", b"\xffx/a.b/"),
+        ] {
+            assert_eq!(fold_dir(path), folded, "{path:?}");
+        }
+    }
 
     #[test]
     fn read_only_in_rw_matches_protected_paths_and_allows_writable_ones() {

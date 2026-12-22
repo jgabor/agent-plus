@@ -30,7 +30,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{Place, bare, bare_entry, fold_str, is_dot_git};
+use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -250,17 +250,6 @@ fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<&'static str>> {
         std::ops::ControlFlow::<()>::Continue(())
     })?;
     Some(names)
-}
-
-/// `name` folded for case-insensitive comparison, keeping any non-UTF-8
-/// bytes as they are.
-fn fold_bytes(name: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(name.len());
-    for chunk in name.utf8_chunks() {
-        fold_str(chunk.valid(), &mut out);
-        out.extend_from_slice(chunk.invalid());
-    }
-    out
 }
 
 /// A host file the guest has looked up.

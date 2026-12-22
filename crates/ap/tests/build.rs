@@ -11423,7 +11423,7 @@ fn bounded_error(scratch: &Scratch, dir: &Path, url: &str, memory: u64, seconds:
     common::repo::limit_memory(&mut command, memory);
     let output = command.output().unwrap();
     let message = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{message}{}", stdout(&output));
+    assert_eq!(output.status.code(), Some(1), "{message}");
     let start = format!("Agentfile:3: {url}: ");
     let why = message.strip_prefix(&start).expect(&message);
     why.strip_suffix('\n').unwrap().to_string()
@@ -11477,12 +11477,12 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
     );
 }
 
-/// Each skill of the plugin is inside the one before it, and the last one
-/// holds 33480 files. The manifest names each as a skill of its own, so a
+/// Each skill of the plugin is in a hidden folder of the one before it, where
+/// Codex doesn't look for a skill, and the last one holds 33480 files. The manifest names each as a skill of its own, so a
 /// rendering for Codex has a copy of the last one in each. `ap` counts the
 /// copies before it makes them, so 40 would take more than a layer may. 10
-/// fit there, and Codex looks for a skill in each, so `ap` counts their paths
-/// before it lists them.
+/// fit there, but `ap` lists them to look for the skills that Codex finds in a
+/// plugin with a hook, and counts their paths first.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
@@ -11497,7 +11497,7 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
         let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
             let mut skills = Vec::new();
             for at in 0..count {
-                deepest.push_str(&format!("/s{at}"));
+                deepest.push_str(&format!("/.in/s{at}"));
                 let text = format!("---\nname: s{at}\ndescription: Nests.\n---\n");
                 fs::create_dir_all(work.join(&deepest)).unwrap();
                 fs::write(work.join(&deepest).join("SKILL.md"), text).unwrap();
@@ -11515,7 +11515,6 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
                 ),
             )
             .unwrap();
-            // Codex looks for a skill inside a skill of a plugin with a hook.
             plugin_hooks(work, &["Stop"]);
             fs::write(work.join("README"), "").unwrap();
         });
@@ -11523,7 +11522,6 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
         let below = format!("--prefix={deepest}/wide/");
         common::repo::run(&remote.work, &["read-tree", &below, "HEAD:wide"]);
         common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
-        eprintln!("{}", common::repo::run(&remote.work, &["ls-tree", "-r", "HEAD"]).lines().count());
         remote.push();
         let agent = "AGENT codex:0.171.0\nOS minimal\n";
         let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));

@@ -14,7 +14,7 @@ CONFIG_ARM_ARCH_TIMER=y
 CONFIG_ARM64_4K_PAGES=y
 CONFIG_ARM64_VA_BITS_48=y
 
-# A run's VM has one CPU. arm64 has no build for one, and 2 is the fewest that
+# A run's VM has one CPU. arm64 has no single-CPU build, and 2 is the fewest that
 # Kconfig takes.
 CONFIG_NR_CPUS=2
 

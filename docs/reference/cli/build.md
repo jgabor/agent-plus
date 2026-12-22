@@ -127,8 +127,8 @@ name, which is all of them but `-t`. Anything else on its command line is an
 error. The first run asks you to approve the image's grants, and shows the
 image's digest.
 
-A browser drops the permission to run a file, so a downloaded copy needs
-`chmod +x` first.
+A browser and `curl` both drop the permission to run a file, so a copy they
+made needs `chmod +x` first.
 
 On a Mac, the file has an ad hoc signature, and no Apple account behind it.
 So macOS refuses to start a copy that a browser downloaded. If you trust
@@ -138,21 +138,22 @@ where it came from, clear its quarantine mark, and start it from a terminal:
 xattr -d com.apple.quarantine ./reviewer
 ```
 
-A copy that `curl` or `scp` made has no such mark, and starts as it is.
+A copy that `curl` or `scp` made has no such mark.
 
 ### What it keeps
 
-The file keeps its approval, its persisted state, its runs' logs and pending
-changes, and an uncompressed copy of each layer in the local store. That is
-`$XDG_DATA_HOME/ap`, or `~/.local/share/ap` when the variable isn't set to an
-absolute path. An `ap` on the same machine uses the same store, so
-[`ap reset <digest>`](reset.md) deletes the state.
+The file keeps its approval, its persisted state, its runs' logs,
+transcripts, and pending changes, and an uncompressed copy of each layer in
+the local store. That is `$XDG_DATA_HOME/ap`, or `~/.local/share/ap` when the
+variable isn't set to an absolute path. An `ap` on the same machine uses the
+same store, so [`ap reset <digest>`](reset.md) deletes the state.
 
 The file can't bring pending changes back itself. That takes an `ap` on the
 machine, with [`ap apply`](apply.md).
 
 On a machine with no `ap`, delete the store once no exported agent runs. This
-deletes what every exported agent kept there:
+deletes what every exported agent kept there. If you set `XDG_DATA_HOME`, use
+`$XDG_DATA_HOME/ap` in place of `~/.local/share/ap`:
 
 ```sh
 chmod -R u+rwX ~/.local/share/ap

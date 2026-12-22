@@ -617,12 +617,17 @@ fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     }
     // The descriptor reads nothing, so the file opens again through it.
     let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-    Ok(Some(Content::File(read_at_most(file, MAX_OBJECT)?)))
+    Ok(Some(Content::File(read_at_most(file)?)))
+}
+
+/// What `file` holds, unless it is longer than `MAX_OBJECT`.
+pub(super) fn read_at_most(file: File) -> io::Result<Vec<u8>> {
+    read_within(file, MAX_OBJECT)
 }
 
 /// What `file` holds, unless it is longer than `limit`, which is refused
 /// before it is read, since a sparse file can say it is any length.
-pub(super) fn read_at_most(file: File, limit: usize) -> io::Result<Vec<u8>> {
+pub(super) fn read_within(file: File, limit: usize) -> io::Result<Vec<u8>> {
     let larger = || io::Error::from(io::ErrorKind::FileTooLarge);
     let len = file.metadata()?.len();
     if len > limit as u64 {

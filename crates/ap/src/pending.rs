@@ -566,7 +566,7 @@ impl Host {
         let Some(file) = self.open(path, libc::O_RDONLY | libc::O_NONBLOCK)? else {
             return Ok(Yours::None);
         };
-        let data = match branch::read_at_most(File::from(file), branch::MAX_OBJECT) {
+        let data = match branch::read_at_most(File::from(file)) {
             Ok(data) => Some(data),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => None,
             Err(error) => return Err(error),

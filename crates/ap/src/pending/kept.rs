@@ -27,7 +27,7 @@ use guest::agent::HOME;
 use guest::share::UPPER;
 use store::{Layers, Repositories};
 
-use super::branch::{MAX_OBJECT, MAX_OBJECTS, Quarantine, below, read_at_most};
+use super::branch::{MAX_OBJECT, MAX_OBJECTS, Quarantine, below, read_within};
 use super::*;
 
 /// The attribute that makes an upper directory hide the lower ones.
@@ -434,7 +434,7 @@ impl Copy<'_> {
                     let ours = File::open(self.tree(path))?;
                     git_mode(u32::from(*mode)) == git_mode(*theirs)
                         && ours.metadata()?.len() == u64::from(*size)
-                        && read_at_most(ours, *size as usize)?
+                        && read_within(ours, *size as usize)?
                             == self.contents(layer, path, Seen::Layer(held))?
                 }
                 _ => false,
@@ -463,7 +463,7 @@ impl Copy<'_> {
                 &self.read(&self.home.join("tree").join(bytes_path(&upper)))?,
             )?;
         }
-        let mut add = |ignore: &mut Ignore, dir: &[u8], path: &[u8]| {
+        let add = |ignore: &mut Ignore, dir: &[u8], path: &[u8]| {
             match seen.get(path) {
                 // Git follows no symlink here either.
                 Some(file @ (Seen::Layer(Held::File { .. }) | Seen::Agent(Entry::File { .. }))) => {
@@ -512,7 +512,7 @@ impl Copy<'_> {
     /// What the file at `path`, in the home's tree, holds, if that is no
     /// more than may still be read.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let contents = read_at_most(File::open(path)?, self.left.get())?;
+        let contents = read_within(File::open(path)?, self.left.get())?;
         self.left.set(self.left.get() - contents.len());
         Ok(contents)
     }

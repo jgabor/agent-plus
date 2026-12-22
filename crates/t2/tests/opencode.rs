@@ -733,18 +733,28 @@ fn turn(
     turn.unwrap()
 }
 
-/// The name of `run`, and its first turn, once its server is up and OpenCode
-/// tries its model again. Only the server says so for sure, because OpenCode
-/// redraws only the cells that change, so its terminal need never hold a
-/// retry line whole.
-fn retrying(scratch: &Scratch, run: &mut Interactive) -> (String, Value) {
+/// The name of `run`, and its first turn, once its server is up and `done`
+/// accepts the turn. Only the server says so for sure, because OpenCode
+/// redraws only the cells that change, so its terminal need never hold a line
+/// whole.
+fn first_turn(
+    scratch: &Scratch,
+    run: &mut Interactive,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> (String, Value) {
     let name = listed(scratch, run);
     run.wait_until("OpenCode's server", WITHIN, |_| {
         try_api_list(scratch, &name, SESSIONS).is_ok()
     });
-    let what = "OpenCode to try its model again";
-    let first = turn(scratch, run, &name, what, |turn| retries_at(turn).is_some());
+    let first = turn(scratch, run, &name, what, done);
     (name, first)
+}
+
+/// The [`first_turn`] of `run`, once OpenCode tries its model again.
+fn retrying(scratch: &Scratch, run: &mut Interactive) -> (String, Value) {
+    let what = "OpenCode to try its model again";
+    first_turn(scratch, run, what, |turn| retries_at(turn).is_some())
 }
 
 /// When OpenCode tries the model of `turn` again, if it does.
@@ -2231,7 +2241,8 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
         "anthropic",
         &format!(
             "ADD ./reach.js ~/.opencode/plugins/reach.js\nMODEL {model}\nMODE full\n\
-             SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n"
+             SHARE ./work rw\nWORKDIR ~/work\n\
+             AUTH login\nPERSIST sessions\n"
         ),
     );
     let mut seen = Vec::new();
@@ -2337,8 +2348,7 @@ fn an_interactive_opencode_run_has_a_transcript_once_it_exits() {
     let mut command = reaching(scratch.run("opencode"), &upstream);
     command.args(["-i", "-p", prompt]);
     let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
-    turn(&scratch, &mut run, &name, "the turn to end", |turn| {
+    let (name, _) = first_turn(&scratch, &mut run, "the turn to end", |turn| {
         (turn.get("time")).is_some_and(|time| millis(time, "completed").is_some())
     });
     let active = scratch.ap(&["trace", "--json", &name]);

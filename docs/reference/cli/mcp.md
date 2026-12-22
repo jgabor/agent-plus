@@ -39,7 +39,6 @@ a VM, so the run goes on when the app quits.
   connects.
 - A click or a key press that the app cancels does nothing if its turn hasn't
   come. If it has started, it is finished, so no button or key stays pressed.
-  A program that a cancelled `launch` started goes on.
 
 What the guest shows reaches the app, in screenshots, window titles, and UI
 trees, and through the app, its model. Connect an app whose other tools you

@@ -76,6 +76,9 @@ pub(super) fn connect(name: &str) -> Result<(Runs, UnixStream), String> {
     if !store::valid_run_name(name) || !runs.active(name).map_err(|error| error.to_string())? {
         return Err(gone());
     }
+    // Every run has its socket here, or a link to it. An app can start
+    // `ap mcp` with another `XDG_RUNTIME_DIR` than the run's, or none.
+    let dir = runs::runtime_dir(None, &root);
     // The run can end at any moment, and take its socket with it.
     let stream = runs::connect(&root, name).map_err(|_| gone())?;
     Ok((runs, stream))

@@ -29,10 +29,10 @@
 //! A record names only layers that are synced. Writers hold a lock on the
 //! store's agents while they change one, and free a layer only when no
 //! record still names it, and no repository in a persisted home depends on
-//! it, as [`Repositories`] says. A run that is starting holds the lock shared,
-//! from finding its agent and layers still in the store until it has opened
-//! the layers, so that none is freed before it has it open. A layer that a
-//! build has put
+//! it, as [`Repositories`] says. A run that is starting holds the lock
+//! shared, from finding its agent and layers still in the store until it has
+//! opened the layers, so that none is freed before it has it open. A layer
+//! that a build has put
 //! and not yet recorded can be freed in that time, so recording it is then
 //! an error, and the build puts it again.
 

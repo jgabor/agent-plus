@@ -105,10 +105,11 @@ pub fn mode(word: &[u8]) -> Option<u32> {
 /// records of a move come as one group, after a `MOVE` record that says
 /// where the move puts a copy in the tree, the copy's inode, and how many
 /// records follow. A server writes the group before it moves the copy, and
-/// `MOVED` after. [`add`] writes one too, for a copy that is there already. So a group counts once it is whole, and a last group,
-/// which nothing follows, only once `holds` says that the tree holds that
-/// inode at that path. A server that stopped before it moved the copy
-/// leaves the records as they were.
+/// `MOVED` after. [`add`] writes one too, for a copy that is there already.
+/// So a group counts once it is whole, and a last group, which nothing
+/// follows, only once `holds` says that the tree holds that inode at that
+/// path. A server that stopped before it moved the copy leaves the records
+/// as they were.
 pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
     let mut counted = 0;
     // The last group, where it starts and what it moves, while nothing

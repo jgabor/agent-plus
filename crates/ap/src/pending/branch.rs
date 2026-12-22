@@ -1012,27 +1012,37 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
 }
 
 impl Import<'_> {
-    /// Writes the agent's objects into your repository as one pack, where
-    /// nothing names them until the branch does. Git syncs the pack, and
-    /// puts its index in place last, so your repository has either all of
-    /// them or none, whatever stops this. One that had a commit without its
-    /// tree would keep the next walk from ever reading that tree. Git looks
-    /// for no deltas, which take minutes on large files that hardly
-    /// compress.
+    /// Moves the agent's objects into your repository as one pack, where
+    /// nothing names them until the branch does. A commit there without its
+    /// tree would keep the next walk from ever reading that tree.
     fn move_objects(&self) -> io::Result<()> {
-        let Some(quarantine) = (self.quarantine.as_ref()).filter(|_| !self.objects.is_empty())
-        else {
+        let Some(quarantine) = &self.quarantine else {
             return Ok(());
         };
+        let packs = self.share.root.join(".git").join("objects").join("pack");
+        if !self.objects.is_empty() {
+            self.pack(quarantine, &packs)?;
+        }
+        // An `ap apply` that was stopped may have moved them, and not synced
+        // their names.
+        (packs.ancestors().take(2)).try_for_each(sync_at)
+    }
+
+    /// Writes the objects in `quarantine` as a pack in `packs`. Git syncs it,
+    /// and puts its index in place last, so `packs` has all of them or none,
+    /// whatever stops this. Git looks for deltas, because a later `git gc`
+    /// looks for none within a pack. It looks for none in large files, which
+    /// could take minutes and gigabytes.
+    fn pack(&self, quarantine: &Quarantine, packs: &Path) -> io::Result<()> {
         let names = quarantine.0.join("names");
         let lines: String = self.objects.iter().map(|id| format!("{id}\n")).collect();
         fs::write(&names, lines)?;
-        let objects = self.share.root.join(".git").join("objects");
-        let packs = objects.join("pack");
         let mut pack = your_git(self.share.root);
         pack.args(["-c", "core.fsync=pack,pack-metadata"])
+            .args(["-c", "core.bigFileThreshold=16m"])
             .args(["-c", "pack.packSizeLimit=0"])
-            .args(["pack-objects", "-q", "--window=0"])
+            .args(["pack-objects", "-q", "--index-version=2"])
+            .args(["--window=10", "--window-memory=64m"])
             .arg(packs.join("pack"))
             .env(
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -1040,12 +1050,10 @@ impl Import<'_> {
             )
             .stdin(File::open(&names)?);
         let packed = output(pack)?;
-        if !packed.status.success() {
-            return Err(failed_git("pack-objects", &packed));
+        match packed.status.success() {
+            true => Ok(()),
+            false => Err(failed_git("pack-objects", &packed)),
         }
-        [&packs, &objects]
-            .into_iter()
-            .try_for_each(|dir| sync_at(dir))
     }
 
     /// Syncs the branch, as an older git can't, and each directory where git

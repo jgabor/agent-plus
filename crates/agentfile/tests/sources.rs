@@ -256,7 +256,7 @@ fn a_forgejo_page_names_its_ref_and_subdirectory() {
     );
 }
 
-// spec(Sources): The layout says which forge a page is on, and its host's name doesn't.
+// spec(Sources): On any host but `github.com`, the layout says which forge a page is on.
 // spec(Sources): So a page on a GitLab or a Forgejo that you host, even under a path of its host, is read as one on `gitlab.com` or `codeberg.org` is.
 #[test]
 fn a_page_on_a_forge_you_host_is_read_by_its_layout() {

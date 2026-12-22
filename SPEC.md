@@ -288,7 +288,7 @@ A forge URL has its forge's layout:
 | Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, with `tag` or `commit` in place of `branch` for one of those |
 
 - The subdirectory is optional.
-- The layout says which forge a page is on, and its host's name doesn't. So
+- On any host but `github.com`, the layout says which forge a page is on. So
   a page on a GitLab or a Forgejo that you host, even under a path of its
   host, is read as one on `gitlab.com` or `codeberg.org` is.
 - The ref is one part of the path, so a `/` in it is written `%2F`, as in

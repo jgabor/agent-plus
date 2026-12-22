@@ -389,8 +389,9 @@ impl Layer {
 
     /// As [`Layer::plugins_limited`], for a `PLUGIN` whose source is `remote`,
     /// which the lock pins as `locked`, read from the bare repository
-    /// `fetched`, which holds its commit. The plugins are read from the commit's tree below the source's subdirectory, as
-    /// [`source::Tree`] reads it, which bounds what the remote sends.
+    /// `fetched`, which holds its commit. The plugins are read from the
+    /// commit's tree below the source's subdirectory, as [`source::Tree`]
+    /// reads it, which bounds what the remote sends.
     pub fn remote_plugins(
         remote: &agentfile::Remote,
         locked: &crate::lock::Source,
@@ -786,14 +787,14 @@ fn read_plugins(
                 plugin_texts = texts(&plugin.skills, as_written);
                 plugin.skills.retain(within);
                 for (from, to) in &skills {
-                    let origin = |path: &str| match path.strip_prefix(to.as_str()) {
+                    let original = |path: &str| match path.strip_prefix(to.as_str()) {
                         Some(rest) if from.is_empty() => inside(&rest[1..]),
                         Some(rest) => inside(&format!("{from}{rest}")),
                         None => inside(path),
                     };
-                    let written = |path: &str| at(&origin(path));
+                    let written = |path: &str| at(&original(path));
                     let read_nested = |path: &str| match rendered.get(path) {
-                        Some(Some(_)) => reader.bytes(&origin(path), true),
+                        Some(Some(_)) => reader.bytes(&original(path), true),
                         Some(None) => Err(io::Error::other("it is a symlink")),
                         None => Err(io::ErrorKind::NotFound.into()),
                     };
@@ -803,7 +804,7 @@ fn read_plugins(
                         })?;
                     plugin_texts.extend(texts(&nested, read_nested));
                     nested.retain(|one| {
-                        !reader.past_size(&origin(&extensions::skill::skill_md(&one.directory)))
+                        !reader.past_size(&original(&extensions::skill::skill_md(&one.directory)))
                     });
                     plugin.skills.extend(nested);
                 }

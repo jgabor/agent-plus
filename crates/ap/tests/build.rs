@@ -11573,9 +11573,10 @@ fn a_remote_plugin_with_an_object_or_a_pack_index_larger_than_512_mib_fails_befo
 }
 
 /// The plugin has 65 commands that are one file of 1 MiB, of which `ap
-/// build` reads 256 KiB for each, and so 16 MiB for 64 of them.
+/// build` reads 256 KiB for each, and so 16 MiB for 64 of them. Then it has
+/// one skill of 17 MiB.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one |
+// spec(PLUGIN): | 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too |
 #[test]
 fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
     let scratch = Scratch::new("plugin-many-components");
@@ -11601,10 +11602,28 @@ fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
     assert_eq!(output.status.code(), Some(1), "{message}");
     let start = format!("Agentfile:3: {}: couldn't read ", remote.url);
     assert!(message.starts_with(&start), "{message}");
-    assert!(
-        message.ends_with(": the plugins' manifests and components would take more than 16 MiB\n"),
-        "{message}"
+    let exceeded = ": the plugins' manifests and components would take more than 16 MiB\n";
+    assert!(message.ends_with(exceeded), "{message}");
+
+    // Antigravity gets the plugin's directory in each skill's text, so `ap`
+    // reads all of this one, which Claude Code gets as it is.
+    let text = "---\nname: lint\ndescription: Lints.\n---\n${CLAUDE_PLUGIN_ROOT}\n";
+    let long = text.to_string() + &"${CLAUDE_PLUGIN_ROOT}\n".repeat(800_000);
+    fs::write(remote.work.join("skills/lint/SKILL.md"), long).unwrap();
+    fs::remove_dir_all(remote.work.join("commands")).unwrap();
+    common::repo::run(&remote.work, &["add", "."]);
+    remote.advance("four\n");
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let lines = format!(
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN {}\n",
+        remote.url
     );
+    scratch.write_agentfile(&dir, &lines);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let exceeded = format!("Agentfile:3: {}{exceeded}", remote.url);
+    assert_eq!(stderr(&output), exceeded);
 }
 
 /// Writes a Claude Code plugin named `tools` at `dir`, as [`claude_plugin`]

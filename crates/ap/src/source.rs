@@ -1089,8 +1089,6 @@ pub(crate) struct Tree {
     finding: RefCell<Layer>,
     /// What the manifests and components may still take.
     components: RefCell<Layer>,
-    /// What the files that [`Tree::whole`] reads may still take.
-    whole: RefCell<Layer>,
 }
 
 impl Tree {
@@ -1117,7 +1115,6 @@ impl Tree {
                 MAX_COMPONENTS,
                 "the plugins' manifests and components would take",
             )),
-            whole: RefCell::new(Layer::new(MAX_BLOCKS, PLUGINS)),
         };
         let id = source_tree(&tree.repository, remote, commit, tree.bounded())?;
         let entries = tree.entries(&id, 0, 0)?;
@@ -1197,11 +1194,12 @@ impl Tree {
         Ok(data)
     }
 
-    /// All of the blob `id`, for a file that the harness's own format needs
-    /// changed. What this reads takes no more than the layer may.
+    /// All of the blob `id`, for a component that `ap` changes for the
+    /// harness, which can make it longer. It takes its size of
+    /// [`MAX_COMPONENTS`].
     pub(crate) fn whole(&self, id: &Id) -> io::Result<Vec<u8>> {
         let data = blob(&self.repository, id)?;
-        self.whole.borrow_mut().take(data.len() as u64)?;
+        self.components.borrow_mut().take(data.len() as u64)?;
         Ok(data)
     }
 

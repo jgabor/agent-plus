@@ -2460,7 +2460,7 @@ that names the source.
 |---|---|
 | 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |
 | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `PLUGIN`'s pack indexes are larger than 512 MiB in all |
-| 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one |
+| 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too |
 | 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 

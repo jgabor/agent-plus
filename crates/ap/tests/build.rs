@@ -11423,7 +11423,7 @@ fn bounded_error(scratch: &Scratch, dir: &Path, url: &str, memory: u64, seconds:
     common::repo::limit_memory(&mut command, memory);
     let output = command.output().unwrap();
     let message = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(output.status.code(), Some(1), "{message}{}", stdout(&output));
     let start = format!("Agentfile:3: {url}: ");
     let why = message.strip_prefix(&start).expect(&message);
     why.strip_suffix('\n').unwrap().to_string()
@@ -11523,6 +11523,7 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
         let below = format!("--prefix={deepest}/wide/");
         common::repo::run(&remote.work, &["read-tree", &below, "HEAD:wide"]);
         common::repo::run(&remote.work, &["commit", "-q", "-m", "deepest"]);
+        eprintln!("{}", common::repo::run(&remote.work, &["ls-tree", "-r", "HEAD"]).lines().count());
         remote.push();
         let agent = "AGENT codex:0.171.0\nOS minimal\n";
         let dir = scratch.project("notes", &format!("{agent}PLUGIN {}\n", remote.url));

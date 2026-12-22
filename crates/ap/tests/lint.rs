@@ -479,10 +479,10 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
+            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
             "Agentfile:2: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the \
              most that `ap lint` reads"
                 .to_string(),
-            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
             format!(
                 "Agentfile:3: warning: not checked: x/commands/big.md in {big_url} is over 1 MiB, \
                  the most that `ap lint` reads"
@@ -2478,12 +2478,12 @@ fn cost_measures_a_remote_plugin_as_a_local_one() {
     assert_eq!(
         what,
         [
-            "skill alpha:small",
+            "MCP plugin:beta:docs, tools not counted",
             "command alpha:run",
-            "subagent beta:look",
-            "MCP server beta:docs",
             "skill alpha:big, over 1 MiB",
+            "skill alpha:small",
             "skill beta:big, over 1 MiB",
+            "subagent beta:look",
         ]
     );
     assert_eq!(costs("plugged/mkt@main", ""), local);

@@ -1361,6 +1361,11 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
   shares the sessions made that directory after this run started, `ap` doesn't
   see the session. If it saw no other of the run's, `ap trace` says on
   standard error that the transcript leaves something out.
+- OpenCode keeps no sign that a turn was cut short. So a turn that you
+  interrupt in OpenCode, or that its run's end cuts short, has stop reason
+  `end_turn` once the agent has sent an update in it.
+- A `!` command that you give OpenCode isn't in the transcript, because
+  OpenCode doesn't replay it.
 
 Where `ap` keeps a transcript, and for how long:
 

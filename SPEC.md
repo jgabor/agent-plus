@@ -414,8 +414,10 @@ directory) and writes an image into the local store.
   error. If you moved the directory, `ap build --replace` takes over the
   name and keeps the agent's persisted state, and history and pending
   changes for paths under the old directory move to the new one. If the
-  agent already has history for the new path, that history stays, and the
-  old path keeps its own.
+  agent already has history for the new path, or a run is active there,
+  that history stays, and the old path keeps its own. If the new directory
+  is under the old one, history and pending changes for paths already under
+  the new one stay.
 - **Layers.** The agent's lowest layers are those of its tier's OS image.
   `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`,
   `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,

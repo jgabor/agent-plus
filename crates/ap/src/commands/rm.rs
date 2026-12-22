@@ -95,10 +95,10 @@ pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
     )
 }
 
-/// With `force`, takes the store's lock on pending changes, which
-/// `ap apply` and `ap discard` hold until they finish. Without it, a run
-/// whose changes haven't all landed still has pending changes, so it is
-/// kept, and needs no lock.
+/// With `force`, or `ap build`'s `--replace`, takes the store's lock on
+/// pending changes, which `ap apply` and `ap discard` hold until they
+/// finish. Without `--force`, a run whose changes haven't all landed still
+/// has pending changes, so it is kept, and needs no lock.
 pub fn hold_forced(runs: &::store::Runs, force: bool) -> Result<Option<::store::Held>, String> {
     match force {
         true => hold_pending(runs).map_err(|error| format!("ap: {error}")),

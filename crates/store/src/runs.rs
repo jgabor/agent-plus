@@ -81,8 +81,12 @@ pub struct PendingShare {
 }
 
 /// Where `path` is once the directory `old` has moved to `new`, or `None` if
-/// it isn't `old` or beneath it.
+/// it isn't `old` or beneath it. When `new` is beneath `old`, a path that is
+/// already in `new` stays, so nothing moves twice.
 pub fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    if new.starts_with(old) && path.starts_with(new) {
+        return None;
+    }
     let rest = path.strip_prefix(old).ok()?;
     // Joining nothing would add a slash.
     Some(new.components().chain(rest.components()).collect())

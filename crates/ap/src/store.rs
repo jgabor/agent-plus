@@ -152,7 +152,8 @@ fn history_host(history: &Path) -> PathBuf {
 /// stays if the new path has a history that keeps something or that a run is
 /// active in. The caller holds the lock on the store's agents, so no run
 /// starts meanwhile. A run that is active in a history goes on in it where
-/// it moves, with its lock. If this is killed, the next call moves the rest.
+/// it moves, with its lock. If this is killed, the next call with the same
+/// directories moves the rest.
 pub fn move_sessions(root: &Path, agent: &str, old: &Path, new: &Path) -> io::Result<()> {
     for histories in entries(&state(root, agent)?.join("sessions"))? {
         for file in entries(&histories)? {
@@ -170,9 +171,11 @@ pub fn move_sessions(root: &Path, agent: &str, old: &Path, new: &Path) -> io::Re
                     continue;
                 }
                 absent_ok(::store::remove_tree(&to))?;
-                absent_ok(fs::rename(state_lock(&from), state_lock(&to)))?;
                 fs::rename(&from, &to)?;
             }
+            // After the history, so that a call that goes on after a killed
+            // one doesn't take this lock for one of the new path's.
+            absent_ok(fs::rename(state_lock(&from), state_lock(&to)))?;
             fs::write(history_host(&to), host.as_os_str().as_encoded_bytes())?;
             File::open(history_host(&to))?.sync_all()?;
             fs::remove_file(&file)?;

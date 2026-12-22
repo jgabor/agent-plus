@@ -2,8 +2,8 @@
 //! finished run's pending changes away, with the partial copy that a killed
 //! `ap apply` left beside your file. It refuses while the run is active,
 //! whose share server may still be writing them. It waits for any other
-//! `ap apply`, `ap discard`, `ap rm --force`, or `ap reset --force`, of any
-//! run.
+//! `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, or
+//! `ap build --replace`, of any run.
 
 use ap::{output, pending};
 use store::{Held, Runs};
@@ -38,8 +38,9 @@ fn discard(name: &str) -> Result<(), String> {
 }
 
 /// Takes the store's lock on pending changes, which `ap apply`,
-/// `ap discard`, `ap rm --force`, and `ap reset --force` hold until they
-/// finish, and says so if it waits for another.
+/// `ap discard`, `ap rm --force`, `ap reset --force`, and
+/// `ap build --replace` hold until they finish, and says so if it waits for
+/// another.
 pub(super) fn hold_pending(runs: &Runs) -> Result<Option<Held>, String> {
     let waiting = || {
         output::eprintln("ap: waiting for another `ap` command to finish with the pending changes")

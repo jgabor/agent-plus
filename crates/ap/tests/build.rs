@@ -582,7 +582,7 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     assert_eq!(root(&run), again.join("project"));
 }
 
-// spec(Build): If the agent already has history for the new path, that history stays, and the old path keeps its own.
+// spec(Build): If the agent already has history for the new path, or a run is active there, that history stays, and the old path keeps its own.
 #[test]
 fn replace_keeps_the_history_that_the_new_directory_has() {
     let scratch = Scratch::new("replace-keeps");
@@ -612,6 +612,32 @@ fn replace_keeps_the_history_that_the_new_directory_has() {
     assert_eq!(sessions_in(&scratch, &old.join("active")), ["before"]);
 }
 
+// spec(Build): If the new directory is under the old one, history and pending changes for paths already under the new one stay.
+#[test]
+fn replace_moves_nothing_twice_into_a_directory_under_the_old_one() {
+    let scratch = Scratch::new("replace-nested");
+    let agentfile = "AGENT claude\nOS minimal\nPERSIST sessions\n";
+    let old = scratch.project("old", agentfile);
+    scratch.build(&old, &["-t", "agent"]);
+    keep_session(&scratch, &old.join("project"), "before");
+    let run = run_that_deleted_data(&scratch, "agent", &old.join("project"));
+    let aside = scratch.root.join("aside");
+    let nested = old.join("nested");
+    fs::rename(&old, &aside).unwrap();
+    fs::create_dir(&old).unwrap();
+    fs::rename(&aside, &nested).unwrap();
+    // As `ap run --share .` there keeps them.
+    keep_session(&scratch, &nested, "after");
+    let run_after = run_that_deleted_data(&scratch, "agent", &nested);
+    scratch.build(&nested, &["--replace", "-t", "agent"]);
+
+    assert_eq!(sessions_in(&scratch, &nested.join("project")), ["before"]);
+    assert_eq!(sessions_in(&scratch, &nested), ["after"]);
+    let shares = |run: &str| Runs::new(scratch.store()).pending_shares(run).unwrap();
+    assert_eq!(shares(&run)[0].root, nested.join("project"));
+    assert_eq!(shares(&run_after)[0].root, nested);
+}
+
 // spec(SHARE): `ap build --replace` takes turns with them too, because it moves pending changes, and says so on standard error when it waits.
 #[cfg(target_os = "linux")]
 #[test]
@@ -625,17 +651,32 @@ fn replace_waits_for_an_apply_that_is_landing_the_changes() {
     // Held as an `ap apply` of the run holds it.
     let runs = Runs::new(scratch.store());
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
+    let pending_lock = scratch.store().join("pending");
+    // Held as a run that is starting holds it.
+    let agents = scratch.store().join("agents/.lock");
+    let starting = fs::File::open(&agents).unwrap();
+    starting.lock_shared().unwrap();
     let args = ["build", "--replace", "-t", "agent"];
     let mut build = scratch.command(&moved, &args, &[], "");
     build.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut build = build.spawn().unwrap();
     common::wait_until("ap build", || {
         build.try_wait().unwrap().is_some()
-            || common::waits_for_a_lock(build.id(), Some(&scratch.store().join("pending")))
+            || common::waits_for_a_lock(build.id(), Some(&pending_lock))
     });
     assert_eq!(runs.pending_shares(&run).unwrap()[0].root, old);
     assert_eq!(scratch.agent("agent").directory, old.to_str().unwrap());
     drop(held);
+    common::wait_until("ap build's turn", || {
+        build.try_wait().unwrap().is_some() || common::waits_for_a_lock(build.id(), Some(&agents))
+    });
+    // It is its turn now, and no `ap apply` starts until it finishes.
+    assert!(matches!(
+        fs::File::open(&pending_lock).unwrap().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    assert_eq!(runs.pending_shares(&run).unwrap()[0].root, old);
+    drop(starting);
 
     let build = build.wait_with_output().unwrap();
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));

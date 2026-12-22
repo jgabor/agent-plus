@@ -3507,6 +3507,92 @@ fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
     assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
 }
 
+/// From #2747: an `ap apply` killed before it moves any one of the files
+/// that hold the agent's objects into your repository leaves everything
+/// pending, and the next one writes the whole branch. The kill hits the
+/// process that moves the file, which may be the `git` that `ap` runs.
+// spec(SHARE): The objects move into your repository all at once, as one pack.
+// spec(SHARE): An `ap apply` stopped before it wrote the branch leaves everything pending, and the next one imports the whole branch.
+#[test]
+fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
+    let repository = Repository::new("killed-move", true, &[]);
+    repository.commit("docs/guide.md", "read me\n");
+    repository.commit("docs/more.md", "read more\n");
+    repository.land();
+    let history = repo::history(&repository.guest, "HEAD");
+    let root = &repository.scratch.root;
+    let copy = |from: &Path, to: &Path| {
+        for name in ["home", "share"] {
+            let _ = fs::remove_dir_all(to.join(name));
+            let mut cp = Command::new("cp");
+            cp.arg("-a").arg(from.join(name)).arg(to);
+            assert!(cp.status().unwrap().success());
+        }
+    };
+    let saved = root.join("saved");
+    fs::create_dir(&saved).unwrap();
+    copy(root, &saved);
+    // The files that move in are named after what they hold, so they have
+    // the same names each time.
+    let (_, before) = repository.objects_and_refs();
+    let output = repository.apply();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let (_, mut moved) = repository.objects_and_refs();
+    moved.retain(|path| !before.contains(path));
+    assert!(!moved.is_empty());
+
+    for nth in 1..=moved.len() {
+        copy(&saved, root);
+        let calls = "?link,linkat,?rename,?renameat,renameat2";
+        let mut strace = Command::new("strace");
+        strace
+            .args(["-f", "-qq", "-o", "/dev/null", "-e"])
+            .arg(format!("trace={calls}"))
+            .arg("-e")
+            .arg(format!("inject={calls}:signal=KILL:when={nth}"));
+        for path in &moved {
+            strace.arg("-P").arg(path);
+        }
+        let killed = strace
+            .arg("--")
+            .arg(env!("CARGO_BIN_EXE_ap"))
+            .args(["apply", &repository.run])
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", &repository.scratch.home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .expect("this test runs `ap` under strace, which must be on PATH");
+        assert!(!killed.status.success(), "no kill at file {nth}");
+        assert!(!repository.has_branch(), "killed at file {nth}");
+        assert!(
+            repository
+                .scratch
+                .runs()
+                .has_pending(&repository.run)
+                .unwrap()
+        );
+
+        let output = repository.apply();
+
+        let said = stderr(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "killed at file {nth}: {said}"
+        );
+        repo::run(repository.share(), &["fsck", "--full", "--strict"]);
+        let branch = repository.branch();
+        assert_eq!(repo::history(repository.share(), &branch), history);
+        assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+    }
+    let mut kinds: Vec<_> = moved.iter().filter_map(|path| path.extension()).collect();
+    kinds.retain(|kind| *kind != "rev");
+    kinds.sort();
+    assert_eq!(kinds, ["idx", "pack"], "{moved:?}");
+}
+
 /// A file or a directory the agent committed, then deleted without
 /// committing that, is a change it didn't commit, though you never had it,
 /// and so is a directory it made again without what it committed there.

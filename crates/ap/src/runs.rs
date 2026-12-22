@@ -131,8 +131,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest, ToHost,
-    Tool,
+    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest,
+    ToHost, Tool,
 };
 
 use vmm::gpu::Shared;

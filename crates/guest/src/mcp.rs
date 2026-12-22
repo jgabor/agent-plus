@@ -37,8 +37,8 @@
 use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
-    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_PROMPT,
-    MAX_OUTPUT, MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
+    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_OUTPUT,
+    MAX_PROMPT, MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::ffi::c_int;
 use std::fs::File;

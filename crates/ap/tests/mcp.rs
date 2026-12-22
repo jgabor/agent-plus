@@ -79,15 +79,15 @@ impl Run {
     }
 }
 
-/// Answers an app's tool on `stream`, as the run's init does.
+/// Answers an app's tool on `stream`, as the run's init does, until
+/// `ap mcp` hangs up, which it may once it has what it takes.
 fn answer(mut stream: UnixStream, carried: Result<Carried, String>) {
     let mut bytes = Vec::new();
     write_answer(carried, &mut bytes).unwrap();
-    for part in bytes.chunks(MAX_OUTPUT) {
-        send_to_exec(&mut stream, &FromRun::Stdout(part.to_vec())).unwrap();
-    }
-    // An app that has the whole answer may hang up before this.
-    let _ = send_to_exec(&mut stream, &FromRun::End(End::Exited(0)));
+    let parts = bytes.chunks(MAX_OUTPUT);
+    let _ = (parts.map(|part| FromRun::Stdout(part.to_vec())))
+        .chain([FromRun::End(End::Exited(0))])
+        .try_for_each(|message| send_to_exec(&mut stream, &message));
 }
 
 /// `ap mcp` with `run`, under a timeout.
@@ -205,7 +205,7 @@ fn tools() -> Vec<(&'static str, Value, Tool, Carried)> {
         window: 7,
         settled: true,
     };
-    let compositor = |request| Tool::Compositor(request);
+    let compositor = Tool::Compositor;
     vec![
         (
             "screenshot",
@@ -506,7 +506,9 @@ fn an_app_that_waits_or_reads_nothing_holds_up_no_other_call_and_no_other_app() 
     assert_eq!(quick.close().status.code(), Some(0));
 
     answer(launching, Err("too slow".to_owned()));
-    let mut ids: Vec<_> = (0..6).map(|_| slow.read()["id"].as_u64().unwrap()).collect();
+    let mut ids: Vec<_> = (0..6)
+        .map(|_| slow.read()["id"].as_u64().unwrap())
+        .collect();
     ids.sort_unstable();
     assert_eq!(ids, [1, 3, 4, 5, 6, 7]);
     assert_eq!(slow.close().status.code(), Some(0));
@@ -583,17 +585,19 @@ fn an_answer_that_the_tool_doesn_t_take_is_an_error() {
     let png = |stream| answer(stream, Ok(Carried::Png(b"\x89PNG".to_vec())));
     assert_eq!(told(&png), malformed);
     let many = |stream| answer(stream, Ok(Carried::Windows(vec![window(); 1025])));
-    // The reader hangs up on what it doesn't take, so a write can fail.
-    let many = |stream: UnixStream| {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| many(stream)));
-    };
     assert_eq!(told(&many), malformed);
     let send = |message: FromRun| {
         move |mut stream: UnixStream| send_to_exec(&mut stream, &message).unwrap()
     };
-    assert_eq!(told(&send(FromRun::Stdout(vec![1, 0, 0, 0, 99]))), malformed);
+    assert_eq!(
+        told(&send(FromRun::Stdout(vec![1, 0, 0, 0, 99]))),
+        malformed
+    );
     let empty = told(&send(FromRun::Stdout(Vec::new())));
-    assert!(empty.starts_with("can't read the run's answer: "), "{empty}");
+    assert!(
+        empty.starts_with("can't read the run's answer: "),
+        "{empty}"
+    );
     let ended = told(&send(FromRun::End(End::Exited(0))));
     assert_eq!(ended, "the run ended with no answer");
     let failed = told(&send(FromRun::End(End::Failed(125, "why".to_owned()))));

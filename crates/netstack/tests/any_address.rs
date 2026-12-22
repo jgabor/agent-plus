@@ -1489,13 +1489,16 @@ fn payload(len: usize) -> Vec<u8> {
 // spec(NETWORK): A reply larger than one frame reaches the guest in IP fragments.
 #[test]
 fn a_udp_reply_larger_than_one_frame_reaches_the_guest_in_fragments() {
-    // Around the most that one frame takes, and up to the most that a UDP
-    // datagram does, with the frames that each size needs.
+    // No bytes, around the most that one frame takes, and the most that a
+    // UDP datagram does, with the frames that each size needs.
     for (to, sizes) in [
-        ("1.1.1.1:53", [(1472, 1), (1473, 2), (2000, 2), (65507, 45)]),
+        (
+            "1.1.1.1:53",
+            [(0, 1), (1472, 1), (1473, 2), (2000, 2), (65507, 45)],
+        ),
         (
             "[2606:4700::1111]:53",
-            [(1452, 1), (1453, 2), (2000, 2), (65527, 46)],
+            [(0, 1), (1452, 1), (1453, 2), (2000, 2), (65527, 46)],
         ),
     ] {
         let to: SocketAddr = to.parse().unwrap();
@@ -1550,7 +1553,7 @@ fn asked_by_silent(to: SocketAddr, silent: IpAddr) -> (Stack, Instant, SocketAdd
     (stack, now, guest[0], unknown.source)
 }
 
-// spec(NETWORK): A reply to a guest address that doesn't answer holds up no other reply, and is dropped after at most 10 seconds.
+// spec(NETWORK): A reply to a guest address that doesn't answer is dropped after at most 10 seconds.
 #[test]
 fn a_udp_reply_to_a_silent_address_holds_up_no_other_and_is_dropped() {
     // On the stack's subnet, where it asks for the address, and off it,

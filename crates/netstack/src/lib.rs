@@ -43,10 +43,11 @@ const UDP_BUFFER: usize = 64 * 1024;
 /// two [`TCP_BUFFER`]s.
 const HALF_OPEN: usize = 64;
 /// The destination ports the guest may send UDP to at once. Each one costs
-/// two [`UDP_BUFFER`]s.
+/// a [`UDP_BUFFER`], and up to another for its replies.
 const UDP_PORTS: usize = 32;
-/// How long a forgotten connection may wait to send its reset.
-const FORGET_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the reset of a forgotten connection, or a UDP reply, may wait for
+/// the guest's address to answer.
+const ADDRESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The largest Ethernet frame on the link, without its check sequence.
 const MAX_FRAME: usize = 1514;
 /// The largest IP packet that a frame holds.
@@ -122,9 +123,10 @@ pub struct Stack {
     accepted: VecDeque<Connection>,
     /// The UDP socket for each destination port the guest has sent to.
     udp: BTreeMap<u16, SocketHandle>,
-    /// The datagrams for the guest that are larger than one frame.
-    large: Vec<Large>,
-    /// Identifies the fragments of the last such datagram over IPv6.
+    /// The datagrams for the guest.
+    replies: Vec<Reply>,
+    /// Identifies the fragments of the last one over IPv6 that is larger
+    /// than one frame.
     last_fragmented: u32,
     /// The SYN of each connection the caller holds.
     held: Vec<(Flow, Vec<u8>)>,
@@ -161,7 +163,7 @@ impl Stack {
             opening: Vec::new(),
             accepted: VecDeque::new(),
             udp: BTreeMap::new(),
-            large: Vec::new(),
+            replies: Vec::new(),
             last_fragmented: 0,
             held: Vec::new(),
             forgotten: Vec::new(),
@@ -236,19 +238,25 @@ impl Stack {
         let at = self.at(now);
         self.iface.poll(at, &mut self.link, &mut self.sockets);
         let (iface, link) = (&mut self.iface, &mut self.link);
-        self.large.retain_mut(|large| {
+        self.replies.retain_mut(|reply| {
+            let late = (reply.waiting)
+                .is_some_and(|since| now.saturating_duration_since(since) >= ADDRESS_WAIT);
+            if late {
+                return false;
+            }
             // smoltcp sends one IPv4 fragment at each poll, and would
             // overwrite the rest with another such datagram, so each one
             // goes out whole before the next.
             loop {
                 let sent = link.tx.len();
-                iface.poll_egress(at, link, &mut large.sockets);
+                iface.poll_egress(at, link, &mut reply.sockets);
                 if link.tx.len() == sent {
                     break;
                 }
             }
             // One that waits for the guest's address stays.
-            iface.poll_at(at, &large.sockets).is_some()
+            reply.waiting.get_or_insert(now);
+            iface.poll_at(at, &reply.sockets).is_some()
         });
         let sockets = &mut self.sockets;
         self.forgotten.retain_mut(|(handle, since)| {
@@ -259,7 +267,7 @@ impl Stack {
             // reset has gone out, which waits for the guest's address.
             let resetting =
                 socket.state() == tcp::State::Closed && socket.remote_endpoint().is_some();
-            let keep = resetting && now.saturating_duration_since(since) < FORGET_WAIT;
+            let keep = resetting && now.saturating_duration_since(since) < ADDRESS_WAIT;
             if !keep {
                 sockets.remove(handle);
             }
@@ -298,9 +306,9 @@ impl Stack {
     /// [`Stack::poll`], or `None` if they never do.
     pub fn delay(&mut self, now: Instant) -> Option<std::time::Duration> {
         let at = self.at(now);
-        let large = self.large.iter().map(|large| &large.sockets);
+        let replies = self.replies.iter().map(|reply| &reply.sockets);
         std::iter::once(&self.sockets)
-            .chain(large)
+            .chain(replies)
             .filter_map(|sockets| self.iface.poll_delay(at, sockets))
             .min()
             .map(|delay| std::time::Duration::from_micros(delay.total_micros()))
@@ -416,7 +424,7 @@ impl Stack {
     pub fn unbind(&mut self, port: u16) {
         if let Some(handle) = self.udp.remove(&port) {
             self.sockets.remove(handle);
-            self.large.retain(|large| large.port != port);
+            self.replies.retain(|reply| reply.port != port);
         }
     }
 
@@ -440,54 +448,50 @@ impl Stack {
 
     /// Queues `payload` for the guest as one UDP datagram from `from` to
     /// `to`, on a port the guest has sent to. It goes out at the next
-    /// [`Stack::poll`], in fragments if it is larger than one frame. Such a
-    /// datagram goes out after the smaller ones queued with it. Returns
-    /// whether it was queued.
+    /// [`Stack::poll`], in fragments if it is larger than one frame. While
+    /// `to` doesn't answer, it waits for up to [`ADDRESS_WAIT`], and makes
+    /// room for others when the port is full. Returns whether it was queued.
     pub fn send_datagram(&mut self, from: SocketAddr, to: SocketAddr, payload: &[u8]) -> bool {
-        let Some(&handle) = self.udp.get(&from.port()) else {
-            return false;
-        };
-        let header = match from {
-            SocketAddr::V4(_) => IPV4_HEADER_LEN,
-            SocketAddr::V6(_) => IPV6_HEADER_LEN,
-        };
-        if header + UDP_HEADER_LEN + payload.len() > MAX_PACKET {
-            return self.send_large(from, to, payload);
-        }
-        self.sockets
-            .get_mut::<udp::Socket>(handle)
-            .send_slice(payload, metadata(from, to))
-            .is_ok()
-    }
-
-    /// Queues a datagram that is larger than one frame, as
-    /// [`Stack::send_datagram`] does.
-    fn send_large(&mut self, from: SocketAddr, to: SocketAddr, payload: &[u8]) -> bool {
         let port = from.port();
-        let queued: usize = (self.large.iter())
-            .filter(|large| large.port == port)
-            .map(|large| large.len)
-            .sum();
-        if queued + payload.len() > UDP_BUFFER {
+        if !self.udp.contains_key(&port) {
             return false;
         }
         let sockets = match (from, to) {
-            (SocketAddr::V4(_), SocketAddr::V4(_)) => large_ipv4(from, to, payload),
-            (SocketAddr::V6(from), SocketAddr::V6(to)) => {
+            (SocketAddr::V6(from), SocketAddr::V6(to))
+                if IPV6_HEADER_LEN + UDP_HEADER_LEN + payload.len() > MAX_PACKET =>
+            {
                 self.last_fragmented = self.last_fragmented.wrapping_add(1);
-                large_ipv6(from, to, payload, self.last_fragmented)
+                fragmented_ipv6(from, to, payload, self.last_fragmented)
+            }
+            (SocketAddr::V4(_), SocketAddr::V4(_)) | (SocketAddr::V6(_), SocketAddr::V6(_)) => {
+                whole(from, to, payload)
             }
             _ => None,
         };
         let Some(sockets) = sockets else {
             return false;
         };
-        self.large.push(Large {
+        while !self.has_room(port, payload.len()) {
+            let waiting = |reply: &Reply| reply.port == port && reply.waiting.is_some();
+            let Some(oldest) = self.replies.iter().position(waiting) else {
+                return false;
+            };
+            self.replies.remove(oldest);
+        }
+        self.replies.push(Reply {
             port,
             len: payload.len(),
             sockets,
+            waiting: None,
         });
         true
+    }
+
+    /// Whether `port` can queue another reply, of `len` bytes.
+    fn has_room(&self, port: u16, len: usize) -> bool {
+        let queued = || self.replies.iter().filter(|reply| reply.port == port);
+        let bytes: usize = queued().map(|reply| reply.len).sum();
+        queued().count() < UDP_DATAGRAMS && bytes + len <= UDP_BUFFER
     }
 
     /// What `frame` is to the stack. Only a frame the stack can decide on
@@ -652,57 +656,55 @@ impl Stack {
         if port == 0 || self.udp.contains_key(&port) {
             return;
         }
-        let buffer = || {
-            udp::PacketBuffer::new(
-                vec![udp::PacketMetadata::EMPTY; UDP_DATAGRAMS],
-                vec![0; UDP_BUFFER],
-            )
-        };
-        let mut socket = udp::Socket::new(buffer(), buffer());
+        // Each reply has a socket of its own.
+        let mut socket = udp::Socket::new(udp_buffer(UDP_DATAGRAMS, UDP_BUFFER), udp_buffer(0, 0));
         if socket.bind(port).is_ok() {
             self.udp.insert(port, self.sockets.add(socket));
         }
     }
 }
 
-/// A UDP datagram for the guest that is larger than one frame.
-struct Large {
+/// A UDP datagram for the guest.
+struct Reply {
     /// The port it is from.
     port: u16,
     /// The bytes of its payload.
     len: usize,
     /// The one socket that sends it, apart from the stack's others, so that
-    /// smoltcp can send all of it before it sends another.
+    /// smoltcp can send all of it before it sends another, and holds up no
+    /// other while it waits for the guest's address.
     sockets: SocketSet<'static>,
+    /// The first poll that didn't send it, because it waits for the guest's
+    /// address.
+    waiting: Option<Instant>,
 }
 
-/// What smoltcp needs to know to send a datagram from `from` to `to`.
-fn metadata(from: SocketAddr, to: SocketAddr) -> udp::UdpMetadata {
-    udp::UdpMetadata {
+/// A buffer for up to `datagrams` UDP datagrams, of `bytes` in all.
+fn udp_buffer(datagrams: usize, bytes: usize) -> udp::PacketBuffer<'static> {
+    udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; datagrams], vec![0; bytes])
+}
+
+/// The socket of a [`Reply`] that sends `payload` as one packet, which
+/// smoltcp fragments over IPv4. `None` if it is more than a datagram holds,
+/// or to no port or address.
+fn whole(from: SocketAddr, to: SocketAddr, payload: &[u8]) -> Option<SocketSet<'static>> {
+    u16::try_from(IPV4_HEADER_LEN + UDP_HEADER_LEN + payload.len()).ok()?;
+    let mut socket = udp::Socket::new(udp_buffer(0, 0), udp_buffer(1, payload.len()));
+    socket.bind(from.port()).ok()?;
+    let metadata = udp::UdpMetadata {
         local_address: Some(from.ip().into()),
         ..to.into()
-    }
-}
-
-/// The socket of a [`Large`] that sends `payload` over IPv4, which smoltcp
-/// fragments. `None` if it is more than a datagram holds.
-fn large_ipv4(from: SocketAddr, to: SocketAddr, payload: &[u8]) -> Option<SocketSet<'static>> {
-    u16::try_from(IPV4_HEADER_LEN + UDP_HEADER_LEN + payload.len()).ok()?;
-    let buffer = |datagrams, bytes| {
-        udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; datagrams], vec![0; bytes])
     };
-    let mut socket = udp::Socket::new(buffer(0, 0), buffer(1, payload.len()));
-    socket.bind(from.port()).ok()?;
-    socket.send_slice(payload, metadata(from, to)).ok()?;
+    socket.send_slice(payload, metadata).ok()?;
     let mut sockets = SocketSet::new(Vec::new());
     sockets.add(socket);
     Some(sockets)
 }
 
-/// The socket of a [`Large`] that sends `payload` over IPv6, in fragments
+/// The socket of a [`Reply`] that sends `payload` over IPv6, in fragments
 /// with `ident`, made here because smoltcp can't. `None` if it is more than
 /// a datagram holds, or to no port or address, as smoltcp refuses to send.
-fn large_ipv6(
+fn fragmented_ipv6(
     from: SocketAddrV6,
     to: SocketAddrV6,
     payload: &[u8],

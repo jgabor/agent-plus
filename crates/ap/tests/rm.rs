@@ -229,20 +229,16 @@ fn rm_removes_the_agent_s_persisted_state_and_no_other() {
 
 // spec(ap rm): `ap rm <agent>` removes an agent and its persisted state.
 #[test]
-fn rm_removes_persisted_state_the_agent_made_read_only() {
+fn rm_removes_persisted_state_in_a_directory_you_can_t_write_to() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("read-only-state");
     let store = scratch.store();
     let dir = scratch.project("one", SIMPLE, "one");
     scratch.build(&dir, SIMPLE_GRANTS);
-    // The share server applies the guest's modes on the host: Go makes each
-    // module it downloads read-only, and overlayfs makes its work directory
-    // with no permissions at all.
+    // The agent's `chmod` is only a record, and a run makes each directory
+    // of the state 0700, but something else on the host can change a mode.
     let home = ap::store::home(&store, "one").unwrap();
-    for (path, mode) in [
-        ("upper/go/pkg/mod/example.com/m@v1", 0o555),
-        ("work/work", 0),
-    ] {
+    for (path, mode) in [("upper/read-only", 0o555), ("upper/closed", 0)] {
         let made = home.join(path);
         fs::create_dir_all(&made).unwrap();
         fs::write(made.join("file"), "").unwrap();

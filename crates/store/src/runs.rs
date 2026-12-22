@@ -516,8 +516,6 @@ impl Runs {
     /// Throws away the pending changes of the run with this name, if it has
     /// any. What a killed `ap apply` left in your share stays, and nothing
     /// names it once this returns, so `ap` removes that first.
-    /// A run's copy of your `.git` keeps your modes, so a directory you
-    /// can't write to is made writable first.
     pub fn discard(&self, name: &str) -> io::Result<()> {
         check_run_name(name)?;
         match remove_tree(self.pending.join(name)) {
@@ -700,8 +698,8 @@ fn port(text: &str) -> Option<u16> {
 }
 
 /// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
-/// does, following no symlink. A directory you can't write to, such as one
-/// the guest made read-only through a share, is made writable first.
+/// does, following no symlink. A directory you can't write to is made
+/// writable first, because a run's copy of your `.git` keeps your modes.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
     let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {

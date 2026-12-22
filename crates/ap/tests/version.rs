@@ -18,6 +18,18 @@ fn version_prints_the_name_and_version() {
     );
 }
 
+/// Every check builds `ap` with the pinned toolchain, so nothing proves that
+/// an older one works.
+#[test]
+fn an_older_rust_than_the_pinned_one_is_refused() {
+    let pins = include_str!("../../../rust-toolchain.toml");
+    let version = env!("CARGO_PKG_RUST_VERSION");
+    assert!(
+        pins.contains(&format!("\nchannel = \"{version}\"\n")),
+        "`rust-version` is {version:?}, and rust-toolchain.toml pins:\n{pins}"
+    );
+}
+
 #[test]
 fn anything_else_prints_usage_and_exits_2() {
     for args in [&[][..], &["--nope"][..], &["--version", "x"][..]] {

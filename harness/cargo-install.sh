@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+# Runs the `cargo install` command that the README's Install section gives,
+# with this tree in place of the repository's URL, and boots a guest with the
+# `ap` that it installs. Cargo builds the commit that the tree is at.
+#
+# Cargo reads the configuration of each directory above `CARGO_HOME`, so the
+# new one is outside the tree, as a user's is. It has no other variable of the
+# caller's. rustup reads the toolchain from the tree.
+
+url=https://github.com/jgabor/agent-plus
+tree=$(cd "$(dirname "$0")/.." && pwd)
+
+# The command's lines, from the one fence that starts one.
+if ! command=$(awk '
+  /^```/ { fenced = !fenced; open = 0; next }
+  !fenced && /^#/ { install = $0 == "### Install" }
+  install && fenced && /^cargo install / { found++; open = 1 }
+  open { print; open = /\\$/ }
+  END { exit found != 1 }
+' "$tree/README.md"); then
+  echo "README.md's Install section doesn't have one \`cargo install\` command" >&2
+  exit 1
+fi
+case $command in
+  *" --git $url "*) ;;
+  *)
+    echo "the README's command doesn't install from $url: $command" >&2
+    exit 1
+    ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$work/home" "$work/steps"
+
+cd "$tree"
+env -i \
+  HOME="$work/home" \
+  PATH="$PATH" \
+  CARGO_HOME="$work/cargo" \
+  CARGO_TARGET_DIR="$work/target" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+  tree="$tree" \
+  sh -euc "${command%%"$url"*}\"file://\$tree\"${command#*"$url"}"
+
+# The journey's steps that boot a guest, and that run a command in it.
+cd "$work/steps"
+for step in 03-boot 04-exec; do
+  env -i HOME="$work/home" PATH="$work/cargo/bin:/usr/bin:/bin" \
+    sh "$tree/harness/journey/$step.sh"
+done

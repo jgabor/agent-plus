@@ -1267,6 +1267,52 @@ fn gate_without_t2_and_only_t2_partition_plain_gate_without_overlap() {
     );
 }
 
+/// The runner gate runs one harness's program in a job of its own, and the
+/// rest of T2 in another, so each program runs in exactly one of the two.
+#[test]
+fn only_t2_with_a_harness_and_without_it_partition_the_t2_programs() {
+    let root = packages("t2-harness-partition", &[("t2", "")]);
+    let programs = ["src/lib.rs", "tests/alpha.rs", "tests/beta.rs"];
+    for program in programs {
+        let source = format!(
+            "#[test]\nfn runs() {{\n    let ran = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../ran\");\n    std::fs::write(ran.join(\"{}\"), \"\").unwrap();\n}}\n",
+            program.replace('/', "-")
+        );
+        common::write(&root, &format!("t2/{program}"), &source);
+    }
+    formatted_repository(&root);
+    let ran = |args: &[&str]| {
+        let directory = root.join("ran");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir(&directory).unwrap();
+        let output = xtask(&root, &[&["gate", "--only-t2"], args].concat());
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "pass t2\ngate: pass\n");
+        let mut ran: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        ran.sort();
+        ran
+    };
+    assert_eq!(ran(&[]), ["src-lib.rs", "tests-alpha.rs", "tests-beta.rs"]);
+    assert_eq!(ran(&["alpha"]), ["tests-alpha.rs"]);
+    assert_eq!(
+        ran(&["--without", "alpha"]),
+        ["src-lib.rs", "tests-beta.rs"]
+    );
+
+    // A name that no program has would otherwise pass with no test run, or
+    // leave nothing out.
+    for args in [&["gamma"][..], &["--without", "gamma"]] {
+        let output = xtask(&root, &[&["gate", "--only-t2"], args].concat());
+        assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+        let error = stderr(&output);
+        assert!(error.contains("`gamma`"), "{error}");
+        assert!(error.contains("alpha and beta"), "{error}");
+    }
+}
+
 #[test]
 fn gate_only_t2_syncs_guest_and_harness_stores_and_reports_t2_failures() {
     let body = "let kernel = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../target/guest/vmlinux\");\n    assert_eq!(std::fs::read_to_string(&kernel).unwrap(), \"kernel\\n\");\n    assert_eq!(std::fs::read_to_string(&cached).unwrap(), \"harness\\n\");";

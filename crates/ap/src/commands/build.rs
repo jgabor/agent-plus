@@ -27,9 +27,9 @@
 //! from there, on every build, to find two with one name. When a `REPO`'s
 //! layer finds that its source needs your credentials, a `SKILL` or a
 //! `PLUGIN` from the same repository is fetched again with them, and the
-//! layers are planned again. Each `MCP` with a local source is a layer that captures its
-//! directory, as `ap::add` says, and the harness configuration holds the
-//! servers of every `MCP` line, in the file the adapter manages. Each
+//! layers are planned again. Each `MCP` with a local source is a layer that
+//! captures its directory, as `ap::add` says, and the harness configuration
+//! holds the servers of every `MCP` line, in the file the adapter manages. Each
 //! `PLUGIN` is a layer that puts its plugins, each in the harness's own
 //! format, where the adapter keeps them, as `ap::add` says, and the harness
 //! configuration turns them on for a harness that reads that from a file. A
@@ -2986,12 +2986,12 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
 }
 
 /// What the lock pins for each `REPO`, `SKILL`, and `PLUGIN` with a remote
-/// source, in line order, one for each repository and ref. A source the lock doesn't
-/// pin resolves, and its commit is fetched into the download cache `cache`,
-/// with your git credentials if `approving` approves them. So is the commit
-/// of each `SKILL` and `PLUGIN` that the cache doesn't hold, with your
-/// credentials when the source needs them. An error comes with its line, and a refusal of
-/// your credentials with none.
+/// source, in line order, one for each repository and ref. A source the lock
+/// doesn't pin resolves, and its commit is fetched into the download cache
+/// `cache`, with your git credentials if `approving` approves them. So is the
+/// commit of each `SKILL` and `PLUGIN` that the cache doesn't hold, with your
+/// credentials when the source needs them. An error comes with its line, and
+/// a refusal of your credentials with none.
 fn settle_sources(
     instructions: &[Instruction],
     lock: &Lock,

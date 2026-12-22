@@ -11568,9 +11568,11 @@ fn a_private_repository_that_an_entry_names_asks_for_your_credentials_too() {
         message.contains(&format!("\n  {}", grant(&hidden))),
         "{message}"
     );
+    // `git` asks for the marketplace without them, and then with them. A
+    // request for the other repository would be the last one, without them.
     let sent = private.authorizations().split_off(before);
     assert!(
-        sent.iter().all(Option::is_some),
+        matches!(sent.last(), Some(Some(_))),
         "{hidden} was asked first: {sent:?}"
     );
     assert_eq!(source_lines(&dir), locked);

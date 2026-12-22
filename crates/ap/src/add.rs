@@ -438,7 +438,7 @@ impl Layer {
     /// commit's tree below the source's subdirectory, as [`source::Tree`]
     /// reads it, which bounds what the remote sends. An error names the
     /// repository that it is about.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is one part of the read")]
     pub fn remote_plugins(
         remote: &agentfile::Remote,
         locked: &crate::lock::Source,

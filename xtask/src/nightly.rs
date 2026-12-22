@@ -31,6 +31,11 @@ pub const SECONDS: u64 = 6600;
 pub const SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_SECONDS";
 /// The report's share: building and posting it, the status, and the roadmap.
 const REPORT_SECONDS: u64 = 600;
+/// Runs the README's `cargo install` command, and boots a guest with the `ap`
+/// that it installs.
+const CARGO_INSTALL_SCRIPT: &str = "harness/cargo-install.sh";
+/// The limit for that script, which downloads and builds `ap` from nothing.
+const CARGO_INSTALL_SECONDS: u64 = 900;
 /// Journey steps that build each harness at its pin. Given `channel`, each
 /// builds its harnesses from their channels instead, which is this job's check
 /// of the newest releases.
@@ -116,6 +121,9 @@ pub fn run() -> Result<Verdict, Problem> {
     checks.push(("t2", t2));
     hold.between()?;
     checks.push(("release", release(&root)));
+    hold.between()?;
+    let installed = cargo_install(&root, &hold, deadline).transpose();
+    checks.push(("cargo-install", installed.map_or(SKIP, state)));
     hold.between()?;
     let (harnessed, channels) = channels(&root);
     checks.push(("harnesses", harnessed));
@@ -316,6 +324,28 @@ fn tests(root: &Path, package: &str, extra: &[&str]) -> &'static str {
     let args = [&["test", "--locked", "--package", package], extra].concat();
     let passed = gate::cargo_passes(root, &args);
     state(passed.map(|passed| if passed { Verdict::Pass } else { Verdict::Fail }))
+}
+
+/// Whether the README's `cargo install` command builds an `ap` that boots a
+/// guest, or `None` when the workspace has no script for it.
+fn cargo_install(
+    root: &Path,
+    hold: &lock::Hold,
+    deadline: limit::Deadline,
+) -> Result<Option<Verdict>, Problem> {
+    if !root.join(CARGO_INSTALL_SCRIPT).exists() {
+        return Ok(None);
+    }
+    let seconds = deadline.limit(CARGO_INSTALL_SECONDS)?;
+    let script = [CARGO_INSTALL_SCRIPT.to_string()];
+    let finished = limit::run(hold, root, Path::new("/bin/sh"), &script, &[], seconds)?;
+    if finished.timed_out {
+        eprintln!("cargo-install: the script ran past its {seconds} second limit");
+    }
+    Ok(Some(match finished.status.success() {
+        true => Verdict::Pass,
+        false => Verdict::Fail,
+    }))
 }
 
 /// Builds each harness from its channel, with the real download, and checks

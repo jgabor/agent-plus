@@ -2253,16 +2253,22 @@ does the following on `main`:
    that passes deletes it once it has stopped or failed. A tree without the
    setup script skips the check.
 3. Run the gate with T2, the ignored t1 tests that download from a real
-   release, the check of each harness's channel, T3, the journey, fuzzing,
-   and mutation testing. T2 and journey steps 8, 19, and 22 test the
-   harnesses at their pins, and the channel check runs each of their scripts
-   to test the newest release of each. The `mcp`
-   check reads the releases and the dated folders under `schema/` of the MCP
-   project's repository. It fails when a version there, release candidates
-   included, is newer than every version that the guest's MCP server lists,
-   and the job's log names the version and links its changelog. When the
-   repository can't be reached, the log says so, and the check is skipped. One
-   that answers without those releases or folders fails it.
+   release, the README's `cargo install` command, the check of each harness's
+   channel, T3, the journey, fuzzing, and mutation testing. The
+   `cargo-install` check runs `harness/cargo-install.sh`, with a limit of 15
+   minutes. The script takes the command from the README's own text, and puts
+   the tree in place of the URL. It runs it with a new `CARGO_HOME`, so
+   Cargo downloads and builds `ap` from nothing, which is too slow for a
+   merge. Then it runs journey steps 3 and 4 on what the command installed.
+   T2 and journey steps 8, 19, and 22 test the harnesses at their pins, and
+   the channel check runs each of their scripts to test the newest release of
+   each. The `mcp` check reads the releases and the dated folders under
+   `schema/` of the MCP project's repository. It fails when a version there,
+   release candidates included, is newer than every version that the guest's
+   MCP server lists, and the job's log names the version and links its
+   changelog. When the repository can't be reached, the log says so, and the
+   check is skipped. One that answers without those releases or folders fails
+   it.
 4. If the gate failed, file an issue, bisect from the newest commit with a
    passing `xtask/nightly` to this one, and open a revert PR for the first bad
    commit. The revert is an exact inverse, apart from keeping the reverted

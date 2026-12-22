@@ -5,9 +5,10 @@ set -eu
 # with this tree in place of the repository's URL, and boots a guest with the
 # `ap` that it installs. Cargo builds the commit that the tree is at.
 #
-# Cargo reads the configuration of each directory above `CARGO_HOME`, so the
-# new one is outside the tree, as a user's is. It has no other variable of the
-# caller's. rustup reads the toolchain from the tree.
+# Cargo reads the configuration in each directory above `CARGO_HOME`. A user's
+# isn't in this tree, so the new one is outside it, and no setting of the
+# tree's or the caller's can hide what the command lacks. rustup still takes
+# the toolchain from the tree, which has the target.
 
 url=https://github.com/jgabor/agent-plus
 tree=$(cd "$(dirname "$0")/.." && pwd)

@@ -387,22 +387,20 @@ impl Layer {
         Ok((layer, plugins.read))
     }
 
-    /// As [`Layer::plugins_limited`], for a `PLUGIN` whose source is `remote`
-    /// and resolved to `commit`, read from the bare repository `fetched`,
-    /// which your credentials fetched if `credentials`. The plugins are read
-    /// from the commit's tree below the source's subdirectory, as
+    /// As [`Layer::plugins_limited`], for a `PLUGIN` whose source is `remote`,
+    /// which the lock pins as `locked`, read from the bare repository
+    /// `fetched`, which holds its commit. The plugins are read from the commit's tree below the source's subdirectory, as
     /// [`source::Tree`] reads it, which bounds what the remote sends.
-    #[allow(clippy::too_many_arguments)]
     pub fn remote_plugins(
         remote: &agentfile::Remote,
-        commit: &git::Id,
+        locked: &crate::lock::Source,
         names: &[String],
-        credentials: bool,
         fetched: &Path,
         harness: Harness,
         first: usize,
         limit: Option<usize>,
     ) -> io::Result<(Layer, Vec<ReadPlugin>)> {
+        let commit = &locked.resolved.commit;
         let (tree, entries) = Tree::read(remote, commit, fetched, limit)?;
         let plugins = read_plugins(
             Origin::Commit(&tree),
@@ -422,7 +420,7 @@ impl Layer {
                 field(hash, tree.url().as_bytes());
                 field(hash, &commit.0);
                 field(hash, tree.subdirectory().as_bytes());
-                hash.update(&[u8::from(credentials)]);
+                hash.update(&[u8::from(locked.credentials)]);
                 field_each(hash, names);
             },
         );
@@ -1006,7 +1004,9 @@ fn read_listed<'a>(files: &BTreeMap<String, Option<&'a Data>>, path: &str) -> io
     match files.get(path) {
         Some(Some(data)) => Ok(data),
         Some(None) => Err(io::Error::other("it is a symlink")),
-        None if (path.match_indices('/')).any(|(at, _)| files.get(&path[..at]) == Some(&None)) => {
+        None if (path.match_indices('/'))
+            .any(|(at, _)| matches!(files.get(&path[..at]), Some(None))) =>
+        {
             Err(io::Error::other("it is in a folder that is a symlink"))
         }
         None => Err(io::ErrorKind::NotFound.into()),

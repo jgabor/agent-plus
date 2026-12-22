@@ -2245,9 +2245,8 @@ fn plan(
                 };
                 let layer = add::Layer::remote_plugins(
                     remote,
-                    &locked.resolved.commit,
+                    locked,
                     &plugin.names,
-                    locked.credentials,
                     &fetched,
                     harness,
                     first,

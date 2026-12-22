@@ -367,7 +367,7 @@ enum Served {
     /// The host's own files, read-only or read-write.
     Direct(Share),
     /// A copy-on-write share, or a share of kept state.
-    CopyOnWrite(cow::Cow),
+    CopyOnWrite(Box<cow::Cow>),
 }
 
 /// The request's fields that every answer depends on.
@@ -1530,14 +1530,18 @@ impl Server {
                             Err(io::Error::other("a share of kept state is a directory"))
                         }
                         Mode::CopyOnWrite(pending) => {
-                            cow::Cow::new(directory, file, pending, owner).map(Served::CopyOnWrite)
+                            cow::Cow::new(directory, file, pending, owner)
+                                .map(Box::new)
+                                .map(Served::CopyOnWrite)
                         }
-                        Mode::State => {
-                            cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite)
-                        }
+                        Mode::State => cow::Cow::state(directory, None, owner)
+                            .map(Box::new)
+                            .map(Served::CopyOnWrite),
                         Mode::Names(names) => {
                             let names = Some(names.into_parts());
-                            cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
+                            cow::Cow::state(directory, names, owner)
+                                .map(Box::new)
+                                .map(Served::CopyOnWrite)
                         }
                         mode => {
                             let place = root_place(&directory);

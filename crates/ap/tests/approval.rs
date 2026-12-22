@@ -701,11 +701,8 @@ fn a_link_to_a_file_its_directory_doesnt_build_is_an_error() {
 /// An agent that `ap run` checks as far as its shares.
 const SHARED: &str = "AGENT claude\nOS minimal\nNETWORK -\nSHARE ./data\n";
 
-/// What a run says once its shares pass their checks.
-const SHARES_CHECKED: &str = "`SHARE` is not built yet";
-
-/// What a run with `ro` and `rw` shares says once they pass their checks,
-/// when it reads the stand-in for the `OS minimal` layer.
+/// What a run says once its shares pass their checks, when it reads the
+/// stand-in for the `OS minimal` layer.
 const PAST_CHECKS: &str = "can't read the layer for OS minimal";
 
 // spec(SHARE): If it now resolves somewhere you haven't approved, the run asks for approval again (see [Grants](#grants)).
@@ -713,6 +710,7 @@ const PAST_CHECKS: &str = "can't read the layer for OS minimal";
 // spec(SHARE): A `<src>` outside the build context, and any `rw` share, is a [grant](#grants).
 // spec(Grants): Without a terminal, a build or run that needs approval fails.
 // spec(Grants): What you approve then is added to the Agentfile's approval, so the next run doesn't ask.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_share_that_now_resolves_outside_asks_again_at_run() {
     let scratch = Scratch::new("share-moved");
@@ -721,11 +719,7 @@ fn a_share_that_now_resolves_outside_asks_again_at_run() {
     let run = ["run", "notes", "-p", "hi"];
     let checked = scratch.on_terminal(&dir, &run, "n\n");
     assert_eq!(checked.code, Some(125), "{}", checked.screen);
-    assert!(
-        checked.screen.contains(SHARES_CHECKED),
-        "{}",
-        checked.screen
-    );
+    assert!(checked.screen.contains(PAST_CHECKS), "{}", checked.screen);
     assert!(!checked.screen.contains("Approve"), "{}", checked.screen);
 
     // `data` becomes a link to a file outside the build context.
@@ -754,24 +748,16 @@ fn a_share_that_now_resolves_outside_asks_again_at_run() {
         "{}",
         refused.screen
     );
-    assert!(
-        !refused.screen.contains(SHARES_CHECKED),
-        "{}",
-        refused.screen
-    );
+    assert!(!refused.screen.contains(PAST_CHECKS), "{}", refused.screen);
 
     let approved = scratch.on_terminal(&dir, &run, "y\n");
     assert_eq!(approved.code, Some(125), "{}", approved.screen);
-    assert!(
-        approved.screen.contains(SHARES_CHECKED),
-        "{}",
-        approved.screen
-    );
+    assert!(approved.screen.contains(PAST_CHECKS), "{}", approved.screen);
     let path = format!("PATH {}\n", secret.display());
     assert!(scratch.approved(&dir).unwrap().contains(&path));
     // The approval is kept, so the next run doesn't ask.
     let again = scratch.on_terminal(&dir, &run, "n\n");
-    assert!(again.screen.contains(SHARES_CHECKED), "{}", again.screen);
+    assert!(again.screen.contains(PAST_CHECKS), "{}", again.screen);
     assert!(!again.screen.contains("Approve"), "{}", again.screen);
 }
 

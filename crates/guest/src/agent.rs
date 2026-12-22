@@ -115,7 +115,7 @@
 //! user through a Unix socket, and the guest kernel has none. So the init
 //! starts its own program as [`AS_AGENT`], which becomes `agent` in
 //! [`exec_as_agent`] and then execs the harness, or as [`EXEC_AS_AGENT`]
-//! for a command beside it.
+//! for a command beside it, or as [`EXEC_OFFLINE`] for one with no network.
 
 use crate::antigravity::Transcripts;
 use crate::claude_trace;
@@ -196,6 +196,9 @@ pub const AS_AGENT: &str = "ap-as-agent";
 /// The name the init's own program runs under to start a command beside the
 /// harness.
 pub const EXEC_AS_AGENT: &str = "ap-exec-as-agent";
+/// The name the init's own program runs under to start a command beside the
+/// harness that has no network.
+pub const EXEC_OFFLINE: &str = "ap-exec-offline";
 /// The init's own program, which exec can reach after the root moves.
 const SELF: &str = "/proc/self/exe";
 /// Where the init binds its own program for a harness that opens a URL. It
@@ -1515,6 +1518,14 @@ pub fn exec_as_agent(argv: &[OsString]) -> io::Error {
     Command::new(program).args(args).uid(ID).gid(ID).exec()
 }
 
+/// Leaves the guest's network, and then does what [`exec_as_agent`] does.
+pub fn exec_offline(argv: &[OsString]) -> io::Error {
+    match linux::leave_network() {
+        Ok(()) => exec_as_agent(argv),
+        Err(error) => error,
+    }
+}
+
 /// Adds the user `agent` to the root at `root`, unless it has one, and gives
 /// it its home directory and the directories directly in it, such as the
 /// harness configuration directories its adapter makes, so the harness can
@@ -1701,12 +1712,14 @@ struct ReplayRun {
     snapshot: Option<replay::Snapshot>,
 }
 
-/// Builds the ACP server command for `replay` as `agent` in `context`.
+/// Builds the ACP server command for `replay` as `agent` in `context`, with no
+/// network, because a harness reports to its maker as it starts.
 fn replay_command(replay: &Replay, context: &Context) -> Command {
     let mut command = beside_harness(
         replay.argv.iter().map(|arg| OsStr::from_bytes(arg)),
         context,
     );
+    command.arg0(EXEC_OFFLINE);
     for (key, value) in &replay.env {
         let key = OsStr::from_bytes(key);
         match value {

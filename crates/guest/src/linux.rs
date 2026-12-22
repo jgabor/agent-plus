@@ -88,6 +88,7 @@ const SIOCSIFADDR: c_ulong = 0x8916;
 const SIOCSIFNETMASK: c_ulong = 0x891c;
 const SIOCGIFINDEX: c_ulong = 0x8933;
 const IFF_UP: c_short = 1;
+const CLONE_NEWNET: c_int = 0x4000_0000;
 const RTF_UP: u16 = 1;
 const RTF_GATEWAY: u16 = 2;
 const RESOLVER: &str = "/etc/resolv.conf";
@@ -195,6 +196,7 @@ unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn dup2(fd: c_int, target: c_int) -> c_int;
+    fn unshare(flags: c_int) -> c_int;
 }
 
 /// The running Linux kernel.
@@ -887,6 +889,14 @@ pub fn take_terminal() -> io::Result<()> {
         checked(ioctl(0, TIOCSCTTY, 0 as c_ulong))?;
     }
     Ok(())
+}
+
+/// Moves this process to a network of its own, which has a loopback and
+/// nothing else, so it and what it starts connect nowhere.
+pub fn leave_network() -> io::Result<()> {
+    // SAFETY: `unshare` takes no pointer.
+    checked(unsafe { unshare(CLONE_NEWNET) })?;
+    bring_up(&datagram_socket(AF_INET)?, LOOPBACK)
 }
 
 /// Waits until the link's IPv6 address can be used. The kernel finishes

@@ -86,10 +86,14 @@ fn main() -> ExitCode {
         // The harness never started, so this is `ap`'s failure, not its.
         return ExitCode::from(125);
     }
-    if program.as_deref() == Some(OsStr::new(guest::agent::EXEC_AS_AGENT)) {
+    let offline = program.as_deref() == Some(OsStr::new(guest::agent::EXEC_OFFLINE));
+    if offline || program.as_deref() == Some(OsStr::new(guest::agent::EXEC_AS_AGENT)) {
         // The guest's init started this to become `agent` and exec a command
         // beside the harness, which fails as a shell's would.
-        let error = guest::agent::exec_as_agent(&args);
+        let error = match offline {
+            true => guest::agent::exec_offline(&args),
+            false => guest::agent::exec_as_agent(&args),
+        };
         let name = args.first().map(|name| name.to_string_lossy());
         let name = name.unwrap_or_default();
         output::eprintln(format_args!("ap exec: {name}: {error}"));

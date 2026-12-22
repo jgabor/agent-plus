@@ -2452,6 +2452,8 @@ PLUGIN anthropics/claude-plugins-official context7 github
   marketplace is an error that lists its plugins.
 - A subdirectory that a remote source's commit doesn't have is an error that
   names it.
+- `ap build` does not fetch a remote source's submodules, so the plugin is
+  installed without their files.
 
 Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error
 that names the source.

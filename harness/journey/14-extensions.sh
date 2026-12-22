@@ -3,7 +3,8 @@ set -eu
 
 # Builds one agent for Claude Code and one for Codex, each with a local
 # `PLUGIN` written for the other harness, a `PLUGIN` from GitHub, a local
-# `SKILL`, and a local `MCP` source. Each server is a shell script, because `OS minimal` has no Node.
+# `SKILL`, and a local `MCP` source. Each server is a shell script, because
+# `OS minimal` has no Node.
 # Then it starts each harness with no credentials, as step 8 does, and reads
 # what the harness lists before sign-in. Each harness is built at the version
 # that `crates/t2/harnesses.lock` pins, which step 8 downloaded already.

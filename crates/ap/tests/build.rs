@@ -11060,6 +11060,7 @@ fn plugin_remote(scratch: &Scratch, path: &str, fill: impl FnOnce(&Path)) -> Rem
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
 // spec(PLUGIN): At the root of a remote source, that is the repository's name.
+// spec(PLUGIN): `ap build` does not fetch a remote source's submodules, so the plugin is installed without their files.
 // spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
 // spec(Sources): `ap build` fetches a remote source, which is any form but a local path, with the `git` on your host.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
@@ -11068,6 +11069,16 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
     let scratch = Scratch::new("plugin-remote");
     let mut remote = plugin_remote(&scratch, "plugged/tidy", |work| claude_plugin(work, None));
     let url = remote.url.clone();
+    // A submodule that a fetch could get, because it is the repository itself.
+    let module = format!("[submodule \"shared\"]\n\tpath = skills/shared\n\turl = {url}\n");
+    fs::write(remote.work.join(".gitmodules"), module).unwrap();
+    common::repo::run(&remote.work, &["add", ".gitmodules"]);
+    let gitlink = format!("160000,{},skills/shared", remote.commits[0]);
+    common::repo::run(
+        &remote.work,
+        &["update-index", "--add", "--cacheinfo", &gitlink],
+    );
+    remote.advance("two, with a submodule\n");
     let label = format!("PLUGIN {url}");
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     let out = scratch.build(&dir, &[]);
@@ -11084,6 +11095,7 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
         paths,
         [
             ".claude-plugin/plugin.json",
+            ".gitmodules",
             ".mcp.json",
             "README.md",
             "commands/hello.md",
@@ -11478,11 +11490,12 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
 }
 
 /// Each skill of the plugin is in a hidden folder of the one before it, where
-/// Codex doesn't look for a skill, and the last one holds 33480 files. The manifest names each as a skill of its own, so a
-/// rendering for Codex has a copy of the last one in each. `ap` counts the
-/// copies before it makes them, so 40 would take more than a layer may. 10
-/// fit there, but `ap` lists them to look for the skills that Codex finds in a
-/// plugin with a hook, and counts their paths first.
+/// Codex doesn't look for a skill, and the last one holds 33480 files. The
+/// manifest names each as a skill of its own, so a rendering for Codex has a
+/// copy of the last one in each. `ap` counts the copies before it makes them,
+/// so 40 would take more than a layer may. 10 fit there, but `ap` lists them
+/// to look for the skills that Codex finds in a plugin with a hook, and counts
+/// their paths first.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]

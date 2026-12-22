@@ -1199,6 +1199,66 @@ fn protected_names_match_without_regard_to_case() {
     assert_eq!(fs::read(tree.root.join("dir/Agentfile.")).unwrap(), b"host");
 }
 
+// spec(SHARE): A second name in the same directory for one of these entries is protected as that entry is, such as `AGENTF~1`, the short name that vfat gives `Agentfile`.
+#[test]
+fn another_name_of_a_protected_entry_is_protected_beside_it() {
+    let tree = protected_tree("short-names");
+    let bare = tree.root.join("bare");
+    fs::create_dir_all(bare.join("objects")).unwrap();
+    fs::create_dir(bare.join("refs")).unwrap();
+    fs::write(bare.join("HEAD"), b"host").unwrap();
+    // A second name that a hard link gives leads to the same file, as a
+    // short name on vfat does. `bind.rs` has names with a link count of one.
+    let short = [
+        ("", "Agentfile", "AGENTF~1"),
+        ("", "Agentfile.lock", "AGENTF~1.LOC"),
+        ("worktree", ".git", "GIT~1"),
+        (".git", "config", "CONFIG~2"),
+        (".git", "config.worktree", "CONFIG~1.WOR"),
+        (".git/worktrees/wt", "commondir", "COMMON~1"),
+        (".git/worktrees/wt", "gitdir", "GITDIR~1"),
+        ("bare", "HEAD", "HEAD~1"),
+    ];
+    for (dir, name, short) in short {
+        let dir = tree.root.join(dir);
+        fs::hard_link(dir.join(name), dir.join(short)).unwrap();
+    }
+    let mut guest = Guest::with(&tree.root, Mode::ReadWrite);
+    let away = guest.walk("dir").unwrap();
+    for (dir, name, short) in short {
+        let parent = match dir {
+            "" => 1,
+            dir => guest.walk(dir).unwrap(),
+        };
+        let path = tree.root.join(dir).join(short);
+        let short = short.as_bytes();
+        assert_eq!(guest.remove(UNLINK, parent, short), EPERM, "{path:?}");
+        assert_eq!(
+            guest.rename(parent, short, away, b"moved", 0),
+            EPERM,
+            "{path:?}"
+        );
+        for (from, old, to, new) in [
+            (away, &b"nested.txt"[..], parent, short),
+            (parent, short, away, b"nested.txt"),
+        ] {
+            let exchanged = guest.rename(from, old, to, new, RENAME_EXCHANGE);
+            assert_eq!(exchanged, EPERM, "{path:?}");
+        }
+        // Files land over a bare repository's `HEAD`, as git writes it.
+        if name != "HEAD" {
+            let replaced = guest.rename(away, b"nested.txt", parent, short, 0);
+            assert_eq!(replaced, EPERM, "{path:?}");
+        }
+        assert_eq!(guest.create(parent, short, 0), Err(EPERM), "{path:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"host", "{path:?}");
+    }
+    // A name that only looks like a short one is the agent's to change.
+    fs::write(tree.root.join("AGENTF~2"), b"host").unwrap();
+    guest.overwrite("AGENTF~2", b"agent").unwrap();
+    assert_eq!(guest.remove(UNLINK, 1, b"AGENTF~2"), 0);
+}
+
 // spec(SHARE): File locks pass through to the host.
 // spec(SHARE): A lock that would wait for another holder fails at once with an `Operation not supported` error, because the agent's machine waits for each answer from your host.
 #[test]

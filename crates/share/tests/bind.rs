@@ -1,8 +1,11 @@
 //! A share whose root holds a bind mount. Past the top of a bind mount, the
 //! kernel reads a file's path as `/`, so the path of a file the host moved
-//! there starts with the path of a root that is `/`. So the server below
-//! serves `/`, and a file there is past the top of the mount the agent
-//! found it through, where no name it knows leads to it.
+//! there starts with the path of a root that is `/`. So one test serves
+//! `/`, and a file there is past the top of the mount the agent found it
+//! through, where no name it knows leads to it.
+//!
+//! A bind mount also gives a file or a directory a second name with no
+//! second link, as vfat's short names do.
 //!
 //! Its tests read the whole tree, because they mount file systems, which
 //! `confine` can't allow.
@@ -17,17 +20,18 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 
-/// The directory to bind, and where, for the server's process.
+/// The share's mode, its root, and each path to bind and where, one to a
+/// line, for the server's process.
 const ARGS: &str = "AP_SHARE_BIND_ARGS";
 
-/// The share server's process, when the test below starts this program
+/// The share server's process, when a test below starts this program
 /// again with [`ARGS`] set. It runs before the test harness, so that it is
 /// the process's only thread, which a user namespace needs. In a mount
-/// namespace of its own, it binds the directory, and serves `/` read-only.
-/// Its standard input is the socket.
+/// namespace of its own, it binds each path, and serves the root. Its
+/// standard input is the socket.
 #[used]
 #[unsafe(link_section = ".init_array")]
 static SERVER_PROCESS: extern "C" fn() = server_process;
@@ -37,27 +41,47 @@ extern "C" fn server_process() {
 }
 
 fn serve(args: String) -> u8 {
-    let (from, to) = args.split_once('\n').unwrap();
+    let mut args = args.lines();
+    let (mode, root) = (args.next().unwrap(), args.next().unwrap());
     // SAFETY: both calls take nothing, and can't fail.
     let me = unsafe { (libc::geteuid(), libc::getegid()) };
     user_namespace(libc::CLONE_NEWNS, me)().unwrap();
     let path = |path: &str| std::ffi::CString::new(path).unwrap();
-    let (from, to) = (path(from), path(to));
-    // SAFETY: both paths are valid strings, and a bind takes no data.
-    let bound = unsafe {
-        libc::mount(
-            from.as_ptr(),
-            to.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND,
-            std::ptr::null(),
-        )
-    };
-    assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
-    // Opened here, so that it reaches the bind, which is in this namespace
-    // alone.
-    let root = File::open("/").unwrap().into_raw_fd();
-    share::main(&[OsString::from("ro"), OsString::from(root.to_string())])
+    while let Some(from) = args.next() {
+        let (from, to) = (path(from), path(args.next().unwrap()));
+        // SAFETY: both paths are valid strings, and a bind takes no data.
+        let bound = unsafe {
+            libc::mount(
+                from.as_ptr(),
+                to.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+    }
+    // Opened here, so that it reaches the binds, which are in this
+    // namespace alone.
+    let root = File::open(root).unwrap().into_raw_fd();
+    share::main(&[OsString::from(mode), OsString::from(root.to_string())])
+}
+
+/// A guest of the server's process, which serves `root` in `mode` with
+/// each pair of paths bound, the first at the second.
+fn bound(mode: &str, root: &Path, binds: &[(PathBuf, PathBuf)]) -> (Guest, Child) {
+    let mut args = format!("{mode}\n{}", root.display());
+    for (from, to) in binds {
+        args += &format!("\n{}\n{}", from.display(), to.display());
+    }
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let server = Command::new(env::current_exe().unwrap())
+        .env(ARGS, args)
+        .stdin(OwnedFd::from(theirs))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    (Guest::over(OwnedFd::from(mine)), server)
 }
 
 // spec(SHARE): The agent sees only what is under the share's root.
@@ -69,15 +93,8 @@ fn a_known_file_the_host_moves_past_a_bind_mount_s_top_and_deletes_shows_no_attr
     fs::create_dir(&top).unwrap();
     fs::create_dir(&mount).unwrap();
     fs::write(top.join("known.txt"), INSIDE).unwrap();
-    let (mine, theirs) = UnixStream::pair().unwrap();
-    let args = format!("{}\n{}", top.display(), mount.display());
-    let mut server = Command::new(env::current_exe().unwrap())
-        .env(ARGS, args)
-        .stdin(OwnedFd::from(theirs))
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut guest = Guest::over(OwnedFd::from(mine));
+    let binds = [(top.clone(), mount.clone())];
+    let (mut guest, mut server) = bound("ro", Path::new("/"), &binds);
     let path = |path: &Path| path.to_str().unwrap().to_owned();
     let known = guest.walk(&path(&mount.join("known.txt"))).unwrap();
     let size = |guest: &mut Guest| match guest.call(GETATTR, known, &[0; 16]) {
@@ -93,6 +110,70 @@ fn a_known_file_the_host_moves_past_a_bind_mount_s_top_and_deletes_shows_no_attr
     assert_eq!(size(&mut guest), Err(ENOENT));
     fs::remove_file(&away).unwrap();
     assert_eq!(size(&mut guest), Err(ENOENT));
+    drop(guest);
+    assert!(server.wait().unwrap().success());
+}
+
+// spec(SHARE): A second name in the same directory for one of these entries is protected as that entry is, such as `AGENTF~1`, the short name that vfat gives `Agentfile`.
+#[test]
+fn another_name_with_no_link_of_its_own_is_protected() {
+    let tree = protected_tree("bind-short-names");
+    let root = tree.root.canonicalize().unwrap();
+    let files = [
+        ("Agentfile", "AGENTF~1"),
+        ("Agentfile.lock", "AGENTF~1.LOC"),
+        ("worktree/.git", "worktree/GIT~1"),
+        (".git/config.worktree", ".git/CONFIG~1.WOR"),
+        (".git/worktrees/wt/commondir", ".git/worktrees/wt/COMMON~1"),
+    ];
+    let directories = [
+        (".git", "GIT~1"),
+        (".git/hooks", ".git/HOOKS~1"),
+        (".git/worktrees", ".git/WORKTR~1"),
+    ];
+    for (_, short) in files {
+        fs::write(root.join(short), b"").unwrap();
+    }
+    for (_, short) in directories {
+        fs::create_dir(root.join(short)).unwrap();
+    }
+    let binds: Vec<_> = (files.iter().chain(&directories))
+        .map(|(name, short)| (root.join(name), root.join(short)))
+        .collect();
+    let (mut guest, mut server) = bound("rw", &root, &binds);
+    let split = |guest: &mut Guest, path: &str| match path.rsplit_once('/') {
+        Some((dir, name)) => (guest.walk(dir).unwrap(), name.as_bytes().to_vec()),
+        None => (1, path.as_bytes().to_vec()),
+    };
+    // Each short name is the first one the agent finds the entry by.
+    for (name, short) in files {
+        assert_eq!(guest.overwrite(short, b"agent"), Err(EPERM), "{short}");
+        let node = guest.walk(short).unwrap();
+        assert_eq!(guest.setattr(node, FATTR_SIZE, 0, 0), EPERM, "{short}");
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o777), EPERM, "{short}");
+        let (parent, last) = split(&mut guest, short);
+        assert_eq!(guest.create(parent, &last, 0), Err(EPERM), "{short}");
+        assert_eq!(guest.remove(UNLINK, parent, &last), EPERM, "{short}");
+        assert_eq!(guest.rename(parent, &last, 1, b"moved", 0), EPERM);
+        assert_eq!(guest.rename(1, b"hello.txt", parent, &last, 0), EPERM);
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"host", "{name}");
+    }
+    assert_eq!(guest.remove(RMDIR, 1, b"GIT~1"), EPERM);
+    assert_eq!(guest.rename(1, b"GIT~1", 1, b"moved", 0), EPERM);
+    // What is protected in a directory is protected by its short name too.
+    assert_eq!(guest.overwrite("GIT~1/config", b"agent"), Err(EPERM));
+    let git = guest.walk("GIT~1").unwrap();
+    assert_eq!(guest.create(git, b"hooks", 0), Err(EPERM));
+    let hooks = guest.walk(".git/HOOKS~1").unwrap();
+    assert_eq!(guest.create(hooks, b"post-merge", 0), Err(EPERM));
+    let worktree = guest.walk(".git/WORKTR~1/wt").unwrap();
+    assert_eq!(guest.create(worktree, b"config", 0), Err(EPERM));
+    let git = guest.walk(".git").unwrap();
+    assert_eq!(guest.rename(1, b"dir", git, b"WORKTR~1", 0), EPERM);
+    // The rest of a git directory still changes.
+    guest.overwrite("GIT~1/HEAD", b"agent").unwrap();
+    assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), b"agent");
+    assert_eq!(fs::read(root.join(".git/config")).unwrap(), b"host");
     drop(guest);
     assert!(server.wait().unwrap().success());
 }

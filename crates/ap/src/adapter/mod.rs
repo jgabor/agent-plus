@@ -2419,4 +2419,23 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_replay_needs_no_sign_in_and_no_provider_of_the_run() {
+        let replay = |harness, key| super::replay(harness, false, false, None, |_| key);
+        let name = opencode::DISABLE_FREE_MODELS.as_bytes().to_vec();
+        let opencode = replay(Harness::OpenCode, false).unwrap();
+        assert_eq!(opencode.env, [(name, None)]);
+        assert_eq!(opencode.auth_method, None);
+        assert!(opencode.read_model);
+
+        // A key that the run already has stays.
+        for (key, set) in [(false, 1), (true, 0)] {
+            let antigravity = replay(Harness::Antigravity, key).unwrap();
+            assert_eq!(antigravity.env.len(), set);
+            assert!(antigravity.env.iter().all(|(_, value)| value.is_some()));
+            assert!(antigravity.auth_method.is_some());
+            assert!(!antigravity.read_model);
+        }
+    }
 }

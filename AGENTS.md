@@ -136,7 +136,7 @@ the parent's plan. Don't fix it in this PR.
 | `land-needed` | The issue's PR is ready for a person to merge |
 | `answer-needed` | The issue is waiting for an answer |
 | `action-needed` | Something stays broken until the owner takes [an action](#owner-actions) |
-| `host:macos` | The issue has to start on a Mac. The owner adds it, the Planner adds it to a sub-issue that it files or adopts under #1709 when its definition of done names a check that only a Mac can run, and the worker on the Mac removes it when it hands the issue to Linux |
+| `host:macos` | The issue has to start on a Mac. The owner adds it, and so does the Mac check, to the issue it files. The Planner adds it to a sub-issue that it files or adopts under #1709, when its definition of done names a check that only a Mac can run. The worker on the Mac removes it when it hands the issue to Linux |
 
 ### Claiming work
 

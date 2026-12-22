@@ -380,7 +380,8 @@ impl Bare {
                 return Ok(true);
             }
         }
-        // Only a directory can be one.
+        // Only a directory can be one, of yours or of the agent's. A path
+        // the agent's directory matches folded counts as it.
         if self.made.contains_key(&fold_dir(path)) || host.stat(path)?.is_some_and(|m| m.is_dir()) {
             return self.is(host, path);
         }

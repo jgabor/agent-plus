@@ -395,9 +395,10 @@ pub(crate) fn fold(name: &[u8]) -> Option<String> {
     String::from_utf8(fold_undotted(name)).ok()
 }
 
-/// A directory's `path` beneath a share's root as a case-insensitive
-/// filesystem compares it: each name folded, and followed by `/`, so that
-/// only the root is empty, and not a name that is all dots.
+/// A directory's `path` beneath a share's root, to compare it with another:
+/// each name folded, without trailing dots, and followed by `/`, so that
+/// only the root is empty, and not a name that is all dots. It doesn't
+/// normalize Unicode, so a filesystem can match two paths this tells apart.
 pub fn fold_dir(path: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(path.len() + 1);
     for name in path.split(|&byte| byte == b'/').filter(|n| !n.is_empty()) {

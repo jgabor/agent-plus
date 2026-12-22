@@ -86,9 +86,9 @@ named `k3x9q2mf`, add:
 }
 ```
 
-Quit Claude Desktop, start it again, and ask it to take a screenshot. An app may not have
-your shell's `PATH`. If it can't find `ap`, give `command` the full path that
-`command -v ap` prints.
+Quit Claude Desktop, start it again, and ask it to take a screenshot. An app
+may not have your shell's `PATH`. If it can't find `ap`, give `command` the
+full path that `command -v ap` prints.
 
 Each run has a new name, so change the name when you start another run.
 

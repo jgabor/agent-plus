@@ -85,9 +85,8 @@ const FAKES: [&str; 3] = [FAKE_HARNESS, FAKE_UPSTREAM, FAKE_CLIENT];
 const FETCHES_OS: i64 = 5;
 /// Steps whose agents use an OS tier above `OS minimal`, so a walk that
 /// includes one also checks and hard-links the tree's copies of the upper OS
-/// layers. Later steps that depend on one of these (such as 28, which needs 16)
-/// include it in the walk already.
-const UPPER_OS: [i64; 1] = [16];
+/// layers.
+const UPPER_OS: [i64; 2] = [16, 28];
 /// How long a step may run before it is stopped, and fails. The slowest step
 /// takes about a minute, and the longest `timeout` that a step gives one
 /// command is 15 minutes, which this leaves to report its own failure.

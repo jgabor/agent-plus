@@ -18,11 +18,11 @@
 //!   with it.
 //!
 //! Between the two, `ap run` binds the run's socket, `<name>.sock`, in the
-//! runtime directory, and keeps it until it exits. The store's own runtime
-//! directory holds it or a link to it, and each command looks for it there,
-//! so none depends on its own `XDG_RUNTIME_DIR`. `ap run` talks to the run
-//! process over a socket pair of its own, and sends your keys over another,
-//! so that a harness that doesn't read them holds back only them.
+//! runtime directory, and keeps it until it exits. The store's `runtime` has
+//! a link to it, for an `ap` that starts without `XDG_RUNTIME_DIR`. `ap run`
+//! talks to the run process over a socket pair of its own, and sends your
+//! keys over another, so that a harness that doesn't read them holds back
+//! only them.
 //!
 //! A run with shares has a share server too, or two, which `ap run` starts
 //! with the roots it opened: one for the `rw` shares, and one for the
@@ -2503,12 +2503,11 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
     input.send_exec(id, &message)
 }
 
-/// The cleanup process: `ap` started as [`CLEANUP`] with the run's
-/// [`socket_paths`] as its first arguments, then the directories that last
-/// as long as the run, and a pipe as its standard input. Once nothing can
-/// write to the pipe, it removes all of them, so a run whose `ap run` was
-/// killed leaves none. It has left the job of `ap run`, so it never lets
-/// through the stops that [`spawn_past_stops`] held back.
+/// The cleanup process: `ap` started as [`CLEANUP`] with the run's socket as
+/// its first argument, the link to it as its second, then the directories
+/// that last as long as the run, and a pipe as its standard input. Once
+/// nothing can write to the pipe, it removes them all, so a run whose
+/// `ap run` was killed leaves none of them.
 pub fn cleanup(args: &[OsString]) -> u8 {
     let [socket, link, directories @ ..] = args else {
         return 2;
@@ -2519,9 +2518,8 @@ pub fn cleanup(args: &[OsString]) -> u8 {
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(()) => true,
     };
-    // The link goes first, so that no command follows it to nothing.
-    let mut all = gone(std::fs::remove_file(link));
-    all &= gone(std::fs::remove_file(socket));
+    let mut all = gone(std::fs::remove_file(socket));
+    all &= gone(std::fs::remove_file(link));
     for directory in directories {
         all &= gone(::store::remove_tree(directory));
     }

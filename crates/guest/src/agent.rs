@@ -343,9 +343,9 @@ pub fn serve(
             ToGuest::Start(start) => (start, None),
             ToGuest::Session(start, driver) => (start, Some(driver)),
             // A command beside the harness, or a tool for an app, comes on
-            // its own connection, and only a program that runs takes the rest. The answer to a
-            // computer-use request, or to a call, comes on the request's own
-            // connection.
+            // its own connection, and only a program that runs takes the
+            // rest. The answer to a computer-use request, or to a call, comes
+            // on the request's own connection.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
             | ToGuest::Tool(_)

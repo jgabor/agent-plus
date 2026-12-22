@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use acp::{Answer, Content, SessionUpdate, StopReason, ToolContent, ToolStatus};
 use ap::adapter::opencode::{self, PROVIDERS};
 use extensions::json::{self, Layout, Value};
 use t1::client::{Client, at};
@@ -20,9 +21,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, event_kinds, extensions, forget_requests,
-    listed, padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn,
-    prompt_params, reaching, requests, start_recording_session, start_upstream, wait_for_exit,
+    Interactive, MAX_VMS, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds, extensions,
+    forget_requests, listed, next_run, padded_system, peak_kib, pin, plain_text, plugin,
+    proc_stat_in_group, prompt_end_turn, prompt_params, reaching, rendered, requests,
+    start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2167,6 +2169,190 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         assert_no_host(&scratch, &name, "opencode.ai");
         stop(&scratch, &name);
     }
+}
+
+/// Notes in the shared directory `~/work` whether OpenCode reaches the fake
+/// upstream at `url`, each time that it starts. OpenCode 2.5.1 waits for its
+/// plugins before it runs a turn, or loads a session.
+const REACH_PLUGIN: &str = r#"import { appendFileSync } from "node:fs"
+export default {
+  id: "reach",
+  setup: async () => {
+    const reached = await fetch(url).then(() => "reached", () => "no network")
+    appendFileSync("/home/agent/work/starts", reached + "\n")
+  },
+}
+"#;
+
+/// The updates in the transcript of `run`. Fails unless it is one whole turn
+/// on `model`, with `prompt`, and holds nothing that the replay can't know.
+fn traced(scratch: &Scratch, run: &str, prompt: &str, model: &str) -> Vec<SessionUpdate> {
+    let turn = TracedTurn::read(scratch, run);
+    let json = &turn.json;
+    assert_eq!(turn.prompt, [Content::Text(prompt.to_owned())], "{json}");
+    let stop_reason = StopReason::EndTurn;
+    assert_eq!(turn.answer, Answer::Prompt { stop_reason }, "{json}");
+    assert_eq!(turn.meta.model.as_deref(), Some(model), "{json}");
+    assert_eq!(turn.meta.usage, None, "{json}");
+    turn.updates
+}
+
+/// What `ap trace` prints of a run whose one turn has `prompt`, `tools`, and
+/// [`ANSWER`], on `model`.
+fn one_turn(prompt: &str, tools: &str, model: &str) -> String {
+    format!(
+        "> {prompt}\n{tools}{ANSWER}\n\
+         turn: - in, - out, - total, model {model}\n\
+         run: - in, - out, - total, cost -\n"
+    )
+}
+
+// spec(ap trace): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+// spec(ap trace): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
+#[test]
+fn opencode_headless_and_resumed_runs_have_transcripts() {
+    let scratch = Scratch::new("opencode-trace");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let work = scratch.root.join("opencode/work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("note.txt"), "old line\n").unwrap();
+    fs::write(
+        scratch.root.join("opencode/reach.js"),
+        format!("const url = \"https://host.ap.internal:{port}/\"\n{REACH_PLUGIN}"),
+    )
+    .unwrap();
+    // The project names another model, `other`.
+    let model = "anthropic/fake";
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        &format!(
+            "ADD ./reach.js ~/.opencode/plugins/reach.js\nMODEL {model}\nMODE full\n\
+             SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n"
+        ),
+    );
+    let mut seen = Vec::new();
+
+    let input = [
+        ("path", "note.txt"),
+        ("oldString", "old"),
+        ("newString", "new"),
+    ];
+    let prompt = calls(&[("edit", &input)]);
+    headless(&scratch, &upstream, &prompt);
+    let run = next_run(&scratch, "opencode", &mut seen);
+    let updates = traced(&scratch, &run, &prompt, model);
+    let [
+        SessionUpdate::ToolCall(call),
+        SessionUpdate::ToolCallUpdate(ended),
+        SessionUpdate::AgentMessage(Content::Text(said)),
+    ] = &updates[..]
+    else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(said, ANSWER);
+    assert_eq!(
+        (&ended.id, ended.status),
+        (&call.id, Some(ToolStatus::Completed))
+    );
+    let on_host = work.canonicalize().unwrap().join("note.txt");
+    let on_host = on_host.to_str().unwrap();
+    assert!(
+        (ended.content.iter().flatten()).any(|content| matches!(
+            content,
+            ToolContent::Diff { path, old_text: Some(old), new_text }
+                if path == on_host && old == "old line\n" && new_text == "new line\n"
+        )),
+        "{ended:?}"
+    );
+    assert_eq!(
+        rendered(&scratch, &run),
+        one_turn(&prompt, "tool: edit (completed)\n", model)
+    );
+    // The guest lists the sessions before the run too.
+    let starts = fs::read_to_string(work.join("starts")).unwrap();
+    assert_eq!(starts, "no network\nreached\nno network\n");
+
+    let prompt = "thinking: The note is new now.";
+    headless_with(&scratch, &upstream, &["--resume", "-p", prompt]);
+    let run = next_run(&scratch, "opencode", &mut seen);
+    let text = |text: &str| Content::Text(text.to_owned());
+    assert_eq!(
+        traced(&scratch, &run, prompt, model),
+        [
+            SessionUpdate::AgentThought(text("The note is new now.")),
+            SessionUpdate::AgentMessage(text(ANSWER)),
+        ]
+    );
+    assert_eq!(rendered(&scratch, &run), one_turn(prompt, "", model));
+}
+
+// spec(ap trace): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+#[test]
+fn a_subagent_s_turns_stay_out_of_opencode_s_transcript() {
+    let scratch = Scratch::new("opencode-trace-subagent");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let work = scratch.root.join("opencode/work");
+    fs::create_dir_all(&work).unwrap();
+    // With no `MODEL`, OpenCode's free models stay on.
+    let lines = "MODE full\nSHARE ./work rw\nWORKDIR ~/work\n";
+    build_with_provider(&scratch, port, "anthropic", lines);
+    let helps = calls(&[("shell", &[("command", "echo helped > helped.txt")])]);
+    let input = [
+        ("agent", "general"),
+        ("description", "help"),
+        ("prompt", &helps[..]),
+    ];
+    let prompt = calls(&[("subagent", &input)]);
+    headless(&scratch, &upstream, &prompt);
+    assert!(work.join("helped.txt").exists());
+
+    let run = next_run(&scratch, "opencode", &mut Vec::new());
+    let updates = traced(&scratch, &run, &prompt, "anthropic/other");
+    // OpenCode tells the model once the subagent has ended, so the model can
+    // answer twice.
+    let titles: Vec<&str> = (updates.iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some(&call.title[..]),
+            _ => None,
+        })
+        .collect();
+    assert!(titles.starts_with(&["subagent"]), "{updates:?}");
+    assert!(!titles.contains(&"shell"), "{updates:?}");
+}
+
+// spec(ap trace): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+#[test]
+fn an_interactive_opencode_run_has_a_transcript_once_it_exits() {
+    let scratch = Scratch::new("opencode-trace-interactive");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let model = "anthropic/fake";
+    build_with_provider(&scratch, port, "anthropic", &format!("MODEL {model}\n"));
+    let prompt = "thinking: Hello.";
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["-i", "-p", prompt]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    turn(&scratch, &mut run, &name, "the turn to end", |turn| {
+        (turn.get("time")).is_some_and(|time| millis(time, "completed").is_some())
+    });
+    let active = scratch.ap(&["trace", "--json", &name]);
+    assert_eq!(active.status.code(), Some(0), "{active:?}");
+    assert!(active.stdout.is_empty(), "{active:?}");
+
+    // `MODEL` turns OpenCode's free models off, and this takes the only other
+    // provider, so a replay with them off would have no model.
+    let removed = scratch.ap(&["exec", &name, "rm", "/home/agent/opencode.json"]);
+    assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+    run.send(b"\x03");
+    wait_for_exit(&scratch, &mut run, &name, 0);
+    traced(&scratch, &name, prompt, model);
+    assert_eq!(rendered(&scratch, &name), one_turn(prompt, "", model));
 }
 
 #[test]

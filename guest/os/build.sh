@@ -1,8 +1,11 @@
 #!/bin/sh
 # Builds the minimal and standard OS layers, and the two layers of the
 # desktop tier, Debian's and the compositor's, from Debian 13 at one
-# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it
-# through `cargo xtask run`.
+# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Its
+# argument is the guest's architecture, `x86_64` or `arm64`, and x86_64
+# without one. arm64 has only the minimal layer so far. Run it through `cargo
+# xtask run`, on a host of that architecture, because it runs the guest's own
+# programs.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does. The container
@@ -18,6 +21,18 @@ f2295bafcea87b568e471c54ae551232b84c37f0e6f2e300801e1703b1595ed8 debian trixie-u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 out=$here/../../target/guest-os
+arch=${1-x86_64}
+case $arch in
+  x86_64) platform=linux/amd64 ;;
+  arm64)
+    platform=linux/arm64
+    out=$out/arm64
+    ;;
+  *)
+    echo "build.sh: no OS layers for $arch, only x86_64 and arm64" >&2
+    exit 2
+    ;;
+esac
 mkdir -p "$out"
 
 # Every time in the root is clamped to the snapshot's.
@@ -26,10 +41,10 @@ epoch=$(date -u -d "$epoch" +%s)
 
 # Builds the root of the tier $1 into $out/$1. The tar comes back on stdout,
 # so the container writes nothing here. The image names several platforms,
-# and this script builds the x86-64 root. An empty RUSTC_WRAPPER leaves out the
-# one that a worker's worktree sets, whose path isn't in the container.
+# and the root is for the one picked here. An empty RUSTC_WRAPPER leaves out
+# the one that a worker's worktree sets, whose path isn't in the container.
 root() {
-  docker run --rm -i --platform linux/amd64 --env SOURCE_DATE_EPOCH="$epoch" \
+  docker run --rm -i --platform "$platform" --env SOURCE_DATE_EPOCH="$epoch" \
     --env DEBIAN_FRONTEND=noninteractive --env RUSTC_WRAPPER= \
     --volume "$here:/os:ro" --volume "$here/../..:/src:ro" "$image" \
     sh /os/debian.sh "$1" "$snapshot" "$releases" > "$out/$1.tar.part"
@@ -62,6 +77,7 @@ image() {
   # $test holds zero or more space-separated test names; POSIX sh has no arrays.
   # shellcheck disable=SC2086
   AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part AP_OS_LOWER=$images \
+    AP_OS_ARCH=$arch \
     cargo test --quiet --release -p erofs --test round_trip -- \
     --ignored --test-threads 1 --exact the_os_layer_holds_its_tree $test \
     > /dev/null
@@ -75,8 +91,12 @@ packages() {
 }
 
 root minimal
-image minimal "" ""
+image minimal "" the_minimal_layer_holds_programs_of_its_architecture
 packages minimal > "$out/packages.txt"
+if [ "$arch" = arm64 ]; then
+  sha256sum "$out/minimal.erofs"
+  exit
+fi
 
 # The standard layer holds what differs from minimal. Everything in the home
 # of `agent` is its own, as in the layers that `ap build` writes.

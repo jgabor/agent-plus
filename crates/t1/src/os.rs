@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Mutex, PoisonError};
 
+use ap::fetch;
 use store::Layers;
 
-const PIN: &str = include_str!("../../../guest/os/pin.toml");
 /// The level `ap build` keeps the OS layer at.
 const LEVEL: i8 = 3;
 /// Where a store keeps each layer, compressed and uncompressed.
@@ -47,15 +47,9 @@ pub fn put_desktop(root: &Path) {
     }
 }
 
-/// The value of `key` for the OS layer `name` in `guest/os/pin.toml`, at its
-/// top level for `minimal`, and in the table of its name for the others.
-fn pinned(name: &str, key: &str) -> &'static str {
-    crate::pinned_in(PIN, (name != "minimal").then_some(name), key)
-}
-
 /// Puts the pinned OS layer `name` in the store at `root`, as [`put`] does.
 fn put_layer(root: &Path, name: &str) {
-    let digest = pinned(name, "sha256");
+    let digest = fetch::os(name).sha256;
     let seed = seed(name);
     for directory in DIRECTORIES {
         let from = seed.join(directory).join(digest);
@@ -90,12 +84,11 @@ fn seed(name: &str) -> PathBuf {
 
 /// Makes the store that [`seed`] gives for `name`, unless it's complete.
 fn make_seed(name: &str) -> PathBuf {
-    let digest = pinned(name, "sha256");
+    let pin = fetch::os(name);
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
-    let url = pinned(name, "url");
-    seed_in(&directory, digest, |download| {
+    seed_in(&directory, pin.sha256, |download| {
         assert!(
-            crate::download(curl(), url, download),
+            crate::download(curl(), pin.url, download),
             "curl couldn't fetch the OS layer"
         );
     })

@@ -14,6 +14,8 @@ use crate::store::Store;
 
 const KERNEL_PIN: &str = include_str!("../../../guest/kernel/pin.toml");
 const OS_PIN: &str = include_str!("../../../guest/os/pin.toml");
+/// Whether the guest is arm64, as its host is, and not x86_64.
+const ARM64: bool = cfg!(target_arch = "aarch64");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// Far above any file `ap` pins, the largest of which is the `standard` OS
@@ -44,43 +46,51 @@ pub fn kernel() -> Pin<'static> {
     }
 }
 
-/// The OS layer named `name` in `guest/os/pin.toml`.
+/// The OS layer named `name` in `guest/os/pin.toml`, for a guest of this
+/// host's architecture.
 pub fn os(name: &str) -> Pin<'static> {
     Pin {
-        url: os_value(name, "url"),
-        sha256: os_value(name, "sha256"),
+        url: os_value(ARM64, name, "url"),
+        sha256: os_value(ARM64, name, "sha256"),
     }
 }
 
-/// The version of the OS layer named `name` in `guest/os/pin.toml`.
+/// The version of the OS layer named `name` in `guest/os/pin.toml`, for a
+/// guest of this host's architecture.
 pub fn os_version(name: &str) -> &'static str {
-    os_value(name, "version")
+    os_value(ARM64, name, "version")
 }
 
 /// The value of `key` for the OS layer named `name`: the top-level key for
 /// `minimal`, and the key in the table of its name for each layer above it.
-fn os_value(name: &str, key: &str) -> &'static str {
-    let table = (name != "minimal").then_some(name);
-    value_in(OS_PIN, table, key)
+/// The layer for an `arm64` guest is in the table `<name>_arm64`. A layer that
+/// isn't built for arm64 yet has no such table, and gives x86_64's.
+fn os_value(arm64: bool, name: &str, key: &str) -> &'static str {
+    let own = arm64.then(|| format!("{name}_arm64"));
+    own.and_then(|table| find(OS_PIN, Some(&table), key))
+        .unwrap_or_else(|| value_in(OS_PIN, (name != "minimal").then_some(name), key))
 }
 
 /// The value of `key` in a `pin.toml`, at its top level for no `table`, or
 /// in the table named `table`.
 fn value_in(toml: &'static str, table: Option<&str>, key: &str) -> &'static str {
+    find(toml, table, key).unwrap_or_else(|| panic!("pin.toml has no {key} in {table:?}"))
+}
+
+/// [`value_in`], or `None` when the `pin.toml` has no such key or table.
+fn find(toml: &'static str, table: Option<&str>, key: &str) -> Option<&'static str> {
     let mut current = None;
-    toml.lines()
-        .find_map(|line| {
-            if let Some(name) = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_suffix(']'))
-            {
-                current = Some(name);
-                return None;
-            }
-            let (name, value) = line.split_once(" = ")?;
-            (current == table && name == key).then(|| value.trim_matches('"'))
-        })
-        .unwrap_or_else(|| panic!("pin.toml has no {key} in {table:?}"))
+    toml.lines().find_map(|line| {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            current = Some(name);
+            return None;
+        }
+        let (name, value) = line.split_once(" = ")?;
+        (current == table && name == key).then(|| value.trim_matches('"'))
+    })
 }
 
 /// An HTTPS client that trusts a fixed set of roots.
@@ -470,4 +480,36 @@ fn bad_response(what: &str) -> io::Error {
         io::ErrorKind::InvalidData,
         format!("the server sent {what}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OS_PIN, os_value};
+
+    /// Each layer that is built for arm64 has a release of its own there, with
+    /// the version that x86_64's has, because one line of a lockfile names the
+    /// version for both.
+    #[test]
+    fn an_arm64_guest_gets_each_layer_that_is_built_for_it() {
+        for name in ["minimal", "standard", "desktop", "compositor"] {
+            let [x86_64, arm64] = [false, true]
+                .map(|arm64| ["version", "url", "sha256"].map(|key| os_value(arm64, name, key)));
+            if !OS_PIN.contains(&format!("\n[{name}_arm64]\n")) {
+                assert_ne!(name, "minimal", "it is built for arm64");
+                assert_eq!(arm64, x86_64, "{name}");
+                continue;
+            }
+            let [version, url, sha256] = arm64;
+            assert_eq!(version, x86_64[0], "{name}");
+            assert_eq!(
+                url,
+                format!(
+                    "https://github.com/jgabor/agent-plus-guest/releases/download/\
+                     os-{name}-arm64-{version}/{name}.erofs"
+                )
+            );
+            assert_eq!(sha256.len(), 64, "{name}");
+            assert_ne!(sha256, x86_64[2], "{name}");
+        }
+    }
 }

@@ -156,11 +156,18 @@ impl Guest {
     }
 }
 
-/// The OS layers that `guest/os/pin.toml`, which holds `text`, names, each
-/// as its name and its digest: `minimal` at the top level, then each layer
-/// above it, in a table of its name. A pin with no digest at its top level
-/// names none.
+/// The OS layers that `guest/os/pin.toml`, which holds `text`, names for a
+/// guest of this machine's architecture, each as its name and its digest:
+/// `minimal` at the top level, then each layer above it, in a table of its
+/// name. A pin with no digest at its top level names none.
 pub fn os_layers(text: &str) -> Vec<(String, String)> {
+    os_layers_for(cfg!(target_arch = "aarch64"), text)
+}
+
+/// The OS layers that `text` names for an `arm64` guest or an x86_64 one. As
+/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one, and a
+/// layer without it gives x86_64's.
+fn os_layers_for(arm64: bool, text: &str) -> Vec<(String, String)> {
     let Ok(document) = toml::document(text) else {
         return Vec::new();
     };
@@ -168,12 +175,16 @@ pub fn os_layers(text: &str) -> Vec<(String, String)> {
         return Vec::new();
     };
     let above = document.entries().filter_map(|(name, value)| match value {
-        Value::Table(table) => Some((name, table.str("sha256")?)),
+        Value::Table(table) if !name.ends_with("_arm64") => Some((name, table.str("sha256")?)),
         _ => None,
     });
+    let own = |name: &str| {
+        let table = arm64.then(|| document.table(&format!("{name}_arm64")))??;
+        table.str("sha256")
+    };
     std::iter::once(("minimal", minimal))
         .chain(above)
-        .map(|(name, digest)| (name.to_string(), digest.to_string()))
+        .map(|(name, digest)| (name.to_string(), own(name).unwrap_or(digest).to_string()))
         .collect()
 }
 
@@ -1462,7 +1473,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 mod tests {
     use super::{
         Copies, Guest, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
-        interleaved, interval, median, parse_budgets,
+        interleaved, interval, median, os_layers_for, parse_budgets,
     };
     use crate::Problem;
     use crate::accepts::{Band, Budget};
@@ -1496,6 +1507,19 @@ mod tests {
         // A pin from before arm64 had a kernel.
         let old = Guest::Kernel.digests("sha256 = \"0a86\"\n");
         assert_eq!(old.is_empty(), cfg!(target_arch = "aarch64"));
+    }
+
+    #[test]
+    fn each_os_layer_is_the_one_for_the_guests_architecture() {
+        let pin = "sha256 = \"0a\"\n\n[minimal_arm64]\nsha256 = \"1a\"\n\n\
+                   [standard]\nsha256 = \"0b\"\n";
+        let layers = |arm64| {
+            let layers = os_layers_for(arm64, pin).into_iter();
+            layers.map(|(name, digest)| format!("{name} {digest}"))
+        };
+        assert!(layers(false).eq(["minimal 0a", "standard 0b"]));
+        // A layer that isn't built for arm64 yet has x86_64's.
+        assert!(layers(true).eq(["minimal 1a", "standard 0b"]));
     }
 
     #[test]

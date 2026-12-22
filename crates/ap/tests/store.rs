@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agentfile::Os;
 use ap::fetch::{self, Client, Pin};
 use ap::store::{self, Store};
 use common::{RESET, Server, ends_early, ok, redirect, trusting_client};
@@ -595,20 +596,27 @@ fn a_layer_whose_digest_is_not_the_pin_is_refused_and_not_stored() {
     assert_eq!(files(&root), Vec::<PathBuf>::new());
 }
 
-/// Each OS layer's pin names the layer in its own release.
+/// Each OS layer's pin names the layer in its own release, and a lockfile that
+/// names another version of the layer gets it from that version's release.
 #[test]
 fn the_pins_name_each_os_layer_in_pin_toml() {
     let toml = include_str!("../../../guest/os/pin.toml");
-    for name in ["minimal", "standard", "desktop", "compositor"] {
+    for mut image in ap::lock::pinned(Os::Desktop) {
+        let name = image.layer.name();
         let pin = fetch::os(name);
-        let version = fetch::os_version(name);
-        assert_eq!(
-            pin.url,
+        // A layer that is built for arm64 has a release of its own there.
+        let own = cfg!(target_arch = "aarch64") && toml.contains(&format!("[{name}_arm64]"));
+        let arch = if own { "arm64-" } else { "" };
+        let release = |version: &str| {
             format!(
                 "https://github.com/jgabor/agent-plus-guest/releases/download/\
-                 os-{name}-{version}/{name}.erofs"
+                 os-{name}-{arch}{version}/{name}.erofs"
             )
-        );
+        };
+        assert_eq!(pin.url, release(fetch::os_version(name)));
+        assert_eq!(image.url(), pin.url);
+        image.version = "12-ap.34".to_string();
+        assert_eq!(image.url(), release("12-ap.34"));
         assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
         assert_eq!(pin.sha256.len(), 64);
     }

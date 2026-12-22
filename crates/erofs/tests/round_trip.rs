@@ -1231,6 +1231,46 @@ fn runs(root: &Tree, path: &str) -> bool {
     matches!(resolve(root, path), Some(Tree::File(mode, _)) if mode & 0o111 != 0)
 }
 
+/// `guest/os/build.sh` runs this on the minimal layer. Every program in it,
+/// and every library, is for the architecture that `AP_OS_ARCH` names, and
+/// what else can be run is a script.
+#[test]
+#[ignore = "needs AP_OS_IMAGE and AP_OS_ARCH, which guest/os/build.sh sets"]
+fn the_minimal_layer_holds_programs_of_its_architecture() {
+    let (root, _) = os_layers();
+    // What an ELF header's `e_machine` holds, from Linux's `elf-em.h`.
+    let machine = match var("AP_OS_ARCH").to_str() {
+        Some("x86_64") => 62,
+        Some("arm64") => 183,
+        other => panic!("AP_OS_ARCH is x86_64 or arm64, and not {other:?}"),
+    };
+    let mut elf = Vec::new();
+    let mut wrong = Vec::new();
+    let mut todo = vec![(String::new(), &root)];
+    while let Some((path, tree)) = todo.pop() {
+        match tree {
+            Tree::Dir(_, entries) => todo.extend(entries.iter().map(|(name, tree)| {
+                let name = String::from_utf8_lossy(name);
+                (format!("{path}/{name}"), tree)
+            })),
+            Tree::File(_, data) if data.starts_with(b"\x7fELF") => {
+                if u16_at(data, 18) != machine {
+                    wrong.push(path.clone());
+                }
+                elf.push(path);
+            }
+            Tree::File(mode, data) if mode & 0o111 != 0 && !data.starts_with(b"#!") => {
+                wrong.push(path);
+            }
+            Tree::File(..) | Tree::Symlink(..) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "these are for another machine: {wrong:?}");
+    for program in ["/usr/bin/bash", "/usr/bin/git", "/usr/bin/ls"] {
+        assert!(elf.iter().any(|path| path == program), "{program}");
+    }
+}
+
 /// The quoted value that follows `key` in a configuration file at `path`.
 fn setting(root: &Tree, path: &str, key: &str) -> String {
     let Some(Tree::File(_, data)) = resolve(root, path) else {

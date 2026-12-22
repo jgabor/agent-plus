@@ -224,7 +224,7 @@ const LENIENT: [&str; 2] = ["stanza_missing_body", "stanza_missing_final_line"];
 #[test]
 fn the_published_test_vectors_give_their_outcomes() {
     let mut wrong = Vec::new();
-    let (mut keys, mut passphrases) = (0, 0);
+    let (mut others, mut passphrases) = (0, 0);
     for entry in fs::read_dir(data("vectors")).unwrap() {
         let path = entry.unwrap().path();
         let vector = vector(&path);
@@ -235,9 +235,11 @@ fn the_published_test_vectors_give_their_outcomes() {
         } else {
             vector.expect.as_str()
         };
-        let (outcome, payload) = if vector.identities.is_empty() {
+        let (outcome, payload) = if let ([], [passphrase, ..]) =
+            (&vector.identities[..], &vector.passphrases[..])
+        {
             passphrases += 1;
-            match open_with_passphrase(&vector.file, &vector.passphrases[0]) {
+            match open_with_passphrase(&vector.file, passphrase) {
                 Ok(value) => ("success", value),
                 Err(Unopened::WrongKey) => ("no match", Vec::new()),
                 // `seal` doesn't say which part is damaged.
@@ -245,7 +247,7 @@ fn the_published_test_vectors_give_their_outcomes() {
                 Err(Unopened::Damaged) => ("damaged", Vec::new()),
             }
         } else {
-            keys += 1;
+            others += 1;
             read(&vector)
         };
         let is_payload = |hashed: &String| *hashed == hash(&payload);
@@ -254,5 +256,5 @@ fn the_published_test_vectors_give_their_outcomes() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((keys, passphrases), (85, 25));
+    assert_eq!((others, passphrases), (86, 24));
 }

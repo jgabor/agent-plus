@@ -393,9 +393,10 @@ fn ap_mcp_that_can_t_write_to_the_app_says_so_and_fails() {
     let mut app = App::start(&scratch, &name);
     app.ask(&request(VERSIONS[1], 1, "ping", json!({})));
     drop(app.from);
-    app.to
-        .write_all(format!("{}\n", request(VERSIONS[1], 2, "ping", json!({}))).as_bytes())
-        .unwrap();
+    // Another test's child holds a copy of the pipe until it is its own
+    // program, so the first of these may still be written.
+    let ping = format!("{}\n", request(VERSIONS[1], 2, "ping", json!({})));
+    while app.to.write_all(ping.as_bytes()).is_ok() {}
     let output = app.child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), FAILED, "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);

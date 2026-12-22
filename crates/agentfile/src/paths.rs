@@ -14,12 +14,14 @@ const SYSTEM: [&str; 10] = [
     "bin", "boot", "dev", "etc", "lib*", "proc", "run", "sbin", "sys", "usr",
 ];
 
-/// The harness configuration a destination may not overlap, under
-/// `/home/agent`. Codex reads user skills from `~/.agents/skills`, Claude
-/// Code keeps its first-launch state in `~/.claude.json`, Antigravity keeps
-/// its configuration in `~/.gemini`, and OpenCode keeps its sign-in and its
-/// history in `~/.local/share/opencode`.
-const HARNESS: [&str; 7] = [
+/// The paths of the harness and its servers that a destination may not
+/// overlap, under `/home/agent`. Codex reads user skills from
+/// `~/.agents/skills`, Claude Code keeps its first-launch state in
+/// `~/.claude.json`, Antigravity keeps its configuration in `~/.gemini` and
+/// its sign-in scope in `~/.config/antigravity`, OpenCode keeps its sign-in
+/// and its history in `~/.local/share/opencode`, and the servers of `MCP` and
+/// `PLUGIN` keep their data in `~/.local/share/ap`.
+const HARNESS: [&str; 9] = [
     ".claude",
     ".claude.json",
     ".codex",
@@ -27,6 +29,8 @@ const HARNESS: [&str; 7] = [
     ".agents/skills",
     ".config/opencode",
     ".local/share/opencode",
+    ".config/antigravity",
+    ".local/share/ap",
 ];
 
 /// Where one `ADD`, `SHARE`, or `REPO` lands in the guest.
@@ -233,7 +237,7 @@ fn reserved(parts: &[String]) -> Result<(), String> {
     for name in HARNESS {
         if overlap(parts, &resolve(&format!("~/{name}"))) {
             return Err(format!(
-                "the destination `{path}` is reserved, because it overlaps the harness configuration at `~/{name}`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead"
+                "the destination `{path}` is reserved, because it overlaps `~/{name}`, which the harness or its MCP servers use. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead"
             ));
         }
     }

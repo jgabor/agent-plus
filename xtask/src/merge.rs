@@ -3661,9 +3661,10 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, keep_target, left_after,
-        long, run_timeout, spent_on, with_score,
+        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, fetch, fetch_main,
+        keep_target, left_after, long, run_timeout, spent_on, with_score,
     };
+    use crate::base::{MAIN, git_text};
     use crate::lock::Wait;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -3898,6 +3899,52 @@ mod tests {
         tx.send(TimeoutEvent::ClockClosed).unwrap();
         handle.join().unwrap();
         assert!(closed_out.load(Ordering::SeqCst));
+    }
+
+    /// The remote runs its hook to make the pack that it sends. By then the
+    /// fetch has read where `main` was, and hasn't moved it yet. So the hook
+    /// is another worktree's fetch, which read the remote before `newest` was
+    /// there.
+    #[test]
+    fn a_fetch_goes_on_when_another_one_moves_main_meanwhile() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/fetch");
+        let remote = directory.join("remote");
+        let root = directory.join("root");
+        let git = |at: &Path, args: &[&str]| git_text(at, args).unwrap().trim().to_string();
+        let fetch_both = |root: &Path| fetch(root, "branch").map(|fetched| fetched.main);
+        for fetched in [fetch_main, fetch_both] {
+            let _ = fs::remove_dir_all(&directory);
+            for repository in [&remote, &root] {
+                fs::create_dir_all(repository).unwrap();
+                git(repository, &["init", "-q"]);
+            }
+            let tree = git(&remote, &["write-tree"]);
+            let commit = |parent: &[&str]| {
+                let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+                let commit = ["commit-tree", "-m", "a commit", &tree];
+                let made = git(&remote, &[&names, &commit[..], parent].concat());
+                for branch in ["refs/heads/main", "refs/heads/branch"] {
+                    git(&remote, &["update-ref", branch, &made]);
+                }
+                made
+            };
+            let first = commit(&[]);
+            let second = commit(&["-p", &first]);
+            git(&root, &["fetch", "-q", "../remote", "main"]);
+            git(&root, &["update-ref", MAIN, &first]);
+            let newest = commit(&["-p", &second]);
+            let hook = format!(
+                "git --git-dir='{}/.git' update-ref {MAIN} {second} &&",
+                root.display()
+            );
+            let served = format!("git -c uploadpack.packObjectsHook=\"{hook}\" upload-pack");
+            git(&root, &["remote", "add", "origin", "../remote"]);
+            git(&root, &["config", "remote.origin.uploadpack", &served]);
+
+            assert_eq!(fetched(&root).unwrap(), newest);
+            let moves = git(&root, &["reflog", "--format=%H", MAIN]);
+            assert_eq!(moves, [newest, second, first].join("\n"));
+        }
     }
 
     #[test]

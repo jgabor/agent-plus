@@ -1067,6 +1067,13 @@ fn cached_repo(root: &Path, home: &Path, url: &str) -> String {
     fs::create_dir_all(&work).unwrap();
     common::repo::run(&work, &["init", "-q"]);
     let commit = common::repo::commit(&work, "README.md", "one\n", "one");
+    cached_commit(&work, home, url, &commit)
+}
+
+/// Puts `commit` of the repository `work` in the download cache under
+/// `home`, as [`cached_repo`] does, and returns the lockfile line that pins
+/// it.
+fn cached_commit(work: &Path, home: &Path, url: &str, commit: &str) -> String {
     let cache = home.join(".cache/ap/git");
     fs::create_dir_all(&cache).unwrap();
     common::repo::run(
@@ -1077,31 +1084,772 @@ fn cached_repo(root: &Path, home: &Path, url: &str) -> String {
             "--bare",
             "--no-local",
             work.to_str().unwrap(),
-            &commit,
+            commit,
         ],
     );
     format!("SOURCE {url} HEAD refs/heads/main {commit}\n")
 }
 
+/// The agent `kept`, with `PERSIST home` and a `REPO` at `~/git/tools`, and
+/// the repository that its `REPO` clones, at `origin`.
+struct KeptRepo {
+    scratch: Scratch,
+    origin: PathBuf,
+}
+
+const TOOLS: &str = "https://localhost:1/tools.git";
+/// The repository's path in a home's records and tree.
+const UPPER: &str = "upper/git/tools";
+
+impl KeptRepo {
+    /// Builds the agent at the origin's first commit, which has a submodule
+    /// at `sub`, and ignores each `*.log`. Then runs it, so that its home
+    /// knows the commit.
+    fn new(name: &str) -> KeptRepo {
+        let scratch = Scratch::new(name);
+        let origin = scratch.root.join("origin");
+        fs::create_dir_all(origin.join("src")).unwrap();
+        common::repo::run(&origin, &["init", "-q"]);
+        fs::write(origin.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(origin.join("src/main.c"), "one\n").unwrap();
+        std::os::unix::fs::symlink("src/main.c", origin.join("main")).unwrap();
+        common::repo::run(&origin, &["add", "."]);
+        let submodule = format!("160000,{},sub", "1".repeat(40));
+        common::repo::run(
+            &origin,
+            &["update-index", "--add", "--cacheinfo", &submodule],
+        );
+        common::repo::commit(&origin, "README.md", "one\n", "one");
+        let kept = KeptRepo { scratch, origin };
+        kept.build(true);
+        kept.run();
+        kept
+    }
+
+    /// Builds the agent at the origin's `HEAD`, with its `REPO` or without.
+    fn build(&self, repo: bool) {
+        let dir = self.scratch.root.join("kept");
+        fs::create_dir_all(&dir).unwrap();
+        let line = if repo {
+            format!("REPO {TOOLS}\n")
+        } else {
+            String::new()
+        };
+        let agentfile = format!("{RUNNABLE}{line}PERSIST home\n");
+        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
+        common::pin_harness(&self.scratch.home, &dir);
+        if repo {
+            let commit = common::repo::run(&self.origin, &["rev-parse", "HEAD"]);
+            let cached = self
+                .scratch
+                .home
+                .join(".cache/ap/git")
+                .join(format!("{commit}.git"));
+            assert!(!cached.exists(), "each build is at a new commit");
+            let source = cached_commit(&self.origin, &self.scratch.home, TOOLS, &commit);
+            let mut lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+            lock.push_str(&source);
+            fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+        }
+        self.scratch.build_locked(&dir, &agentfile);
+    }
+
+    /// Commits to the origin, and builds the agent at that commit.
+    fn rebuild(&self) -> String {
+        let count = common::repo::run(&self.origin, &["rev-list", "--count", "HEAD"]);
+        let commit = common::repo::commit(&self.origin, "README.md", &count, "next");
+        self.build(true);
+        commit
+    }
+
+    fn run(&self) {
+        past_checks(&self.scratch.ap(&["run", "kept", "-p", "hi"], &[]));
+    }
+
+    fn reset(&self) {
+        let output = self.scratch.ap(&["reset", "kept"], &[]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+
+    fn store(&self) -> PathBuf {
+        self.scratch.home.join(".local/share/ap")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.store().join("state/kept/home")
+    }
+
+    /// Where the store keeps the layer of the agent's `REPO`, if it has one.
+    fn layer(&self) -> Option<PathBuf> {
+        let agent = store::Agents::new(self.store())
+            .get("kept")
+            .unwrap()
+            .unwrap();
+        let mut layers = agent.layers.into_iter();
+        let layer = layers.find(|layer| layer.instruction.starts_with("REPO "))?;
+        Some(self.store().join("zstd-layers").join(&layer.digest))
+    }
+
+    /// Puts what the layer of the agent's `REPO` holds at `to`, which goes
+    /// first.
+    fn unpack(&self, to: &Path) {
+        let _ = fs::remove_dir_all(to);
+        let Some(layer) = self.layer() else {
+            return;
+        };
+        let digest = layer.file_name().unwrap().to_str().unwrap();
+        let image = store::Layers::new(self.store()).get(digest).unwrap();
+        common::erofs::unpack(&image, "/home/agent/git/tools", to);
+    }
+
+    /// What the home's records say of each path of the repository: the
+    /// record's word, and what follows the path. The path of an attribute
+    /// ends in a `:`.
+    fn records(&self) -> std::collections::BTreeMap<String, (String, String)> {
+        let mut found = std::collections::BTreeMap::new();
+        let text = share::records::read(&self.home()).unwrap();
+        for line in String::from_utf8(text).unwrap().lines() {
+            let (word, rest) = line.split_once(" \"").unwrap();
+            let (path, rest) = rest.split_once('"').unwrap();
+            let beneath = |other: &String| other.starts_with(&format!("{path}/"));
+            match word {
+                "MOVE" | "MOVED" => {}
+                "DELETE" => {
+                    found.retain(|other: &String, _| {
+                        other != path && other.trim_end_matches(':') != path && !beneath(other)
+                    });
+                }
+                "XATTR" => {
+                    assert_eq!(rest, " \"trusted.overlay.opaque\" \"y\"");
+                    found.insert(format!("{path}:"), (word.to_owned(), rest.to_owned()));
+                }
+                _ => {
+                    found.insert(path.to_owned(), (word.to_owned(), rest.trim().to_owned()));
+                }
+            }
+        }
+        found.retain(|path, _| path.starts_with(UPPER));
+        found
+    }
+
+    /// Whether the home's copy shows nothing of any layer.
+    fn moved_in(&self) -> bool {
+        self.records().contains_key(&format!("{UPPER}:"))
+    }
+
+    /// Puts the repository as the next run's agent sees it, the home over
+    /// the layer, in a directory, and returns that.
+    fn seen(&self) -> PathBuf {
+        let to = self.scratch.root.join("seen");
+        self.unpack(&to);
+        let records = self.records();
+        if self.moved_in() {
+            let _ = fs::remove_dir_all(&to);
+        }
+        for (path, (word, rest)) in &records {
+            if word == "XATTR" {
+                continue;
+            }
+            let at = to.join(path[UPPER.len()..].trim_start_matches('/'));
+            let was = fs::symlink_metadata(&at).ok();
+            if was.is_some_and(|was| !(was.is_dir() && word == "DIR")) {
+                fs::remove_dir_all(&at)
+                    .or_else(|_| fs::remove_file(&at))
+                    .unwrap();
+            }
+            let copy = self.home().join("tree").join(path);
+            match word.as_str() {
+                "DIR" => {
+                    assert!(copy.is_dir(), "{path}");
+                    fs::create_dir_all(&at).unwrap();
+                }
+                "FILE" => {
+                    fs::copy(&copy, &at).unwrap();
+                    let mode = u32::from_str_radix(rest, 8).unwrap();
+                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+                }
+                "SYMLINK" => {
+                    assert_eq!(fs::read(&copy).unwrap(), b"");
+                    std::os::unix::fs::symlink(rest.trim_matches('"'), &at).unwrap();
+                }
+                "CHAR" => assert_eq!(rest.split_once(' ').unwrap().1, "0 0"),
+                _ => panic!("{word}"),
+            }
+        }
+        to
+    }
+
+    /// Runs `change` on the repository as the agent sees it, and then puts
+    /// in the home what an overlay's upper layer holds of it: each entry
+    /// that differs from the layer, with the directories above it, and a
+    /// whiteout for each that is gone.
+    fn agent(&self, change: impl FnOnce(&Path)) {
+        let moved_in = self.moved_in();
+        let to = self.seen();
+        change(&to);
+        let layer = self.scratch.root.join("layer");
+        self.unpack(&layer);
+        if moved_in {
+            fs::remove_dir_all(&layer).unwrap();
+        }
+        let tree = self.home().join("tree");
+        let _ = fs::remove_dir_all(tree.join(UPPER));
+        fs::create_dir_all(tree.join(UPPER)).unwrap();
+        let mut lines = format!(
+            "DIR \"upper\" 755\nDIR \"upper/git\" 755\nDELETE \"{UPPER}\"\nDIR \"{UPPER}\" 755\n"
+        );
+        if moved_in {
+            lines += &format!("XATTR \"{UPPER}\" \"trusted.overlay.opaque\" \"y\"\n");
+        }
+        upper_of(&to, &layer, &tree, UPPER, &mut lines);
+        self.record(&lines);
+        assert_eq!(
+            listing(&self.seen()),
+            listing(&{
+                let copy = self.scratch.root.join("changed");
+                let _ = fs::remove_dir_all(&copy);
+                fs::rename(&to, &copy).unwrap();
+                copy
+            })
+        );
+    }
+
+    /// Adds `lines` to the home's records.
+    fn record(&self, lines: &str) {
+        let records = File::options()
+            .append(true)
+            .open(self.home().join("records"));
+        records.unwrap().write_all(lines.as_bytes()).unwrap();
+    }
+
+    /// The commit that the agent's `HEAD` names, in a repository with no
+    /// damage and nothing changed but what `status` says.
+    fn head(&self, status: &str) -> String {
+        let seen = self.seen();
+        common::repo::run(&seen, &["fsck", "--full"]);
+        let found = common::repo::run(&seen, &["status", "--porcelain"]);
+        assert_eq!(found, status);
+        common::repo::run(&seen, &["rev-parse", "HEAD"])
+    }
+}
+
+/// Adds what an overlay's upper layer holds, once its merged directory is
+/// `merged` over `lower`, to `tree` at `path`, and its records to `lines`.
+/// Returns whether anything beneath differs.
+fn upper_of(merged: &Path, lower: &Path, tree: &Path, path: &str, lines: &mut String) -> bool {
+    let names = |dir: &Path| -> std::collections::BTreeSet<String> {
+        let entries = fs::read_dir(dir).into_iter().flatten();
+        entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let mut differs = false;
+    for name in &names(merged) | &names(lower) {
+        let (merged, lower) = (merged.join(&name), lower.join(&name));
+        let path = format!("{path}/{name}");
+        let copy = tree.join(&path);
+        let was = fs::symlink_metadata(&lower).ok();
+        let Ok(is) = fs::symlink_metadata(&merged) else {
+            lines.push_str(&format!("CHAR \"{path}\" 0 0 0\n"));
+            fs::write(copy, "").unwrap();
+            differs = true;
+            continue;
+        };
+        let mode = is.permissions().mode() & 0o777;
+        if is.is_dir() {
+            assert!(was.as_ref().is_none_or(|was| was.is_dir()), "{path}");
+            fs::create_dir(&copy).unwrap();
+            let mut inner = String::new();
+            if upper_of(&merged, &lower, tree, &path, &mut inner) || was.is_none() {
+                lines.push_str(&format!("DIR \"{path}\" {mode:o}\n{inner}"));
+                differs = true;
+            } else {
+                fs::remove_dir(&copy).unwrap();
+            }
+        } else if is.is_symlink() {
+            let target = fs::read_link(&merged).unwrap();
+            if fs::read_link(&lower).ok().as_ref() != Some(&target) {
+                lines.push_str(&format!("SYMLINK \"{path}\" \"{}\"\n", target.display()));
+                fs::write(copy, "").unwrap();
+                differs = true;
+            }
+        } else {
+            let same = was.is_some_and(|was| {
+                was.is_file()
+                    && was.permissions().mode() & 0o777 == mode
+                    && fs::read(&lower).unwrap() == fs::read(&merged).unwrap()
+            });
+            if !same {
+                lines.push_str(&format!("FILE \"{path}\" {mode:o}\n"));
+                fs::write(copy, fs::read(&merged).unwrap()).unwrap();
+                differs = true;
+            }
+        }
+    }
+    differs
+}
+
+/// Each path beneath `dir`, with its mode, or 0 for a directory, and what it
+/// holds.
+fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(next) = dirs.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let held = if metadata.is_dir() {
+                dirs.push(path.clone());
+                Vec::new()
+            } else if metadata.is_symlink() {
+                fs::read_link(&path)
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes()
+                    .to_vec()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            let mode = match metadata.is_dir() {
+                true => 0,
+                false => metadata.permissions().mode(),
+            };
+            found.push((path.strip_prefix(dir).unwrap().to_owned(), mode, held));
+        }
+    }
+    found.sort();
+    found
+}
+
+// spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
+// spec(REPO): `ap` checks for work the way it reads any repository an agent wrote (see [SHARE](#share)).
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_agent_with_repo_and_persist_home_fails_before_its_vm_starts() {
-    let scratch = Scratch::new("repo-home");
-    let dir = scratch.root.join("kept");
-    fs::create_dir_all(&dir).unwrap();
-    let url = "https://localhost:1/tools.git";
-    let source = cached_repo(&scratch.root, &scratch.home, url);
-    let agentfile = format!("{RUNNABLE}REPO {url}\nPERSIST home\n");
-    fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-    common::pin_harness(&scratch.home, &dir);
-    let mut lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    lock.push_str(&source);
-    fs::write(dir.join("Agentfile.lock"), lock).unwrap();
-    scratch.build_locked(&dir, &agentfile);
-    refused(
-        &scratch.ap(&["run", "kept", "-p", "hi"], &[]),
-        "`REPO` with `PERSIST home` is not built yet",
+fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
+    let kept = KeptRepo::new("repo-no-work");
+    let ran = kept.scratch.root.join("ran");
+    let old = kept.layer().unwrap();
+    kept.agent(|repo| {
+        // Git reads each file again, and writes the index.
+        common::repo::run(repo, &["status"]);
+        common::repo::run(repo, &["update-index", "--refresh"]);
+        // It packs the same commit again, in a pack of its own.
+        common::repo::run(repo, &["repack", "-adfq"]);
+        common::repo::run(repo, &["pack-refs", "--all"]);
+        // Git ignores these, and no commit holds them.
+        fs::write(repo.join("build.log"), "log\n").unwrap();
+        fs::write(repo.join("src/deep.log"), "log\n").unwrap();
+        fs::write(repo.join(".git/info/exclude"), "/target/\n").unwrap();
+        fs::create_dir(repo.join("target")).unwrap();
+        fs::write(repo.join("target/tool"), "tool\n").unwrap();
+        fs::write(repo.join("src/main.c~"), "one\n").unwrap();
+        fs::create_dir(repo.join("empty")).unwrap();
+        // A git that reads this repository would run these.
+        let program = repo.join(".git/hooks/program");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let config = format!(
+            "[core]\n\tfsmonitor = {0}\n\thooksPath = {1}\n[filter \"run\"]\n\tclean = {0}\n",
+            program.display(),
+            program.parent().unwrap().display()
+        );
+        let mut file = File::options()
+            .append(true)
+            .open(repo.join(".git/config"))
+            .unwrap();
+        file.write_all(config.as_bytes()).unwrap();
+        fs::write(repo.join(".git/info/attributes"), "* filter=run\n").unwrap();
+    });
+    // The agent's own git ignores this everywhere.
+    let ignore = "upper/.config/git/ignore";
+    let tree = kept.home().join("tree");
+    fs::create_dir_all(tree.join(ignore).parent().unwrap()).unwrap();
+    fs::write(tree.join(ignore), "*~\n").unwrap();
+    kept.record(&format!(
+        "DIR \"upper/.config\" 755\nDIR \"upper/.config/git\" 755\nFILE \"{ignore}\" 644\n"
+    ));
+    assert!(!kept.records().is_empty());
+    let commit = kept.rebuild();
+    assert!(old.exists(), "the home still shows the old layer");
+    kept.run();
+    assert_eq!(kept.records(), Default::default());
+    assert!(!kept.home().join("tree").join(UPPER).exists());
+    assert_eq!(kept.head(""), commit);
+    assert!(!old.exists(), "nothing needs the old layer");
+    assert!(kept.layer().unwrap().exists());
+    assert!(!ran.exists(), "`ap` ran a program of the agent's");
+
+    // A check that was killed can leave this, which the next run removes.
+    let left = kept.store().join("state/kept/quarantine");
+    fs::create_dir(&left).unwrap();
+    kept.run();
+    assert!(!left.exists());
+
+    // With no change of the agent's, the home has nothing to say.
+    let commit = kept.rebuild();
+    kept.run();
+    assert_eq!(kept.head(""), commit);
+}
+
+/// One thing an agent did, and what `git status` says of it.
+type Work = (&'static str, fn(&Path), &'static str);
+
+/// Checks that each of `works` keeps the agent's copy whole, at the old
+/// commit, with nothing of the old layer needed.
+fn keeps_the_copy(name: &str, works: &[Work]) {
+    let kept = KeptRepo::new(name);
+    for (n, (what, work, status)) in works.iter().enumerate() {
+        println!("{what}");
+        if n > 0 {
+            kept.reset();
+            kept.rebuild();
+            kept.run();
+        }
+        let old = kept.layer().unwrap();
+        kept.agent(work);
+        let before = listing(&kept.seen());
+        assert!(!kept.moved_in());
+        kept.rebuild();
+        // The run before knew the old layer, so the rebuild frees nothing.
+        assert!(old.exists(), "{what}");
+        kept.run();
+        assert!(kept.moved_in(), "{what}");
+        assert!(listing(&kept.seen()) == before, "{what}");
+        assert!(!old.exists(), "{what}");
+        if *status != "unreadable" {
+            kept.head(status);
+        }
+        // Nothing is left of the check, or of a whiteout.
+        let state = kept.store().join("state/kept");
+        assert!(!state.join("quarantine").exists(), "{what}");
+        let whiteouts = kept.records();
+        assert!(whiteouts.values().all(|(word, _)| word != "CHAR"), "{what}");
+    }
+}
+
+fn in_repo(repo: &Path, args: &[&str]) {
+    common::repo::run(repo, args);
+}
+
+// spec(REPO): With `PERSIST home`, a persisted repository is replaced or kept whole, never file by file.
+// spec(REPO): Work means a moved `HEAD`, new commits, branches, tags, or stashes, or files that differ from `HEAD` and that git doesn't ignore.
+// spec(REPO): With work, the agent keeps its copy at the old commit: `ap` moves the old repository into the persisted home, so it no longer depends on the old layer.
+// spec(PERSIST): A repository from `REPO` counts as one file here (see [REPO](#repo)).
+#[cfg(target_os = "linux")]
+#[test]
+fn each_kind_of_work_keeps_the_agent_s_repository() {
+    keeps_the_copy(
+        "repo-work-kinds",
+        &[
+            (
+                "a moved HEAD",
+                |repo| in_repo(repo, &["checkout", "-q", "--detach"]),
+                "",
+            ),
+            (
+                "a commit that no ref names",
+                |repo| in_repo(repo, &["commit-tree", "HEAD^{tree}", "-m", "loose"]),
+                "",
+            ),
+            (
+                "a commit on the branch",
+                |repo| {
+                    common::repo::commit(repo, "new.c", "new\n", "new");
+                },
+                "",
+            ),
+            (
+                "commits in a new pack",
+                |repo| {
+                    in_repo(repo, &["commit-tree", "HEAD^{tree}", "-m", "loose"]);
+                    in_repo(repo, &["repack", "-aqdk"]);
+                },
+                "",
+            ),
+            ("a branch", |repo| in_repo(repo, &["branch", "wip"]), ""),
+            ("a tag", |repo| in_repo(repo, &["tag", "v1"]), ""),
+            (
+                "a stash",
+                |repo| {
+                    fs::write(repo.join("README.md"), "stashed\n").unwrap();
+                    in_repo(repo, &["stash", "-q"]);
+                },
+                "",
+            ),
+            (
+                "a changed file",
+                |repo| fs::write(repo.join("src/main.c"), "two\n").unwrap(),
+                "M src/main.c",
+            ),
+            (
+                "a file made executable",
+                |repo| {
+                    let mode = fs::Permissions::from_mode(0o755);
+                    fs::set_permissions(repo.join("src/main.c"), mode).unwrap();
+                },
+                "M src/main.c",
+            ),
+            (
+                "a deleted file",
+                |repo| fs::remove_file(repo.join("src/main.c")).unwrap(),
+                "D src/main.c",
+            ),
+            (
+                "an untracked file",
+                |repo| fs::write(repo.join("src/new.c"), "new\n").unwrap(),
+                "?? src/new.c",
+            ),
+            (
+                "a file that a deeper .gitignore takes back",
+                |repo| {
+                    fs::create_dir(repo.join("logs")).unwrap();
+                    fs::write(repo.join("logs/.gitignore"), "!*.log\n.gitignore\n").unwrap();
+                    fs::write(repo.join("logs/run.log"), "log\n").unwrap();
+                },
+                "?? logs/",
+            ),
+            (
+                "an ignored file that git was told to add",
+                |repo| {
+                    fs::write(repo.join("kept.log"), "log\n").unwrap();
+                    in_repo(repo, &["add", "-f", "kept.log"]);
+                },
+                "A  kept.log",
+            ),
+        ],
     );
+}
+
+// spec(REPO): Commits that the agent only fetched count as new commits.
+// spec(REPO): A repository that `ap` can't read within its limits counts as one with work, and so does one with files in a submodule or with a linked worktree.
+// spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_that_may_hold_work_is_kept() {
+    keeps_the_copy(
+        "repo-work-maybe",
+        &[
+            (
+                "commits it only fetched",
+                |repo| {
+                    let origin = repo.parent().unwrap().join("origin");
+                    in_repo(&origin, &["commit", "-q", "--allow-empty", "-m", "fetched"]);
+                    in_repo(repo, &["fetch", "-q", origin.to_str().unwrap(), "HEAD"]);
+                },
+                "",
+            ),
+            (
+                "a file in a submodule",
+                |repo| fs::write(repo.join("sub/file"), "file\n").unwrap(),
+                "unreadable",
+            ),
+            (
+                "a linked worktree that git ignores",
+                |repo| in_repo(repo, &["worktree", "add", "-q", "--detach", "wt.log"]),
+                "",
+            ),
+            (
+                "a submodule in a directory that git ignores",
+                |repo| {
+                    in_repo(repo, &["init", "-q", "--bare", ".git/modules/sub"]);
+                },
+                "",
+            ),
+            (
+                "a repository of its own that ignores all it holds",
+                |repo| {
+                    in_repo(repo, &["init", "-q", "inner"]);
+                    fs::write(repo.join("inner/.gitignore"), "*\n").unwrap();
+                    fs::write(repo.join("inner/new.c"), "new\n").unwrap();
+                },
+                "?? inner/",
+            ),
+            (
+                "a file that only git's config says to ignore",
+                |repo| {
+                    let ignore = repo.join(".git/mine");
+                    fs::write(&ignore, "*.o\n").unwrap();
+                    let ignore = ignore.to_str().unwrap();
+                    in_repo(repo, &["config", "core.excludesFile", ignore]);
+                    fs::write(repo.join("new.o"), "new\n").unwrap();
+                },
+                "",
+            ),
+            (
+                "a branch that names no commit",
+                |repo| fs::write(repo.join(".git/refs/heads/wip"), "").unwrap(),
+                "unreadable",
+            ),
+            (
+                "a branch whose name isn't UTF-8, in packed-refs",
+                |repo| {
+                    let head = common::repo::run(repo, &["rev-parse", "HEAD"]);
+                    let packed = [head.as_bytes(), b" refs/heads/w\xffp\n"].concat();
+                    fs::write(repo.join(".git/packed-refs"), packed).unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "a link that can take back what another file ignores",
+                |repo| {
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
+                    let exclude = repo.join(".git/info/exclude");
+                    std::os::unix::fs::symlink("../mine", exclude).unwrap();
+                    fs::write(repo.join(".git/mine"), "!*.log\n").unwrap();
+                    fs::write(repo.join("new.log"), "log\n").unwrap();
+                },
+                "",
+            ),
+            (
+                "more patterns than `ap` reads",
+                |repo| {
+                    let long = "*.o\n".repeat((4 << 20) / 4 + 1);
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
+                    fs::write(repo.join(".git/info/exclude"), long).unwrap();
+                    fs::write(repo.join("new.log"), "log\n").unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "a pattern that never ends",
+                |repo| {
+                    let pattern = format!("/{}x\n", "**/d/".repeat(40));
+                    fs::create_dir_all(repo.join(".git/info")).unwrap();
+                    fs::write(repo.join(".git/info/exclude"), pattern).unwrap();
+                    let deep = repo.join("d/".repeat(90));
+                    fs::create_dir_all(&deep).unwrap();
+                    fs::write(deep.join("new.log"), "log\n").unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "an index that is no index",
+                |repo| fs::write(repo.join(".git/index"), "DIRC").unwrap(),
+                "unreadable",
+            ),
+            (
+                "a link in place of HEAD",
+                |repo| {
+                    fs::remove_file(repo.join(".git/HEAD")).unwrap();
+                    std::os::unix::fs::symlink("/etc/hostname", repo.join(".git/HEAD")).unwrap();
+                },
+                "unreadable",
+            ),
+            (
+                "an object that is no object",
+                |repo| {
+                    let dir = repo.join(".git/objects/aa");
+                    fs::create_dir(&dir).unwrap();
+                    fs::write(dir.join("a".repeat(38)), "").unwrap();
+                },
+                "unreadable",
+            ),
+        ],
+    );
+}
+
+// spec(REPO): Once `ap` has moved a repository into the persisted home, it stays the agent's copy through every later rebuild.
+// spec(REPO): To move to the new commit, have the agent pull it, or delete all persisted state with `ap reset <agent>`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_repository_stays_until_the_agent_pulls_or_a_reset() {
+    let kept = KeptRepo::new("repo-stays");
+    let old = common::repo::run(&kept.origin, &["rev-parse", "HEAD"]);
+    kept.agent(|repo| fs::write(repo.join("note"), "note\n").unwrap());
+    kept.rebuild();
+    kept.run();
+    assert_eq!(kept.head("?? note"), old);
+
+    // With its work gone, it still stays.
+    kept.agent(|repo| fs::remove_file(repo.join("note")).unwrap());
+    let next = kept.rebuild();
+    kept.run();
+    assert!(kept.moved_in());
+    assert_eq!(kept.head(""), old);
+
+    let origin = kept.origin.to_str().unwrap().to_owned();
+    kept.agent(|repo| in_repo(repo, &["pull", "-q", "--ff-only", &origin, "HEAD"]));
+    kept.run();
+    assert_eq!(kept.head(""), next);
+
+    let last = kept.rebuild();
+    kept.run();
+    assert_eq!(kept.head(""), next);
+    kept.reset();
+    kept.run();
+    assert_eq!(kept.head(""), last);
+}
+
+// spec(REPO): A repository that the agent deleted stays deleted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_that_the_agent_deleted_stays_deleted() {
+    let kept = KeptRepo::new("repo-deleted");
+    let old = kept.layer().unwrap();
+    let copy = kept.home().join("tree").join(UPPER);
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "").unwrap();
+    kept.record(&format!(
+        "DIR \"upper\" 755\nDIR \"upper/git\" 755\nCHAR \"{UPPER}\" 0 0 0\n"
+    ));
+    let deleted = kept.records();
+    kept.rebuild();
+    kept.run();
+    assert_eq!(kept.records(), deleted);
+    assert!(!old.exists());
+}
+
+// spec(REPO): When a rebuild removes a `REPO`, its repository leaves the persisted home too, unless the agent left work in it.
+// spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rebuild_with_no_repo_removes_a_repository_with_no_work() {
+    let kept = KeptRepo::new("repo-removed");
+    let old = kept.layer().unwrap();
+    kept.agent(|repo| fs::write(repo.join("build.log"), "log\n").unwrap());
+    kept.build(false);
+    assert!(old.exists());
+    kept.run();
+    assert_eq!(kept.records(), Default::default());
+    assert!(!old.exists());
+
+    // The directory that the agent makes there itself stays whole when the
+    // `REPO` is back.
+    kept.agent(|dir| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("README.md"), "mine\n").unwrap();
+    });
+    let mine = listing(&kept.seen());
+    kept.rebuild();
+    kept.run();
+    assert!(listing(&kept.seen()) == mine);
+
+    kept.reset();
+    kept.run();
+    let old = kept.layer().unwrap();
+    let commit = common::repo::run(&kept.origin, &["rev-parse", "HEAD"]);
+    kept.agent(|repo| in_repo(repo, &["branch", "wip"]));
+    kept.build(false);
+    kept.run();
+    assert_eq!(kept.head(""), commit);
+    assert!(!old.exists());
+}
+
+// spec(Build): `ap rm` and rebuilds free a layer only when no agent or active run still needs it, and no repository an agent kept still depends on it (see [REPO](#repo)).
+#[cfg(target_os = "linux")]
+#[test]
+fn removing_the_agent_frees_the_layer_its_repository_depended_on() {
+    let kept = KeptRepo::new("repo-rm");
+    let old = kept.layer().unwrap();
+    kept.agent(|repo| in_repo(repo, &["branch", "wip"]));
+    kept.rebuild();
+    let new = kept.layer().unwrap();
+    assert!(old.exists() && new.exists());
+    let output = kept.scratch.ap(&["rm", "kept"], &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!old.exists() && !new.exists());
 }
 
 #[cfg(target_os = "linux")]

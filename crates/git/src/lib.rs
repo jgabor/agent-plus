@@ -1,14 +1,15 @@
-//! Reads a git repository the way `git` does: loose and packed objects, and
-//! refs with `packed-refs`. It writes loose objects. It reads and writes only
-//! SHA-1 repositories.
+//! Reads a git repository the way `git` does: loose and packed objects,
+//! refs with `packed-refs`, and the index. It writes loose objects. It reads
+//! and writes only SHA-1 repositories.
 
 #![forbid(unsafe_code)]
 
+mod index;
 mod pack;
 mod reftable;
 mod stream;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use miniz_oxide::deflate;
 
+pub use index::{IndexEntry, index};
 use pack::{Opened, Pack};
 use reftable::Reftable;
 pub use stream::LEAST;
@@ -325,6 +327,20 @@ fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
+/// The names in the directory `dir` that are UTF-8, or none if there is no
+/// such directory.
+fn names(dir: &Path) -> Result<Vec<String>, Error> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if is_missing(&e) => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.extend(entry?.file_name().into_string());
+    }
+    Ok(names)
+}
+
 /// Why the file at `path` is refused.
 fn larger(path: &Path) -> Error {
     corrupt(format!("{} is larger than the limit", path.display()))
@@ -516,6 +532,33 @@ impl Repository {
         self.packed(id, |pack, offset| pack.kind(offset))
     }
 
+    /// The name of every commit, loose or packed, whether or not a ref
+    /// leads to it. It reads what [`Repository::kind`] reads of each object.
+    pub fn commits(&self) -> Result<BTreeSet<Id>, Error> {
+        let mut commits = BTreeSet::new();
+        for pack in self.packs_in(&self.packs)? {
+            let opened = pack.opened()?;
+            let opened =
+                opened.ok_or_else(|| corrupt(format!("{} is gone", pack.path.display())))?;
+            commits.extend(opened.commits()?);
+        }
+        let objects = self.git_dir.join("objects");
+        for dir in names(&objects)? {
+            // `pack` and `info` hold no loose object.
+            if dir.len() != 2 {
+                continue;
+            }
+            for name in names(&objects.join(&dir))? {
+                if let Some(id) = Id::from_hex(&format!("{dir}{name}"))
+                    && self.kind(&id)? == Some(Kind::Commit)
+                {
+                    commits.insert(id);
+                }
+            }
+        }
+        Ok(commits)
+    }
+
     /// Whether the repository has the object named `id`, loose or packed,
     /// without reading it.
     pub fn contains(&self, id: &Id) -> Result<bool, Error> {
@@ -667,7 +710,7 @@ impl Repository {
         let refs = Refs::open(&files, self.limit)?;
         let found = match &refs.tables {
             Some(tables) => tables.refs()?,
-            None => self.refs_in_files(&refs)?,
+            None => self.refs_in_files(&refs, false)?,
         };
         // A ref that leads nowhere, or to the null id, is left out, as git
         // leaves it out.
@@ -688,9 +731,21 @@ impl Repository {
         Ok(listed)
     }
 
-    /// Every ref that `refs` finds under `refs/`, loose and packed, by name,
-    /// but for a broken one.
-    fn refs_in_files(&self, refs: &Refs) -> Result<BTreeMap<String, Target>, Error> {
+    /// Every ref under `refs/`, by name, as [`Repository::refs`] finds them,
+    /// with those that lead nowhere too. It follows none, so it reads each
+    /// file once, and a broken loose ref is an error.
+    pub fn stored_refs(&self) -> Result<BTreeMap<String, Target>, Error> {
+        let files = |path: &str| self.file(path);
+        let refs = Refs::open(&files, self.limit)?;
+        match &refs.tables {
+            Some(tables) => tables.refs(),
+            None => self.refs_in_files(&refs, true),
+        }
+    }
+
+    /// Every ref that `refs` finds under `refs/`, loose and packed, by name.
+    /// A broken loose one is an error if `strict`, and left out otherwise.
+    fn refs_in_files(&self, refs: &Refs, strict: bool) -> Result<BTreeMap<String, Target>, Error> {
         let mut found: BTreeMap<String, Target> = (refs.packed()?.into_iter())
             .map(|(name, id)| (name, Target::Object(id)))
             .collect();
@@ -701,6 +756,7 @@ impl Repository {
                 Ok(Some(target)) => {
                     found.insert(name, target);
                 }
+                Err(error) if strict => return Err(error),
                 // A broken loose ref still hides the packed one.
                 Ok(None) | Err(Error::Corrupt(_)) => {
                     found.remove(&name);

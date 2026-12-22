@@ -56,8 +56,11 @@
 //! Without it, every harness's login files are forgotten from the home
 //! before the run starts and once it ends. Each run takes a
 //! `flock` on a file beside the home, alone and without waiting, for as
-//! long as it lasts, so a second run fails, and names the active one. An
-//! agent with `REPO` too fails with 125, as not built yet.
+//! long as it lasts, so a second run fails, and names the active one. With
+//! `REPO` too, [`ap::pending::settle`] first takes a repository that a
+//! rebuild moved out of the home, or moves what it needs of its old layer
+//! in. The layers that the home then stops needing are freed once the run
+//! has ended.
 //!
 //! Each run with `PERSIST sessions` holds a shared `flock` on a file beside
 //! the history it mounts, for as long as it lasts. `--resume` takes that
@@ -475,12 +478,19 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
         client,
     );
     // The run is active in its history and its home until it has ended.
-    if let Some(home) = &active.home
-        && let Err(error) = home.forget()
-    {
-        output::eprintln(format_args!(
-            "ap: can't leave the sign-in out of the agent's home: {error}"
-        ));
+    if let Some(home) = &active.home {
+        if let Err(error) = home.forget() {
+            output::eprintln(format_args!(
+                "ap: can't leave the sign-in out of the agent's home: {error}"
+            ));
+        }
+        // The run held the store's layers as it started, so it frees now
+        // what its home stopped needing then.
+        if let Err(error) = ::store::Agents::new(&root).free_left(&name) {
+            output::eprintln(format_args!(
+                "ap: can't free the layers that the agent's home no longer needs: {error}"
+            ));
+        }
     }
     drop(active);
     ran
@@ -2430,11 +2440,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let files = Files::read(&instructions).map_err(unreadable)?;
     let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
     let (sessions, keeps_home) = (kept(State::Sessions), kept(State::Home));
-    if keeps_home && (instructions.iter()).any(|instruction| instruction.name == "REPO") {
-        return Err(fail(
-            "`REPO` with `PERSIST home` is not built yet".to_owned(),
-        ));
-    }
     if args.resume && !sessions && !keeps_home {
         return Err(fail(format!(
             "agent {name} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
@@ -2792,6 +2797,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 let host = ap::store::home(&root, &name);
                 if let Ok(host) = &host {
                     kept_home = Some(KeptHome::hold(&root, &name, host, left_out)?);
+                    // Each `REPO` line has one layer, in the lines' order.
+                    let digests = (record.layers.iter())
+                        .filter(|layer| layer.instruction.starts_with("REPO "))
+                        .map(|layer| layer.digest.clone());
+                    ap::pending::settle(&root, &name, repos.iter().cloned().zip(digests).collect())
+                        .map_err(|error| fail(format!("can't keep the agent's home: {error}")))?;
                 }
                 ("home", host, Ok(share::Mode::State))
             }

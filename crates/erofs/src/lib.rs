@@ -1,5 +1,5 @@
-//! Writes a directory tree as an uncompressed EROFS image, and reads a file
-//! or a directory's names back from one it wrote.
+//! Writes a directory tree as an uncompressed EROFS image, and reads a file,
+//! a directory's names, or a tree back from one it wrote.
 //!
 //! The format follows the kernel's `Documentation/filesystems/erofs.rst` and
 //! `fs/erofs/erofs_fs.h`. Every inode is a 32-byte compact inode with its
@@ -455,46 +455,171 @@ pub fn read_dir<R: Read + Seek>(image: &mut R, path: &[u8]) -> io::Result<Option
     }))
 }
 
+/// What an image holds at a path, as [`walk`] gives it. A mode holds
+/// permission bits alone.
+pub enum Entry<'a> {
+    Dir {
+        mode: u16,
+    },
+    /// `content` yields `size` bytes, or fewer if the image is cut short.
+    File {
+        mode: u16,
+        size: u32,
+        content: &'a mut dyn Read,
+    },
+    Symlink {
+        target: Vec<u8>,
+    },
+}
+
+/// Gives `found` what an image that [`write`] or [`write_owned`] wrote holds
+/// at `path`, and everything beneath it, each with its path beneath `path`,
+/// which is empty for `path` itself. A directory comes before what it holds,
+/// which is left out if `found` returns `false` for it. It returns whether
+/// `path` is there. An image that holds what [`write`] doesn't write is an
+/// error.
+pub fn walk<R: Read + Seek>(
+    image: &mut R,
+    path: &[u8],
+    found: &mut dyn FnMut(&[u8], Entry) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "the image is malformed");
+    let table = Table::read(image)?.ok_or_else(bad)?;
+    let Some(nid) = table.find(image, path)? else {
+        return Ok(false);
+    };
+    // `write` gives each inode one name, so a walk that finds more names
+    // than there are inodes goes round a loop.
+    let mut left = table.inodes;
+    let mut next = vec![(Vec::new(), nid)];
+    while let Some((path, nid)) = next.pop() {
+        left = left.checked_sub(1).ok_or_else(bad)?;
+        let inode = table.inode(image, nid)?.ok_or_else(bad)?;
+        let mode = inode.mode & !S_IFMT;
+        match inode.mode & S_IFMT {
+            S_IFDIR => {
+                if found(&path, Entry::Dir { mode })? {
+                    let data = inode.data(image)?.ok_or_else(bad)?;
+                    let dirents = dirents(&data).ok_or_else(bad)?;
+                    let named = (dirents.into_iter().rev())
+                        .filter(|(name, _)| !matches!(&name[..], b"." | b".."))
+                        .map(|(name, nid)| (join(&path, &name), nid));
+                    next.extend(named);
+                }
+            }
+            S_IFREG => {
+                image.seek(SeekFrom::Start(inode.offset()))?;
+                let content = &mut (&mut *image).take(u64::from(inode.size));
+                let size = inode.size;
+                found(
+                    &path,
+                    Entry::File {
+                        mode,
+                        size,
+                        content,
+                    },
+                )?;
+            }
+            S_IFLNK => {
+                let target = inode.data(image)?.ok_or_else(bad)?;
+                found(&path, Entry::Symlink { target })?;
+            }
+            _ => return Err(bad()),
+        }
+    }
+    Ok(true)
+}
+
 /// The data of the inode at `path` in `image`, if its type is `kind`.
 fn read<R: Read + Seek>(image: &mut R, path: &[u8], kind: u16) -> io::Result<Option<Vec<u8>>> {
-    let Some(sb) = bytes_at(image, SUPER_OFFSET as u64, 64)? else {
+    let Some(table) = Table::read(image)? else {
         return Ok(None);
     };
-    // Every image `write` makes has this block size.
-    if get32(&sb, 0) != MAGIC || sb[12] != BLKSZBITS {
+    let Some(nid) = table.find(image, path)? else {
         return Ok(None);
+    };
+    match table.inode(image, nid)? {
+        Some(inode) if inode.mode & S_IFMT == kind => inode.data(image),
+        _ => Ok(None),
     }
-    let meta = u64::from(get32(&sb, 40)) * BLOCK as u64;
-    let mut nid = u64::from(get16(&sb, 14));
-    let mut names = path.split(|&b| b == b'/').filter(|part| !part.is_empty());
-    loop {
-        let want = names.next();
-        // Format 0 is a compact inode whose data is in whole blocks of its
-        // own, the only kind `write` makes.
-        let offset = (nid.checked_mul(INODE_SIZE as u64)).and_then(|at| at.checked_add(meta));
-        let inode = match offset {
-            Some(offset) => bytes_at(image, offset, INODE_SIZE as u32)?,
-            None => None,
-        };
-        let expected = if want.is_some() { S_IFDIR } else { kind };
-        let Some(inode) =
-            inode.filter(|inode| get16(inode, 0) == 0 && get16(inode, 4) & S_IFMT == expected)
-        else {
+}
+
+/// Where an image keeps its inodes, from its superblock.
+struct Table {
+    offset: u64,
+    root: u64,
+    inodes: u64,
+}
+
+impl Table {
+    /// Reads it, or returns `None` if `image` isn't one that [`write`]
+    /// wrote.
+    fn read<R: Read + Seek>(image: &mut R) -> io::Result<Option<Table>> {
+        let sb = bytes_at(image, SUPER_OFFSET as u64, 64)?;
+        // Every image `write` makes has this block size.
+        let sb = sb.filter(|sb| get32(sb, 0) == MAGIC && sb[12] == BLKSZBITS);
+        Ok(sb.map(|sb| Table {
+            offset: u64::from(get32(&sb, 40)) * BLOCK as u64,
+            root: u64::from(get16(&sb, 14)),
+            inodes: get64(&sb, 16),
+        }))
+    }
+
+    /// The inode numbered `nid`, or `None` if there is none of the kind that
+    /// [`write`] makes.
+    fn inode<R: Read + Seek>(&self, image: &mut R, nid: u64) -> io::Result<Option<Stored>> {
+        let at = nid.checked_mul(INODE_SIZE as u64);
+        let Some(at) = at.and_then(|at| at.checked_add(self.offset)) else {
             return Ok(None);
         };
-        let data = match get32(&inode, 8) {
-            0 => Some(Vec::new()),
-            size => bytes_at(image, u64::from(get32(&inode, 16)) * BLOCK as u64, size)?,
-        };
-        let (Some(want), Some(data)) = (want, &data) else {
-            return Ok(data);
-        };
-        let found = dirents(data).and_then(|dirents| {
-            (dirents.into_iter()).find_map(|(name, nid)| (name == want).then_some(nid))
-        });
-        match found {
-            Some(found) => nid = found,
-            None => return Ok(None),
+        let inode = bytes_at(image, at, INODE_SIZE as u32)?;
+        // Format 0 is a compact inode whose data is in whole blocks of its
+        // own, the only kind `write` makes.
+        let inode = inode.filter(|inode| get16(inode, 0) == 0);
+        Ok(inode.map(|inode| Stored {
+            mode: get16(&inode, 4),
+            size: get32(&inode, 8),
+            start: get32(&inode, 16),
+        }))
+    }
+
+    /// The number of the inode at `path`, or `None` if nothing is there.
+    fn find<R: Read + Seek>(&self, image: &mut R, path: &[u8]) -> io::Result<Option<u64>> {
+        let mut nid = self.root;
+        for want in path.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
+            let dir = self.inode(image, nid)?;
+            let Some(dir) = dir.filter(|dir| dir.mode & S_IFMT == S_IFDIR) else {
+                return Ok(None);
+            };
+            let found = dir.data(image)?.and_then(|data| {
+                (dirents(&data)?.into_iter()).find_map(|(name, nid)| (name == want).then_some(nid))
+            });
+            match found {
+                Some(found) => nid = found,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(nid))
+    }
+}
+
+/// An inode, as an image holds it.
+struct Stored {
+    mode: u16,
+    size: u32,
+    start: u32,
+}
+
+impl Stored {
+    fn offset(&self) -> u64 {
+        u64::from(self.start) * BLOCK as u64
+    }
+
+    /// Its data, or `None` past the end of `image`.
+    fn data<R: Read + Seek>(&self, image: &mut R) -> io::Result<Option<Vec<u8>>> {
+        match self.size {
+            0 => Ok(Some(Vec::new())),
+            size => bytes_at(image, self.offset(), size),
         }
     }
 }

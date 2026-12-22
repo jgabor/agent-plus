@@ -59,12 +59,23 @@ It is replaced or kept whole, never file by file.
 - When a rebuild moves the `REPO` to a new commit, the next run starts
   from the new commit, unless the agent left work in its copy.
 - Work means a moved `HEAD`, new commits, branches, tags, or stashes, or
-  files that differ from `HEAD` and that git doesn't ignore.
+  files that differ from `HEAD` and that git doesn't ignore. Commits that
+  the agent only fetched count too, and so do files in a submodule and a
+  linked worktree.
+- `ap` reads what git ignores from the repository's `.gitignore` and
+  `.git/info/exclude` files, and from a `~/.config/git/ignore` that the
+  agent wrote. It reads no git config.
 - With work, the agent keeps its copy, at the old commit. To move it to
   the new commit, have the agent pull, or delete all of the agent's
-  persisted state with `ap reset <agent>`.
+  persisted state with `ap reset <agent>`. Until then, it stays the agent's
+  copy through every rebuild. It hides a new repository beneath it. A copy
+  that the agent deleted stays deleted.
+- When a rebuild removes the `REPO`, the repository goes too, unless the
+  agent left work in it. Files that the agent itself made at a new `REPO`'s
+  path stay in the repository's place.
 - `ap` reads the agent's repository with its own code. It never runs the
-  repository's hooks, or uses its config or attributes.
+  repository's hooks, or uses its config or attributes. A repository that
+  it can't read within its limits counts as one with work.
 
 ## Defaults
 

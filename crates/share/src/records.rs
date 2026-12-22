@@ -5,6 +5,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
@@ -103,10 +105,11 @@ pub fn mode(word: &[u8]) -> Option<u32> {
 /// records of a move come as one group, after a `MOVE` record that says
 /// where the move puts a copy in the tree, the copy's inode, and how many
 /// records follow. A server writes the group before it moves the copy, and
-/// `MOVED` after. So a group counts once it is whole, and a last group,
-/// which nothing follows, only once `holds` says that the tree holds that
-/// inode at that path. A server that stopped before it moved the copy
-/// leaves the records as they were.
+/// `MOVED` after. [`add`] writes one too, for a copy that is there already.
+/// So a group counts once it is whole, and a last group, which nothing
+/// follows, only once `holds` says that the tree holds that inode at that
+/// path. A server that stopped before it moved the copy leaves the records
+/// as they were.
 pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
     let mut counted = 0;
     // The last group, where it starts and what it moves, while nothing
@@ -185,21 +188,14 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
     if there.is_empty() {
         return Ok(());
     }
-    let records = File::options()
-        .read(true)
-        .write(true)
-        .open(state.join("records"))?;
-    records.lock()?;
-    let text = fs::read(state.join("records"))?;
-    let whole = counted_in(&text, &tree);
-    records.set_len(whole as u64)?;
+    let (records, whole) = hold(state)?;
     let mut lines = Vec::new();
     for path in &there {
         lines.extend(b"DELETE");
         quote(&mut lines, path);
         lines.push(b'\n');
     }
-    records.write_all_at(&lines, whole as u64)?;
+    records.write_all_at(&lines, whole)?;
     records.sync_data()?;
     for path in there {
         let path = at(path);
@@ -209,6 +205,72 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Opens the records of the share of kept state in the directory `state`
+/// with their `flock` held, as a server holds it, and drops what of them
+/// doesn't count, as the next server would. Returns them with how long they
+/// are.
+fn hold(state: &Path) -> io::Result<(File, u64)> {
+    let records = File::options()
+        .read(true)
+        .write(true)
+        .open(state.join("records"))?;
+    records.lock()?;
+    let whole = read(state)?.len() as u64;
+    records.set_len(whole)?;
+    Ok((records, whole))
+}
+
+/// What counts of the records of the share of kept state in the directory
+/// `state`, or nothing where no server has served it.
+pub fn read(state: &Path) -> io::Result<Vec<u8>> {
+    let mut text = match fs::read(state.join("records")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        text => text?,
+    };
+    text.truncate(counted_in(&text, &state.join("tree")));
+    Ok(text)
+}
+
+/// Adds `lines`, each a record with its newline, to the share of kept state
+/// in the directory `state`, for every server that starts after this. They
+/// are a group, as a move's are, so all of them count or none do, even if
+/// this is killed. Each is of something beneath `path` or of `path` itself,
+/// which the tree holds already, with every copy that they name. It syncs
+/// the tree first, because a power loss can keep the records and lose a
+/// copy.
+pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
+    let ino = fs::symlink_metadata(state.join("tree").join(OsStr::from_bytes(path)))?.ino();
+    let (records, whole) = hold(state)?;
+    sync_filesystem(&records)?;
+    let mut group = b"MOVE".to_vec();
+    quote(&mut group, path);
+    group.extend(format!(" {ino} {}\n", lines.len()).bytes());
+    group.extend(lines.iter().flatten());
+    group.extend(b"MOVED");
+    quote(&mut group, path);
+    group.push(b'\n');
+    records.write_all_at(&group, whole)?;
+    records.sync_data()
+}
+
+/// Syncs all that the filesystem of `file` holds, which takes one call for
+/// any number of files.
+fn sync_filesystem(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::syncfs(file.as_fd())
+    }
+    // macOS has no call for one filesystem. Its `sync` may return before the
+    // files are on the disk, so there a power cut can still lose them.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        // SAFETY: `sync` takes nothing, and can't fail.
+        unsafe { libc::sync() };
+        Ok(())
+    }
 }
 
 #[cfg(test)]

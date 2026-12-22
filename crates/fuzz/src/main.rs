@@ -8417,6 +8417,10 @@ fn git_input(input: &str) -> usize {
     let ours = repo.loose_object(&id);
     let kind = git_says(root, &["cat-file", "-t", GIT_PLANTED]);
     accepted += usize::from(kind.is_some());
+    // Where git reads a type and the crate reads each, they agree.
+    if let (Some(kind), Ok(commits)) = (&kind, repo.commits()) {
+        assert_eq!(commits.contains(&id), kind == b"commit\n", "{input:?}");
+    }
     // `git cat-file` reads a size that disagrees with the data leniently,
     // where the crate follows `git fsck`, so only what the crate accepts must
     // match exactly.
@@ -8433,8 +8437,66 @@ fn git_input(input: &str) -> usize {
         (other, _) => panic!("{input:?}: {other:?}"),
     }
     fs::remove_file(&object).expect("the fuzz repository");
+    index_input(root, input);
     packed_input(root, input);
     accepted
+}
+
+/// Writes an index with an entry for each line of the input, and reads it as
+/// `crates/git` and as `git` do.
+fn index_input(root: &Path, input: &str) {
+    let paths: BTreeSet<&str> = (input.split(['\n', '\0']))
+        .filter(|path| !path.is_empty())
+        .collect();
+    let version = 2 + (input.len() % 3) as u32;
+    let mut index = b"DIRC".to_vec();
+    index.extend(version.to_be_bytes());
+    index.extend((paths.len() as u32).to_be_bytes());
+    let mut last = "";
+    for path in paths {
+        let start = index.len();
+        index.extend([0; 24]);
+        index.extend(0o100644u32.to_be_bytes());
+        index.extend([0; 12]);
+        index.extend(git::Id::from_hex(GIT_BLOB).unwrap().0);
+        index.extend((path.len().min(0xfff) as u16).to_be_bytes());
+        if version == 4 {
+            let same = (last.bytes().zip(path.bytes()))
+                .take_while(|(a, b)| a == b)
+                .count();
+            // How much of the last path goes, seven bits a byte.
+            let mut off = last.len() - same;
+            let mut bytes = vec![(off & 0x7f) as u8];
+            while off > 0x7f {
+                off = (off >> 7) - 1;
+                bytes.push((off & 0x7f) as u8 | 0x80);
+            }
+            index.extend(bytes.iter().rev());
+            index.extend(&path.as_bytes()[same..]);
+            index.push(0);
+        } else {
+            index.extend(path.as_bytes());
+            let len = index.len() - start;
+            index.resize(start + ((len + 8) & !7), 0);
+        }
+        last = path;
+    }
+    index.extend([0; 20]);
+    let file = root.join(".git/index");
+    fs::write(&file, &index).expect("the fuzz repository");
+    let theirs = git_says(root, &["ls-files", "-s", "-z"]);
+    fs::remove_file(&file).expect("the fuzz repository");
+    let ours = git::index(&index, usize::MAX).expect("crates/git reads the index");
+    let mut listed = Vec::new();
+    for entry in ours {
+        listed.extend(format!("{:o} {} {}\t", entry.mode, entry.id, entry.stage).into_bytes());
+        listed.extend(entry.path);
+        listed.push(0);
+    }
+    if let Some(theirs) = theirs {
+        let show = String::from_utf8_lossy;
+        assert_eq!(show(&listed), show(&theirs), "{input:?}");
+    }
 }
 
 /// A repository that keeps its refs in reftable, for this process alone,

@@ -58,7 +58,7 @@ pub(super) const MAX_OBJECT: usize = 512 << 20;
 /// history, and again to read the tree of its `HEAD`. A small pack can hold
 /// a chain of deltas that copies far more than the agent wrote. This is
 /// five times what the 80,000 objects of Agent+'s own history take.
-const MAX_OBJECTS: u64 = 64 << 30;
+pub(super) const MAX_OBJECTS: u64 = 64 << 30;
 /// How many objects a walk of its history could read within that, at most,
 /// since each counts as at least `git::LEAST`.
 const MAX_OTHERS: u64 = MAX_OBJECTS / git::LEAST;
@@ -515,7 +515,7 @@ impl<'a> Agent<'a> {
 
 /// The bounds of the paths beneath `path`, or beneath the root when `path`
 /// is empty. The paths beneath `a` sort after `a/` and before `a0`.
-fn below(path: &[u8]) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+pub(super) fn below(path: &[u8]) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     match path.is_empty() {
         true => (Bound::Excluded(Vec::new()), Bound::Unbounded),
         false => (
@@ -620,21 +620,24 @@ fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     Ok(Some(Content::File(read_at_most(file)?)))
 }
 
-/// What `file` holds, unless it is longer than `MAX_OBJECT`, which is
-/// refused before it is read, since a sparse file can say it is any
-/// length.
+/// What `file` holds, unless it is longer than `MAX_OBJECT`.
 pub(super) fn read_at_most(file: File) -> io::Result<Vec<u8>> {
+    read_within(file, MAX_OBJECT)
+}
+
+/// What `file` holds, unless it is longer than `limit`, which is refused
+/// before it is read, since a sparse file can say it is any length.
+pub(super) fn read_within(file: File, limit: usize) -> io::Result<Vec<u8>> {
     let larger = || io::Error::from(io::ErrorKind::FileTooLarge);
     let len = file.metadata()?.len();
-    if len > MAX_OBJECT as u64 {
+    if len > limit as u64 {
         return Err(larger());
     }
     // A byte more, so that the read finds the end without growing it.
     let mut contents = Vec::with_capacity(len as usize + 1);
     // It may have grown since.
-    file.take(MAX_OBJECT as u64 + 1)
-        .read_to_end(&mut contents)?;
-    if contents.len() > MAX_OBJECT {
+    file.take(limit as u64 + 1).read_to_end(&mut contents)?;
+    if contents.len() > limit {
         return Err(larger());
     }
     Ok(contents)
@@ -740,12 +743,13 @@ pub struct Import<'a> {
 }
 
 /// The quarantine directory, which goes once nothing needs it.
-struct Quarantine(PathBuf);
+pub(super) struct Quarantine(pub(super) PathBuf);
 
 impl Quarantine {
-    /// An empty quarantine directory in the share's pending directory `dir`,
-    /// in place of any that an `ap apply` that stopped left there.
-    fn new(dir: &Path) -> io::Result<Quarantine> {
+    /// An empty quarantine directory in `dir`, such as a share's pending
+    /// directory, in place of any that an `ap` that stopped left there. It is
+    /// made with the first thing put in it.
+    pub(super) fn new(dir: &Path) -> io::Result<Quarantine> {
         let quarantine = Quarantine(dir.join(QUARANTINE));
         quarantine.remove()?;
         Ok(quarantine)

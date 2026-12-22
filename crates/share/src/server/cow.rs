@@ -76,7 +76,8 @@
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts. A whiteout whose empty file isn't in the
 //! tree gets one then. The other server removes a copy that a server left
-//! in the tree after its `DELETE`.
+//! in the tree after its `DELETE`. While no server serves it, `ap` adds
+//! records of its own, with [`records::forget`] and [`records::add`].
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,

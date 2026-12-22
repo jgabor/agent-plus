@@ -1,7 +1,8 @@
 //! What `crates/git` reads, checked against the `git` on the host. Each test
 //! builds a repository with `git`, and every object and ref in it must read
 //! the same from the crate and from `git cat-file`, `git rev-parse`, and
-//! `git for-each-ref`, whether the object is loose or packed.
+//! `git for-each-ref`, whether the object is loose or packed. The index must
+//! read as `git ls-files` lists it.
 //!
 //! Needs git 2.50.0 or later, the oldest these tests agree with. Git 2.49
 //! still lists the refs in a `packed-refs` file whose header reads `# pack-refs
@@ -9,7 +10,7 @@
 //! before any check when the `git` on `PATH` is older.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -656,6 +657,34 @@ fn a_broken_loose_ref_is_left_out_as_git_leaves_it_out() {
     assert_refs_match(&root);
 }
 
+#[test]
+fn stored_refs_name_what_leads_nowhere_and_refuse_a_broken_one() {
+    let root = init("stored");
+    commit(&root, "a", b"a\n");
+    run(&root, &["tag", "packed"]);
+    run(&root, &["pack-refs", "--all"]);
+    for (name, target) in [("one", "two"), ("two", "one"), ("gone", "missing")] {
+        let target = format!("ref: refs/heads/{target}\n");
+        fs::write(root.join(".git/refs/heads").join(name), target).unwrap();
+    }
+    let repo = Repository::at(root.join(".git"));
+    let head = Target::Object(id(&text(&root, &["rev-parse", "HEAD"])));
+    let symbolic = |name: &str| Target::Symbolic(format!("refs/heads/{name}"));
+    let expected = [
+        ("refs/heads/gone", symbolic("missing")),
+        ("refs/heads/main", head.clone()),
+        ("refs/heads/one", symbolic("two")),
+        ("refs/heads/two", symbolic("one")),
+        ("refs/tags/packed", head),
+    ];
+    let expected = expected.map(|(name, target)| (name.to_string(), target));
+    assert_eq!(repo.stored_refs().unwrap(), BTreeMap::from(expected));
+    for broken in ["", "not a ref\n"] {
+        fs::write(root.join(".git/refs/heads/broken"), broken).unwrap();
+        assert!(matches!(repo.stored_refs(), Err(Error::Corrupt(_))));
+    }
+}
+
 /// APFS refuses a file name that isn't UTF-8, so only Linux has such a
 /// loose ref.
 #[cfg(target_os = "linux")]
@@ -729,6 +758,207 @@ fn longest_chain(root: &Path) -> usize {
 fn assert_all_packed(root: &Path) {
     let counts = text(root, &["count-objects", "-v"]);
     assert!(counts.starts_with("count: 0\n"), "{counts}");
+}
+
+/// The commits that the repository lists must be the ones `git cat-file`
+/// lists. Returns how many there are.
+fn assert_commits_match(root: &Path) -> usize {
+    let format = "--batch-check=%(objectname) %(objecttype)";
+    let list = text(root, &["cat-file", "--batch-all-objects", format]);
+    let theirs: BTreeSet<Id> = (list.lines())
+        .filter_map(|line| line.strip_suffix(" commit").map(id))
+        .collect();
+    let ours = Repository::at(root.join(".git")).commits().unwrap();
+    assert_eq!(ours, theirs);
+    ours.len()
+}
+
+#[test]
+fn every_commit_is_listed_as_git_lists_it() {
+    let root = history("commits");
+    // Commits with long messages that differ a little, which git deltas.
+    assert_eq!(assert_commits_match(&root), 60);
+    run(
+        &root,
+        &["commit-tree", "HEAD^{tree}", "-m", "no ref names it"],
+    );
+    assert_eq!(assert_commits_match(&root), 61);
+    run(&root, &["repack", "-qadf", "--depth=50", "--window=50"]);
+    assert_eq!(assert_commits_match(&root), 61);
+    run(&root, &["repack", "-qadfk", "--depth=50", "--window=50"]);
+    assert!(longest_chain(&root) > 5);
+    commit(&root, "loose", b"loose");
+    assert_eq!(assert_commits_match(&root), 62);
+    run(&root, &["repack", "-qd"]);
+    assert_eq!(assert_commits_match(&root), 62);
+
+    let empty = init("no-commits");
+    assert_eq!(assert_commits_match(&empty), 0);
+    let missing = Repository::at(empty.join("nothing"));
+    assert_eq!(missing.commits().unwrap(), BTreeSet::new());
+}
+
+#[test]
+fn a_loose_object_that_can_t_be_read_fails_the_list_of_commits() {
+    let root = init("bad-commits");
+    commit(&root, "a", b"a");
+    plant(&root, &"a".repeat(40), b"");
+    let refused = Repository::at(root.join(".git")).commits();
+    assert!(matches!(refused, Err(Error::Corrupt(_))), "{refused:?}");
+}
+
+/// A delta's base can be an entry that the index doesn't name. A pack can
+/// hold far more of those than its index is long.
+#[test]
+fn a_pack_with_more_entries_than_its_index_names_fails_the_list_of_commits() {
+    let offset_delta = |back: usize| {
+        let mut entry = plant::entry_header(6, 0);
+        entry.push(u8::try_from(back).unwrap());
+        assert!(back < 0x80);
+        entry.extend(miniz_oxide::deflate::compress_to_vec_zlib(b"", 6));
+        entry
+    };
+    let ids = ["a", "b"].map(|digit| id(&digit.repeat(40)));
+    let commit = plant::whole(1, b"commit");
+    let unnamed = offset_delta(commit.len());
+    let first = [commit.clone(), unnamed.clone()].concat();
+    let root = init("unnamed-entries");
+    let commits = |base: usize| {
+        let entries = [(ids[0], first.clone()), (ids[1], offset_delta(base))];
+        plant::plant_pack(&root, &entries);
+        Repository::at(root.join(".git")).commits()
+    };
+    assert_eq!(commits(first.len()).unwrap(), BTreeSet::from(ids));
+    let refused = commits(unnamed.len());
+    assert!(matches!(refused, Err(Error::Corrupt(_))), "{refused:?}");
+}
+
+/// The entries of the repository's index must be the ones `git ls-files`
+/// lists. Returns how many there are.
+fn assert_index_matches(root: &Path) -> usize {
+    let list = run(root, &["ls-files", "-s", "-z"]);
+    let theirs: Vec<String> = (list.split(|&b| b == 0))
+        .filter(|line| !line.is_empty())
+        .map(|line| line.escape_ascii().to_string())
+        .collect();
+    let contents = fs::read(root.join(".git/index")).unwrap();
+    let ours: Vec<String> = (git::index(&contents, usize::MAX).unwrap().iter())
+        .map(|entry| {
+            let line = format!("{:06o} {} {}\t", entry.mode, entry.id, entry.stage);
+            let mut line = line.into_bytes();
+            line.extend(&entry.path);
+            line.escape_ascii().to_string()
+        })
+        .collect();
+    assert_eq!(ours, theirs);
+    // Cut anywhere, it is refused, or has the same entries.
+    for end in 0..contents.len() {
+        if let Ok(entries) = git::index(&contents[..end], usize::MAX) {
+            assert_eq!(entries.len(), ours.len(), "{end}");
+        }
+    }
+    ours.len()
+}
+
+#[test]
+fn an_index_of_each_version_reads_as_git_reads_it() {
+    let root = init("index");
+    // Paths of each length, so that their padding is of each length too.
+    for len in 1..=20 {
+        fs::write(root.join("a".repeat(len)), "a").unwrap();
+    }
+    fs::create_dir_all(root.join("dir/deep")).unwrap();
+    for name in ["dir/one", "dir/deep/two", "dir/deep/two.c", "\u{e9}", "z"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    // One longer than the length in its flags can say.
+    let long = vec!["d".repeat(250); 14].join("/");
+    let blob = text(&root, &["hash-object", "-w", "z"]);
+    let submodule = format!("160000,{},sub", "1".repeat(40));
+    let link = format!("120000,{},{long}/link", blob.trim());
+    let tool = format!("100755,{},tool", blob.trim());
+    for info in [&submodule, &link, &tool] {
+        run(&root, &["update-index", "--add", "--cacheinfo", info]);
+    }
+    run(&root, &["add", "a", "aa", "dir", "z", "\u{e9}"]);
+    run(&root, &["add", &"a".repeat(3), &"a".repeat(20)]);
+    for len in 4..20 {
+        run(&root, &["add", &"a".repeat(len)]);
+    }
+    for version in ["2", "4", "3"] {
+        run(&root, &["update-index", "--index-version", version]);
+        assert_eq!(assert_index_matches(&root), 28);
+        // Only version 3 or 4 can say these, in two more bytes of flags.
+        fs::write(root.join("later"), "later").unwrap();
+        run(&root, &["add", "-N", "later"]);
+        run(&root, &["update-index", "--skip-worktree", "z"]);
+        assert_eq!(assert_index_matches(&root), 29);
+        run(&root, &["update-index", "--no-skip-worktree", "z"]);
+        run(&root, &["rm", "-q", "--cached", "later"]);
+    }
+}
+
+// A small index of version 4 can say far more than it holds.
+#[test]
+fn an_index_whose_paths_are_longer_than_the_limit_is_refused() {
+    let root = init("index-limit");
+    let dir = "d".repeat(200);
+    fs::create_dir(root.join(&dir)).unwrap();
+    for n in 10..60 {
+        fs::write(root.join(&dir).join(n.to_string()), "").unwrap();
+    }
+    run(&root, &["add", "."]);
+    for version in ["2", "4"] {
+        run(&root, &["update-index", "--index-version", version]);
+        let contents = fs::read(root.join(".git/index")).unwrap();
+        let all = 50 * (dir.len() + "/10".len());
+        assert_eq!(contents.len() < all, version == "4");
+        assert_eq!(git::index(&contents, all).unwrap().len(), 50);
+        let refused = git::index(&contents, all - 1);
+        assert!(matches!(refused, Err(Error::Corrupt(_))), "{version}");
+    }
+}
+
+#[test]
+fn an_index_with_a_conflict_reads_as_git_reads_it() {
+    let root = init("index-conflict");
+    commit(&root, "file", b"base\n");
+    run(&root, &["checkout", "-q", "-b", "other"]);
+    commit(&root, "file", b"other\n");
+    run(&root, &["checkout", "-q", "main"]);
+    commit(&root, "file", b"main\n");
+    assert!(!output(&root, &["merge", "other"], b"").status.success());
+    assert_eq!(assert_index_matches(&root), 3);
+}
+
+#[test]
+fn an_index_that_keeps_entries_elsewhere_is_refused() {
+    let root = init("index-split");
+    commit(&root, "file", b"file\n");
+    let index = |root: &Path| git::index(&fs::read(root.join(".git/index")).unwrap(), usize::MAX);
+    assert_eq!(index(&root).unwrap().len(), 1);
+    run(&root, &["update-index", "--split-index"]);
+    assert!(matches!(index(&root), Err(Error::Corrupt(_))));
+    run(&root, &["update-index", "--no-split-index"]);
+    assert_eq!(index(&root).unwrap().len(), 1);
+
+    commit(&root, "in/a", b"a\n");
+    commit(&root, "out/b", b"b\n");
+    run(
+        &root,
+        &["sparse-checkout", "set", "--cone", "--sparse-index", "in"],
+    );
+    assert!(matches!(index(&root), Err(Error::Corrupt(_))));
+
+    let contents = fs::read(root.join(".git/index")).unwrap();
+    for (at, byte) in [(0, b'X'), (7, 1), (7, 5), (11, 0xff)] {
+        let mut changed = contents.clone();
+        changed[at] = byte;
+        assert!(
+            matches!(git::index(&changed, usize::MAX), Err(Error::Corrupt(_))),
+            "{at}"
+        );
+    }
 }
 
 #[test]

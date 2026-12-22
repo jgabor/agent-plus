@@ -45,6 +45,7 @@ fn codex_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
 }
 
 // spec(ap trace): A call that starts, messages, or interrupts a subagent of Codex's is a tool call.
+// spec(ap trace): With Codex's newer tools for subagents, one that fails isn't in the transcript.
 // spec(ap trace): The transcript leaves out an image that Codex makes, a pause that it takes, and what a hook tells it.
 #[test]
 fn codex_tool_calls_come_whole_once_they_end() {
@@ -59,6 +60,7 @@ fn codex_tool_calls_come_whole_once_they_end() {
 // spec(ap trace): Neither does a slash command that Codex runs itself, such as `/compact`.
 // spec(ap trace): When Codex goes on by itself towards a goal that you gave it with `/goal`, what it says and does is in the transcript, but is part of no turn.
 // spec(ap trace): No total counts the tokens that Codex uses when no turn is open, as it does for `/compact` and for a goal, and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace): It says so too when an error ends what Codex does then.
 // spec(ap trace): A tool call of Codex's comes once it ends, so one of a command that Codex left running can come in a later turn, or after the last one.
 // spec(ap trace): A `/review` in Codex is a turn that reports no tokens and no model, because a subagent does the review.
 #[test]

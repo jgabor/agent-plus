@@ -1327,11 +1327,13 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
   what it says and does is in the transcript, but is part of no turn.
 - No total counts the tokens that Codex uses when no turn is open, as it does
   for `/compact` and for a goal, and `ap trace` says on standard error that
-  the transcript leaves something out.
+  the transcript leaves something out. It says so too when an error ends what
+  Codex does then.
 - A tool call of Codex's comes once it ends, so one of a command that Codex
   left running can come in a later turn, or after the last one.
 - A call that starts, messages, or interrupts a subagent of Codex's is a tool
-  call.
+  call. With Codex's newer tools for subagents, one that fails isn't in the
+  transcript.
 - The transcript leaves out an image that Codex makes, a pause that it takes,
   and what a hook tells it.
 - A turn that an error ends in Codex has that error as its answer, with ACP's

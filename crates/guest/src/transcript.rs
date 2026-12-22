@@ -790,7 +790,7 @@ mod tests {
         let sessions = Sessions::new("parts");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
-        let name = "rollout-2026-12-22T11-42-46-01a29d8f-a657-7a42-bf1e-b1ed5ff646c5.jsonl";
+        let name = ROLLOUT.replace(".acp", "");
         let message = r#"{"type":"UserMessage","content":[{"type":"text","text":"Go"}]}"#;
         let asked = format!(
             r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{message}}}}}"#

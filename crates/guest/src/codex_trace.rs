@@ -248,7 +248,8 @@ impl Reader {
 
     fn close(&mut self, outcome: Result<StopReason, Error>) -> Vec<Event> {
         let Some(Turn { id, requests }) = self.turn.take() else {
-            return Vec::new();
+            // No answer can hold the error that ended what was no turn.
+            return outcome.err().map(|_| Event::LeftOut).into_iter().collect();
         };
         answered(&id, outcome, &requests, self.model.clone())
     }

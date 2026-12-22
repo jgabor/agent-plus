@@ -805,8 +805,8 @@ fn run_agent(
     let opened = File::open(&dir).map_err(fail(&format!("can't open {}", dir.display())))?;
     let socket_name = runs::socket_name(&run.name);
     let socket = runs::short_path(&opened, &socket_name);
-    // An app can start `ap mcp` without your `XDG_RUNTIME_DIR`, and then it
-    // looks in the store, so the socket has a link there.
+    // What connects to the run looks in the store, because an app can start
+    // `ap mcp` without your `XDG_RUNTIME_DIR`. So the socket has a link there.
     let in_store = runs::runtime_dir(None, root);
     let link = in_store.join(&socket_name);
     // The cleanup process starts before the socket exists, so that it
@@ -835,7 +835,11 @@ fn run_agent(
             .recursive(true)
             .mode(0o700)
             .create(&in_store))
-        .and_then(|()| symlink(dir.join(&socket_name), &link))
+        .and_then(|()| match symlink(dir.join(&socket_name), &link) {
+            // Both paths lead to one directory, which has the socket.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            linked => linked,
+        })
         .map_err(fail("can't link the run's socket"))?;
     }
     // What the run's other processes say shows through this process. Dropped

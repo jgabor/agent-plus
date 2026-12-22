@@ -1815,8 +1815,7 @@ MCP server.
 - It answers no call that the app has cancelled. A pixel-level call that is
   cancelled before its turn does nothing, and one that has started goes on to
   its end, so no key or button stays pressed.
-- It finds the run even when the app starts it without the `XDG_RUNTIME_DIR`
-  that `ap run` had.
+- It finds the run whatever `XDG_RUNTIME_DIR` the app starts it with, if any.
 - If the run has finished or doesn't exist, `ap mcp` says so on standard
   error and exits with status 125, before it reads a message.
 - If the run's agent has any tier but `desktop`, `ap mcp` names that tier on

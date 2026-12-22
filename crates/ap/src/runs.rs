@@ -19,8 +19,8 @@
 //!
 //! Between the two, `ap run` binds the run's socket, `<name>.sock`, in the
 //! runtime directory, and keeps it until it exits. The store's `runtime` has
-//! a link to it, for an `ap` that starts without `XDG_RUNTIME_DIR`. `ap run`
-//! talks to the run process over a socket pair of its own, and sends your
+//! a link to it, for an `ap` that starts with another `XDG_RUNTIME_DIR`.
+//! `ap run` talks to the run process over a socket pair of its own, and sends your
 //! keys over another, so that a harness that doesn't read them holds back
 //! only them.
 //!

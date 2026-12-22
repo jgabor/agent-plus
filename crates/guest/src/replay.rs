@@ -1398,18 +1398,16 @@ fn select_replay_targets(
     (targets, skipped_unbaselined)
 }
 
-/// Compares optional RFC 3339 timestamps by UTC instant, falling back to
-/// lexicographical comparison if either timestamp is not valid RFC 3339.
+/// Compares optional RFC 3339 timestamps by UTC instant. No timestamp comes
+/// first, and then any that isn't valid RFC 3339, in the order of its text.
 fn compare_updated_at(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    match (a, b) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(a), Some(b)) => match (parse_rfc3339_utc(a), parse_rfc3339_utc(b)) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb),
-            _ => a.cmp(b),
-        },
+    fn place(updated_at: &str) -> (Option<(i64, u32)>, &str) {
+        match parse_rfc3339_utc(updated_at) {
+            Some(instant) => (Some(instant), ""),
+            None => (None, updated_at),
+        }
     }
+    a.map(place).cmp(&b.map(place))
 }
 
 /// Parses an RFC 3339 timestamp into `(utc_epoch_seconds, nanoseconds)`.

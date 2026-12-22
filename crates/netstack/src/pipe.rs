@@ -9,7 +9,8 @@ use std::net::{Shutdown, TcpStream};
 
 use crate::{ConnectionId, Stack};
 
-/// Bytes the pipe holds in each direction.
+/// Bytes the pipe reads at once, and holds in each direction until the
+/// connection has closed.
 const BUFFER: usize = 16 * 1024;
 
 /// Reads what the guest sends on a connection before it reaches the stream.
@@ -87,7 +88,7 @@ impl Pipe {
     /// stream is the caller's to drop.
     pub fn pump(&mut self, stack: &mut Stack) -> bool {
         match self.moved(stack) {
-            Ok(()) if !stack.ended(self.id) => true,
+            Ok(()) if !stack.ended(self.id) || self.wants_to_write() => true,
             Ok(()) => {
                 stack.forget(self.id);
                 false
@@ -104,19 +105,21 @@ impl Pipe {
         let mut buffer = [0; BUFFER];
         loop {
             let mut moved = false;
-            // From the guest to the stream.
-            if self.to_upstream.is_empty() && !self.guest_closed {
+            // From the guest to the stream. What the guest sent before the
+            // connection closed is taken at once, because the stack keeps it
+            // only for a while.
+            if (self.to_upstream.is_empty() || stack.closed(self.id)) && !self.guest_closed {
                 let n = stack.recv(self.id, &mut buffer);
                 match &mut self.guard {
                     Some(guard) => {
                         if !guard.feed(&buffer[..n], &mut self.to_upstream) {
                             return Err(io::Error::other("the guard refused the connection"));
                         }
-                        moved = n > 0;
                     }
                     None => self.to_upstream.extend_from_slice(&buffer[..n]),
                 }
-                if n == 0 && stack.received_all(self.id) {
+                moved = n > 0;
+                if self.to_upstream.is_empty() && stack.received_all(self.id) {
                     if self.guard.as_ref().is_some_and(|guard| guard.holding()) {
                         return Err(io::Error::other("the guest closed before its check"));
                     }
@@ -128,7 +131,7 @@ impl Pipe {
                 match (&self.upstream).write(&self.to_upstream) {
                     Ok(n) => {
                         self.to_upstream.drain(..n);
-                        moved = n > 0;
+                        moved |= n > 0;
                     }
                     Err(error) if waited(&error) => {}
                     Err(error) => return Err(error),
@@ -156,6 +159,12 @@ impl Pipe {
                 self.closed = true;
             }
             if !moved {
+                // Nothing more reaches the guest, so the stream's bytes are
+                // dropped, and a destination that sends before it reads
+                // doesn't wait for good.
+                if stack.closed(self.id) {
+                    self.to_guest.clear();
+                }
                 return Ok(());
             }
         }

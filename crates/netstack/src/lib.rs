@@ -365,9 +365,16 @@ impl Stack {
         !self.sockets.get::<tcp::Socket>(id.0).may_recv()
     }
 
-    /// Whether a connection has ended on both sides, or was reset. The
-    /// caller then forgets it.
+    /// Whether a connection has ended on both sides, or was reset, and
+    /// everything the guest sent has been read. The caller then forgets it.
     pub fn ended(&self, id: ConnectionId) -> bool {
+        self.closed(id) && self.received_all(id)
+    }
+
+    /// Whether a connection has ended on both sides, or was reset. What the
+    /// guest sent on it can still be read, but in TIME-WAIT only for 10
+    /// seconds, because smoltcp then clears the socket's buffers.
+    pub fn closed(&self, id: ConnectionId) -> bool {
         matches!(
             self.sockets.get::<tcp::Socket>(id.0).state(),
             tcp::State::Closed | tcp::State::TimeWait

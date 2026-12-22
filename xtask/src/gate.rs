@@ -182,6 +182,39 @@ pub fn run() -> Result<Verdict, Problem> {
     Ok(verdict(&failed))
 }
 
+/// Runs every step of the gate but `t2`, which the runner gate runs in a job
+/// of its own with [`run_only_t2`].
+pub fn run_without_t2() -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let mut hold = lock::testing(&root)?;
+    let (failed, _) = check_with(&root, &mut hold, None, false)?;
+    Ok(verdict(&failed))
+}
+
+/// Runs the gate's `t2` step alone. No step before it brought the guest files
+/// from the shared git directory, as `tests` does in a whole gate, so this
+/// does.
+pub fn run_only_t2() -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let mut hold = lock::testing(&root)?;
+    let mut failed = Failed::new();
+    let t2 = workspace::packages(&root)?
+        .into_iter()
+        .find(|package| package.name == T2_PACKAGE)
+        .ok_or_else(|| Problem(format!("the workspace has no `{T2_PACKAGE}` package")))?;
+    let guest = Kept::guest(&root)?;
+    for kept in &guest {
+        kept.copy(Side::Tree);
+    }
+    let mut results = testrun::Results::none();
+    test_t2(&root, t2, &mut hold, None, &mut results, &mut failed)?;
+    for kept in &guest {
+        kept.copy(Side::Store);
+    }
+    conclude(&failed);
+    Ok(verdict(&failed))
+}
+
 /// Runs every check, and returns those that failed and what the tests
 /// earned. A T2 check that didn't run earns nothing. A spec finding that needs
 /// no test result, or a stale pin, stops it before the tests, with no score.
@@ -189,6 +222,15 @@ pub fn check(
     root: &Path,
     hold: &mut Hold,
     merging: Option<&Merging>,
+) -> Result<(Failed, Option<Tested>), Problem> {
+    check_with(root, hold, merging, true)
+}
+
+fn check_with(
+    root: &Path,
+    hold: &mut Hold,
+    merging: Option<&Merging>,
+    with_t2: bool,
 ) -> Result<(Failed, Option<Tested>), Problem> {
     require_tools(root)?;
     let mut failed = Failed::new();
@@ -238,7 +280,7 @@ pub fn check(
             binaries: base.binaries.clone(),
         })
     } else {
-        test(root, hold, merging, &mut failed)?
+        test(root, hold, merging, with_t2, &mut failed)?
     };
     if let Some(tested) = &tested {
         score::report_findings(&tested.score);
@@ -259,6 +301,7 @@ fn test(
     root: &Path,
     hold: &mut Hold,
     merging: Option<&Merging>,
+    with_t2: bool,
     failed: &mut Failed,
 ) -> Result<Option<Tested>, Problem> {
     if let Some(merging) = merging {
@@ -344,10 +387,13 @@ fn test(
     let mut ran: Vec<String> = (ran.into_iter())
         .map(|package| package.name.clone())
         .collect();
-    if let Some(t2) = (packages.into_iter()).find(|package| package.name == T2_PACKAGE)
-        && test_t2(root, t2, hold, merging, &mut results, failed)?
-    {
-        ran.push(T2_PACKAGE.to_string());
+    if let Some(t2) = (packages.into_iter()).find(|package| package.name == T2_PACKAGE) {
+        if !with_t2 {
+            println!("skip t2");
+            eprintln!("t2: `--without-t2` leaves T2 out, so it didn't run");
+        } else if test_t2(root, t2, hold, merging, &mut results, failed)? {
+            ran.push(T2_PACKAGE.to_string());
+        }
     }
     let score = score::compute(root, &results)?;
     Ok(Some(Tested {

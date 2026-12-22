@@ -1190,6 +1190,124 @@ fn only_a_pinned_harness_moves_between_the_store_and_a_tree() {
     assert_eq!(fs::read_to_string(harness_store(&root)).unwrap(), "wrong\n");
 }
 
+#[test]
+fn gate_without_t2_and_only_t2_partition_plain_gate_without_overlap() {
+    let root = packages(
+        "t2-partition",
+        &[
+            (
+                "demo",
+                "#[test]\nfn demo_runs() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../demo-ran\"), \"ok\").unwrap();\n}\n",
+            ),
+            (
+                "t2",
+                "#[test]\nfn t2_runs() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../t2-ran\"), \"ok\").unwrap();\n}\n",
+            ),
+        ],
+    );
+    formatted_repository(&root);
+
+    let full = xtask(&root, &["gate"]);
+    assert_eq!(full.status.code(), Some(0), "{}", stderr(&full));
+    let full_out = stdout(&full);
+    let full_passes: Vec<&str> = full_out
+        .lines()
+        .filter(|line| line.starts_with("pass "))
+        .collect();
+    assert!(full_passes.contains(&"pass tests"), "{full_passes:?}");
+    assert!(full_passes.contains(&"pass t2"), "{full_passes:?}");
+
+    fs::remove_file(root.join("demo-ran")).unwrap();
+    fs::remove_file(root.join("t2-ran")).unwrap();
+
+    let without = xtask(&root, &["gate", "--without-t2"]);
+    assert_eq!(without.status.code(), Some(0), "{}", stderr(&without));
+    let without_out = stdout(&without);
+    assert!(without_out.contains("skip t2\n"), "{without_out:?}");
+    assert!(without_out.ends_with("gate: pass\n"), "{without_out:?}");
+    assert!(root.join("demo-ran").exists());
+    assert!(!root.join("t2-ran").exists());
+
+    let only = xtask(&root, &["gate", "--only-t2"]);
+    assert_eq!(only.status.code(), Some(0), "{}", stderr(&only));
+    let only_out = stdout(&only);
+    assert_eq!(only_out, "pass t2\ngate: pass\n");
+    assert!(root.join("t2-ran").exists());
+
+    let without_passes: Vec<&str> = without_out
+        .lines()
+        .filter(|line| line.starts_with("pass "))
+        .collect();
+    let only_passes: Vec<&str> = only_out
+        .lines()
+        .filter(|line| line.starts_with("pass "))
+        .collect();
+    for step in &only_passes {
+        assert!(
+            !without_passes.contains(step),
+            "step {step:?} ran in both --without-t2 and --only-t2"
+        );
+    }
+    let combined: BTreeSet<&str> = without_passes.into_iter().chain(only_passes).collect();
+    let expected: BTreeSet<&str> = full_passes.into_iter().collect();
+    assert_eq!(combined, expected);
+
+    // Combining mutually exclusive gate flags is a usage error.
+    assert_eq!(
+        xtask(&root, &["gate", "--without-t2", "--only-t2"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        xtask(&root, &["gate", "--sandbox", "--only-t2"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn gate_only_t2_syncs_guest_and_harness_stores_and_reports_t2_failures() {
+    let body = "let kernel = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../target/guest/vmlinux\");\n    assert_eq!(std::fs::read_to_string(&kernel).unwrap(), \"kernel\\n\");\n    assert_eq!(std::fs::read_to_string(&cached).unwrap(), \"harness\\n\");";
+    let root = harness_workspace("only-t2-stores", body);
+    // Give `demo` bad formatting and a failing test to verify `--only-t2` runs
+    // neither format/lint nor non-t2 tests.
+    common::write(
+        &root,
+        "demo/src/lib.rs",
+        "#[test]\nfn  demo_fails( ) { panic!(\"should not run\"); }\n",
+    );
+    fs::create_dir_all(root.join("guest/kernel")).unwrap();
+    fs::write(
+        root.join("guest/kernel/pin.toml"),
+        format!(
+            "version = \"1\"\nurl = \"https://example.com/kernel\"\nsha256 = \"{KERNEL_DIGEST}\"\n"
+        ),
+    )
+    .unwrap();
+    store_kernel(&root, "kernel\n");
+    store_harness(&root, "harness\n");
+
+    let output = xtask(&root, &["gate", "--only-t2"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "pass t2\ngate: pass\n");
+
+    // A failing T2 test exits 1 and prints `fail t2` followed by `gate: fail`.
+    // The store still gets what the tree holds.
+    fs::remove_file(kernel_store(&root)).unwrap();
+    fs::remove_file(harness_store(&root)).unwrap();
+    common::write(&root, "t2/src/lib.rs", FAILS);
+    let output = xtask(&root, &["gate", "--only-t2"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "fail t2\ngate: fail\n");
+    assert_eq!(fs::read_to_string(kernel_store(&root)).unwrap(), "kernel\n");
+    assert_eq!(
+        fs::read_to_string(harness_store(&root)).unwrap(),
+        "harness\n"
+    );
+}
+
 /// Unguarded `/proc/`, `systemd-run`, and musl target triple references in
 /// tests of cross-platform packages fail `macos-tests`, while Linux-only
 /// packages and tests gated with `#[cfg(target_os = "linux")]` pass.

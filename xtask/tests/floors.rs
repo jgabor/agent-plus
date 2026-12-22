@@ -304,6 +304,20 @@ fn a_dependency_only_on_macos_still_fails() {
     assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
+/// A Mac's guest runs an `ap` built for arm64 Linux with musl.
+#[test]
+fn a_dependency_only_on_arm64_linux_with_musl_still_fails() {
+    let root = workspace(
+        "arm64-musl-only",
+        "\n[target.'cfg(all(target_arch = \"aarch64\", target_env = \"musl\"))'.dependencies]\ncc = { path = \"../../vendor/cc\" }\n",
+        &[
+            ("vendor/cc/Cargo.toml", &package("cc", "")),
+            ("vendor/cc/src/lib.rs", LIB),
+        ],
+    );
+    assert_floor_fails(&gate(&root), "cc");
+}
+
 #[test]
 fn a_dependency_only_on_musl_still_fails() {
     let root = workspace(

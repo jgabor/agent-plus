@@ -76,6 +76,7 @@ fn clean_workspace_passes() {
         "pass format",
         "pass lint",
         "pass lint-macos",
+        "pass lint-arm64",
         "pass tests",
         "gate: pass",
     ] {
@@ -288,6 +289,20 @@ fn a_lint_warning_that_only_macos_builds_fails() {
     let out = stdout(&output);
     assert!(out.contains("pass lint\n"), "{out:?}");
     assert!(out.contains("fail lint-macos"), "{out:?}");
+}
+
+/// Only a host that isn't arm64 Linux passes the first lint.
+#[test]
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+fn a_lint_warning_that_only_arm64_linux_builds_fails() {
+    let source = "#[cfg(all(target_os = \"linux\", target_arch = \"aarch64\"))]\npub fn answer() {\n    let unused = 42;\n}\n";
+    let root = workspace("lint-arm64", source);
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("pass lint\n"), "{out:?}");
+    assert!(out.contains("pass lint-macos"), "{out:?}");
+    assert!(out.contains("fail lint-arm64"), "{out:?}");
 }
 
 /// The config that clippy reads for each package of `repository`, which is
@@ -507,6 +522,7 @@ fn every_check_runs_after_a_failure() {
     assert!(out.contains("fail format"), "{out:?}");
     assert!(out.contains("pass lint\n"), "{out:?}");
     assert!(out.contains("pass lint-macos"), "{out:?}");
+    assert!(out.contains("pass lint-arm64"), "{out:?}");
     assert!(out.contains("pass tests"), "{out:?}");
 }
 
@@ -632,10 +648,10 @@ fn missing_formatter_is_an_environment_error() {
 }
 
 /// A `rustc` in `dir` whose sysroot holds every target of the caller's but
-/// `aarch64-apple-darwin`. It is the compiler the gate asks about a target.
+/// `missing`. It is the compiler the gate asks about a target.
 /// `clippy-driver` still finds the caller's, because a compiler finds its
 /// sysroot from where its library is, and that library is 160 MB to copy.
-fn rustc_without_macos(dir: &Path) {
+fn rustc_without(missing: &str, dir: &Path) {
     let rustc = common::toolchain().join("rustc");
     let output = Command::new(&rustc)
         .args(["--print", "sysroot"])
@@ -647,7 +663,7 @@ fn rustc_without_macos(dir: &Path) {
     fs::create_dir_all(&rustlib).unwrap();
     for entry in fs::read_dir(&real).unwrap() {
         let name = entry.unwrap().file_name();
-        if name != "aarch64-apple-darwin" {
+        if name != missing {
             std::os::unix::fs::symlink(real.join(&name), rustlib.join(&name)).unwrap();
         }
     }
@@ -661,12 +677,24 @@ fn rustc_without_macos(dir: &Path) {
 
 #[test]
 fn missing_macos_target_is_an_environment_error() {
-    let root = workspace("nomacos", GOOD);
-    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nomacos-bin");
+    assert_a_missing_target_is_an_environment_error("aarch64-apple-darwin", "nomacos");
+}
+
+#[test]
+fn missing_arm64_linux_target_is_an_environment_error() {
+    // In two parts, so that `macos-tests` doesn't read it as a build for musl.
+    let target = ["aarch64-unknown-", "linux-musl"].concat();
+    assert_a_missing_target_is_an_environment_error(&target, "noarm64");
+}
+
+#[track_caller]
+fn assert_a_missing_target_is_an_environment_error(target: &str, name: &str) {
+    let root = workspace(name, GOOD);
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-bin"));
     if bin.exists() {
         fs::remove_dir_all(&bin).unwrap();
     }
-    rustc_without_macos(&bin);
+    rustc_without(target, &bin);
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("gate")
         .current_dir(&root)
@@ -680,7 +708,7 @@ fn missing_macos_target_is_an_environment_error() {
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
     let stderr = stderr(&output);
     assert!(
-        stderr.contains("rustup target add aarch64-apple-darwin"),
+        stderr.contains(&format!("rustup target add {target}")),
         "{stderr}"
     );
 }

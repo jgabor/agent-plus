@@ -8,8 +8,8 @@
 //! also removes every DCS whose final byte is `@`, which kitty reads as its
 //! own commands, such as remote control, and the Linux console's palette
 //! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
-//! It keeps the terminal in UTF-8, by removing every `ESC %` sequence that
-//! could select another coding system.
+//! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
+//! `ESC % G`, because some of them select another coding system.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor

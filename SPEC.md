@@ -641,8 +641,9 @@ directory) and writes an image into the local store.
   is on each side of it. An ESC before a character past ASCII is removed, with
   any control characters between them, because kitty 0.32 and older can skip
   those characters and join the ESC to what follows them. Any `ESC %` sequence
-  except `ESC % G`, which selects UTF-8, is removed, because it can switch your
-  terminal to an encoding in which part of a character starts a sequence.
+  except `ESC % G`, which selects UTF-8, is removed, with any control characters
+  inside it, because some of these sequences switch your terminal to an encoding
+  in which part of a character starts a sequence.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

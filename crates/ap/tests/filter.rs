@@ -536,7 +536,7 @@ fn an_escape_before_a_character_past_ascii_is_removed() {
     assert_filters("a\x1b]52;c;aGk=\x1béb".as_bytes(), "aéb".as_bytes());
 }
 
-// spec(Run): Any `ESC %` sequence except `ESC % G`, which selects UTF-8, is removed, because it can switch your terminal to an encoding in which part of a character starts a sequence.
+// spec(Run): Any `ESC %` sequence except `ESC % G`, which selects UTF-8, is removed, with any control characters inside it, because some of these sequences switch your terminal to an encoding in which part of a character starts a sequence.
 #[test]
 fn a_switch_out_of_utf8_is_removed() {
     // In Latin-1, the second byte of U+015D is the 8-bit OSC.

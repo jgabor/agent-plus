@@ -1416,9 +1416,10 @@ fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
 }
 
 /// What `ap run` writes before the text of a question, on the bottom row of
-/// a terminal of 24 rows. It ends a synchronized update first.
-const BOTTOM: &str =
-    "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m";
+/// a terminal of 24 rows. It ends a string sequence and a synchronized update
+/// first.
+const BOTTOM: &str = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\
+    \x1b[38;2;255;255;255;48;2;0;0;0m";
 
 // spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
 // spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.

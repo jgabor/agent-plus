@@ -541,6 +541,50 @@ fn a_file_in_place_of_your_directory_where_you_changed_a_file_stays_pending() {
     assert_eq!(scratch.names("logs/deep"), ["new.txt", "old.log"]);
 }
 
+/// From #2079: the agent wrote a file in place of one of your directories,
+/// and a symlink in place of another. You set the time of the first, and
+/// removed the one file in the second. Once `ap apply` removes the file the
+/// agent deleted, both are empty, and both stay, each time it runs.
+// spec(SHARE): A change to only the directory itself, such as removing a file directly in it, counts too.
+// spec(SHARE): Where `ap apply` skips the file for that reason, your directory stays, even with nothing left in it.
+#[test]
+fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {
+    let scratch = Scratch::new("conflict-emptied");
+    let share = &scratch.share;
+    let set_time = |path: &str| {
+        let dir = fs::File::open(share.join(path)).unwrap();
+        dir.set_modified(std::time::UNIX_EPOCH).unwrap();
+    };
+    for path in ["d/x", "e/y"] {
+        fs::create_dir(share.join(path).parent().unwrap()).unwrap();
+        fs::write(share.join(path), "yours\n").unwrap();
+    }
+    // So that removing `e/y` moves the time of `e`, however soon it is.
+    set_time("e");
+    let (run, pending) = scratch.run("notes", 1);
+    // The agent empties each directory before it replaces it.
+    delete(share, &pending, "d/x");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    delete(share, &pending, "e/y");
+    record(&pending, &base(share, "e"));
+    link(&pending, "e", "d");
+    set_time("d");
+    fs::remove_file(share.join("e/y")).unwrap();
+
+    let why = "it changed on your side after the agent first changed it";
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(
+            stdout(&output),
+            format!("skipped d: {why}\nskipped e: {why}\n")
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(scratch.names(""), ["d", "e"]);
+        assert!(scratch.names("d").is_empty());
+        assert!(scratch.names("e").is_empty());
+    }
+}
+
 /// Only a file `ap apply` itself landed is exempt from the check, not one
 /// you changed to match the agent's, and not one it can't read.
 #[test]
@@ -2994,7 +3038,8 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
             format!("skipped a: {why}\nskipped d: {why}\n")
         );
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert_eq!(scratch.names(""), ["big"]);
+        assert_eq!(scratch.names(""), ["big", "d"]);
+        assert!(scratch.names("d").is_empty());
         assert_eq!(fs::read(share.join("big")).unwrap(), large);
     }
 }

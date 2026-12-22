@@ -552,6 +552,19 @@ pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {
     name.unwrap()
 }
 
+/// Waits until `ap ps -a` says that the interactive run `name` exited with
+/// `status`, which is after its transcript is whole.
+pub fn wait_for_exit(scratch: &Scratch, run: &mut Interactive, name: &str, status: i32) {
+    let exited = format!("exited {status}");
+    run.wait_until(&format!("the run to have {exited}"), ENDS_WITHIN, |_| {
+        let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
+        (listed.lines()).any(|row| row.starts_with(name) && row.ends_with(&exited))
+    });
+}
+
+/// How long a harness may take to exit once it is told to, or gives up.
+const ENDS_WITHIN: Duration = Duration::from_secs(600);
+
 /// How long the VM may take to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
 

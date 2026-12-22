@@ -1280,8 +1280,9 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - A transcript replayed through a harness's ACP server gives each replay pass
   at most 8 seconds and ends early on `ap stop`, so a stalled server can't
   hang the run.
-- A replay has no network but a loopback of its own, so the harness's ACP
-  server, and each MCP server that it starts, connects nowhere.
+- A replay has no network but a loopback of its own, so neither the harness's
+  ACP server nor an MCP server that it starts reaches the internet, your
+  network, or a port on your host.
 - When a replay fails or runs out of time, `ap trace` says on standard error
   that the transcript leaves something out, and the run still exits with the
   harness's status.

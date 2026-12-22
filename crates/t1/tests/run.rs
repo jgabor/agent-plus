@@ -4745,9 +4745,9 @@ fn replay_interactive_run_produces_a_full_transcript_after_exit() {
     assert!(kept.contains("alpha") && kept.contains("beta"), "{kept}");
 }
 
-// spec(ap trace): A replay has no network but a loopback of its own, so the harness's ACP server, and each MCP server that it starts, connects nowhere.
+// spec(ap trace): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
 #[test]
-fn a_replay_connects_nowhere() {
+fn a_replay_has_only_a_loopback() {
     let scratch = scratch("trace-replay-offline");
     let shared = scratch.root.join("shared");
     fs::create_dir_all(&shared).unwrap();
@@ -4767,7 +4767,7 @@ fn a_replay_connects_nowhere() {
     assert!(traced.starts_with("> text Hi.\nHi.\n"), "{traced}");
     assert_eq!(said, "");
     let connected = fs::read_to_string(shared.join("connected")).unwrap();
-    assert_eq!(connected, "NetworkUnreachable\n".repeat(2));
+    assert_eq!(connected, "connected\nNetworkUnreachable\n".repeat(2));
     // The host decides about each connection that leaves the guest.
     let logs = scratch.ap(&["logs", &seen[0]]);
     let decided = String::from_utf8_lossy(&logs.stderr);

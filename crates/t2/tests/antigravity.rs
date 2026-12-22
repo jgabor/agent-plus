@@ -20,7 +20,7 @@ mod common;
 use common::{
     Interactive, MCP_SERVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds, forget_requests,
     listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn,
-    rendered, requests, start_recording_session, start_upstream,
+    rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2384,15 +2384,6 @@ fn one_call(updates: &[SessionUpdate], kind: ToolKind) -> bool {
     )
 }
 
-/// Waits until the interactive run `name` has exited, and its replay with it.
-fn wait_for_exit(scratch: &Scratch, run: &mut Interactive, name: &str) {
-    run.wait_until("the run to exit", WITHIN, |_| {
-        let listed = scratch.ap(&["ps", "-a"]);
-        (String::from_utf8_lossy(&listed.stdout).lines())
-            .any(|row| row.starts_with(name) && row.contains("exited 0"))
-    });
-}
-
 /// Takes one headless turn of `agent`, which ends with the answer "done", and
 /// returns the run's name.
 fn answered(
@@ -2480,8 +2471,14 @@ fn antigravity_interactive_run_has_a_transcript_once_it_exits() {
     assert_eq!(active.status.code(), Some(0), "{active:?}");
     assert!(active.stdout.is_empty(), "{active:?}");
 
+    // Antigravity shows an answer as it comes, and logs it once it keeps it.
+    let kept = "grep -rq '\"content\":\"done\"' ~/.gemini/antigravity-cli/brain";
+    run.wait_until("Antigravity to keep the answer", WITHIN, |_| {
+        let kept = scratch.ap(&["exec", &name, "sh", "-c", kept]);
+        kept.status.success()
+    });
     run.send(b"/exit\r");
-    wait_for_exit(&scratch, &mut run, &name);
+    wait_for_exit(&scratch, &mut run, &name, 0);
     assert_traced(
         &scratch,
         &name,
@@ -2542,7 +2539,7 @@ fn antigravity_replays_offline_with_a_key_and_without_one() {
         } else {
             run.send(b"/exit\r");
         }
-        wait_for_exit(&scratch, &mut run, &name);
+        wait_for_exit(&scratch, &mut run, &name, 0);
         assert_traced(
             &scratch,
             &name,

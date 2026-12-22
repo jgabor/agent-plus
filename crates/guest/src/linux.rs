@@ -88,7 +88,6 @@ const SIOCSIFADDR: c_ulong = 0x8916;
 const SIOCSIFNETMASK: c_ulong = 0x891c;
 const SIOCGIFINDEX: c_ulong = 0x8933;
 const IFF_UP: c_short = 1;
-const CLONE_NEWNET: c_int = 0x4000_0000;
 const RTF_UP: u16 = 1;
 const RTF_GATEWAY: u16 = 2;
 const RESOLVER: &str = "/etc/resolv.conf";
@@ -196,7 +195,6 @@ unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn dup2(fd: c_int, target: c_int) -> c_int;
-    fn unshare(flags: c_int) -> c_int;
 }
 
 /// The running Linux kernel.
@@ -892,10 +890,16 @@ pub fn take_terminal() -> io::Result<()> {
 }
 
 /// Moves this process to a network of its own, which has a loopback and
-/// nothing else, so it and what it starts connect nowhere.
+/// nothing else, so no connection of its own, or of what it starts, leaves
+/// the guest.
 pub fn leave_network() -> io::Result<()> {
-    // SAFETY: `unshare` takes no pointer.
-    checked(unsafe { unshare(CLONE_NEWNET) })?;
+    // `unshare`'s number on x86_64. macOS has no `unshare` to link, and `ap`
+    // there links this function too.
+    const UNSHARE: c_long = 272;
+    const CLONE_NEWNET: c_int = 0x4000_0000;
+    // SAFETY: this call takes no pointers.
+    let left = unsafe { syscall(UNSHARE, CLONE_NEWNET) };
+    checked(left as c_int)?;
     bring_up(&datagram_socket(AF_INET)?, LOOPBACK)
 }
 

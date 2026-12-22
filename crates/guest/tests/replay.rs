@@ -1312,4 +1312,11 @@ fn replay_reads_what_antigravity_replays() {
     let snapshot = replay::snapshot(recorded_agy(&dir, "headless"), &options, HANG_GUARD)
         .expect("the snapshot before the run succeeds");
     assert_agy_golden(&dir, "resume", &options, &snapshot);
+
+    options.resume = false;
+    assert_agy_golden(&dir, "left-out", &options, &Snapshot::empty());
+    let kept = fs::read_to_string(agy_golden("left-out")).unwrap();
+    for left_out in ["From the helper.", "What came before, in short."] {
+        assert_eq!(kept.matches(left_out).count(), 1, "only the header has it");
+    }
 }

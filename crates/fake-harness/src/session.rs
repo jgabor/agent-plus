@@ -41,7 +41,7 @@ use extensions::json;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -80,12 +80,15 @@ pub fn serve(arguments: &[String]) {
         let _ = fs::write(write_file, r#"{"methodId":"gemini-api-key"}"#);
     }
     if let Some(path) = env::var_os("FAKE_HARNESS_ACP_CONNECT") {
-        let connected = match TcpStream::connect(NOWHERE) {
+        let went = |connection: io::Result<TcpStream>| match connection {
             Ok(_) => "connected".to_owned(),
             Err(error) => format!("{:?}", error.kind()),
         };
+        let own = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| TcpStream::connect(listener.local_addr()?));
+        let (own, nowhere) = (went(own), went(TcpStream::connect(NOWHERE)));
         let file = File::options().create(true).append(true).open(path);
-        let _ = file.and_then(|mut file| writeln!(file, "{connected}"));
+        let _ = file.and_then(|mut file| write!(file, "{own}\n{nowhere}\n"));
     }
     let mut client = Client {
         received,

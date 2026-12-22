@@ -1012,25 +1012,39 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
 }
 
 impl Import<'_> {
-    /// Writes the agent's objects into your repository, where nothing
-    /// names them until the branch does.
+    /// Writes the agent's objects into your repository as one pack, where
+    /// nothing names them until the branch does. Git syncs the pack, and
+    /// puts its index in place last, so your repository has either all of
+    /// them or none, whatever stops this. One that had a commit without its
+    /// tree would keep the next walk from ever reading that tree. Git looks
+    /// for no deltas, which take minutes on large files that hardly
+    /// compress.
     fn move_objects(&self) -> io::Result<()> {
-        let Some(quarantine) = &self.quarantine else {
+        let Some(quarantine) = (self.quarantine.as_ref()).filter(|_| !self.objects.is_empty())
+        else {
             return Ok(());
         };
-        let held = Repository::at(&quarantine.0);
-        let yours = Repository::at(self.share.root.join(".git"));
-        for id in &self.objects {
-            let object = held.loose_object(id).map_err(read_failed)?;
-            let object = object.ok_or_else(|| refused(format!("object {id} is gone")))?;
-            yours.write(&object).map_err(read_failed)?;
-        }
+        let names = quarantine.0.join("names");
+        let lines: String = self.objects.iter().map(|id| format!("{id}\n")).collect();
+        fs::write(&names, lines)?;
         let objects = self.share.root.join(".git").join("objects");
-        let dirs: BTreeSet<_> = (self.objects.iter())
-            .map(|id| objects.join(&id.to_string()[..2]))
-            .collect();
-        dirs.iter()
-            .chain([&objects])
+        let packs = objects.join("pack");
+        let mut pack = your_git(self.share.root);
+        pack.args(["-c", "core.fsync=pack,pack-metadata"])
+            .args(["-c", "pack.packSizeLimit=0"])
+            .args(["pack-objects", "-q", "--window=0"])
+            .arg(packs.join("pack"))
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                alternate(&quarantine.0.join("objects")),
+            )
+            .stdin(File::open(&names)?);
+        let packed = output(pack)?;
+        if !packed.status.success() {
+            return Err(failed_git("pack-objects", &packed));
+        }
+        [&packs, &objects]
+            .into_iter()
             .try_for_each(|dir| sync_at(dir))
     }
 

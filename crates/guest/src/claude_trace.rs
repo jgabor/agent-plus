@@ -566,6 +566,24 @@ fn record_request(
 mod tests {
     use super::*;
 
+    // The expected names are what Claude Code 2.1.323's own function gives in
+    // Node.js.
+    #[test]
+    fn a_long_session_directory_ends_in_claude_code_s_hash() {
+        let kept = format!("/{}", "a".repeat(199));
+        assert_eq!(session_directory(&kept), format!("-{}", "a".repeat(199)));
+        let negative = format!("/home/agent/{}", "a".repeat(200));
+        assert_eq!(
+            session_directory(&negative),
+            format!("-home-agent-{}-ngtx5h", "a".repeat(188))
+        );
+        let utf16 = format!("/home/agent/{}", "é😀/".repeat(60));
+        assert_eq!(
+            session_directory(&utf16),
+            format!("-home-agent-{}-1zoxi7", "-".repeat(188))
+        );
+    }
+
     #[test]
     fn session_file_name_requires_uuid_jsonl() {
         assert!(is_session_file(OsStr::new(

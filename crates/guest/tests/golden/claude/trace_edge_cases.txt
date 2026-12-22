@@ -44,6 +44,11 @@ file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_a3","model":"
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}
 file> {"type":"last-prompt","lastPrompt":"Delegate it."}
   to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":3,"outputTokens":9,"totalTokens":12},"ap/model":"fake"}}}
+# Records that Claude Code keeps for itself, such as an interactive session's title, leave nothing out.
+file> {"type":"ai-title","aiTitle":"Delegate work","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
+file> {"type":"file-history-delta","messageId":"m1","delta":{}}
+file> {"type":"bridge-session","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
+file> {"type":"isolation-latch","sessionId":"6fcfb75c-1296-44b4-819a-93aed013361c"}
 # Unknown record type reports left_out; Turn 6 cut short at EOF has no answer and no cost.
 file> {"type":"future-record-kind","payload":123}
   left_out

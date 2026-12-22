@@ -499,10 +499,11 @@ directory) and writes an image into the local store.
   for its own architecture and can't get one, as when the harness's publisher
   has no file for it, the build fails, and says which file and which
   architecture. When that file is a layer of the OS image, and `ap` pins a
-  version that has one, the error says to run `ap update`. When a build can't
-  get the other architecture's digest, it goes on without it, and prints
-  nothing about it. A file that a harness's release publishes for neither
-  architecture, such as bubblewrap in an older Codex release, needs no digest.
+  version with a digest for that architecture, the error says to run
+  `ap update`. When a build can't get the other architecture's digest, it goes
+  on without it, and prints nothing about it. Apart from the harness's own
+  program, a file that a release publishes for neither architecture, such as
+  bubblewrap in an older Codex release, needs no digest.
   A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that
@@ -584,9 +585,8 @@ directory) and writes an image into the local store.
 - **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
   when it wakes. The time that a Mac sleeps doesn't count toward a run's 24
   hours. Within 5 seconds of when a Mac wakes, the guest's clock agrees with
-  your host's again, to within a second. If `ap run` is suspended when the Mac
-  wakes, the 5 seconds count from when it resumes. `ap` doesn't keep a Mac
-  awake.
+  your host's again, to within a second. Time that `ap run` is suspended doesn't
+  count toward the 5 seconds. `ap` doesn't keep a Mac awake.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, `--record=<path>`, and
   `--approve=<file>`. Of these, only `-p`, `--share`, and `--network` change

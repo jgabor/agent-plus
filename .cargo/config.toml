@@ -5,5 +5,10 @@ include = [{ path = "worktree.toml", optional = true }]
 [alias]
 xtask = "run --quiet --package xtask --"
 
+# A Mac's guest is arm64, and its init is an `ap` built for this target. The
+# linker comes with the toolchain, so no host needs a cross compiler.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+
 [registry]
 global-min-publish-age = "3 days"

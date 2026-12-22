@@ -571,8 +571,14 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     // It moves again, before a run starts where it is.
     let again = scratch.root.join("again");
     fs::rename(&moved, &again).unwrap();
+    // A build that was killed had moved this history already.
+    let histories = [&moved, &again]
+        .map(|host| ap::store::sessions(&scratch.store(), "agent", "claude", Some(host)).unwrap());
+    fs::remove_dir(&histories[1]).unwrap();
+    fs::rename(&histories[0], &histories[1]).unwrap();
     scratch.build(&again, &["--replace", "-t", "agent"]);
     assert_eq!(sessions_in(&scratch, &again.join("project")), ["project"]);
+    assert_eq!(sessions_in(&scratch, &again), ["itself"]);
     assert_eq!(root(&run), again.join("project"));
 }
 
@@ -619,8 +625,8 @@ fn replace_waits_for_an_apply_that_is_landing_the_changes() {
     // Held as an `ap apply` of the run holds it.
     let runs = Runs::new(scratch.store());
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
-    let mut build = scratch.ap_command(&moved);
-    build.args(["build", "--replace", "-t", "agent"]);
+    let args = ["build", "--replace", "-t", "agent"];
+    let mut build = scratch.command(&moved, &args, &[], "");
     build.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut build = build.spawn().unwrap();
     common::wait_until("ap build", || {

@@ -145,8 +145,8 @@ PLUGIN ./my-plugin
 
 - A shorthand names a GitHub repository as `owner/repo`, with an optional
   subdirectory and an optional `@ref`.
-- A forge URL is a repository page, and the build reads the ref and the
-  subdirectory from it.
+- A forge URL is the page of a directory in a repository, and the build reads
+  the ref and the subdirectory from it.
 - A git URL names a repository at its default branch, or at an `@ref`.
 - A local path is a directory on your host, which the build copies as `ADD`
   would. Use one to try a plugin or a skill you are writing.

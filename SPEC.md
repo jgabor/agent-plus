@@ -285,16 +285,19 @@ A forge URL has its forge's layout:
 |---|---|
 | GitHub | `https://github.com/<owner>/<repo>/tree/<ref>/<subdirectory>` |
 | GitLab | `https://<host>/<group>/<project>/-/tree/<ref>/<subdirectory>`, where a group can be in other groups |
-| Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, with `tag` or `commit` in place of `branch` for one of those |
+| Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, where `branch`, `tag`, or `commit` says what the ref is |
 
 - The subdirectory is optional.
-- On any host but `github.com`, the layout says which forge a page is on. So
-  a page on a GitLab or a Forgejo that you host, even under a path of its
-  host, is read as one on `gitlab.com` or `codeberg.org` is.
+- On any host but `github.com` and `www.github.com`, the layout says which
+  forge a page is on. So a page on a GitLab or a Forgejo that you host, even
+  under a path of its host, is read as one on `gitlab.com` or `codeberg.org`
+  is.
+- The first layout in the path is the page's, and an `@` in the path before
+  it makes the URL a Git URL.
 - The ref is one part of the path, so a `/` in it is written `%2F`, as in
   `/-/tree/release%2Fv1/docs`.
-- A page's query and fragment, such as GitLab's `?ref_type=heads`, are
-  ignored.
+- The query and the fragment of a page, or of a repository's root on
+  `github.com`, are ignored, such as GitLab's `?ref_type=heads`.
 - `ap build` fetches a GitLab page's repository from its URL with `.git` at
   the end, because GitLab redirects the URL without it.
 - Any other page on `github.com`, such as a file's, is an error. So is any

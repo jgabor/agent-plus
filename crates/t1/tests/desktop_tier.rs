@@ -1,7 +1,8 @@
-//! The `desktop` tier in real runs: a static `ap` builds an agent with no
-//! `OS` line, whose harness is the fake one, on the OS layers that
-//! `guest/os/pin.toml` pins, and runs it. `t1::os` fetches the layers from
-//! their releases once, and each test's store starts with them.
+//! The `desktop` tier in real runs, and the toolchains it shares with
+//! `standard`: a static `ap` builds an agent, whose harness is the fake one,
+//! on the OS layers that `guest/os/pin.toml` pins, and runs it. `t1::os`
+//! fetches the layers from their releases once, and each test's store starts
+//! with them.
 //!
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.

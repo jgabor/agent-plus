@@ -40,6 +40,8 @@ SKILL https://codeberg.org/my-name/my-repo/src/branch/main/skills/review
 
 - The subdirectory is optional. A query, such as GitLab's
   `?ref_type=heads`, and a fragment are ignored.
+- On Forgejo, `src/branch` names a branch even when a tag has the same name,
+  and `src/tag` names the tag.
 - `ap` tells GitLab and Forgejo by the layout, so the page of one that you
   host works too.
 - The ref is one part of the path. When a branch or a tag has a `/` in its

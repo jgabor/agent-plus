@@ -223,8 +223,9 @@ fn a_gitlab_page_names_its_ref_and_subdirectory() {
 }
 
 // spec(Sources): | Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo, which Codeberg runs; the ref and subdirectory are read from the URL |
-// spec(Sources): | Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, with `tag` or `commit` in place of `branch` for one of those |
+// spec(Sources): | Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, where `branch`, `tag`, or `commit` says what the ref is |
 // spec(Sources): The subdirectory is optional.
+// spec(Sources): The first layout in the path is the page's, and an `@` in the path before it makes the URL a Git URL.
 #[test]
 fn a_forgejo_page_names_its_ref_and_subdirectory() {
     let commit = "fbd10bc8fd3bc027c4ba8477a8058d681fa7fdbe";
@@ -233,12 +234,12 @@ fn a_forgejo_page_names_its_ref_and_subdirectory() {
         &[
             (
                 "https://codeberg.org/forgejo/forgejo/src/branch/forgejo/models/git",
-                "forgejo",
+                "refs/heads/forgejo",
                 Some("models/git"),
             ),
             (
                 "https://codeberg.org/forgejo/forgejo/src/tag/v17.0.4",
-                "v17.0.4",
+                "refs/tags/v17.0.4",
                 None,
             ),
             (
@@ -246,44 +247,54 @@ fn a_forgejo_page_names_its_ref_and_subdirectory() {
                 commit,
                 Some("models"),
             ),
-            // The first layout in the path is the page's.
             (
                 "https://codeberg.org/forgejo/forgejo/src/branch/main/src/branch/-/tree/x",
-                "main",
+                "refs/heads/main",
                 Some("src/branch/-/tree/x"),
             ),
         ],
     );
 }
 
-// spec(Sources): On any host but `github.com`, the layout says which forge a page is on.
+// spec(Sources): On any host but `github.com` and `www.github.com`, the layout says which forge a page is on.
 // spec(Sources): So a page on a GitLab or a Forgejo that you host, even under a path of its host, is read as one on `gitlab.com` or `codeberg.org` is.
 #[test]
 fn a_page_on_a_forge_you_host_is_read_by_its_layout() {
-    for (repository, page) in [
+    for (repository, page, reference) in [
         (
             "https://git@code.example.com:8443/team/tool.git",
             "https://git@code.example.com:8443/team/tool/-/tree/main/docs",
+            "main",
         ),
         (
             "https://example.com/gitlab/team/tool.git",
             "https://example.com/gitlab/team/tool/-/tree/main/docs",
+            "main",
         ),
         (
             "https://code.example.com:8443/team/tool",
             "https://code.example.com:8443/team/tool/src/branch/main/docs",
+            "refs/heads/main",
         ),
         (
             "https://example.com/git/team/tool",
             "https://example.com/git/team/tool/src/branch/main/docs",
+            "refs/heads/main",
+        ),
+        // GitHub's own host has only its own layout.
+        (
+            "https://www.github.com/team/tool",
+            "https://www.github.com/team/tool/tree/main/docs",
+            "main",
         ),
     ] {
-        pages_give(repository, &[(page, "main", Some("docs"))]);
+        pages_give(repository, &[(page, reference, Some("docs"))]);
     }
 }
 
-/// A path that has no layout's every part, or has it after a Git URL's `@`,
-/// names a repository.
+/// A path without a whole layout names a repository, as one with an `@`
+/// before the layout does.
+// spec(Sources): The first layout in the path is the page's, and an `@` in the path before it makes the URL a Git URL.
 #[test]
 fn a_url_that_only_looks_like_a_page_is_a_git_url() {
     for url in [
@@ -311,18 +322,21 @@ fn a_url_that_only_looks_like_a_page_is_a_git_url() {
 // spec(Sources): The ref is one part of the path, so a `/` in it is written `%2F`, as in `/-/tree/release%2Fv1/docs`.
 #[test]
 fn a_slash_in_the_ref_of_a_page_is_an_escape() {
-    for (repository, page) in [
+    for (repository, page, prefix) in [
         (
             "https://github.com/owner/repo",
             "https://github.com/owner/repo/tree",
+            "",
         ),
         (
             "https://gitlab.com/group/project.git",
             "https://gitlab.com/group/project/-/tree",
+            "",
         ),
         (
             "https://codeberg.org/owner/repo",
             "https://codeberg.org/owner/repo/src/branch",
+            "refs/heads/",
         ),
     ] {
         pages_give(
@@ -330,12 +344,12 @@ fn a_slash_in_the_ref_of_a_page_is_an_escape() {
             &[
                 (
                     &format!("{page}/release%2Fv1/docs"),
-                    "release/v1",
+                    &format!("{prefix}release/v1"),
                     Some("docs"),
                 ),
                 (
                     &format!("{page}/release/v1/docs"),
-                    "release",
+                    &format!("{prefix}release"),
                     Some("v1/docs"),
                 ),
             ],
@@ -343,21 +357,24 @@ fn a_slash_in_the_ref_of_a_page_is_an_escape() {
     }
 }
 
-// spec(Sources): A page's query and fragment, such as GitLab's `?ref_type=heads`, are ignored.
+// spec(Sources): The query and the fragment of a page, or of a repository's root on `github.com`, are ignored, such as GitLab's `?ref_type=heads`.
 #[test]
 fn a_page_s_query_and_fragment_are_ignored() {
-    for (repository, page) in [
+    for (repository, page, reference) in [
         (
             "https://github.com/owner/repo",
             "https://github.com/owner/repo/tree/main/docs",
+            "main",
         ),
         (
             "https://gitlab.com/group/project.git",
             "https://gitlab.com/group/project/-/tree/main/docs",
+            "main",
         ),
         (
             "https://codeberg.org/owner/repo",
             "https://codeberg.org/owner/repo/src/branch/main/docs",
+            "refs/heads/main",
         ),
     ] {
         for rest in [
@@ -368,15 +385,18 @@ fn a_page_s_query_and_fragment_are_ignored() {
         ] {
             pages_give(
                 repository,
-                &[(&format!("{page}{rest}"), "main", Some("docs"))],
+                &[(&format!("{page}{rest}"), reference, Some("docs"))],
             );
         }
     }
     let root = "https://github.com/owner/repo";
-    assert_eq!(
-        source_of("https://github.com/owner/repo?tab=readme-ov-file#usage"),
-        remote(Form::Git, root, None, None)
-    );
+    for rest in ["?tab=readme-ov-file#usage", "?q=a@b", "#a@b"] {
+        assert_eq!(
+            source_of(&format!("{root}{rest}")),
+            remote(Form::Git, root, None, None),
+            "{rest}"
+        );
+    }
 }
 
 // spec(Sources): So is any other page with `/-/` in its path, which is GitLab's.

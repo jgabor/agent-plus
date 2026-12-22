@@ -25,7 +25,7 @@ You need:
 | Form | Example |
 |---|---|
 | Shorthand, for GitHub | `anthropics/skills/skills/algorithmic-art@main` |
-| A repository's page | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` |
+| A directory's page | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` |
 | Git URL | `https://codeberg.org/forgejo/forgejo` |
 | Local path | `./my-plugin` |
 

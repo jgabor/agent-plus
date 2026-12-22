@@ -417,6 +417,7 @@ fn github(text: &str, authority: &str, path: &str) -> Result<Remote, String> {
         && let [owner, repository] = root.split('/').collect::<Vec<_>>().as_slice()
         && !owner.is_empty()
         && !repository.is_empty()
+        && !root.contains(['?', '#'])
     {
         if reference.is_empty() {
             return Err(empty_reference(text));
@@ -444,7 +445,7 @@ fn github(text: &str, authority: &str, path: &str) -> Result<Remote, String> {
             reference: None,
         }),
         ["tree", reference, subdirectory @ ..] if !reference.is_empty() => {
-            forge(text, root, reference, subdirectory)
+            forge(text, root, "", reference, subdirectory)
         }
         _ => Err(not_github(text)),
     }
@@ -469,16 +470,22 @@ fn page(text: &str, authority: &str, path: &str) -> Option<Result<Remote, String
                 // GitLab redirects a URL without `.git`, and a fetch with
                 // your credentials follows no redirect.
                 let repository = format!("{repository}.git");
-                return Some(forge(text, repository, reference, subdirectory));
+                return Some(forge(text, repository, "", reference, subdirectory));
             }
             ["-", ..] => return Some(Err(not_gitlab(text))),
             [
                 "src",
-                "branch" | "tag" | "commit",
+                kind @ ("branch" | "tag" | "commit"),
                 reference,
                 subdirectory @ ..,
             ] if is_repository && !reference.is_empty() => {
-                return Some(forge(text, repository, reference, subdirectory));
+                // A branch and a tag can have one name.
+                let prefix = match *kind {
+                    "branch" => "refs/heads/",
+                    "tag" => "refs/tags/",
+                    _ => "",
+                };
+                return Some(forge(text, repository, prefix, reference, subdirectory));
             }
             _ => {}
         }
@@ -492,10 +499,12 @@ fn page_parts(path: &str) -> Vec<&str> {
     path.trim_end_matches('/').split('/').collect()
 }
 
-/// The directory that a page is for, from the parts of its URL.
+/// The directory that a page is for, from the parts of its URL. `prefix` is
+/// what the layout says comes before the ref's name.
 fn forge(
     text: &str,
     repository: String,
+    prefix: &str,
     reference: &str,
     subdirectory: &[&str],
 ) -> Result<Remote, String> {
@@ -508,7 +517,7 @@ fn forge(
         form: Form::Forge,
         repository,
         subdirectory: subdirectory_of(text, &subdirectory)?,
-        reference: Some(decode(text, reference)?),
+        reference: Some(format!("{prefix}{}", decode(text, reference)?)),
     })
 }
 

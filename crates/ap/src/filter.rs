@@ -8,6 +8,8 @@
 //! also removes every DCS whose final byte is `@`, which kitty reads as its
 //! own commands, such as remote control, and the Linux console's palette
 //! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
+//! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
+//! `ESC % G`, because some of them select another coding system.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -40,6 +42,8 @@ const MAX_HELD: usize = 256;
 enum State {
     Ground,
     Escape,
+    /// After `ESC %`, until the byte that says which coding system it selects.
+    Coding,
     Csi,
     Osc,
     /// In an OSC 1337 or its alias 50, reading the key that says what it does.
@@ -171,7 +175,12 @@ impl Filter {
             self.discard();
             return;
         }
-        if byte >= 0x80 && matches!(self.state, State::Escape | State::Csi | State::Dcs) {
+        if byte >= 0x80
+            && matches!(
+                self.state,
+                State::Escape | State::Coding | State::Csi | State::Dcs
+            )
+        {
             // The character ends the sequence. None of it is written, because
             // kitty 0.32 and older can skip the character, and read what comes
             // before it with what follows it.
@@ -180,6 +189,7 @@ impl Filter {
         match self.state {
             State::Ground => out.push(byte),
             State::Escape => self.escape(byte, out),
+            State::Coding => self.coding(byte, out),
             State::Csi => self.csi(byte, out),
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
@@ -203,10 +213,26 @@ impl Filter {
         }
         self.held.push(byte);
         match byte {
+            b'%' => self.state = State::Coding,
             b'[' => self.state = State::Csi,
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
             _ => self.pass(out),
+        }
+    }
+
+    /// Passes only `ESC % G`, which selects UTF-8.
+    fn coding(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if is_ignored_inside(byte) || is_intermediate(byte) {
+            if !self.hold(byte) {
+                self.discard();
+            }
+        } else if byte == b'G' && intermediates(&self.held) == b"%" {
+            self.held.push(byte);
+            self.pass(out);
+        } else {
+            self.close_string(out);
+            self.discard();
         }
     }
 
@@ -452,10 +478,14 @@ fn is_title_report(held: &[u8]) -> bool {
     matches!(first.map(trim_zeros), Some(b"20" | b"21"))
 }
 
+fn is_intermediate(byte: u8) -> bool {
+    (0x20..=0x2f).contains(&byte)
+}
+
 fn intermediates(held: &[u8]) -> Vec<u8> {
     held.iter()
         .copied()
-        .filter(|byte| (0x20..=0x2f).contains(byte))
+        .filter(|byte| is_intermediate(*byte))
         .collect()
 }
 

@@ -45,13 +45,15 @@ fn mixes<const N: usize>(pieces: [&[u8]; N]) -> Vec<Vec<u8>> {
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
 /// kitty only logs a title report, but this counts it. This also reads the
-/// body of an APC or a PM, which kitty ignores.
+/// body of an APC or a PM, which kitty ignores. It counts `ESC % @`,
+/// which switches kitty to Latin-1, but reads what follows as UTF-8.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Ground,
         Escape,
         Intermediate,
+        Coding,
         Csi,
         Osc,
         Dcs,
@@ -101,11 +103,16 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                     (State::Ground, '\u{9b}') | (State::Escape, '[') => State::Csi,
                     (State::Ground, '\u{9d}') | (State::Escape, ']') => State::Osc,
                     (State::Ground, '\u{90}') | (State::Escape, 'P') => State::Dcs,
-                    (State::Escape, ' ' | '#' | '%' | '('..='+' | '-'..='/') => State::Intermediate,
+                    (State::Escape, '%') => State::Coding,
+                    (State::Escape, ' ' | '#' | '('..='+' | '-'..='/') => State::Intermediate,
                     _ => State::Ground,
                 };
             }
-            (State::Intermediate, _) => state = State::Ground,
+            (State::Coding, '@') => {
+                obeyed.push("%@".to_string());
+                state = State::Ground;
+            }
+            (State::Intermediate | State::Coding, _) => state = State::Ground,
             (State::Csi, '\x07'..='\x0f' | '\u{84}' | '\u{85}' | '\u{88}' | '\u{8d}') => {}
             (State::Csi, ' '..='?') => body.push(character),
             (State::Csi, _) => state = State::Ground,
@@ -452,6 +459,8 @@ fn an_unfinished_sequence_is_never_written() {
         b"\x1b]P00",
         b"\x1bP",
         b"\x1bP$",
+        b"\x1b%",
+        b"\x1b%/",
         b"\x9b2",
         b"\xc2",
         b"\xc3",
@@ -527,6 +536,37 @@ fn an_escape_before_a_character_past_ascii_is_removed() {
     assert_filters("a\x1b]52;c;aGk=\x1béb".as_bytes(), "aéb".as_bytes());
 }
 
+// spec(Run): Any `ESC %` sequence except `ESC % G`, which selects UTF-8, is removed, with any control characters inside it, because some of these sequences switch your terminal to an encoding in which part of a character starts a sequence.
+#[test]
+fn a_switch_out_of_utf8_is_removed() {
+    // In Latin-1, the second byte of U+015D is the 8-bit OSC.
+    let hidden = "ŝ52;c;aGk=\x07".as_bytes();
+    for (switch, rest) in [
+        (&b"\x1b%@"[..], &b""[..]),
+        // kitty 0.32 and older drop the raw 0x85, and join what is around it.
+        (b"\x1b%\x85@", b"\x85@"),
+        (b"\x1b%\xff@", "\u{fffd}@".as_bytes()),
+        ("\x1b%é@".as_bytes(), "é@".as_bytes()),
+        (b"\x1b\n%\n@", b""),
+        // The Linux console's old form of `ESC % G`.
+        (b"\x1b%8", b""),
+        // Coding systems that `ESC % @` can't undo.
+        (b"\x1b%/B", b""),
+        (b"\x1b%/G", b""),
+        (b"\x1b%\x18@", b"\x18@"),
+        (b"\x1b%\x1b%@", b""),
+        (b"\x1b]52;c;aGk=\x1b%@", b""),
+        (b"\x1b]0;a\x1b%@", b"\x1b]0;a\x1b\\"),
+    ] {
+        let expected = [rest, hidden].concat();
+        assert_filters(&[switch, hidden].concat(), &expected);
+        assert_eq!(kitty_obeys(&expected), [""; 0], "{expected:?}");
+    }
+    assert_eq!(kitty_obeys(b"\x1b%@"), ["%@"]);
+    assert_eq!(kitty_obeys(b"\x1b%\x85@"), ["%@"]);
+    assert_passes(b"\x1b%G");
+}
+
 #[test]
 fn what_old_kitty_drops_hides_no_sequence() {
     let command = br#"P@kitty-cmd{"cmd":"launch"}"#;
@@ -579,6 +619,7 @@ fn old_kitty_obeys_nothing_in_any_mix_of_these() {
         b"\x1bPx",
         b"\x1b]0;a",
         b"\x1b(",
+        b"\x1b%",
         b"[2",
         b"1t",
         b"]",

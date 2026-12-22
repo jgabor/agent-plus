@@ -1,8 +1,9 @@
 //! The local store: files on disk, named by the SHA-256 of their content.
 
-use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,19 +113,107 @@ fn state(root: &Path, agent: &str) -> io::Result<PathBuf> {
 /// The directory in the store at `root` that keeps `agent`'s conversation
 /// history for the harness `harness`, made if it is missing. There is one
 /// for each host directory the harness starts in, named by the SHA-256 of
-/// its canonical path, `host`, and one named `agent` for a run that starts
-/// in no share. Each directory this makes is yours alone.
+/// its canonical path, `host`, with a file beside it from [`history_host`]
+/// that holds that path, and one named `agent` for a run that starts in no
+/// share. Each directory this makes is yours alone.
 pub fn sessions(
     root: &Path,
     agent: &str,
     harness: &str,
     host: Option<&Path>,
 ) -> io::Result<PathBuf> {
-    let key = match host {
-        None => "agent".to_owned(),
-        Some(host) => ::store::sha256(host.as_os_str().as_encoded_bytes()),
+    let histories = state(root, agent)?.join("sessions").join(harness);
+    let Some(host) = host else {
+        return made(histories.join("agent"));
     };
-    made(state(root, agent)?.join("sessions").join(harness).join(key))
+    let history = made(histories.join(history_key(host)))?;
+    let bytes = host.as_os_str().as_encoded_bytes();
+    if fs::read(history_host(&history)).ok().as_deref() != Some(bytes) {
+        fs::write(history_host(&history), bytes)?;
+    }
+    Ok(history)
+}
+
+/// The name of the directory that keeps the history for the host directory
+/// `host`.
+fn history_key(host: &Path) -> String {
+    ::store::sha256(host.as_os_str().as_encoded_bytes())
+}
+
+/// The file that holds the host directory whose history is in `history`, as
+/// bytes, with no newline, so that [`move_sessions`] can tell which
+/// histories move. It is beside the history, as [`state_lock`] is.
+fn history_host(history: &Path) -> PathBuf {
+    history.with_extension("host")
+}
+
+/// Moves each of `agent`'s histories in the store at `root` for `old`, or a
+/// directory beneath it, to the same path in `new`, where `old` moved. One
+/// stays if the new path has a history that keeps something or that a run is
+/// active in. The caller holds the lock on the store's agents, so no run
+/// starts meanwhile. A run that is active in a history goes on in it where
+/// it moves, with its lock. If this is killed, the next call with the same
+/// directories moves the rest.
+pub fn move_sessions(root: &Path, agent: &str, old: &Path, new: &Path) -> io::Result<()> {
+    for histories in entries(&state(root, agent)?.join("sessions"))? {
+        for file in entries(&histories)? {
+            if file.extension() != Some(OsStr::new("host")) {
+                continue;
+            }
+            let host = PathBuf::from(OsString::from_vec(fs::read(&file)?));
+            let Some(host) = ::store::moved(&host, old, new) else {
+                continue;
+            };
+            let from = file.with_extension("");
+            let to = histories.join(history_key(&host));
+            if from.is_dir() {
+                if in_use(&to)? {
+                    continue;
+                }
+                absent_ok(::store::remove_tree(&to))?;
+                fs::rename(&from, &to)?;
+            }
+            // After the history, so that a call that goes on after a killed
+            // one doesn't take this lock for one of the new path's.
+            absent_ok(fs::rename(state_lock(&from), state_lock(&to)))?;
+            fs::write(history_host(&to), host.as_os_str().as_encoded_bytes())?;
+            File::open(history_host(&to))?.sync_all()?;
+            fs::remove_file(&file)?;
+            File::open(&histories)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the history in `history` keeps anything, or a run is active in
+/// it.
+fn in_use(history: &Path) -> io::Result<bool> {
+    match fs::metadata(history.join("records")) {
+        Ok(records) if records.len() > 0 => return Ok(true),
+        records => absent_ok(records.map(drop))?,
+    }
+    match File::open(state_lock(history)).map(|lock| lock.try_lock()) {
+        Ok(Ok(())) => Ok(false),
+        Ok(Err(TryLockError::WouldBlock)) => Ok(true),
+        Ok(Err(TryLockError::Error(error))) => Err(error),
+        Err(error) => absent_ok(Err(error)).map(|()| false),
+    }
+}
+
+/// The path of each entry in `dir`, or none if there is no `dir`.
+fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) => absent_ok(Err(error)).map(|()| Vec::new()),
+    }
+}
+
+/// `done`, without the error that something isn't there.
+fn absent_ok(done: io::Result<()>) -> io::Result<()> {
+    done.or_else(|error| match error.kind() {
+        io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })
 }
 
 /// The file whose `flock` marks the runs that are active in the state at

@@ -3,9 +3,7 @@
 //! tests check the format against the kernel's documentation.
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -18,6 +16,7 @@ use agentfile::{Add, GuestPath};
 use ap::add::Layer;
 use ap::paths::HostPath;
 use common::erofs::{Entry, read_image};
+use common::mkfifo;
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -95,12 +94,6 @@ fn make_dirs(path: &Path) {
 
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-fn mkfifo(path: &Path) {
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the name is a valid C string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0);
 }
 
 fn file(mode: u16, text: &str) -> Entry {

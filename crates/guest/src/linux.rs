@@ -103,8 +103,8 @@ const CLONE_NEWNET: c_long = 0x4000_0000;
 pub use numbers::O_NOFOLLOW;
 use numbers::{INOTIFY_ADD_WATCH, INOTIFY_INIT1, RENAMEAT2, UNSHARE};
 
-/// What Linux numbers otherwise on arm64: an open flag, and each system call
-/// made by its number.
+/// The open flag and the system call numbers that differ between x86_64 and
+/// arm64, on x86_64.
 #[cfg(target_arch = "x86_64")]
 mod numbers {
     use std::ffi::{c_int, c_long};
@@ -117,7 +117,7 @@ mod numbers {
     pub const UNSHARE: c_long = 272;
 }
 
-/// What Linux numbers otherwise on x86_64.
+/// The same, on arm64.
 #[cfg(target_arch = "aarch64")]
 mod numbers {
     use std::ffi::{c_int, c_long};

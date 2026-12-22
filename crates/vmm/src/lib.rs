@@ -32,7 +32,7 @@ use std::io;
 
 /// Fails on a host whose hypervisor and filter the VMM doesn't have yet, which
 /// is every one but Linux x86_64.
-fn supported() -> io::Result<()> {
+pub fn supported() -> io::Result<()> {
     match cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         true => Ok(()),
         false => Err(io::Error::new(

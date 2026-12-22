@@ -839,7 +839,13 @@ mod tests {
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     #[test]
     fn every_filter_says_that_the_host_is_not_supported() {
-        for confined in [confine(&[]), confine_network(0)] {
+        for confined in [
+            confine(&[]),
+            confine_share_server(0, Changes::Nothing, &[], None),
+            share_times_filter(0).install(),
+            confine_network(0),
+            confine_network_connecting(0),
+        ] {
             let error = confined.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Unsupported);
             assert!(error.to_string().contains("this host"), "{error}");

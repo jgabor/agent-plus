@@ -113,13 +113,16 @@ fn two_apps_and_the_agent_share_the_desktop_of_a_run_that_outlives_an_app() {
     let run = started(
         &scratch,
         "desktop",
-        "ADD window-client /usr/local/bin/window-client\n",
+        "ADD window-client /home/agent/window-client\n",
     );
     let before = listed(&scratch);
 
     let mut first = App::start(&scratch, &run.name);
     let mut second = App::start(&scratch, &run.name);
-    let opened = first.answered("launch", r#"{"command":["window-client","640","200"]}"#);
+    let opened = first.answered(
+        "launch",
+        r#"{"command":["/home/agent/window-client","640","200"]}"#,
+    );
     assert_eq!(opened, "Opened window 1. The screen settled.");
     // The other app and the agent both see the window that it opened.
     let windows = second.answered("windows", "{}");

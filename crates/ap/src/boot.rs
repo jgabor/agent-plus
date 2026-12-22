@@ -4310,6 +4310,34 @@ mod tests {
         assert_eq!(answer, (outside, true));
     }
 
+    /// The init asks for an app's click on a connection of its own, so the
+    /// host goes on with it when the app hangs up, and releases the button.
+    #[test]
+    fn a_click_that_its_app_cancels_is_carried_out_to_its_end() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let click = Computer::Click {
+            at: at(1, 1),
+            button: Button::Left,
+            count: 1,
+        };
+        driver.connect(1023, TOOL_PORT);
+        let tool = ToGuest::Tool(Tool::Host(click.clone()));
+        input.send_exec(7, &tool).unwrap();
+        driver.woken();
+        assert_eq!(driver.received(1023), frames(&[tool]));
+        let answer = ask(&mut driver, COMPUTING, click);
+        assert_eq!(answer, (Vec::new(), false));
+        input.exec_hung_up(7);
+        driver.woken();
+        assert!(driver.was_reset(1023));
+        assert!(!driver.was_reset(COMPUTING));
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(COMPUTING));
+    }
+
     #[test]
     fn a_tool_waits_for_room_in_its_device_and_holds_back_the_next() {
         let memory = memory();

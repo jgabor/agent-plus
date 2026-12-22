@@ -11,7 +11,6 @@ use std::fs;
 use std::io;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::Output;
 use std::str::FromStr;
 
@@ -611,7 +610,7 @@ fn lint_starts_nothing_connects_nowhere_reads_no_secret_and_writes_nothing() {
 
 /// Writes `prefix` to `path`, then extends it to `len` bytes as a sparse file.
 #[cfg(target_os = "linux")]
-fn sparse(path: &Path, prefix: &[u8], len: u64) {
+fn sparse(path: &std::path::Path, prefix: &[u8], len: u64) {
     use std::io::Write;
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut file = fs::File::create(path).unwrap();

@@ -2515,7 +2515,9 @@ const TARGETS: [Target; 53] = [
                 "\n",
                 r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]},"toolUseResult":{"originalFile":"a"}}"#,
                 "\n",
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"TodoWrite","input":{"todos":[{"content":"c","status":"pending"}]}}]},"requestedModel":"opus"}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"TaskCreate","input":{"subject":"s"}}]},"requestedModel":"opus"}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"ok"}]},"toolUseResult":{"task":{"id":"1","subject":"s"}}}"#,
                 "\n",
                 r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"requestRef":"r3"}"#,
                 "\n",
@@ -10377,7 +10379,17 @@ mod tests {
         let read: Vec<_> = (target.corpus.iter())
             .map(|input| session_files_input(input))
             .collect();
-        assert_eq!(read, [[(10, 0), (0, 1)]]);
+        assert_eq!(
+            read,
+            [
+                [(0, 1), (0, 1)],
+                [(10, 0), (0, 1)],
+                [(7, 2), (0, 1)],
+                [(0, 15), (11, 0)],
+                [(0, 9), (5, 2)],
+                [(0, 2), (0, 0)],
+            ]
+        );
     }
 
     #[test]
@@ -10386,7 +10398,10 @@ mod tests {
         let replayed: Vec<_> = (target.corpus.iter())
             .map(|input| replay_input(input))
             .collect();
-        assert_eq!(replayed, [(9, false)]);
+        assert_eq!(
+            replayed,
+            [(0, true), (9, false), (5, true), (3, false), (0, true)]
+        );
     }
 
     #[test]
@@ -10395,7 +10410,15 @@ mod tests {
         let kept: Vec<_> = (target.corpus.iter())
             .map(|input| run_transcript_input(input))
             .collect();
-        assert_eq!(kept, [[(8, false), (8, false)]]);
+        assert_eq!(
+            kept,
+            [
+                [(0, false); 2],
+                [(8, false); 2],
+                [(6, false); 2],
+                [(1, true); 2],
+            ]
+        );
     }
 
     #[test]

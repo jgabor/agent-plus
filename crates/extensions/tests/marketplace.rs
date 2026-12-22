@@ -342,6 +342,21 @@ fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
         value(entry, &files, "commands"),
         r#"{"a":{"source":"./commands/a.md"},"x:b":{"source":"./commands/x/b.md"}}"#
     );
+    // What it says of a command that the manifest declares counts.
+    let own = |commands: &str, entry: &str| {
+        let own = format!(r#"{{"name": "own", "commands": {commands}}}"#);
+        let entry = format!(r#""commands": {{"go": {entry}}}"#);
+        value(&entry, &[(CLAUDE_CODE, &own)], "commands")
+    };
+    let go = r#"{"source":"./x.md","description":"Go"}"#;
+    let said = format!(r#"{{"go":{go}}}"#);
+    assert_eq!(own(r#"["./x.md"]"#, go), said);
+    assert_eq!(own(r#"{"go": {"source": "./x.md"}}"#, go), said);
+    assert_eq!(own(r#"{"go": {"content": "T"}}"#, go), said);
+    assert_eq!(
+        own(r#"{"go": {"source": "./y.md"}, "t": {"content": "T"}}"#, go),
+        format!(r#"{{"y":{{"source":"./y.md"}},"go":{go},"t":{{"content":"T"}}}}"#)
+    );
     let twice = r#""commands": {"a": {"source": "./other.md"}}"#;
     let error = merge("./p", twice, &files).unwrap_err().to_string();
     assert!(error.contains("two components are named `a`"), "{error}");

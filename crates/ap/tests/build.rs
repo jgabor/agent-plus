@@ -11787,7 +11787,7 @@ fn a_plugin_s_repositories_share_the_limit_on_pack_indexes() {
     assert!(message.ends_with(exceeded), "{message}");
 }
 
-// spec(PLUGIN): An entry whose repository is neither a URL nor `owner/repo`, or whose `path` leaves the repository, is an error only when you name its plugin.
+// spec(PLUGIN): An entry whose git source lacks what its kind needs, whose repository is neither a URL, `user@host:path`, nor `owner/repo`, or whose `path` leaves the repository, is an error only when you name its plugin.
 #[test]
 fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
     let scratch = Scratch::new("plugin-elsewhere-broken");
@@ -11799,18 +11799,23 @@ fn an_entry_that_names_no_repository_fails_only_when_it_is_picked() {
         entry_from("tidy", "\"./tidy\""),
         entry_from("nowhere", "{\"source\": \"github\", \"repo\": \"tools\"}"),
         entry_from("outside", below),
+        entry_from("empty", "{\"source\": \"github\"}"),
     ];
     listing(&market, "claude", &entries);
     scratch.build(&dir, &[]);
     scratch.write_agentfile(
         &dir,
-        &with_repo("PLUGIN ./market nowhere\nPLUGIN ./market outside\n"),
+        &with_repo("PLUGIN ./market nowhere\nPLUGIN ./market outside\nPLUGIN ./market empty\n"),
     );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
+    assert_eq!(lines.len(), 3, "{message}");
+    assert!(
+        lines[2].contains("the entry `empty` has no `source` that names a place"),
+        "{message}"
+    );
     assert!(
         lines[0].ends_with(
             ".claude-plugin/marketplace.json: the entry `nowhere` has the repository `tools`, \

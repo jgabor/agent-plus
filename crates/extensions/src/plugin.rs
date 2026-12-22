@@ -292,6 +292,15 @@ impl Agent {
     }
 }
 
+/// The name of the command in `file`, in the folders `folders` of the one that
+/// holds commands, with `:` between them.
+fn command_name(folders: &str, file: &str) -> String {
+    match folders {
+        "" => stem(file).to_string(),
+        folders => format!("{folders}:{}", stem(file)),
+    }
+}
+
 /// The text that front matter gives `key`, if it isn't blank.
 fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str> {
     match fields.get(key) {
@@ -1086,12 +1095,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if !self.taken.insert(file.clone()) {
             return Ok(());
         }
-        let name = match folders.as_str() {
-            "" => stem(&file).to_string(),
-            folders => format!("{folders}:{}", stem(&file)),
-        };
         let mut command = Command {
-            name,
+            name: command_name(&folders, &file),
             body: Body::File(file.clone(), 0),
             description: None,
             argument_hint: None,

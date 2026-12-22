@@ -3765,13 +3765,38 @@ fn marketplace_input(input: &str) -> usize {
         if let Ok(entries) = read(input.as_bytes().to_vec()) {
             inside(&entries);
             for components in entries.iter().filter_map(|entry| entry.components.as_ref()) {
-                let none = |_: &str| Err::<&[u8], _>(std::io::ErrorKind::NotFound.into());
-                let _ = components.merge(agentfile::Harness::Claude, [], none);
+                merges(components);
             }
             took += 1;
         }
     }
     took
+}
+
+/// The manifest that `components` make of a small plugin gives no key twice.
+fn merges(components: &extensions::plugin::Components) {
+    let files = [
+        (extensions::plugin::CLAUDE_CODE, r#"{"name": "own"}"#),
+        ("agents/a.md", "A"),
+        ("commands/a.md", "A"),
+        ("commands/x/b.md", "B"),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks": {"Stop": [{"hooks": []}]}}"#,
+        ),
+    ];
+    for files in [&files[..], &files[1..]] {
+        let paths = files.iter().map(|(path, _)| *path);
+        let merged = components.merge(agentfile::Harness::Claude, paths, |path| {
+            let found = files.iter().find(|(file, _)| *file == path);
+            Ok(found.expect("a file of the plugin").1.as_bytes())
+        });
+        if let Ok(Some(merged)) = merged {
+            let manifest = extensions::json::object(&merged.manifest, usize::MAX);
+            let manifest = manifest.expect("the merged manifest is an object");
+            assert_eq!(manifest.repeated(), None, "{components:?}");
+        }
+    }
 }
 
 /// The reader refuses a manifest longer than [`extensions::mcp::MAX_FILE`]

@@ -12,19 +12,22 @@
 //!   neither may both set components.
 //! - An entry for the marketplace's root that sets `skills` lists all the
 //!   skills of its plugin, so that several can share the root's `skills/`.
-//! - A command whose text is in the entry, under `content`, is left out, and
-//!   so is one whose file the plugin has as a command already.
+//! - What the entry says of a command replaces what the manifest says of one
+//!   with that name, and counts for a file that the manifest only lists, but
+//!   not for one in a folder of commands. A command whose text is in the
+//!   entry, under `content`, is left out.
 //!
 //! An entry is part of a plugin's Claude Code format, so it adds nothing to a
 //! plugin that is read in another one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, events, invalid, once, path,
-    paths, stem,
+    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, command_name, events,
+    invalid, once, path, paths,
 };
 use crate::json::{self, Layout, Value};
 
@@ -234,6 +237,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if let Value::Object(commands) = &mut added {
             commands.retain(|(_, command)| command.get("source").is_some());
         }
+        let what = "a path, a list of paths, or an object";
         let default = dotted("commands");
         let Some(has) = has.or_else(|| self.is_dir("commands").then_some(&default)) else {
             return Ok(added);
@@ -241,66 +245,84 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if has.as_object().is_none() && added.as_object().is_none() {
             let mut all = Vec::new();
             for value in [has, &added] {
-                let what = "a path, a list of paths, or an object";
                 let paths = paths(value, "commands", what).map_err(at)?;
                 all.extend(paths.into_iter().map(|raw| Value::String(raw.to_string())));
             }
             return Ok(Value::Array(all));
         }
-        // The file of each, which only one can have, as only one can have a
-        // name.
-        let mut files: Vec<String> = Vec::new();
-        let mut all: Members = Vec::new();
+        // What an object says of each command, by its name.
+        let mut said: Members = Vec::new();
+        let mut names = BTreeMap::new();
+        // Each command's file, with its name if a folder gives it.
+        let mut files = Vec::new();
         for value in [has, &added] {
-            for (name, command) in self.named_commands(value).map_err(at)? {
-                let source = command.get("source").and_then(Value::as_str);
-                let file = match source.map(|raw| path(raw, false)) {
-                    Some(file) => file.map_err(at)?,
-                    None => CLAUDE_CODE.to_string(),
-                };
-                if source.is_some() && files.contains(&file) {
-                    continue;
+            if let Value::Object(commands) = value {
+                for (name, command) in commands {
+                    if let Some(raw) = command.get("source").and_then(Value::as_str) {
+                        files.push((path(raw, false).map_err(at)?, None));
+                    }
+                    let place = *names.entry(name).or_insert(said.len());
+                    match said.get_mut(place) {
+                        Some((_, earlier)) => *earlier = command.clone(),
+                        None => said.push((name.clone(), command.clone())),
+                    }
                 }
-                if let Some(first) = all.iter().position(|(other, _)| *other == name) {
-                    let origin = |file: &str| Origin {
-                        kind: Kind::Command,
-                        file: file.to_string(),
-                    };
-                    return Err(Error::Twice {
-                        name,
-                        first: origin(&files[first]),
-                        second: origin(&file),
-                    });
-                }
-                files.push(file);
-                all.push((name, command));
+                continue;
             }
+            for raw in paths(value, "commands", what).map_err(at)? {
+                let path = path(raw, false).map_err(at)?;
+                match self.is_dir(&path) {
+                    true => {
+                        files.extend(self.markdown_in(&path).into_iter().map(|(folders, file)| {
+                            let name = command_name(&folders, &file);
+                            (file, Some(name))
+                        }))
+                    }
+                    false => files.push((path, None)),
+                }
+            }
+        }
+        let mut by_file = BTreeMap::new();
+        let mut inline = Vec::new();
+        for (name, command) in said {
+            match command.get("source").and_then(Value::as_str) {
+                Some(raw) => {
+                    let file = path(raw, false).map_err(at)?;
+                    by_file.entry(file).or_insert((name, command));
+                }
+                None => inline.push((CLAUDE_CODE.to_string(), (name, command))),
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let files = files.into_iter().filter_map(|(file, name)| {
+            if !seen.insert(file.clone()) {
+                return None;
+            }
+            let said = by_file.remove(&file).filter(|_| name.is_none());
+            let plain = || {
+                let source = vec![("source".to_string(), dotted(&file))];
+                let name = name.unwrap_or_else(|| command_name("", &file));
+                (name, Value::Object(source))
+            };
+            Some((file.clone(), said.unwrap_or_else(plain)))
+        });
+        let mut all: Members = Vec::new();
+        let mut named = BTreeMap::new();
+        for (file, (name, command)) in files.chain(inline) {
+            let origin = |file: String| Origin {
+                kind: Kind::Command,
+                file,
+            };
+            if let Some(first) = named.insert(name.clone(), file.clone()) {
+                return Err(Error::Twice {
+                    name,
+                    first: origin(first),
+                    second: origin(file),
+                });
+            }
+            all.push((name, command));
         }
         Ok(Value::Object(all))
-    }
-
-    /// Each command that the `commands` key `value` declares, by its name.
-    fn named_commands(&self, value: &Value) -> Result<Members, Problem> {
-        if let Value::Object(commands) = value {
-            return Ok(commands.clone());
-        }
-        let mut named = Vec::new();
-        for raw in paths(value, "commands", "a path, a list of paths, or an object")? {
-            let path = path(raw, false)?;
-            let files = match self.is_dir(&path) {
-                true => self.markdown_in(&path),
-                false => vec![(String::new(), path)],
-            };
-            for (folders, file) in files {
-                let name = match folders.as_str() {
-                    "" => stem(&file).to_string(),
-                    folders => format!("{folders}:{}", stem(&file)),
-                };
-                let source = vec![("source".to_string(), dotted(&file))];
-                named.push((name, Value::Object(source)));
-            }
-        }
-        Ok(named)
     }
 
     /// The hooks in `value`, an entry's, and, with a manifest, the plugin's

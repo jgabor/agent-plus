@@ -200,8 +200,6 @@ fn read(vector: &Vector) -> (&'static str, Vec<u8>) {
         },
         Err(age::DecryptError::NoMatchingKeys | age::DecryptError::DecryptionFailed) => "no match",
         Err(age::DecryptError::InvalidMac) => "HMAC failure",
-        // A payload too short for its nonce.
-        Err(age::DecryptError::Io(_)) => "payload failure",
         Err(_) => "header failure",
     };
     (outcome, payload)
@@ -249,5 +247,5 @@ fn the_published_test_vectors_give_their_outcomes() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!((keys, passphrases), (0, 0));
+    assert_eq!((keys, passphrases), (85, 25));
 }

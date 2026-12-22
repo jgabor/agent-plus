@@ -9,9 +9,19 @@
 )]
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read, Write};
 
-use age::ssh::Identity;
+use age::secrecy::SecretString;
+use age::ssh::{Identity, ParseRecipientKeyError, UnsupportedKey};
+use age::{DecryptError, Decryptor, Encryptor, scrypt};
+
+/// The scrypt work factor of a value sealed to a passphrase, as a power of
+/// two, which is the one the reference `age` tool uses. It doesn't depend on
+/// the machine that seals, because another one may open the value.
+const WORK: u8 = 18;
+/// The most work that opening a value may take. The reference `age` tool has
+/// the same limit.
+const MOST_WORK: u8 = 22;
 
 /// An SSH public key that a value can be sealed to.
 pub struct PublicKey(age::ssh::Recipient);
@@ -19,8 +29,12 @@ pub struct PublicKey(age::ssh::Recipient);
 impl PublicKey {
     /// Reads a line of `~/.ssh/<name>.pub`, whose comment it ignores.
     pub fn parse(line: &str) -> Result<PublicKey, BadKey> {
-        let _ = line;
-        Err(BadKey::NotAKey)
+        line.parse().map(PublicKey).map_err(|e| match e {
+            ParseRecipientKeyError::Unsupported(kind) => BadKey::Kind(kind),
+            ParseRecipientKeyError::RsaModulusTooSmall => BadKey::Short,
+            ParseRecipientKeyError::RsaModulusTooLarge => BadKey::Long,
+            _ => BadKey::NotAKey,
+        })
     }
 }
 
@@ -31,8 +45,27 @@ impl PrivateKey {
     /// Reads a private key file, and decrypts it with `passphrase` if it is
     /// encrypted.
     pub fn parse(file: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
-        let _ = (file, passphrase);
-        Err(BadKey::NotAKey)
+        let key = match Identity::from_buffer(file.as_bytes(), None) {
+            Ok(Identity::Encrypted(key)) => {
+                let passphrase = passphrase.ok_or(BadKey::Locked)?;
+                key.decrypt(SecretString::from(passphrase))
+                    .map_err(|_| BadKey::WrongPassphrase)?
+                    .into()
+            }
+            Ok(Identity::Unsupported(key)) => {
+                return Err(match key {
+                    UnsupportedKey::Hardware(kind) | UnsupportedKey::Type(kind) => {
+                        BadKey::Kind(kind)
+                    }
+                    UnsupportedKey::EncryptedPem | UnsupportedKey::EncryptedSsh(_) => {
+                        BadKey::Encryption
+                    }
+                });
+            }
+            Ok(key) => key,
+            Err(_) => return Err(BadKey::NotAKey),
+        };
+        Ok(PrivateKey(key))
     }
 }
 
@@ -86,24 +119,51 @@ pub enum Unopened {
 /// Encrypts `value` so that the private key of each of `keys` opens it. It
 /// fails when `keys` is empty.
 pub fn seal_to_keys(value: &[u8], keys: &[PublicKey]) -> io::Result<Vec<u8>> {
-    let _ = keys;
-    Ok(value.to_vec())
+    let keys = keys.iter().map(|key| &key.0 as &dyn age::Recipient);
+    seal(
+        value,
+        Encryptor::with_recipients(keys).map_err(io::Error::other)?,
+    )
 }
 
 /// Encrypts `value` so that `passphrase` opens it.
 pub fn seal_to_passphrase(value: &[u8], passphrase: &str) -> io::Result<Vec<u8>> {
-    let _ = passphrase;
-    Ok(value.to_vec())
+    let mut recipient = scrypt::Recipient::new(SecretString::from(passphrase));
+    recipient.set_work_factor(WORK);
+    let recipient = [&recipient as &dyn age::Recipient];
+    seal(
+        value,
+        Encryptor::with_recipients(recipient.into_iter()).map_err(io::Error::other)?,
+    )
+}
+
+fn seal(value: &[u8], to: Encryptor) -> io::Result<Vec<u8>> {
+    let mut writer = to.wrap_output(Vec::new())?;
+    writer.write_all(value)?;
+    writer.finish()
 }
 
 /// Decrypts what [`seal_to_keys`] returned.
 pub fn open_with_key(sealed: &[u8], key: &PrivateKey) -> Result<Vec<u8>, Unopened> {
-    let _ = (sealed, &key.0);
-    Err(Unopened::Damaged)
+    open(sealed, &key.0)
 }
 
 /// Decrypts what [`seal_to_passphrase`] returned.
 pub fn open_with_passphrase(sealed: &[u8], passphrase: &str) -> Result<Vec<u8>, Unopened> {
-    let _ = (sealed, passphrase);
-    Err(Unopened::Damaged)
+    let mut identity = scrypt::Identity::new(SecretString::from(passphrase));
+    identity.set_max_work_factor(MOST_WORK);
+    open(sealed, &identity)
+}
+
+fn open(sealed: &[u8], with: &dyn age::Identity) -> Result<Vec<u8>, Unopened> {
+    let mut value = Vec::new();
+    Decryptor::new_buffered(sealed)
+        .and_then(|sealed| sealed.decrypt([with].into_iter()))
+        .map_err(|e| match e {
+            DecryptError::NoMatchingKeys | DecryptError::DecryptionFailed => Unopened::WrongKey,
+            _ => Unopened::Damaged,
+        })?
+        .read_to_end(&mut value)
+        .map_err(|_| Unopened::Damaged)?;
+    Ok(value)
 }

@@ -502,6 +502,93 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     );
 }
 
+/// The servers of a remote `MCP` are read as its commit in the lockfile has
+/// them, for `ap lint --cost` and for what `ap check` says a build would.
+// spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.
+// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
+// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+// spec(ap lint): | Any other file | A `not checked` warning |
+// spec(ap lint): A source that is not checked has a row that says so, beside its `not checked` warning.
+// spec(ap check): It reads what [ap lint](#ap-lint) reads, in the same way.
+#[test]
+fn a_remote_mcp_source_is_read_from_the_download_cache_at_the_locked_commit() {
+    let scratch = Scratch::new("remote-mcp");
+    let file = "servers/.mcp.json";
+    let url = "https://github.com/served/tools";
+    let locked = r#"{"mcpServers":{"locked":{"type":"sse","url":"https://a.example.com"}}}"#;
+    let later = r#"{"mcpServers":{"later":{"command":"later"}}}"#;
+    let commits = cached(&scratch, url, &[&[(file, locked)], &[(file, later)]], false);
+    let big_url = "https://github.com/served/big";
+    let big = padded("{".to_string(), MAX_FILE + 1);
+    let big = cached(&scratch, big_url, &[&[("x/.mcp.json", &big)]], false);
+    let private_url = "https://github.com/served/private";
+    let private = cached(&scratch, private_url, &[&[(file, later)]], true);
+    let gone = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
+    let lines_of = |agent: &str| {
+        format!(
+            "AGENT {agent}\nMCP served/tools/servers@main\nMCP served/big/x@main\n\
+             MCP served/private/servers@main\nMCP served/other/x@main\nMCP served/gone/y@main\n"
+        )
+    };
+    let lock = format!(
+        "LOCK 1\n\
+         SOURCE {url} main refs/heads/main {}\n\
+         SOURCE {big_url} main refs/heads/main {}\n\
+         SOURCE {private_url} main refs/heads/main {} credentials\n\
+         SOURCE https://github.com/served/gone main refs/heads/main {gone}\n",
+        commits[0], big[0], private[0]
+    );
+    scratch.write(&[
+        ("Agentfile", &lines_of("claude")),
+        ("Agentfile.lock", &lock),
+    ]);
+    let unread = [
+        format!(
+            "Agentfile:3: warning: not checked: x/.mcp.json in {big_url} is over 1 MiB, the most \
+             that `ap lint` reads"
+        ),
+        format!(
+            "Agentfile:4: warning: not checked: {private_url} needs your git credentials, and the \
+             Agentfile's approval doesn't cover them. Run `ap build` to approve them"
+        ),
+        "Agentfile:5: warning: not checked: Agentfile.lock doesn't pin \
+         https://github.com/served/other@main. Run `ap build` to fetch it"
+            .to_string(),
+        format!(
+            "Agentfile:6: warning: not checked: the download cache doesn't hold \
+             https://github.com/served/gone at {gone}. Run `ap build` to fetch it"
+        ),
+    ];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), unread);
+
+    let output = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(lines(&output), unread);
+    let rows = stdout_lines(&output);
+    let what: Vec<&str> = (rows.iter().map(|row| parse_cost_row(row).3))
+        .filter(|what| what.starts_with("MCP "))
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "MCP locked, tools not counted",
+            "MCP https://github.com/served/big/x@main, not checked",
+            "MCP https://github.com/served/private/servers@main, not checked",
+            "MCP https://github.com/served/other/x@main, not checked",
+            "MCP https://github.com/served/gone/y@main, not checked",
+        ]
+    );
+
+    // Codex has no `sse`, which only the locked commit's server uses.
+    scratch.write(&[("Agentfile", &lines_of("codex"))]);
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    let (found, rest): (Vec<_>, Vec<_>) =
+        (checked.into_iter()).partition(|line| line.starts_with("Agentfile:2: "));
+    assert_eq!(rest, unread);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("`locked`"), "{found:?}");
+}
+
 /// Another repository that a marketplace's entry names is read as one that a
 /// `PLUGIN` names, whether the marketplace is remote or local.
 // spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.

@@ -56,10 +56,11 @@
 //!   any file can put the removal on disk, so the share syncs the removal's
 //!   record before it syncs anything else. In a share of your files, a new
 //!   name waits for that too, because it is synced before the records. One
-//!   that replaces a removed file doesn't, because the disk has a copy there
-//!   either way. So an agent can remove or replace many files with no sync.
-//!   What the share didn't sync itself can still reach the disk out of
-//!   order, as when another process syncs the same filesystem.
+//!   that replaces a removed file doesn't, and isn't synced before them,
+//!   because the disk has a copy there either way. So an agent can remove or
+//!   replace many files with no sync. What the share didn't sync itself can
+//!   still reach the disk out of order, as when another process syncs the
+//!   same filesystem.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -377,10 +378,14 @@ pub(super) struct Cow {
     /// share of kept state has none, because another server can sync them.
     made: BTreeSet<Vec<u8>>,
     /// Each other path whose copy left the tree since the records were last
-    /// synced, and whether a new file there replaces it. While a share of
-    /// your files has any, `unsynced` is empty, so that the records can be
-    /// synced before all else.
+    /// synced, and whether a new file there replaces it, which only a share
+    /// of your files needs to know. While that has any, `unsynced` is empty,
+    /// so that the records can be synced before all else.
     removed: BTreeMap<Vec<u8>, bool>,
+    /// Where the last move put its copy, and how long the records were with
+    /// its group. While they are synced no further, that group is the last
+    /// on disk, and counts only while that copy is there.
+    moved: Option<(Vec<u8>, u64)>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
     paths: BTreeMap<Vec<u8>, u64>,
@@ -1296,16 +1301,22 @@ impl Cow {
         let mut kept = Kept::default();
         let read = kept
             .read(records.as_fd(), tree.as_fd(), &ours)
-            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours))
-            .and_then(|()| make_whiteouts(tree.as_fd(), &kept.entries));
+            .and_then(|deleted| {
+                prune(tree.as_fd(), b"", &kept.entries, &ours)?;
+                make_whiteouts(tree.as_fd(), &kept.entries)?;
+                Ok(deleted)
+            });
         let_records_go(records.as_fd())?;
-        read?;
+        let deleted = read?;
         let shared = Store::serving(directory, tree, records, kept.len)?;
         let (store, listed) = match (names, run) {
             (Some(names), Some(run)) => (Store::new(run)?, Some((names, shared))),
             _ => (shared, None),
         };
-        Self::serving(None, owner, None, store, listed, kept)
+        let share = Self::serving(None, owner, None, store, listed, kept)?;
+        // An earlier server may not have synced a removal.
+        let removed = deleted.into_iter().map(|path| (path, false)).collect();
+        Ok(Self { removed, ..share })
     }
 
     fn serving(
@@ -1316,9 +1327,6 @@ impl Cow {
         listed: Option<(BTreeSet<Vec<u8>>, Store)>,
         kept: Kept,
     ) -> io::Result<Self> {
-        // An earlier server may not have synced a removal.
-        let deleted = (kept.entries.iter()).filter(|(_, entry)| **entry == Entry::Deleted);
-        let removed = deleted.map(|(path, _)| (path.clone(), false)).collect();
         Ok(Self {
             root,
             only: None,
@@ -1331,7 +1339,8 @@ impl Cow {
             based: BTreeSet::new(),
             unsynced: BTreeSet::new(),
             made: BTreeSet::new(),
-            removed,
+            removed: BTreeMap::new(),
+            moved: None,
             nodes: BTreeMap::from([(
                 ROOT,
                 Node {
@@ -1660,6 +1669,7 @@ impl Cow {
     /// record says that the tree shows the move. Any later sync of the
     /// records puts that record on disk, whether the move is there or not.
     fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
+        self.moved = Some((path.to_vec(), self.store(path).recorded.get()));
         if !self.is_shared(path) {
             return Ok(());
         }
@@ -1769,8 +1779,8 @@ impl Cow {
     }
 
     /// Whether a new file at `path` takes the place of one whose removal
-    /// isn't synced. The disk then has one of the two there, for the records
-    /// to name, whatever is synced first.
+    /// isn't synced. The disk then has one of the two there for the records
+    /// to name, whichever of them and the tree is synced first.
     fn replaces(&self, path: &[u8]) -> bool {
         self.removed.get(path) == Some(&true)
     }
@@ -2453,7 +2463,10 @@ impl Cow {
             return Err(error);
         }
         if on_disk {
-            self.removed.insert(path.clone(), !dir);
+            let moved = (self.moved.as_ref())
+                .is_some_and(|(to, len)| *to == path && self.store.synced.get() <= *len);
+            let replaceable = !dir && !moved && !self.kept();
+            self.removed.insert(path.clone(), replaceable);
         }
         step();
         self.clear(&path);
@@ -2939,8 +2952,8 @@ impl Cow {
     fn fsync(&mut self, node: u64, body: &[u8]) -> Answer {
         let data_only = u32_at(body, 8).ok_or(libc::EINVAL)? & 1 != 0;
         if self.kept() {
-            // What another server removed counts too. The records are let go
-            // before the sync, which can take long.
+            // What another server removed until now counts too. The records
+            // are let go before the sync, which can take long.
             self.hold()?;
             self.let_go();
         }

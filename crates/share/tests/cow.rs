@@ -1287,6 +1287,22 @@ fn a_file_that_replaces_a_removed_one_syncs_nothing() {
     assert_eq!(guest.remove(RMDIR, 1, b"made"), 0);
     guest.create(1, b"made", 0).unwrap();
     assert_eq!(log.take(), ["step", "step", "sync records"]);
+
+    // Until its last record is synced, the records on disk count a rename
+    // only while the file it moved is there. No other file will do.
+    let replaced = ["step", "step"].as_slice();
+    let ordered = ["step", "step", "sync records"].as_slice();
+    for (synced, expected) in [(false, ordered), (true, replaced)] {
+        assert_eq!(guest.rename(1, b"two", 1, b"moved", 0), 0);
+        if synced {
+            assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+        }
+        log.take();
+        assert_eq!(guest.remove(UNLINK, 1, b"moved"), 0);
+        guest.create(1, b"moved", 0).unwrap();
+        assert_eq!(log.take(), expected, "synced: {synced}");
+        guest.create(1, b"two", 0).unwrap();
+    }
 }
 
 // The server has synced no record of a file that was made since it last did,

@@ -922,6 +922,29 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
         assert_eq!(log.take(), records_first, "next: {next}");
     }
 
+    // What takes the place of a removed file or directory doesn't hide the
+    // removal, from this server or the next.
+    let dir = state("remove-syncs-remade");
+    let (mut guest, log) = logging(&dir);
+    make(
+        &mut guest,
+        &[("x", Some("X")), ("d", None), ("d/y", Some("Y"))],
+    );
+    sync_root(&mut guest);
+    assert_eq!(guest.remove(UNLINK, 1, b"x"), 0);
+    guest.mkdir(1, b"x").unwrap();
+    log.take();
+    sync_root(&mut guest);
+    assert_eq!(log.take(), records_first[1..]);
+    let d = guest.walk("d").unwrap();
+    assert_eq!(guest.remove(UNLINK, d, b"y"), 0);
+    assert_eq!(guest.remove(RMDIR, 1, b"d"), 0);
+    guest.mkdir(1, b"d").unwrap();
+    drop(guest);
+    let (mut guest, log) = logging(&dir);
+    sync_root(&mut guest);
+    assert_eq!(log.take(), records_first);
+
     // The guest syncs a file it already has open, so no request names a path
     // after the other server removes one. Either server can have synced the
     // record of the other's file.

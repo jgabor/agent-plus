@@ -5365,6 +5365,10 @@ The only channel for `antigravity` is `latest`.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.
+- In an Antigravity session, `ap` reads the project's files as the user `agent`,
+  so it lists no server from a file that only root can read, even through a
+  symlink in the project. It lists none from a file that isn't a regular one,
+  such as a FIFO.
 - In an Antigravity session, the servers in any other `SHARE` or `REPO`
   directory start only once Antigravity takes the first prompt, so that prompt
   may not see them. One with the same name as a server that `ap` lists doesn't

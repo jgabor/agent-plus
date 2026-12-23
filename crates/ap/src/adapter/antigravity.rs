@@ -437,8 +437,8 @@ pub fn session_arguments(
 
 /// The arguments after `agy` for the ACP server that replays a run from
 /// [`SESSIONS`]. `agy acp` 1.5.30 starts the MCP servers in the `config` of
-/// its `--gemini-dir` as soon as a client initializes it, so the replay gets
-/// one that isn't there, and that nothing can make under `/proc`.
+/// its `--gemini-dir` once a client authenticates, so the replay gets one that
+/// isn't there, and that nothing can make under `/proc`.
 /// `--app-data-dir` takes only a path relative to it, and names the directory
 /// that holds [`SESSIONS`] and [`SETTINGS`].
 pub(super) const REPLAY_ARGUMENTS: &[&str] = &[

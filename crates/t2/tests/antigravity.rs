@@ -1069,6 +1069,19 @@ fn write_mcp_fixture(dir: &Path, manifest: &str) {
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Writes an Antigravity plugin `name` at `dir`, whose MCP server `jot` is the
+/// script `server` with `hold` as its `HOLD`.
+fn write_plugin_fixture(dir: &Path, name: &str, server: &str, hold: u32) {
+    fs::create_dir_all(dir.join(".antigravity-plugin")).unwrap();
+    let manifest = format!(r#"{{"name": "{name}", "version": "1.0.0"}}"#);
+    fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
+    let config = format!(
+        r#"{{"mcpServers": {{"jot": {{"command": "/bin/sh", "args": ["${{PLUGIN_ROOT}}/server.sh"], "env": {{"HOLD": "{hold}"}}}}}}}}"#
+    );
+    fs::write(dir.join("mcp_config.json"), config).unwrap();
+    fs::write(dir.join("server.sh"), server).unwrap();
+}
+
 /// What [`RECORDING_MCP_SERVER`] told the model in `requests`.
 fn noted_in(requests: &[String]) -> Option<String> {
     (requests.iter())
@@ -2035,18 +2048,7 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
     // As with the user's servers, in the check above, the order can't be
     // forced.
     let plugin = scratch.root.join("agy-plugged/plugin");
-    fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
-    fs::write(
-        plugin.join(".antigravity-plugin/plugin.json"),
-        r#"{"name": "my.tools", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin.join("mcp_config.json"),
-        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"], "env": {"HOLD": "5"}}}}"#,
-    )
-    .unwrap();
-    fs::write(plugin.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    write_plugin_fixture(&plugin, "my.tools", RECORDING_MCP_SERVER, 5);
     build_antigravity(
         &scratch,
         port,
@@ -2360,30 +2362,17 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     let eager_server = eager_mcp_server();
     let dir = scratch.root.join("agy-names");
     let mcp = dir.join("mcp");
-    let plug = dir.join("plugin");
     fs::create_dir_all(&mcp).unwrap();
-    fs::create_dir_all(plug.join(".antigravity-plugin")).unwrap();
-    for server_dir in [&mcp, &plug] {
-        let script = server_dir.join("server.sh");
-        fs::write(&script, &eager_server).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let script = mcp.join("server.sh");
+    fs::write(&script, &eager_server).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         mcp.join("mcp.json"),
         r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
             "mcpServers": {"my-notes": {"type": "stdio", "command": "./server.sh"}}}"#,
     )
     .unwrap();
-    fs::write(
-        plug.join(".antigravity-plugin/plugin.json"),
-        r#"{"name": "my.tools", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        plug.join("mcp_config.json"),
-        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"]}}}"#,
-    )
-    .unwrap();
+    write_plugin_fixture(&dir.join("plugin"), "my.tools", &eager_server, 0);
     build_antigravity(
         &scratch,
         port,
@@ -2584,19 +2573,7 @@ fn antigravity_replays_start_no_mcp_server() {
     let server = RECORDING_MCP_SERVER.replacen('\n', &format!("\n{NOTE_START}"), 1);
     write_mcp_fixture(&dir.join("mcp"), &held_manifest(0, false));
     fs::write(dir.join("mcp/server.sh"), &server).unwrap();
-    let plugin = dir.join("plugin");
-    fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
-    fs::write(
-        plugin.join(".antigravity-plugin/plugin.json"),
-        r#"{"name": "kit", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin.join("mcp_config.json"),
-        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"]}}}"#,
-    )
-    .unwrap();
-    fs::write(plugin.join("server.sh"), &server).unwrap();
+    write_plugin_fixture(&dir.join("plugin"), "kit", &server, 0);
     build_antigravity(
         &scratch,
         port,

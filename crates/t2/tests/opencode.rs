@@ -43,21 +43,27 @@ fn build(scratch: &Scratch, lines: &str) {
     scratch.build("opencode", &agentfile, &pin.lock);
 }
 
-/// Builds the agent `opencode`, with `lines`, whose home has a project's
-/// `opencode.json`. That gives `provider` the fake upstream on `port` and a
-/// model, `fake`, and names another of its models, `other`, for the project,
-/// and for OpenCode's own agent `build`.
+/// Builds the agent `opencode`, with `lines`, whose home has the project's
+/// `opencode.json` of [`write_provider`].
 fn build_with_provider(scratch: &Scratch, port: u16, provider: &str, lines: &str) {
+    write_provider(scratch, port, provider);
+    build(
+        scratch,
+        &format!("ADD ./opencode.json ~/opencode.json\n{UPSTREAM_LINES}{lines}"),
+    );
+}
+
+/// Writes a project's `opencode/opencode.json` in `scratch`. It gives
+/// `provider` the fake upstream on `port` and a model, `fake`, and names
+/// another of its models, `other`, for the project, and for OpenCode's own
+/// agent `build`.
+fn write_provider(scratch: &Scratch, port: u16, provider: &str) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
     let config = format!(
         r#"{{"model":"{provider}/other","agents":{{"build":{{"model":"{provider}/other"}}}},"provider":{{"{provider}":{{"npm":"@ai-sdk/anthropic","models":{{"fake":{{}},"other":{{}}}},"options":{{"baseURL":"https://host.ap.internal:{port}/v1","apiKey":"unused"}}}}}}}}"#
     );
     fs::write(dir.join("opencode.json"), config).unwrap();
-    build(
-        scratch,
-        &format!("ADD ./opencode.json ~/opencode.json\n{UPSTREAM_LINES}{lines}"),
-    );
 }
 
 /// The model and the effort of each request in which OpenCode gave its model
@@ -262,7 +268,7 @@ const SLOW_PLUGIN: &str = r#"export default {
 "#;
 
 // spec(MODEL under OpenCode): With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter turns OpenCode's free models off, because an interactive OpenCode could otherwise send its first prompt to one of them, when the provider that `MODEL` names loads late.
-// spec(Run under OpenCode): An interactive run sends its prompt without waiting for you, even one that opens a menu in OpenCode's own input, such as a slash command.
+// spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
 fn an_interactive_opencode_run_takes_its_prompt_first() {
@@ -382,7 +388,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     assert_no_host(&scratch, &name, "api.anthropic.com");
 }
 
-// spec(Run under OpenCode): An interactive run sends its prompt without waiting for you, even one that opens a menu in OpenCode's own input, such as a slash command.
+// spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
 // spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 #[test]
 fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() {
@@ -432,6 +438,40 @@ fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() 
         assert_no_host(&scratch, &name, "api.anthropic.com");
         stop(&scratch, &name);
     }
+}
+
+// spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
+#[test]
+fn a_new_interactive_opencode_run_keeps_its_prompt_until_it_has_a_model() {
+    let scratch = Scratch::new("opencode-no-model");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    write_provider(&scratch, port, "fake");
+    fs::write(scratch.root.join("opencode/own.md"), "own words\n").unwrap();
+    build(
+        &scratch,
+        &format!(
+            "ADD ./opencode.json ~/later.json\n\
+             ADD ./own.md ~/.opencode/commands/own.md\n\
+             {UPSTREAM_LINES}MODEL fake/fake\n"
+        ),
+    );
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    // OpenCode's own input ends OpenCode at this word.
+    command.args(["-i", "-p", "exit"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    // OpenCode lists the command once it has loaded what a prompt waits for.
+    run.wait_until("OpenCode to load the project", WITHIN, |shown| {
+        plain_text(shown).contains("ctrl+p")
+            && try_api_list(&scratch, &name, "/api/command")
+                .is_ok_and(|listed| listed.iter().any(|one| field(one, "name") == "own"))
+    });
+    assert_eq!(api_list(&scratch, &name, "/api/model"), []);
+    let added = scratch.ap(&["exec", &name, "cp", "later.json", "opencode.json"]);
+    assert_eq!(added.status.code(), Some(0), "{added:?}");
+    reaches(&mut run, &upstream, ("exit", ""), ("fake", None));
+    stop(&scratch, &name);
 }
 
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
@@ -2002,7 +2042,7 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
 /// plugins, and so the model from `opencode.json`, finish loading.
 const LIST_MODEL: &str = "/tmp/list-model";
 
-/// Holds plugin activation until [`LIST_MODEL`] exists, so a resumed
+/// Holds plugin activation until [`LIST_MODEL`] exists, so an
 /// interactive OpenCode opens its session before the model from `opencode.json`
 /// is listed.
 const WAIT_PLUGIN: &str = r#"import { existsSync } from "node:fs"

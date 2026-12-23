@@ -17,13 +17,13 @@
 //! configuration, so each key there wins. The image's holds the MCP servers,
 //! and the limits of each plugin's subagents, from [`extensions`], which each
 //! start keeps beside what only a run knows. A headless run gets the model as
-//! `--model` too. The other starts have no such option, so an interactive run's
-//! prompt needs [`first_prompt`] to reach it.
+//! `--model` too. The other starts have no such option, so a prompt that an
+//! interactive run gives as `--prompt` needs [`first_prompt`] to reach it.
 //!
 //! OpenCode's interface sends `--prompt` only once. It drops one that it opens a
 //! menu for, and one that names a command goes to the model as it is when the
-//! interface has no list of the commands yet. So [`session_prompt`] sends a
-//! prompt that starts with `/` through OpenCode's server.
+//! interface has no list of the commands yet. It ends at a word such as `exit`.
+//! So [`session_prompt`] sends such a prompt through OpenCode's server.
 //!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
@@ -160,6 +160,9 @@ export default {
       }
     })
     const send = async () => {
+      while (!(await model.list()).data.length) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
       active = true
       try {
         if (given.startsWith("/")) {
@@ -190,7 +193,8 @@ export default {
 /// `--prompt` once, as soon as any model list returns, and drops it with "Model
 /// unavailable" if the session's model loads later. Submitting through
 /// OpenCode's server waits for plugin activation, so every provider, model, and
-/// command is loaded first.
+/// command is loaded first. A turn fails while OpenCode has no model, as before
+/// you sign in, so the plugin waits for one, as the interface does.
 ///
 /// While `opencode api` runs, [`PROMPT_SESSION`] doesn't exist yet, so the
 /// plugin does nothing there. When interactive OpenCode starts, it reads and
@@ -880,9 +884,10 @@ pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
 }
 
 /// Whether an interactive OpenCode gets `prompt` from [`session_prompt`], and
-/// not as [`prompt`]: when it resumes, and when the prompt can name a command.
+/// not as [`prompt`]: when it resumes, when the prompt can name a command, and
+/// when it is a word that ends OpenCode 2.5.1's interface.
 fn through_server(prompt: &[u8], resume: bool) -> bool {
-    resume || prompt.starts_with(b"/")
+    resume || prompt.starts_with(b"/") || matches!(prompt.trim_ascii(), b"exit" | b"quit" | b":q")
 }
 
 /// `prompt` as a new OpenCode's interface sends it. OpenCode 2.5.1 sends its
@@ -916,7 +921,8 @@ pub(super) fn prepare_run(
             Some(prompt) => Some(prompt),
             None => (context.configured)(context.prompt_path)?,
         };
-        option = (option.filter(|prompt| !prompt.is_empty())).map(|prompt| {
+        // OpenCode sends no prompt that is only white space.
+        option = (option.filter(|prompt| !prompt.trim_ascii().is_empty())).map(|prompt| {
             match through_server(&prompt, context.resume) {
                 true => prompt,
                 false => typed(&prompt),

@@ -2896,7 +2896,7 @@ fn opencode_gets_the_images_servers_at_every_start() {
 
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
-// spec(Run under OpenCode): An interactive run sends its prompt without waiting for you, even one that opens a menu in OpenCode's own input, such as a slash command.
+// spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
 // spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
@@ -2937,7 +2937,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
 
     // `prepare_run` installs `first_prompt` only for a new interactive run with
     // `MODEL` and a prompt that OpenCode's input takes, `session_prompt` for one
-    // that starts with `/` and when resuming with a prompt, and `keep_alive`
+    // that it doesn't and when resuming with a prompt, and `keep_alive`
     // alone otherwise. Every variant disables `keepAliveTimeout`.
     let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
@@ -3022,10 +3022,13 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, true, "hi"),
         (Some("a/b"), false, "/own"),
         (None, false, "/own a\r\n@b"),
+        (Some("a/b"), false, "exit"),
+        (None, false, " quit\n"),
+        (None, false, ":q"),
     ] {
-        let resumed = prepare(model, Taking::Interactive, resume, Some(prompt.as_bytes()));
+        let prepared = prepare(model, Taking::Interactive, resume, Some(prompt.as_bytes()));
         assert_eq!(
-            plugin_of(&resumed),
+            plugin_of(&prepared),
             Some(opencode::session_prompt(prompt.as_bytes()).as_slice()),
             "{model:?} {prompt:?}"
         );
@@ -3038,7 +3041,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
             "notes",
             "/home/agent",
             resume,
-            resumed.adapter_prompt.as_deref(),
+            prepared.adapter_prompt.as_deref(),
         );
         assert!(
             argv.iter()
@@ -3065,6 +3068,8 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, Taking::Interactive, true, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, None),
+        (Some("a/b"), Taking::Interactive, false, Some(&b" \n"[..])),
+        (None, Taking::Interactive, true, Some(&b"\r\n"[..])),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
         (None, Taking::Headless, true, Some(&b"hi"[..])),
     ] {

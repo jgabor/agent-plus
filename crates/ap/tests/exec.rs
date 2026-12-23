@@ -15,7 +15,9 @@ use std::process::Stdio;
 use std::thread::{self, JoinHandle};
 
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
-use common::fake_run::{Scratch, send_until_hung_up};
+use common::fake_run::Scratch;
+#[cfg(target_os = "linux")]
+use common::fake_run::send_until_hung_up;
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::{Exec, Size};
 

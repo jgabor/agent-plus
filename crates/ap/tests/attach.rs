@@ -167,7 +167,7 @@ fn an_attach_that_ap_run_cuts_off_says_why_and_fails_with_125() {
     run.join().unwrap();
 }
 
-// spec(ap attach): If what reads `ap attach`'s standard output or standard error goes away, `ap attach` exits with status 141 when the run next writes there, and the run goes on.
+// spec(ap attach): If what reads `ap attach`'s standard output or standard error goes away, `ap attach` exits with status 141 when the run next writes there.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away() {

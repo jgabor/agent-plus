@@ -39,8 +39,8 @@ ap exec <run> <command> [<arg>...]
 the run's log, so [`ap logs`](logs.md) doesn't show it.
 
 In a pipeline, such as `ap exec <run> yes | head -1`, `ap exec` ends at the
-command's next output once `head` has gone. The command then ends too when
-it writes again, as it would in a pipeline on your host.
+command's next output once `head` has gone. If the command goes on writing,
+it soon ends too.
 
 ## Exit status
 

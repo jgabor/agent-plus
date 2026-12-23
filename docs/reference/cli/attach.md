@@ -77,8 +77,7 @@ doesn't exist, it says so on standard error.
 | 125 | The run has finished or doesn't exist, `ap attach` fell too far behind the run's output, or `--gui` failed where `ap run --gui` fails |
 | 141 | What reads the output of `ap attach` went away, as `head` does once it has its lines |
 
-When `ap attach` falls behind, or what reads its output goes away, the run
-goes on.
+When `ap attach` falls behind, the run goes on.
 
 ## Examples
 

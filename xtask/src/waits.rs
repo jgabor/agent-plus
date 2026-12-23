@@ -225,9 +225,9 @@ struct Units {
 
 /// The units of SPEC.md in the base, marked or not, that `head` doesn't have
 /// or marks where the base didn't, and those that `head` waives and the base
-/// doesn't, because they were promises there or weren't there. A unit ignores
-/// whitespace, so a reflowed paragraph keeps its units. A waiver leaves the
-/// text of its unit as it was, and so does a marker elsewhere in its paragraph.
+/// doesn't. A unit ignores whitespace, so a reflowed paragraph keeps its
+/// units. A waiver leaves the text of its unit as it was, and so does a marker
+/// elsewhere in its paragraph.
 fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Problem> {
     let (before, after) = (units_at(root, commit)?, units_at(root, head)?);
     let kept: HashSet<&Sentence> = after.all.iter().collect();

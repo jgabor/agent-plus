@@ -204,6 +204,53 @@ fn each_effort_maps_to_a_level_the_version_accepts() {
     golden("effort.txt", lines.as_bytes());
 }
 
+// spec(EFFORT): `ap` doesn't know which levels each model supports, because `MODEL` is passed through unchecked.
+// spec(EFFORT): A level the model doesn't support is left to the harness, at run time.
+#[test]
+fn each_effort_reaches_the_harness_with_a_model_ap_doesnt_know() {
+    for effort in EFFORTS {
+        let level = effort.name();
+        for (agent, version, model, given) in [
+            (
+                "claude",
+                "2.1.323",
+                "no-such-model",
+                ["--effort".to_owned(), level.to_owned()],
+            ),
+            (
+                "codex",
+                "0.171.0",
+                "no-such-model",
+                [
+                    "-c".to_owned(),
+                    format!("model_reasoning_effort=\"{level}\""),
+                ],
+            ),
+            (
+                "antigravity",
+                "1.5.30",
+                "no-such-model",
+                ["--effort".to_owned(), level.to_owned()],
+            ),
+            (
+                "opencode",
+                "2.5.1",
+                "no-such/model",
+                ["--model".to_owned(), format!("no-such/model#{level}")],
+            ),
+        ] {
+            let source = format!("AGENT {agent}\nMODEL {model}\nEFFORT {level}\n");
+            let instructions = agentfile::parse(&source).unwrap();
+            let settings = agentfile::Settings::read(&instructions).unwrap();
+            let headless = Taking::Headless;
+            let run = (&settings, None, false);
+            let arguments = adapter::run_arguments(run, version, headless, (false, 0), &[], None);
+            let given = arguments.windows(2).any(|pair| pair == given);
+            assert!(given, "{agent} {level}: {arguments:?}");
+        }
+    }
+}
+
 // spec(EFFORT under Codex): With Codex 0.145.0 and later, the adapter also sets the effort a subagent starts with (`agents.default_subagent_reasoning_effort`), so a project can't use that key to pick another.
 // spec(EFFORT under Codex): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
 // spec(EFFORT under Codex): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
@@ -354,7 +401,7 @@ fn neither_harness_gets_its_plan_tool() {
 #[test]
 fn claude_code_gets_its_mode_and_nothing_that_overrides_a_projects_settings() {
     let started = |version: &str, mode: Mode, taking: Taking| {
-        let source = format!("AGENT claude\nMODE {}\n", mode.name());
+        let source = format!("AGENT claude\nOS minimal\nMODE {}\n", mode.name());
         let instructions = agentfile::parse(&source).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
         let given = (&settings, None, false);
@@ -3425,7 +3472,7 @@ fn each_harness_has_an_adapter_that_defines_what_spec_md_lists() {
             Harness::OpenCode => ("MODEL anthropic/a-model\n", Some("anthropic")),
             _ => ("", None),
         };
-        let source = format!("AGENT {}\n{model}", harness.name());
+        let source = format!("AGENT {}\nOS minimal\n{model}", harness.name());
         let instructions = agentfile::parse(&source).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
         assert_eq!(settings.agent.harness, harness);
@@ -3448,7 +3495,8 @@ fn each_harness_has_an_adapter_that_defines_what_spec_md_lists() {
 
         // Where its configuration goes, and where the sign-in and each
         // `PERSIST` name are kept.
-        assert!(!adapter::config_dirs(harness).is_empty(), "{harness:?}");
+        let configuration = adapter::files(harness, &[b"Be brief.".to_vec()], Mode::Auto);
+        assert!(!configuration.is_empty(), "{harness:?}");
         for (login, sessions, home) in [
             (true, false, false),
             (true, true, false),

@@ -519,6 +519,7 @@ fn claude_code_runs_a_tool_in_the_guest() {
 // spec(MODE under Claude Code): A project's Claude Code settings can still turn a mode off: `disableAutoMode` makes `auto` start in manual mode, and `permissions.disableBypassPermissionsMode` makes Claude Code reject `full`.
 // spec(MODE under Claude Code): When `auto` isn't available, Claude Code starts in its manual mode instead, so the run behaves like `ask`.
 // spec(MODE under Claude Code): With Claude Code, the tools that a command or skill allows (`allowed-tools`) run without asking while it is active.
+// spec(MODE): `MODE` governs the harness's own tools.
 // spec(MODE): Hooks, MCP servers, and other code that runs outside those tools aren't bound by it.
 #[cfg(target_os = "linux")]
 #[test]

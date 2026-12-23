@@ -1654,8 +1654,8 @@ fn a_headless_run_s_harness_is_denied_what_it_asks() {
 }
 
 /// An MCP server that uses what a run gives code outside the harness's own
-/// tools: it writes in a share and in persisted state, and sends the secret
-/// in `TOKEN` to your host at `PORT`. It prints what came of each.
+/// tools: it writes in a share and in persisted state, and sends what
+/// `TOKEN` holds to your host at `PORT`. It prints what came of each.
 const OUTSIDE_SERVER: &str = r#"#!/bin/bash
 for file in ~/work/outside ~/.claude/projects/outside; do
   if { echo outside >"$file"; } 2>/dev/null; then
@@ -1673,9 +1673,10 @@ else
 fi
 "#;
 
-// Real Claude Code and Codex run a hook outside their own tools in T2. This
-// checks that nothing `ap` does for a mode binds such code, and that the
-// lines the sentence names do.
+// In T2, real Claude Code holds its own tool to its mode, and runs a hook in
+// spite of it, as real Codex does outside its sandbox. This checks that
+// nothing `ap` does for a mode binds such code, and that the lines the last
+// sentence names do.
 // spec(MODE): `MODE` governs the harness's own tools.
 // spec(MODE): Hooks, MCP servers, and other code that runs outside those tools aren't bound by it.
 // spec(MODE): So whatever the mode, the agent can still change what its `rw` shares and persisted state hold, use a secret's bound hosts, and reach what `NETWORK` allows.
@@ -1696,14 +1697,10 @@ fn no_mode_binds_an_mcp_server_and_the_narrower_lines_do() {
         let server = dir.join("mcp/server.sh");
         fs::write(&server, OUTSIDE_SERVER.replace("PORT", &port.to_string())).unwrap();
         fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
-        let common = "MCP ./mcp\nWORKDIR ~\nPERSIST sessions\nSECRET TOKEN @host.ap.internal\n";
+        let common = "MCP ./mcp\nWORKDIR ~\nPERSIST sessions\n";
         scratch.build(agent, &fake(&format!("{common}{lines}")));
-        // The harness asks before a tool of its own, and starts the server
-        // without asking.
-        let prompt = "ask may I?\nmcp outside";
-        let output = run_command(&scratch, agent, prompt, &[("TOKEN", "the-value")])
-            .output()
-            .unwrap();
+        let mut run = scratch.command(&["run", agent, "-p", "mcp outside"]);
+        let output = run.env("TOKEN", "the-value").output().unwrap();
         assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         let (report, said) = stdout.split_once('\n').unwrap();
@@ -1718,12 +1715,13 @@ fn no_mode_binds_an_mcp_server_and_the_narrower_lines_do() {
     // The narrowest mode, and lines that let the agent do each of these.
     let (arguments, said) = outside(
         "wide",
-        "MODE read\nSHARE ./work rw\nNETWORK +host.ap.internal\n",
+        "MODE read\nSHARE ./work rw\nNETWORK +host.ap.internal\n\
+         SECRET TOKEN @host.ap.internal\n",
     );
     assert!(arguments.contains("--permission-mode plan"), "{arguments}");
     assert_eq!(
         said,
-        "rejected may I?\nwrote /home/agent/work/outside\n\
+        "wrote /home/agent/work/outside\n\
          wrote /home/agent/.claude/projects/outside\n\
          reached your host\n"
     );
@@ -1734,7 +1732,8 @@ fn no_mode_binds_an_mcp_server_and_the_narrower_lines_do() {
         "{sent:?}"
     );
 
-    // The widest mode, and lines that let it do none of them.
+    // The widest mode, and lines that let it do none of them. A secret's
+    // bound hosts have to be allowed, so this agent has no `SECRET`.
     let (arguments, said) = outside(
         "narrow",
         "MODE full\nSHARE ./work ro\nPERMISSIONS -write:~/.claude/projects\n",
@@ -1745,7 +1744,7 @@ fn no_mode_binds_an_mcp_server_and_the_narrower_lines_do() {
     );
     assert_eq!(
         said,
-        "rejected may I?\ncouldn't write /home/agent/work/outside\n\
+        "couldn't write /home/agent/work/outside\n\
          couldn't write /home/agent/.claude/projects/outside\n\
          couldn't reach your host\n"
     );

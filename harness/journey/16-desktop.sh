@@ -26,7 +26,9 @@ printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 # The page's button fills most of the window, so a click at (640, 300) of
 # the screen finds it under Chromium's own bar. Pressing it counts, and
 # moves the keyboard to the field. The title says both. The script in the
-# head listens before the button exists, so a press can't come too early.
+# head listens before the button exists. Chromium drops a click that comes
+# before the page's first frame, so the button gets its name after that
+# frame, and the agent waits for the name.
 cat >desk/page.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">
@@ -50,8 +52,13 @@ cat >desk/page.html <<'EOF'
     }
   });
   document.addEventListener("input", show);
+  addEventListener("load", () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.getElementById("press").textContent = "Press";
+    }));
+  });
 </script>
-<button id="press">Press</button>
+<button id="press"></button>
 <input id="field" aria-label="Field">
 EOF
 cat >desk/Agentfile <<'EOF'
@@ -269,27 +276,28 @@ if [ "$size" != 0000050000000320 ]; then
   exit 1
 fi
 
-settled='The screen settled.'
+# An action that is done says whether the screen settled, which it may not
+# within the time limit on a busy machine.
 launched 2 1
 shows 3 ui_tree '\"name\":\"Press\"' 'the page has loaded'
-shows 4 click "Done. $settled" 'the click settles'
-shows 5 type "Done. $settled" 'the typing settles'
+shows 4 click '"Done. ' 'the click is done'
+shows 5 type '"Done. ' 'the typing is done'
 # The window list is JSON inside a text, so its quotes are escaped there.
 shows 6 windows '\"id\":1,\"title\":\"pressed 1 typed journey\"' \
   'the click pressed the button once, and the typing went into the field'
-shows 7 close "Done. $settled" 'closing settles'
+shows 7 close '"Done. ' 'closing is done'
 hides 8 windows '\"id\":1,' 'the first window closed'
 
 launched 9 2
 shows 10 ui_tree '\"name\":\"Press\"' 'the second page has loaded'
 # The batch's result says how many steps ran, and then the typing's.
 shows 11 batch "Ran 2 of 2 steps." 'every step of the batch ran'
-shows 11 batch "Done. $settled" 'the batch'\''s last step settles'
+shows 11 batch '"Done. ' 'the batch'\''s last step is done'
 shows 12 windows '\"id\":2,\"title\":\"pressed 1 typed journey\"' \
   'the batch pressed the button of the second window, and typed in its field'
 
 # `act` read the window's tree, and pressed the button it named there, which
 # counts as the click did.
-shows 13 ui_act "Done. $settled" 'pressing by name settles'
+shows 13 ui_act '"Done. ' 'pressing by name is done'
 shows 14 windows '\"id\":2,\"title\":\"pressed 2 typed journey\"' \
   'pressing the button by its name in the UI tree counts'

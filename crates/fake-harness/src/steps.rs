@@ -574,7 +574,7 @@ fn server(arguments: &[String], name: &str) -> Result<Value, String> {
 /// built-in server's `launch` waits for a window, and the desktop's start.
 const CALL_WAIT: Duration = Duration::from_secs(60);
 
-/// Calls a tool from `rest`, as [`tool_input`] reads it, as [`called`] does.
+/// Calls the tool that [`tool_input`] reads from `rest`, as [`called`] does.
 /// `line` is the whole step.
 fn call(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let (name, tool, input) = tool_input(line, rest)?;

@@ -3,7 +3,7 @@ title: AUTH
 description: Choose how the harness signs in.
 weight: 20
 params:
-  spec: [grants, run, ap-init, secret, auth, persist, network, policy,
+  spec: [grants, run, ap-init, model, secret, auth, persist, network, policy,
     harnesses]
 ---
 
@@ -13,7 +13,8 @@ AUTH login | key | token
 
 `AUTH` chooses how the harness signs in. The adapter maps `login` and
 `key` to that harness's own sign-in, so those lines still work after you
-change `AGENT`.
+change `AGENT`. With OpenCode, `key` also needs a [`MODEL`](model.md) line,
+which names the provider whose key it is.
 
 | Phase | Repeatable |
 |---|---|
@@ -33,7 +34,7 @@ later runs stay signed in.
 | Method | How the harness signs in | What the agent can read |
 |---|---|---|
 | `login` | Through its own login flow, in the agent. The sign-in is kept between runs | The harness's credential file |
-| `key` | With the harness's API key, from your host | Only a placeholder |
+| `key` | With the harness's API key, or for OpenCode, its provider's, from your host | Only a placeholder |
 | `token` | With a subscription token, from your host. Claude Code only | The token |
 | no `AUTH` line | Through its own login flow, on each run. Nothing is kept | The harness's credential file, during the run |
 
@@ -54,6 +55,12 @@ Pro, or to your account, through the harness's own flow.
 - With Antigravity, the adapter keeps its three credential files, under
   `~/.gemini/antigravity-cli` and `~/.config/antigravity`. Only
   `PERSIST home` keeps its settings too.
+- With OpenCode, you choose the provider to sign in to inside OpenCode, and
+  `ap` never learns which one it is. The credential file is OpenCode's
+  database, `~/.local/share/opencode/opencode.db`, which holds the
+  conversation history too. So `AUTH login` keeps that history, and only one
+  run of the agent can be active at a time (see
+  [`PERSIST`](persist.md#with-opencode)).
 - `ap init` writes `AUTH login` into the Agentfiles it creates.
 
 ### AUTH key
@@ -62,7 +69,9 @@ Pro, or to your account, through the harness's own flow.
 
 - On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code,
   `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, as it
-  reads any [secret's](secret.md#where-the-value-comes-from) value.
+  reads any [secret's](secret.md#where-the-value-comes-from) value. For
+  OpenCode, it reads the variable of the provider that `MODEL` names, from
+  the table under [OpenCode's providers](#opencodes-providers).
 - The agent sees only a placeholder, and the adapter signs the harness in
   with it. The proxy puts the real key in its place on the hosts the
   adapter lists for that key, with the same checks as for a hidden
@@ -75,6 +84,36 @@ Pro, or to your account, through the harness's own flow.
 - With Claude Code, the run's `~/.claude.json` approves the placeholder,
   so an interactive run doesn't ask whether to use the key.
 
+### OpenCode's providers
+
+With OpenCode, `AUTH key` needs a `MODEL` line, as here:
+
+```
+AGENT opencode
+MODEL anthropic/claude-haiku-5-5
+AUTH key
+```
+
+`ap` knows these providers:
+
+| Provider in `MODEL` | Variable | Bound host | Sign-in hosts |
+|---|---|---|---|
+| `anthropic` | `ANTHROPIC_API_KEY` | `api.anthropic.com` | none |
+| `openai` | `OPENAI_API_KEY` | `api.openai.com` | `auth.openai.com` and `chatgpt.com` |
+| `openrouter` | `OPENROUTER_API_KEY` | `openrouter.ai` | none |
+| `opencode` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+| `opencode-go` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+
+- The proxy puts the key in only on its bound host. The bound host and the
+  sign-in hosts are the ones that stay allowed under
+  [`NETWORK -`](network.md#harness-hosts), with any `AUTH` line or none.
+- For any other provider, write a `SECRET` line for its key, bound to its
+  host, and a `NETWORK` rule for that host, in place of `AUTH key`.
+- `AUTH key` doesn't work for a Gemini model of the `opencode` and
+  `opencode-go` providers. OpenCode sends the key for a model in Google's
+  format only in `x-goog-api-key`, where the proxy puts no key in for
+  OpenCode, so the proxy refuses the request.
+
 ### AUTH token
 
 `AUTH token` signs Claude Code in with a subscription token you made, such
@@ -86,7 +125,8 @@ the agent as it is, so the agent can read it.
 
 A headless run can't complete a login flow. So a headless run that isn't
 signed in, a run that another agent started included, ends with the
-harness's error and status.
+harness's error and status. OpenCode with no `MODEL` is the exception,
+because it can use [a free model](model.md#defaults) that needs no sign-in.
 
 - To sign in an agent that has a `PROMPT`, run `ap run <agent> -p ""`,
   which opens the interactive interface.
@@ -122,6 +162,8 @@ and nothing is kept after the run.
 
 - a second `AUTH` line
 - `AUTH token` with any harness but Claude Code, which fails the build
+- with OpenCode, `AUTH key` with no `MODEL`, or with a provider that isn't in
+  the [table](#opencodes-providers), which fails the build
 - with `AUTH key` or `AUTH token`, a missing value at run time, which
   fails the run
 - an `ENV` value that reads the host variable `AUTH key` reads (see
@@ -133,3 +175,7 @@ and nothing is kept after the run.
 [grants](../../get-started/concepts.md#grants). A build asks again when
 you add one of them, or change one to the other. `AUTH login` asks for no
 grant.
+
+With OpenCode, the grant for `AUTH key` names the provider beside the
+harness. A build asks again, and names the variable, when a change of `MODEL`,
+or of `AGENT` to or from OpenCode, makes `AUTH key` read another variable.

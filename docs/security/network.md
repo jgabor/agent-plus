@@ -4,7 +4,7 @@ description: The destinations an agent may reach, which NETWORK decides.
 weight: 8
 params:
   spec: [grants, build, run, ap-inspect, ap-logs, agent, secret, network,
-    policy]
+    policy, harnesses]
 ---
 
 Every connection that the agent makes goes through `ap`, which runs the
@@ -39,6 +39,11 @@ Under the default `-`, the agent may reach only what a `+` rule allows,
 and the hosts that its harness needs for its model and sign-in. Those
 follow from `AGENT`, and stay allowed unless a `-` rule names one. So with
 no `NETWORK` line at all, it reaches only its harness's hosts.
+
+OpenCode's hosts follow from the provider that `MODEL` names too. With no
+`MODEL`, or with a provider that `ap` doesn't know, it has none, so its model
+needs a `+` rule. See
+[Harness hosts](../reference/agentfile/network.md#harness-hosts).
 
 Under a bare `NETWORK +`, the agent may reach anything, including your
 local network, services on your host's network addresses, and cloud
@@ -78,13 +83,13 @@ What `NETWORK` can't stop:
 ## What `ap build` shows
 
 The list shows the default and each rule. For the harness's hosts, it
-names the harness, not its hosts.
+names the harness, and with OpenCode the provider, not the hosts.
 
 A later build asks again for any change to the network but removing a `+`
 rule or adding a `-` rule. Under `NETWORK -`, that includes a change of
-harness. The build then names the hosts that the new harness adds, except
-ones that the rules you approved already allow on every connection. When
-those rules allow all of them, it doesn't ask.
+harness, and with OpenCode, of `MODEL`'s provider. The build then names the
+hosts that the new one adds, except ones that the rules you approved already
+allow on every connection. When those rules allow all of them, it doesn't ask.
 
 `ap build` also lists the hosts that plugins and MCP servers declare. For
 each one the policy would deny, it suggests a rule for that exact host,

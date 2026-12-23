@@ -14,8 +14,8 @@ them.
 ## Agents and harnesses
 
 A **harness** is the coding agent program that runs in the guest, such as
-Claude Code, Codex, or Antigravity. An Agentfile picks one with its `AGENT`
-line, which always comes first.
+Claude Code, Codex, Antigravity, or OpenCode. An Agentfile picks one with its
+`AGENT` line, which always comes first.
 
 An **agent** is what `ap build` makes from an Agentfile: the harness, plus
 what the agent knows, such as instructions, plugins, skills, MCP servers,
@@ -24,11 +24,13 @@ directory its Agentfile is in, unless you give it a name with `-t`.
 
 Each harness has an **adapter**, which writes the Agentfile into that
 harness's own files. For example, `SYSTEM` becomes `~/.claude/CLAUDE.md`
-for Claude Code, `~/.codex/AGENTS.md` for Codex, and `~/.gemini/AGENTS.md`
-for Antigravity. A plugin written for one harness is translated for the
-others. So you can try an Agentfile in another harness by changing its
-`AGENT` line. When the adapter can't translate something, `ap build` warns
-you.
+for Claude Code, `~/.codex/AGENTS.md` for Codex, `~/.gemini/AGENTS.md` for
+Antigravity, and `~/.config/opencode/AGENTS.md` for OpenCode. A plugin
+written for one harness is translated for the others. So you can try an
+Agentfile in another harness by changing its `AGENT` line. With OpenCode,
+`AUTH key` and a closed network also need a `MODEL` line, which names the
+model's provider. When the adapter can't translate something, `ap build`
+warns you.
 
 ## The host and the guest
 
@@ -44,7 +46,7 @@ is `/home/agent`:
 | `/home/agent` | The agent's home, and where the harness starts when nothing else says |
 | `~/git/<repo>` | A repository that `REPO` cloned |
 | `~/<path>` | Files that `ADD` copied, and directories that `SHARE` shares |
-| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.agents/skills` | The harness's configuration, which the adapter wrote |
+| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `/etc/opencode`, `~/.agents/skills` | The harness's configuration, which the adapter wrote |
 
 A **run** is one start of an agent. Each has a name of eight characters,
 such as `k3x9q2mf`, which commands like `ap logs` and `ap stop` take.
@@ -102,8 +104,9 @@ and needs no approval. `ap inspect <agent>` shows the grants you approved.
 Both defaults are closed:
 
 - Without a `NETWORK` line, the agent reaches only the hosts its harness
-  needs for its model and sign-in. `NETWORK +` opens the network, including
-  your local network and services on your host's network addresses.
+  needs for its model and sign-in. For OpenCode, those come from the
+  provider that `MODEL` names. `NETWORK +` opens the network, including your
+  local network and services on your host's network addresses.
 - Without a `POLICY` line, the agent may call no other agent. `POLICY +`
   lets it call any agent in your store, and that agent acts with its own
   grants.

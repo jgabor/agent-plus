@@ -4,7 +4,7 @@ description: What an agent can reach, and how ap enforces NETWORK rules.
 weight: 4
 params:
   spec: [grants, build, run, ap-init, ap-inspect, ap-ps, ap-logs, mcp, secret,
-    auth, port, network, policy]
+    auth, port, network, policy, harnesses]
 ---
 
 Every connection an agent makes leaves its VM through `ap`. The guest's only
@@ -108,6 +108,14 @@ These hosts follow from [`AGENT`](../reference/agentfile/_index.md), so the
 grant you approve names the harness, not its hosts. When a build changes the
 harness under `NETWORK -`, it asks again, and names the hosts the new
 harness adds, unless your approved rules already allow them.
+
+OpenCode works with many providers, so its hosts follow from the provider
+that [`MODEL`](../reference/agentfile/_index.md) names too. The grant names
+that provider beside the harness, and a build that changes the provider asks
+again. With no `MODEL`, or with a provider that
+[`AUTH key`](../reference/agentfile/auth.md#opencodes-providers) doesn't
+know, OpenCode has no such hosts. Then, under `NETWORK -`, it loses its model
+unless you add a rule for each host the model needs.
 
 The harness's hosts are a way out for data: code in the agent can send data
 to them, with a key it brought along. With

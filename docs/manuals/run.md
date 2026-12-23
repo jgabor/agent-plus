@@ -83,12 +83,15 @@ WORKDIR ~/app/packages/web
 ```
 
 The adapter tells the harness to trust the working directory, so it doesn't
-ask you whether to. A project you share can then configure the harness, and
-its hooks run. Under Codex, a hook from a share that is the working
+ask you whether to. OpenCode needs no such setting, because it never asks. A
+project you share can then configure the harness, and its hooks run, where the
+harness has them. Under Codex, a hook from a share that is the working
 directory runs without asking you to review it, and outside Codex's sandbox.
 Under Antigravity, the hooks in a project's `.agents/hooks.json`, and the MCP
 servers in its `.agents/mcp_config.json`, run without asking you to trust
-them.
+them. OpenCode loads the project's configuration, agents, commands, and skills
+from the working directory and every directory above it, and runs the OpenCode
+plugins that they name.
 
 ## Inside the VM
 
@@ -110,7 +113,9 @@ Agentfile and the lockfile, as [Building agents](build.md) explains.
 [`MODE`](../reference/agentfile/_index.md) sets how much the harness does
 without asking, from `read`, which only reads and explores, to `full`, which
 skips its permission prompts and most of its checks, so that the VM is the
-boundary. The default is `auto`.
+boundary. The default is `auto`, which leaves actions beyond routine work to
+the harness's own reviewer. OpenCode has no reviewer and no sandbox, so for
+it, `auto` is close to `full`.
 
 When the harness asks for approval, the question goes to whoever started the
 run: your terminal for `ap run`, or the client of a
@@ -148,7 +153,9 @@ ap run --resume reviewer -p "Now fix the first risk you found."
 `PROMPT` isn't submitted again. A prompt you give with `-p` is, and makes
 the run headless unless you add `-i`. The session goes on with the agent's
 current image, even after a rebuild. `--resume` fails when the directory has
-no session yet, or when another run of the agent is active in it.
+no session yet, or when another run of the agent is active in it. Under
+OpenCode, `PERSIST` also needs `AUTH login`, as
+[The store](store.md#persisted-state) explains.
 
 ## How a run ends
 

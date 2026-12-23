@@ -3,7 +3,7 @@ title: ENV
 description: Set an environment variable that the agent can read.
 weight: 17
 params:
-  spec: [text-values, variables, grants, run, env, secret]
+  spec: [text-values, variables, grants, run, env, secret, harnesses]
 ---
 
 ```
@@ -57,12 +57,16 @@ These keys are errors:
 - a name the harness reads to sign in, such as `ANTHROPIC_API_KEY` with
   `AGENT claude`, because only [`AUTH`](auth.md) signs the harness in.
   Claude Code's `ANTHROPIC_CUSTOM_HEADERS` is one too, because an
-  `Authorization` or `x-api-key` header in it signs Claude Code in.
+  `Authorization` or `x-api-key` header in it signs Claude Code in. For
+  OpenCode, the name is the variable of the provider that `MODEL` names, from
+  [`AUTH`'s table](auth.md#opencodes-providers).
 
 A name the harness reads only to reach a model through another provider,
 such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
 `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't a sign-in
-name, so `ENV` can set it.
+name, so `ENV` can set it. With OpenCode, the key of any provider but the one
+that `MODEL` names is such a name. A key is a credential, so give it to the
+agent with [`SECRET`](secret.md).
 
 These values are errors, because each would hand the agent a value that
 `ap` hides from it:

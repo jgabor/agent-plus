@@ -3,7 +3,7 @@ title: SKILL
 description: Install skills in the Agent Skills format.
 weight: 14
 params:
-  spec: [sources, grants, plugin, skill]
+  spec: [sources, grants, plugin, skill, harnesses]
 ---
 
 ```
@@ -44,6 +44,9 @@ SKILL ./skills/my-skill
 - With `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
   folders below the skills directory and in no hidden folder, is checked
   as a skill of its own, because Codex lists it as one.
+- With `AGENT opencode`, a skill goes in `~/.config/opencode/skills`. It wins
+  over one with its name in `~/.claude/skills` or `~/.agents/skills`, and one
+  in a project's `.opencode/skills` wins over it.
 
 ## Defaults
 
@@ -57,6 +60,8 @@ Without names, `SKILL` installs every skill under `<source>`.
   the same name, from any `PLUGIN`, `SKILL`, or `MCP` (see
   [`PLUGIN`](plugin.md#names))
 - with `AGENT codex`, an invalid `SKILL.md` inside a skill
+- with `AGENT opencode`, a skill with the name of a plugin that has skills,
+  because its folder would hide that plugin's skills
 - with `AGENT claude` and `ap build --strict`, a skill named `synced`
 
 A remote source fails the build, with an error that names it, when:

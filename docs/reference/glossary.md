@@ -5,7 +5,7 @@ weight: 5
 params:
   spec: [overview, format, paths, sources, grants, build, run, ap-acp,
     ap-api, sessions, turns, agent, os, system, secret, seal, auth, share,
-    persist, network, guest-environment, agents-calling-agents]
+    persist, network, guest-environment, agents-calling-agents, harnesses]
 ---
 
 These pages use some everyday words in a sense of their own. Each entry
@@ -123,14 +123,15 @@ A path inside the guest, such as where `ADD` or `SHARE` puts a file.
 ## Harness
 
 The coding agent program that runs in the guest, such as Claude Code, Codex,
-or Antigravity. An Agentfile's `AGENT` line picks it. See
+Antigravity, or OpenCode. An Agentfile's `AGENT` line picks it. See
 [Agents and harnesses](../get-started/concepts.md#agents-and-harnesses).
 
 ## Harness hosts
 
 The hosts that a harness needs for its model and its sign-in. They stay
-allowed under `NETWORK -`, unless a `-` rule names one. See the `NETWORK`
-entry in the [Agentfile reference](agentfile/_index.md).
+allowed under `NETWORK -`, unless a `-` rule names one. OpenCode's follow from
+the provider that `MODEL` names. See
+[Harness hosts](agentfile/network.md#harness-hosts).
 
 ## Headless run
 

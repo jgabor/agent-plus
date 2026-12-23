@@ -24,7 +24,8 @@ MODEL opus
 EFFORT high
 ```
 
-`EFFORT` works with or without `MODEL`.
+`EFFORT` works with or without `MODEL`, except with OpenCode, which needs
+one.
 
 ## How the level maps
 
@@ -57,6 +58,16 @@ case, such as `gemini-3.8-flash-medium`. When `MODEL` gives such a name:
 - an `EFFORT` with the same level sets it for every run and session, if the
   model has it
 
+With OpenCode, the level is a variant of the model that `MODEL` names, as in
+`anthropic/claude-haiku-5-5#high`:
+
+- A variant belongs to a model, so `EFFORT` with no `MODEL` is a build error.
+  So is `EFFORT` with a `MODEL` that names a variant already, after a `#`.
+- OpenCode takes any level as a variant's name, so none gets a warning. In a
+  headless run, a variant that the model doesn't have is OpenCode's error. An
+  interactive OpenCode shows no error for it, and uses the model with no
+  variant.
+
 ## Defaults
 
 Without `EFFORT`, the harness uses its default effort.
@@ -66,6 +77,7 @@ Without `EFFORT`, the harness uses its default effort.
 - a second `EFFORT` line
 - with Antigravity, a level other than the one that the name in `MODEL`
   ends in
+- with OpenCode, no `MODEL`, or a `MODEL` that names a variant after a `#`
 - with `ap build --strict`, a level the harness doesn't take, which is
   otherwise a warning
 

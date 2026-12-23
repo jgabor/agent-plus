@@ -44,20 +44,21 @@ sessions, turns, and questions holds here too. The differences:
 In a session, the adapter drives the harness through the harness's own
 structured mode, and turns what the harness writes into ACP's messages.
 For Claude Code, that is `claude -p` with `stream-json` for its input and
-output. For Codex, it is `codex app-server`. Antigravity needs no such
-translation, because it speaks ACP itself, through `agy acp`.
+output. For Codex, it is `codex app-server`. Antigravity and OpenCode need no
+such translation, because they speak ACP themselves, through `agy acp` and
+`opencode acp`.
 
 Each harness reports the agent's text, and each tool call's start and
 result. The rest differs:
 
-| What a turn reports | `claude` | `codex` | `antigravity` |
-|---|---|---|---|
-| The model's reasoning, as `agent_thought_chunk` | A summary of it | A summary of it | A summary of it |
-| A plan, as `plan` | From its `TodoWrite`, `TaskCreate`, and `TaskUpdate` tools, which only some models get | From its `update_plan` tool, which a model gets only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call |
-| A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends |
-| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` |
-| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` |
-| The options of a question | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` |
+| What a turn reports | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|
+| The model's reasoning, as `agent_thought_chunk` | A summary of it | A summary of it | A summary of it | What the model's provider sends of it |
+| A plan, as `plan` | From its `TodoWrite`, `TaskCreate`, and `TaskUpdate` tools, which only some models get | From its `update_plan` tool, which a model gets only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
+| A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
+| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
+| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
+| The options of a question | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 
 - The adapter turns on no harness's plan tool. Each entry of a plan has the
   priority `medium`, because no harness gives one.
@@ -65,10 +66,11 @@ result. The rest differs:
   `diff`.
 - When the harness ends a turn with an error, and goes on running, the
   answer to `session/prompt` is an error with the harness's message. The
-  session takes the next prompt.
+  session takes the next prompt, except with OpenCode when the model's
+  provider refuses the credentials, which ends the run.
 - When you answer a question with `reject_once`, the harness refuses that
-  one tool call, and the turn goes on, except with Antigravity, whose turn
-  ends there.
+  one tool call, and the turn goes on, except with Antigravity or OpenCode,
+  whose turn ends there.
 - With Antigravity and `MODE read`, `ap` answers each of the harness's
   questions with `reject_once` itself, and none reaches you.
 - `ap` asks for a yes or a no, and nothing else. So a harness's question

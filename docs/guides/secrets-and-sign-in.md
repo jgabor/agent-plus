@@ -3,8 +3,8 @@ title: Give an agent secrets, and sign its harness in
 description: Sign the harness in, and give the agent credentials it can't read.
 weight: 4
 params:
-  spec: [grants, run, ap-inspect, ap-reset, ap-secret, mcp, env, secret, seal,
-    auth, persist, network, harnesses]
+  spec: [grants, run, ap-inspect, ap-reset, ap-secret, model, mcp, env, secret,
+    seal, auth, persist, network, harnesses]
 ---
 
 An agent needs two kinds of credential: one that signs its harness in to
@@ -13,7 +13,7 @@ guide sets up both, and keeps each value out of the Agentfile and the
 image.
 
 You need an agent to work with, such as the `coder` agent from
-[Run Claude Code, Codex, or Antigravity on a
+[Run Claude Code, Codex, Antigravity, or OpenCode on a
 repository](run-on-a-repository.md).
 
 ## Choose how the harness signs in
@@ -30,8 +30,9 @@ An Agentfile's `AUTH` line picks one of these:
   and keeps nothing.
 
 `ap init` writes `AUTH login`. `login` and `key` work with Claude Code,
-Codex, and Antigravity, because the adapter maps each to that harness's own
-files and variables.
+Codex, Antigravity, and OpenCode, because the adapter maps each to that
+harness's own files and variables. With OpenCode, `key` also needs a `MODEL`
+line, because the key is the one of the provider that `MODEL` names.
 
 ## Sign in once, with AUTH login
 
@@ -51,17 +52,19 @@ ap build ~/agents/coder
 ap run coder
 ```
 
-Sign in through the harness's own flow, such as `/login` in Claude Code.
-When the harness asks to open its sign-in page, `ap` asks you first, on
-the bottom line of your terminal, and no is the default. Say yes, and the
-page opens in your browser. When you finish there, the page sends you back
-to the harness in the VM through a local callback, which `ap` relays once.
+Sign in through the harness's own flow, such as `/login` in Claude Code. In
+OpenCode, you choose the provider that you sign in to. When the harness asks
+to open its sign-in page, `ap` asks you first, on the bottom line of your
+terminal, and no is the default. Say yes, and the page opens in your browser.
+When you finish there, the page sends you back to the harness in the VM
+through a local callback, which `ap` relays once.
 
 The sign-in is kept in the agent's persisted state, so the next run starts
 signed in. `ap reset coder` deletes that state, the sign-in with it. It
 refuses while the agent has
 [pending changes](review-and-apply.md#keep-in-mind), unless you add
-`--force`.
+`--force`. OpenCode keeps its sign-in and its conversation history in one
+database, so for it, `AUTH login` keeps the history too.
 
 A headless run can't complete a login flow. For an agent whose Agentfile
 has a `PROMPT`, sign in with an empty prompt, which opens the harness with
@@ -89,13 +92,27 @@ POLICY -
 
 `AUTH key` reads the harness's API key on your host: `ANTHROPIC_API_KEY`
 for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for
-Antigravity. The agent sees only a placeholder. The proxy puts in the real
-key on the hosts the adapter lists for it, so the agent can use the key, but
-never read it.
+Antigravity. For OpenCode, it reads the key of the provider that `MODEL`
+names, such as `ANTHROPIC_API_KEY` with these lines:
 
-Use it where no one can sign in, such as in CI, and for several Codex runs
-at once, which can sign each other out when they share an `AUTH login`
-sign-in.
+```
+AGENT opencode
+MODEL anthropic/claude-haiku-5-5
+AUTH key
+```
+
+The [`AUTH`](../reference/agentfile/auth.md#opencodes-providers) entry lists
+the providers that `AUTH key` knows. Without a `MODEL`, or with any other
+provider, the build fails.
+
+The agent sees only a placeholder. The proxy puts in the real key on the
+hosts the adapter lists for it, so the agent can use the key, but never read
+it.
+
+Use it where no one can sign in, such as in CI, and for several Codex or
+OpenCode runs at once. Codex runs that share an `AUTH login` sign-in can sign
+each other out, and with `AUTH login`, only one run of an OpenCode agent can
+be active at a time.
 
 `AUTH token` is like it, for a subscription token you made, such as with
 `claude setup-token`. `ap` reads `CLAUDE_CODE_OAUTH_TOKEN`, and passes it to

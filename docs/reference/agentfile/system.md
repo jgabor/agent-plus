@@ -22,6 +22,7 @@ The bare form is followed by a fenced block.
 | `claude` | `~/.claude/CLAUDE.md` |
 | `codex` | `~/.codex/AGENTS.md` |
 | `antigravity` | `~/.gemini/AGENTS.md` |
+| `opencode` | `~/.config/opencode/AGENTS.md` |
 
 | Phase | Repeatable |
 |---|---|

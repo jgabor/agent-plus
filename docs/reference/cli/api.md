@@ -4,8 +4,8 @@ description: Serve the control API for agents on a local socket.
 weight: 20
 params:
   spec: [variables, grants, run, ap-api, the-socket, messages, sessions,
-    turns, questions, what-ap-leaves-out-of-acp, mode, share,
-    agents-calling-agents]
+    turns, questions, what-ap-leaves-out-of-acp, model, mode, share,
+    agents-calling-agents, harnesses]
 ---
 
 `ap api` serves the control API on a local socket. A program of yours,
@@ -126,7 +126,9 @@ the one the client sends.
   with `session/close`, with `ap stop`, and after a run's 24 hours.
 - When the agent isn't signed in, its run ends with the harness's error,
   and `session/prompt` answers with an error that names
-  `ap run <agent> -p ""`, where you sign in.
+  `ap run <agent> -p ""`, where you sign in. OpenCode with no `MODEL` is the
+  exception, because it can use
+  [a free model](../agentfile/model.md#defaults) that needs no sign-in.
 
 ## Turns
 

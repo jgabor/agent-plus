@@ -3,7 +3,7 @@ title: The guest environment
 description: What an agent finds in its microVM, including the ap MCP server.
 weight: 3
 params:
-  spec: [paths, run, sessions, questions, os, env, secret, seal, auth,
+  spec: [paths, run, sessions, questions, os, model, env, secret, seal, auth,
     guest-environment, agents-calling-agents, harnesses]
 ---
 
@@ -25,7 +25,7 @@ The harness runs as `agent`, a user without root. Its home is
 | `/home/agent` | The agent's home, and the working directory when nothing else sets one |
 | `~/git/<repo>` | A repository that `REPO` cloned |
 | `~/<path>` | Files and directories that `ADD` copied, and files and directories that `SHARE` shares |
-| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
+| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `/etc/opencode`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
 | `~/.claude.json` | Claude Code's first-launch state, which the adapter wrote |
 | `/etc/ssl/certs/ca-certificates.crt` | Debian's CA certificates, in every tier |
 | `/etc/machine-id` | In the `desktop` tier, a machine id of the run's own, so a program can start a D-Bus session bus |
@@ -47,8 +47,9 @@ A destination can't be one of these paths, or be inside one, or hold one:
 - the system directories `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`,
   `/proc`, `/run`, `/sbin`, `/sys`, and `/usr`
 - the harness's configuration directories, such as `~/.claude`, `~/.codex`,
-  and `~/.gemini`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` for
-  them instead
+  `~/.gemini`, and `~/.config/opencode`, and OpenCode's data directory,
+  `~/.local/share/opencode`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and
+  `PERSIST` for them instead
 - `~/.claude.json`, Claude Code's first-launch state
 
 The [Agentfile reference](agentfile/_index.md) has the rules for paths in
@@ -140,11 +141,14 @@ Antigravity, an `x-goog-api-key` header, over TLS, to one of the secret's
 [bound hosts](glossary.md#bound-host), the
 [egress proxy](glossary.md#egress-proxy) swaps in the real value.
 Anywhere else, the placeholder stays as it is. With `AUTH key`, the
-harness's API key is a placeholder in the same way. With `AUTH token`, the
-agent reads the real token.
+harness's API key, or for OpenCode, its provider's, is a placeholder in the
+same way. With `AUTH token`, the agent reads the real token.
 
 The adapter sets more variables for its harness, such as Claude Code's
-`CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`.
+`CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`. For
+OpenCode, it sets `OPENCODE_DISABLE_AUTOUPDATE`, and
+`OPENCODE_DISABLE_FREE_MODELS` with a `MODEL` of any provider but `opencode`
+and `opencode-go`.
 An `ENV`, `SECRET`, or `SEAL` line can't set a variable that `ap` or the
 adapter sets. The
 [Agentfile reference](agentfile/_index.md) entries for `ENV`, `SECRET`,
@@ -215,7 +219,9 @@ run calls through the server, and each run that those call.
   caller can message it again. Only the run that started it can message or
   stop it, and it stops when that run ends.
 - A called run can't complete a sign-in, so a called agent that isn't
-  signed in ends with its harness's error.
+  signed in ends with its harness's error. OpenCode with no `MODEL` is the
+  exception, because it can use
+  [a free model](agentfile/model.md#defaults) that needs no sign-in.
 - A message to a run whose turn goes on is an error, and so is a message
   to a run that has stopped.
 - The `ap` process of the chain's first run starts every called run, so
@@ -256,6 +262,7 @@ that limit for this server to 24 hours, the time limit of a run:
 | `claude` | About 28 hours in all, 60 seconds to the first byte of the answer, and 5 minutes with neither an answer nor a progress notification | 24 hours for each, as the server's `timeout` |
 | `codex` | 300 seconds | 24 hours, as the server's `tool_timeout_sec` |
 | `antigravity` | 180 seconds | 24 hours, as the server's `timeoutSeconds` |
+| `opencode` | 12 hours | 24 hours, as the server's `timeout.execution` |
 
 Where the harness still ends a call at a time limit, `start_agent`,
 `message_agent`, and `wait_agent` return before it, with `stop` set to

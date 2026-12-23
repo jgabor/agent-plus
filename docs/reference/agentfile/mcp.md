@@ -54,14 +54,21 @@ registers one remote server, named `example`.
 - The adapter writes the servers from `MCP`, and `ap`'s own, into a file
   it manages. It points the harness at the file, as with `--mcp-config` for
   Claude Code, or writes it where the harness reads it, as with
-  `~/.gemini/config/mcp_config.json` for Antigravity. So a rebuild's
-  changes reach a persisted home. When `ap`'s own server would offer no
-  tool, the adapter leaves it out.
+  `~/.gemini/config/mcp_config.json` for Antigravity and
+  `/etc/opencode/opencode.json` for OpenCode. So a rebuild's changes reach a
+  persisted home. When `ap`'s own server would offer no tool, the adapter
+  leaves it out.
 - The harness also loads the servers it finds on its own, as it does on
   your host: a plugin's, a project's `.mcp.json`, Codex project
-  configuration, or `.agents/mcp_config.json` for Antigravity, those kept
-  in Claude Code's `.claude.json`, and claude.ai connectors under a
-  claude.ai sign-in. `NETWORK` applies to all of them.
+  configuration, `.agents/mcp_config.json` for Antigravity, or
+  `opencode.json` and `.opencode` for OpenCode, those kept in Claude Code's
+  `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
+  `NETWORK` applies to all of them.
+- When a project's server in OpenCode has the name of one that the adapter
+  wrote, OpenCode takes the adapter's.
+- With OpenCode, the adapter turns OAuth off for a remote server, and has
+  OpenCode offer each server's tools to the model as tools of their own, and
+  not through its `execute` tool.
 - In an Antigravity [session](../cli/api.md#sessions), `ap` holds the first
   prompt until the servers from `MCP`, from plugins, and from the project's
   `.agents` have started, for 15 seconds at most.
@@ -84,6 +91,9 @@ registers one remote server, named `example`.
   writes the variable's value in its place as each run starts. One that
   isn't set becomes nothing, and `${VAR:-default}` becomes the default when
   the variable isn't set or is empty.
+- For OpenCode, the adapter writes each `${VAR}` as OpenCode's own
+  `{env:VAR}`, which becomes nothing when the variable isn't set. OpenCode has
+  no default, so `${VAR:-default}` gets a build warning, and stays as it is.
 - Keys outside what `ap` models, such as Claude Code's `headersHelper` and
   `oauth`, are dropped, for Claude Code too.
 
@@ -158,8 +168,9 @@ A remote source fails the build, with an error that names it, when:
 These are warnings, and errors with `ap build --strict`:
 
 - a server whose transport the harness doesn't have, `sse` or `ws` on
-  Codex and Antigravity. It isn't registered.
+  Codex, Antigravity, and OpenCode. It isn't registered.
 - with Codex, a `${VAR}` that the adapter can't hand to Codex
+- with OpenCode, a server with a `${VAR:-default}`
 
 ## Grant
 

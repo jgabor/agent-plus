@@ -88,12 +88,13 @@ which suits CI.
 An image is built up from a few kinds of content.
 
 **The harness.** `AGENT` names it, `claude` for Claude Code, `codex` for
-Codex, or `antigravity` for Antigravity, with a version or a channel such as
-`latest`. The build resolves a channel to an exact version. The harness
-can't update itself inside the guest, so its version changes only when the
-Agentfile or the lockfile does. Claude Code and Antigravity are proprietary,
-so each is downloaded from its vendor on your machine, and `ap` never
-redistributes it. Codex is open source, and ships inside the image.
+Codex, `antigravity` for Antigravity, or `opencode` for OpenCode, with a
+version or a channel such as `latest`. The build resolves a channel to an
+exact version. The harness can't update itself inside the guest, so its
+version changes only when the Agentfile or the lockfile does. Claude Code and
+Antigravity are proprietary, so each is downloaded from its vendor on your
+machine, and `ap` never redistributes it. Codex and OpenCode are open source,
+and ship inside the image.
 
 **The OS.** [`OS`](../reference/agentfile/_index.md) picks one of three
 images: `minimal`, `standard`, or `desktop`, which is the default. Each is
@@ -103,11 +104,14 @@ can be customized. [The desktop](desktop.md) explains the tiers.
 **How the harness behaves.** [`MODEL`](../reference/agentfile/_index.md)
 names the model, and is passed to the harness as you wrote it.
 [`EFFORT`](../reference/agentfile/_index.md) sets how much the model
-reasons. [`MODE`](../reference/agentfile/_index.md) sets how much the
-harness does without asking, from `read` to `full`, and is `auto` by
-default. The adapter sets the mode each time the harness starts, so a
-project's settings can't pick another one, though a project's Claude Code
-settings can still turn a mode off.
+reasons. For OpenCode, `MODEL` names a provider too, as in
+`MODEL anthropic/claude-haiku-5-5`, and `EFFORT` needs a `MODEL`.
+[`MODE`](../reference/agentfile/_index.md) sets how much the harness does
+without asking, from `read` to `full`, and is `auto` by default. The adapter
+sets the mode each time the harness starts, so a project's settings can't
+pick another one, though a project's Claude Code settings can still turn a
+mode off, and an agent that a project defines for OpenCode can have looser
+rules of its own.
 
 **What the agent knows.** `SYSTEM` becomes the harness's global
 instructions, such as `~/.claude/CLAUDE.md` for Claude Code. `PROMPT` embeds
@@ -207,20 +211,21 @@ remote source needs nothing but `ap` to build.
 Each harness has an adapter, which writes the Agentfile into the harness's
 own files. That is what lets one Agentfile run under different harnesses:
 
-| Agentfile | Claude Code | Codex | Antigravity |
-|---|---|---|---|
-| `SYSTEM` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` |
-| `MODE auto` | permission mode `auto` | `workspace-write` sandbox, with its reviewer | permission mode `auto`, or the settings of `MODE edit` where Antigravity refuses it with your `AUTH` method |
-| `PERSIST sessions` | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
+| Agentfile | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|
+| `SYSTEM` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` | `~/.config/opencode/AGENTS.md` |
+| `MODE auto` | permission mode `auto` | `workspace-write` sandbox, with its reviewer | permission mode `auto`, or the settings of `MODE edit` where Antigravity refuses it with your `AUTH` method | OpenCode's own default rules, with no reviewer and no sandbox |
+| `PERSIST sessions` | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 
 A plugin is read in whichever format it was written in, Claude Code's,
 Codex's, Antigravity's, or Agent Plugins 1.0, into its skills, commands,
 subagents, hooks, and MCP servers. The adapter then writes it as a plugin in
-the harness's own format.
+the harness's own format. OpenCode has no format for such a plugin, so its
+adapter puts each component where OpenCode reads that kind of file.
 
 Some things don't translate, such as a plugin's commands under Codex and
-Antigravity, which have none, or its subagents under Codex. Each one is a
-build warning that names it.
+Antigravity, which have none, its subagents under Codex, or its hooks under
+OpenCode. Each one is a build warning that names it.
 `ap build --strict` turns the warnings into errors, so a build fails rather
 than lose part of a plugin.
 

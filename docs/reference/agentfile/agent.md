@@ -32,6 +32,7 @@ AGENT claude:stable
 AGENT codex:latest
 AGENT codex
 AGENT antigravity
+AGENT opencode
 ```
 
 ## Harnesses
@@ -41,6 +42,7 @@ AGENT antigravity
 | `claude` | Claude Code |
 | `codex` | OpenAI Codex CLI |
 | `antigravity` | Google Antigravity CLI |
+| `opencode` | OpenCode |
 
 After v0.1.0, `claude-desktop` is planned, to run Claude Desktop's Linux
 build in the agent's VM. It will need `OS desktop`, and it won't take
@@ -50,7 +52,8 @@ Desktop's Linux app yet, and that comes after Claude Desktop.
 ## Versions
 
 `<version>` is an exact version, or a channel that the harness publishes,
-such as `latest` or `stable`. Antigravity's only channel is `latest`.
+such as `latest` or `stable`. The only channel of Antigravity, and of
+OpenCode, is `latest`.
 
 - `ap build` resolves a channel to an exact version, and records it in
   `Agentfile.lock`. Later builds reuse what the lockfile records, and
@@ -91,7 +94,8 @@ lockfile, and never redistributes it.
 - `ap push` is planned to replace it with a reference, which the machine
   that receives the agent downloads from the vendor, pinned by its digest.
 
-Open-source harnesses, such as Codex, ship in the image as they are.
+Open-source harnesses, such as Codex and OpenCode, ship in the image as they
+are.
 
 - When a Codex release publishes a code-mode host, which Codex runs its
   tools through, `ap` installs it beside Codex.
@@ -116,4 +120,9 @@ Without a version, `ap` uses `latest`. There is no default harness.
 harness needs for its model and sign-in stay allowed, and they follow from
 `AGENT`. So a build that changes the harness under `NETWORK -` asks you
 again, and names the hosts the new harness adds, unless your approved
-rules already allow them (see [`NETWORK`](network.md#grant)).
+rules already allow them (see [`NETWORK`](network.md#grant)). For OpenCode,
+the hosts follow from the provider that [`MODEL`](model.md) names too.
+
+With `AUTH key`, a change to or from OpenCode can make `ap` read another
+variable on your host, and then the build asks you again too (see
+[`AUTH`](auth.md#grant)).

@@ -1900,18 +1900,16 @@ impl State {
     /// Tells clients where the pointer is, if it moved since they last
     /// heard, or a window opened, closed, or moved under it. While a button
     /// is held, the surface the press started on keeps the pointer, and
-    /// hears only of a move. Once the button is released, the pointer goes
-    /// to the surface under it. While a menu is open, the pointer always
-    /// goes to its app's surface under it, and to no other app's.
+    /// hears only of a move, but the pointer goes to any surface of an open
+    /// menu's app. Once the button is released, the pointer goes to the
+    /// surface under it. While a menu is open, no other app hears of it.
     fn move_pointer(&mut self, time: u32) {
-        // Smithay holds the pointer there too, but not once a menu that was
-        // open at the press closes.
-        let held = !self.held.is_empty() && self.grabbed.is_none();
-        let under = if held {
-            (self.under.clone()).filter(|(surface, _)| surface.is_alive())
-        } else {
-            self.surface_under(self.cursor)
-        };
+        let mut under = self.surface_under(self.cursor);
+        // Smithay holds the pointer only for a press with no menu open.
+        let held = !self.held.is_empty() && !self.is_on_menus_app(under.as_ref());
+        if held {
+            under = (self.under.clone()).filter(|(surface, _)| surface.is_alive());
+        }
         let focus = self.pointer.current_focus();
         let stale =
             under != self.under || focus.as_ref() != under.as_ref().map(|(surface, _)| surface);
@@ -1926,6 +1924,14 @@ impl State {
         self.under.clone_from(&under);
         self.pointer.clone().motion(self, under, &event);
         self.in_frame = true;
+    }
+
+    /// Whether a menu is open, and `under` is a surface of its app.
+    fn is_on_menus_app(&self, under: Option<&(WlSurface, Point<f64, Logical>)>) -> bool {
+        let menus = (self.grabbed.as_ref()).and_then(|(window, _)| surface_of(window));
+        menus.is_some_and(|menus| {
+            under.is_some_and(|(surface, _)| surface.id().same_client_as(&menus.id()))
+        })
     }
 
     /// Raises the window under the pointer, and gives it the keyboard. An
@@ -2789,13 +2795,17 @@ impl XdgShellHandler for State {
 
     /// The popup's window is raised, and the popup gets the keyboard, and its
     /// app keeps the pointer, until it closes. A popup of a menu that was
-    /// dismissed before its app heard is dismissed too.
+    /// dismissed before its app heard is dismissed too, and so is one that
+    /// asks while a button is held on another app's window.
     fn grab(&mut self, popup: PopupSurface, _: WlSeat, serial: Serial) {
         let orphan = popup.get_parent_surface().is_none_or(|parent| {
             compositor::get_role(&parent) == Some(XDG_POPUP_ROLE)
                 && self.popups.find_popup(&parent).is_none()
         });
-        let window = self.window_with(popup.wl_surface()).filter(|_| !orphan);
+        let app = popup.wl_surface().id();
+        let busy = !self.held.is_empty()
+            && (self.under.as_ref()).is_some_and(|(surface, _)| !surface.id().same_client_as(&app));
+        let window = (self.window_with(popup.wl_surface())).filter(|_| !orphan && !busy);
         let popup = PopupKind::Xdg(popup);
         let Some(window) = window else {
             // An error means that its window has gone, and it shows nowhere.

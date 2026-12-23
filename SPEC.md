@@ -2108,8 +2108,10 @@ keyboard, or else its window. A click outside the menu's window and that
 window's menus closes the menu, and goes where it would without one. A click in
 the menu's window goes to the app, which decides whether the menu closes. While
 a menu is open, the pointer reaches no other app's window until a click there
-closes the menu. A menu closes too once another window gets the keyboard. The
-tools' coordinates are screen pixels, counted from the top left corner.
+closes the menu. A menu closes too once another window gets the keyboard. While
+a button is held, the pointer reaches only the app that it was pressed in, and
+another app's menu that asks for a grab closes at once. The tools' coordinates
+are screen pixels, counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input

@@ -265,6 +265,7 @@ impl Opened {
     /// Shows `buffer` in `popup`, which the compositor just configured.
     /// Returns once the compositor has handled it.
     fn show_popup(&mut self, popup: &Popup, buffer: &WlBuffer) {
+        self.client.popup = None;
         let serial = self.client.configured.take().unwrap();
         popup.xdg_surface.ack_configure(serial);
         popup.surface.attach(Some(buffer), 0, 0);
@@ -406,17 +407,22 @@ fn drag(compositor: &Compositor, from: (i32, i32), to: (i32, i32)) {
     compositor.input([moved_and(from, 1), moved_and(to, 0)].concat());
 }
 
-/// The pointer's move to `x` and `y`, and then its left button's press or
-/// release, as `value` says, each in a report of its own.
-fn moved_and((x, y): (i32, i32), value: i32) -> Vec<Event> {
-    let report = event(EV_SYN, SYN_REPORT, 0);
+/// The pointer's move to `x` and `y`, in a report of its own.
+fn moved_to((x, y): (i32, i32)) -> Vec<Event> {
     vec![
         event(EV_ABS, ABS_X, x),
         event(EV_ABS, ABS_Y, y),
-        report,
-        event(EV_KEY, BTN_LEFT, value),
-        report,
+        event(EV_SYN, SYN_REPORT, 0),
     ]
+}
+
+/// The pointer's move to `to`, and then its left button's press or release,
+/// as `value` says, each in a report of its own.
+fn moved_and(to: (i32, i32), value: i32) -> Vec<Event> {
+    let mut events = moved_to(to);
+    events.push(event(EV_KEY, BTN_LEFT, value));
+    events.push(event(EV_SYN, SYN_REPORT, 0));
+    events
 }
 
 /// Clicks the left button where the pointer is, as the kernel reports a
@@ -967,6 +973,7 @@ fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
 // spec(OS): A click in the menu's window goes to the app, which decides whether the menu closes.
 // spec(OS): While a menu is open, the pointer reaches no other app's window until a click there closes the menu.
 // spec(OS): A menu closes too once another window gets the keyboard.
+// spec(OS): While a button is held, the pointer reaches only the app that it was pressed in, and another app's menu that asks for a grab closes at once.
 #[test]
 fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu() {
     let compositor = Compositor::start("compositor-dismiss");
@@ -1020,11 +1027,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     let menu = open(&mut window);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     other.pointed(&compositor);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, 210),
-        event(EV_ABS, ABS_Y, 210),
-        event(EV_SYN, SYN_REPORT, 0),
-    ]);
+    compositor.input(moved_to((210, 210)));
     assert!(other.pointed(&compositor).is_empty());
     press(&compositor);
     assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
@@ -1034,17 +1037,51 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     window.close_popup(&menu);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
 
-    // The app closes its menu as the button goes down in its window, which
-    // still keeps the pointer until the button is up.
-    let menu = open(&mut window);
+    // A press in the menu's window keeps the pointer with its app until the
+    // button is up over another window, while the menu stays open.
+    let mut menu = open(&mut window);
     compositor.input(moved_and((6, 70), 1));
-    window.hear(&compositor);
-    window.close_popup(&menu);
     window.pointed(&compositor);
     other.pointed(&compositor);
     compositor.input(moved_and((210, 210), 0));
     assert_eq!(window.pointed(&compositor), ["motion", "release", "leave"]);
-    assert_eq!(other.pointed(&compositor), ["enter"]);
+    assert!(other.pointed(&compositor).is_empty());
+    assert!(window.dismissed(&compositor).is_empty());
+
+    // So it does when the app closes the menu before the pointer leaves its
+    // window, or after.
+    for closes_first in [true, false] {
+        compositor.input(moved_and((6, 70), 1));
+        window.hear(&compositor);
+        if !closes_first {
+            compositor.input(moved_to((210, 210)));
+            window.hear(&compositor);
+        }
+        window.close_popup(&menu);
+        if closes_first {
+            compositor.input(moved_to((210, 210)));
+        }
+        window.pointed(&compositor);
+        assert!(other.pointed(&compositor).is_empty());
+        compositor.input(moved_and((210, 210), 0));
+        assert_eq!(window.pointed(&compositor), ["release", "leave"]);
+        assert_eq!(other.pointed(&compositor), ["enter"]);
+        menu = open(&mut window);
+        other.pointed(&compositor);
+    }
+    window.close_popup(&menu);
+
+    // A menu that asks for a grab while the button is held on another app's
+    // window is dismissed, and that window gets the release.
+    compositor.input(moved_and((210, 210), 1));
+    assert_eq!(other.pointed(&compositor), ["enter", "press"]);
+    let denied = window.popup(&parent, (10, 10, 50, 40), true);
+    assert_eq!(window.dismissed(&compositor), from_ref(&denied.popup));
+    assert_eq!(window.client.popup, None);
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+    window.close_popup(&denied);
+    compositor.input(moved_and((210, 210), 0));
+    assert_eq!(other.pointed(&compositor), ["release"]);
 
     // The `focus` tool dismisses the menu for another window, and not for
     // its own.
@@ -1076,6 +1113,16 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     click(&compositor, 210, 210);
     assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+
+    // One that goes away while a button is held on it leaves the release to
+    // no other.
+    compositor.input(moved_and((20, 20), 1));
+    opened.hear(&compositor);
+    assert_eq!(opened.client.pointed.last(), Some(&"press"));
+    opened.close();
+    other.pointed(&compositor);
+    compositor.input(moved_and((210, 210), 0));
+    assert_eq!(other.pointed(&compositor), ["enter"]);
     compositor.stop();
 }
 

@@ -11235,6 +11235,49 @@ fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 }
 
+// spec(PLUGIN): | Agent Plugins 1.0 | `plugin.json` at the plugin root, with `$schema` set to `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` | none |
+#[test]
+fn an_agent_plugins_plugin_is_one_plugin_and_never_a_marketplace() {
+    let scratch = Scratch::new("plugin-portable-no-market");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    agent_plugin(&dir.join("tools"), "tools");
+    // A `marketplace.json` beside its manifest doesn't make it one.
+    fs::write(
+        dir.join("tools/marketplace.json"),
+        "{\"name\": \"mine\", \"owner\": {\"name\": \"Me\"}, \"plugins\": \
+         [{\"name\": \"tools\", \"source\": \"./\"}]}\n",
+    )
+    .unwrap();
+    for (harness, at) in [
+        ("claude", format!("{CLAUDE_PLUGINS}/1")),
+        ("codex:0.171.0", format!("{CODEX_PLUGINS}/tools/local")),
+    ] {
+        let agentfile = format!("AGENT {harness}\nOS minimal\nPLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        scratch.build(&dir, &[]);
+        let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+        assert!(found.contains_key("skills/lint/SKILL.md"), "{found:?}");
+
+        let named = agentfile.replace("./tools", "./tools tools");
+        scratch.write_agentfile(&dir, &named);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{harness}");
+        let message = stderr(&output);
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        assert!(message.contains("isn't a marketplace"), "{message}");
+    }
+    // Another `$schema` makes it no plugin of this format.
+    let manifest = dir.join("tools/plugin.json");
+    let other = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("1.0.0", "2.0.0");
+    fs::write(&manifest, other).unwrap();
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("2.0.0"), "{}", stderr(&output));
+}
+
 // spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with `.gemini-plugin/plugin.json` and then a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as fallbacks | none |
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
 #[test]
@@ -11771,6 +11814,86 @@ fn rich_plugin(dir: &Path) {
     for (file, text) in files {
         fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
         fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+// In T2, real Claude Code gives a plugin's server the guest's value of a
+// variable. This checks that `ap build` leaves the reference to it.
+// spec(PLUGIN): `ap` writes each component's fields as its plugin sets them, such as a command's `model` and allowed tools, a skill's or subagent's `model`, and an MCP server's `env`.
+// spec(PLUGIN): `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server still resolves as [MCP](#mcp) says.
+#[test]
+fn a_plugin_s_fields_are_written_as_it_sets_them_whatever_the_agent_s_are() {
+    let scratch = Scratch::new("plugin-fields");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    rich_plugin(&dir.join("tools"));
+    // One that Claude Code gets rendered, and one that Codex does too.
+    let skill = "---\nname: fmt\ndescription: Formats.\nmodel: haiku\n---\n\nFormat.\n";
+    let env = r#""env": {"LEVEL": "${LEVEL}", "MODEL": "small", "TOKEN": "${TOKEN}"}"#;
+    let portable = dir.join("portable");
+    agent_plugin(&portable, "portable");
+    let native = dir.join("native");
+    antigravity_plugin(&native, "native");
+    for (plugin, name, file) in [
+        (&portable, "portable", "mcp.json"),
+        (&native, "native", "mcp_config.json"),
+    ] {
+        fs::rename(plugin.join("skills/lint"), plugin.join("skills/fmt")).unwrap();
+        fs::write(plugin.join("skills/fmt/SKILL.md"), skill).unwrap();
+        let servers = fs::read_to_string(plugin.join(file)).unwrap();
+        // Codex shows a server by its name alone, and starts only a bare
+        // command or a file in the plugin.
+        let servers = (servers.replace("\"command\":", &format!("{env}, \"command\":")))
+            .replace("\"notes\"", &format!("\"{name}\""))
+            .replace("\"/bin/sh\"", "\"sh\"");
+        fs::write(plugin.join(file), servers).unwrap();
+    }
+    let subagent = "---\nname: reviewer\ndescription: Reviews.\nmodel: pro\n---\n\nReview.\n";
+    fs::write(native.join("agents/review.md"), subagent).unwrap();
+
+    let own = "MODEL opus\nEFFORT low\nMODE ask\nNETWORK +\nENV LEVEL 7\nENV MODEL large\n\
+               SECRET TOKEN @api.example.com\n";
+    let plugins = ["tools", "portable", "native"];
+    for (harness, servers) in [("claude", ".mcp.json"), ("codex:0.171.0", "mcp.json")] {
+        let built = |lines: &str| {
+            let lines = plugins.map(|name| format!("PLUGIN ./{name}\n")).concat() + lines;
+            let agentfile = format!("AGENT {harness}\nOS minimal\n{lines}");
+            scratch.write_agentfile(&dir, &agentfile);
+            scratch.build(&dir, &[]);
+            [1, 2, 3].map(|index| {
+                let name = plugins[index - 1];
+                let at = match harness {
+                    "claude" => format!("{CLAUDE_PLUGINS}/{index}"),
+                    _ => format!("{CODEX_PLUGINS}/{name}/local"),
+                };
+                plugin_files(&scratch, "notes", &format!("PLUGIN ./{name}"), &at)
+            })
+        };
+        let found = built("");
+        assert_eq!(built(own), found, "{harness}");
+
+        let [tools, portable, native] = &found;
+        let mut whole = vec![(tools, "tools", "skills/lint/SKILL.md")];
+        if harness == "claude" {
+            whole.extend([
+                (tools, "tools", "commands/hello.md"),
+                (tools, "tools", "agents/review.md"),
+                (tools, "tools", "agents/deep/look.md"),
+                (tools, "tools", ".mcp.json"),
+            ]);
+            let agent = file_text(native, "agents/review.md");
+            assert!(agent.contains("\nmodel: pro\n"), "{agent}");
+        }
+        for (files, plugin, path) in whole {
+            let source = fs::read_to_string(dir.join(plugin).join(path)).unwrap();
+            assert_eq!(file_text(files, path), source, "{harness}: {path}");
+        }
+        for (files, name) in [(portable, "portable"), (native, "native")] {
+            assert_eq!(file_text(files, "skills/fmt/SKILL.md"), skill, "{harness}");
+            let server = json_server(&file_text(files, servers), &["mcpServers"], name);
+            let written = server.get("env").unwrap_or_else(|| panic!("{server:?}"));
+            let set = extensions::json::parse(&format!("{{{env}}}")).unwrap();
+            assert_eq!(Some(written), set.get("env"), "{harness}");
+        }
     }
 }
 

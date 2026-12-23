@@ -25,7 +25,10 @@
 //! a `CONNECT` on a connection that a host rule allows.
 //! HTTPS answers every request with a 404, except a `POST` to a path that
 //! ends in `/responses`, `/v1/messages`, `:streamGenerateContent`, or
-//! `:generateContent`, which it answers as a fake model.
+//! `:generateContent`, which it answers as a fake model, and a `GET` of
+//! `/v1/mcp_servers`, which it answers with the text of
+//! `<directory>/connectors` when that file exists, as Anthropic's API lists
+//! the connectors of a claude.ai account.
 //! The model's tool runs [`COMMAND`], or the text of `<directory>/command`
 //! when that file exists as the request arrives.
 //!
@@ -104,8 +107,8 @@ type Seen = Arc<Mutex<File>>;
 /// Where each HTTPS request is kept whole, how many came so far, the file
 /// that can name the command the fake model's tool runs, the file that can
 /// hold a raw Gemini `functionCall` JSON, the file that can say why it runs
-/// outside the sandbox, and the file that can hold the arguments it starts a
-/// subagent with.
+/// outside the sandbox, the file that can hold the arguments it starts a
+/// subagent with, and the file that can list a claude.ai account's connectors.
 struct Requests {
     directory: PathBuf,
     count: AtomicUsize,
@@ -114,6 +117,7 @@ struct Requests {
     escalate: PathBuf,
     spawn: PathBuf,
     unauthorized: PathBuf,
+    connectors: PathBuf,
 }
 
 impl Requests {
@@ -172,6 +176,7 @@ fn serve(directory: &Path) -> io::Result<()> {
         escalate: directory.join("escalate"),
         spawn: directory.join("spawn"),
         unauthorized: directory.join("unauthorized"),
+        connectors: directory.join("connectors"),
     });
     fs::create_dir_all(&requests.directory)?;
 
@@ -311,6 +316,7 @@ fn https(
         note(seen, &format!("tls {target}"));
         let path = target.split('?').next().unwrap_or_default();
         let websocket = line.starts_with("GET ") && path.ends_with("/responses");
+        let connectors = line.starts_with("GET ") && path == "/v1/mcp_servers";
         let api = match line.starts_with("POST ") {
             true if path.ends_with("/responses") => Some(Api::Responses),
             true if path.ends_with("/v1/messages") => Some(Api::Messages),
@@ -365,7 +371,10 @@ fn https(
             None if websocket => {
                 b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n".to_vec()
             }
-            None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            None => match read(&requests.connectors)?.filter(|_| connectors) {
+                Some(listed) => ok("application/json", &listed),
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            },
         };
         stream.get_mut().write_all(&answer)?;
     }

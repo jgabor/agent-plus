@@ -17,6 +17,7 @@ pub mod devices;
 pub mod guest_binary;
 pub mod kernel;
 pub mod os;
+pub mod remote;
 pub mod report;
 #[cfg(not(target_env = "musl"))]
 pub mod scratch;

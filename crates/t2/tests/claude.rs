@@ -26,12 +26,13 @@ use ap::session::Session;
 use control::{Host, Start, Started};
 use extensions::json::{self, Value};
 use t1::guest_binary;
+use t1::remote::Remote;
 
 mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
     TracedTurn, UPSTREAM_LINES, extensions, listed, native_hook, next_run, padded_system, pin,
-    plugin, reaching, rendered, requests, run_with_upstream, start_upstream,
+    plugin, reaching, rendered, requests, run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -218,22 +219,30 @@ fn linked(scratch: &Scratch) -> PathBuf {
 /// 30 seconds. So the probe has it wait for each server, and give each one,
 /// [`CONNECTS_WITHIN`].
 fn init_event(scratch: &Scratch, name: &str, arguments: &[&str]) -> String {
+    init_event_with(scratch, name, &[], arguments)
+}
+
+/// The `init` event, as [`init_event`] gets it, of Claude Code with each
+/// `<name>=<value>` of `variables` in its environment too.
+fn init_event_with(
+    scratch: &Scratch,
+    name: &str,
+    variables: &[&str],
+    arguments: &[&str],
+) -> String {
     let within = CONNECTS_WITHIN.as_millis();
     let wait = format!("CLAUDE_CODE_MCP_STARTUP_WAIT_MS={within}");
     let connect = format!("MCP_TIMEOUT={within}");
-    let mut args = vec![
-        "exec",
-        name,
-        "env",
-        &wait,
-        &connect,
+    let mut args = vec!["exec", name, "env", &wait, &connect];
+    args.extend(variables);
+    args.extend([
         "/usr/local/bin/claude",
         "-p",
         "Say what you can see.",
         "--output-format",
         "stream-json",
         "--verbose",
-    ];
+    ]);
     args.extend(arguments);
     let probe = scratch.ap(&args);
     let shown = String::from_utf8_lossy(&probe.stdout);
@@ -684,6 +693,141 @@ fn claude_code_starts_an_mcp_server_that_an_earlier_run_added() {
     let name = listed(&scratch, &mut later);
     let init = init_event(&scratch, &name, &[]);
     assert!(init.contains(connected), "{init}");
+}
+
+/// A sign-in to claude.ai, as Claude Code keeps it. It isn't a real one.
+const FAKE_SIGN_IN: &str = r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-not-a-real-token","refreshToken":"sk-ant-ort01-not-a-real-token","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:mcp_servers"],"subscriptionType":"pro"}}"#;
+
+/// The connectors of that sign-in's account, as Anthropic's API lists them.
+const CONNECTORS: &str = r#"{"data":[{"type":"mcp_server","id":"mcpsrv_01","display_name":"Desk","url":"https://desk.example.com/mcp","created_at":"2026-01-01T00:00:00Z"}],"has_more":false,"next_page":null}"#;
+
+// Claude Code reaches Anthropic's API, which lists the connectors, through
+// the fake upstream as its proxy, by an address rule. Only the probe has that
+// proxy, and rules deny Anthropic's own hosts, so the made-up sign-in goes to
+// the fake alone.
+// spec(MCP): `MCP` registers Model Context Protocol servers with the harness.
+// spec(MCP): A server that needs a header is declared in a `.mcp.json` instead (the first form), where `${VAR}` can name a `SECRET`.
+// spec(MCP): Remote servers are reached through the egress proxy, under `NETWORK`.
+// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
+// spec(PLUGIN): `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server still resolves as [MCP](#mcp) says.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() {
+    let scratch = Scratch::new("claude-found-servers");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, tls, proxy) = start_proxy_upstream(&upstream);
+    fs::write(upstream.join("connectors"), CONNECTORS).unwrap();
+    let (open, shut) = (Remote::start(), Remote::start());
+
+    // Each place has a server that the rules let the agent reach, and one
+    // that they don't.
+    let dir = scratch.root.join("found");
+    let pair = |from: &str, open: &str, shut: &str| {
+        let server = |name: &str, port: &str| {
+            let url = format!("http://host.ap.internal:{port}/mcp");
+            format!(r#""{from}-{name}":{{"type":"http","url":"{url}"}}"#)
+        };
+        format!("{},{}", server("open", open), server("shut", shut))
+    };
+    let (open_port, shut_port) = (open.port.to_string(), shut.port.to_string());
+    let given = pair("given", &open_port, &shut_port);
+    let secret = format!(
+        r#""secret":{{"type":"http","url":"https://host.ap.internal:{tls}/mcp","headers":{{"Authorization":"Bearer ${{UPSTREAM}}"}}}}"#
+    );
+    for (file, text) in [
+        (
+            "mcp/.mcp.json",
+            format!(r#"{{"mcpServers":{{{given},{secret}}}}}"#),
+        ),
+        (
+            "plugin/.claude-plugin/plugin.json",
+            r#"{"name":"tools"}"#.to_owned(),
+        ),
+        (
+            "plugin/.mcp.json",
+            format!(
+                r#"{{"mcpServers":{{{}}}}}"#,
+                pair("plugged", "${OPEN}", "${SHUT}")
+            ),
+        ),
+        (
+            "project/.mcp.json",
+            format!(
+                r#"{{"mcpServers":{{{}}}}}"#,
+                pair("shared", &open_port, &shut_port)
+            ),
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::copy(upstream.join("ca.pem"), dir.join("ca.pem")).unwrap();
+    let pin = pin("claude");
+    scratch.build(
+        "found",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE auto\n{UPSTREAM_LINES}\
+             NETWORK -host.ap.internal:{shut_port}\nNETWORK +{}\n\
+             NETWORK -anthropic.com\nNETWORK -claude.ai\nNETWORK -claude.com\n\
+             ENV OPEN {open_port}\nENV SHUT {shut_port}\nADD ./ca.pem /opt/ca.pem\n\
+             MCP ./mcp\nPLUGIN ./plugin\nSHARE ./project\nWORKDIR ~/project\n",
+            pin.version,
+            proxy.ip(),
+        ),
+        &pin.lock,
+    );
+    let value = "not-a-real-token-5c0e";
+    let mut command = reaching(scratch.run("found"), &upstream);
+    command.env("UPSTREAM", value);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+
+    // What a sign-in and `claude mcp add` leave in the agent's home.
+    let kept = format!(
+        r#"{{"mcpServers":{{{}}}}}"#,
+        pair("kept", &open_port, &shut_port)
+    );
+    let set_up = "mkdir -p /tmp/kept && \
+                  printf %s \"$0\" > /tmp/kept/.credentials.json && \
+                  printf %s \"$1\" > /tmp/kept/.claude.json && \
+                  cat \"$NODE_EXTRA_CA_CERTS\" /opt/ca.pem > /tmp/kept/roots.pem";
+    let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, FAKE_SIGN_IN, &kept]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+
+    let mut arguments = ap::adapter::claude::mcp_arguments();
+    arguments.extend(ap::adapter::claude::plugin_arguments(1));
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let through = format!("HTTPS_PROXY=http://{proxy}");
+    let variables = [
+        "CLAUDE_CONFIG_DIR=/tmp/kept",
+        "NODE_EXTRA_CA_CERTS=/tmp/kept/roots.pem",
+        "NO_PROXY=host.ap.internal",
+        &through,
+    ];
+    let init = init_event_with(&scratch, &name, &variables, &arguments);
+    for found in ["given", "plugin:tools:plugged", "shared", "kept"] {
+        for (server, status) in [("open", "connected"), ("shut", "failed")] {
+            let expected = format!(r#"{{"name":"{found}-{server}","status":"{status}""#);
+            assert!(init.contains(&expected), "no {expected}: {init}");
+        }
+    }
+    assert!(init.contains(r#"{"name":"claude.ai Desk","#), "{init}");
+    assert!(open.heard().iter().any(|heard| heard == "tools/list"));
+    assert_eq!(shut.heard(), Vec::<String>::new());
+
+    // Only the egress proxy knows the secret's value, so the server's
+    // request went through it.
+    let sent = format!("Bearer {value}");
+    assert!(
+        (requests(&upstream).iter())
+            .any(|request| request.starts_with("POST /mcp ") && request.contains(&sent)),
+        "{:?}",
+        requests(&upstream)
+    );
+    let held = scratch.ap(&["exec", &name, "printenv", "UPSTREAM"]);
+    assert!(!String::from_utf8_lossy(&held.stdout).contains(value));
 }
 
 // The fake model calls `Bash` until it has a tool's result, so the first

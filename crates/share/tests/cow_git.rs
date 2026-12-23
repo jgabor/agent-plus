@@ -116,6 +116,76 @@ fn a_run_captures_git_but_its_objects_and_records_head() {
     );
 }
 
+/// From #1887: a submodule's git directory is in the share's `.git`, and so
+/// are those of its own submodules, and of a linked worktree's. A branch can
+/// have the name of any directory in one.
+#[test]
+fn a_submodule_s_objects_are_read_live() {
+    let tree = Tree::new("cow-git-submodule");
+    repository(&tree.root);
+    let source = tree.base.join("outside/source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    for args in [
+        "submodule add -q --name libs/llvm ../outside/source llvm",
+        "worktree add -q --detach ../outside/linked",
+    ] {
+        let args = ["-c", "protocol.file.allow=always"]
+            .into_iter()
+            .chain(args.split(' '));
+        git(&tree.root, &args.collect::<Vec<_>>());
+    }
+    let submodule = ".git/modules/libs/llvm";
+    let submodules = [
+        submodule,
+        ".git/modules/libs/llvm/modules/deep",
+        ".git/worktrees/linked/modules/llvm",
+    ];
+    for path in &submodules[1..] {
+        git(&tree.root, &["init", "-q", "--bare", path]);
+    }
+    let write = |path: &str, contents: &str| {
+        fs::write(tree.base.join("outside/new"), contents).unwrap();
+        let new = "../outside/new";
+        let id = git(&tree.root, &["--git-dir", path, "hash-object", "-w", new]);
+        format!("{path}/objects/{}/{}", &id[..2], &id[2..])
+    };
+    let before = submodules.map(|path| write(path, "before"));
+    // `origin` has the branches `objects/a` and `refs/a`, and a `HEAD`.
+    let origin = format!("{submodule}/refs/remotes/origin");
+    let refs = ["objects", "refs"].map(|name| format!("{origin}/{name}/a"));
+    let first = git(&source, &["rev-parse", "HEAD"]);
+    for path in &refs {
+        let name = path.strip_prefix(&format!("{submodule}/")).unwrap();
+        git(
+            &tree.root,
+            &["--git-dir", submodule, "update-ref", name, &first],
+        );
+    }
+    assert!(tree.root.join(&origin).join("HEAD").exists());
+
+    let pending = pending(&tree);
+    let mut guest = Guest::cow(&tree.root, &pending);
+    for (path, before) in submodules.iter().zip(&before) {
+        let copy = pending.join(path.strip_prefix('.').unwrap());
+        assert!(copy.join("HEAD").exists(), "{path}");
+        let copied = fs::read_dir(copy.join("objects")).unwrap().count();
+        assert_eq!(copied, 0, "{path}");
+        let after = write(path, "after");
+        for object in [before, &after] {
+            let yours = fs::read(tree.root.join(object)).unwrap();
+            assert_eq!(guest.read_file(object), Ok(yours), "{object}");
+        }
+    }
+    // The rest of a submodule's git directory stays as it was.
+    for path in refs.iter().chain([&format!("{submodule}/HEAD")]) {
+        let yours = fs::read(tree.root.join(path)).unwrap();
+        fs::write(tree.root.join(path), b"moved").unwrap();
+        assert_eq!(guest.read_file(path), Ok(yours), "{path}");
+    }
+}
+
 #[test]
 fn a_repository_with_no_commits_records_that_it_had_none() {
     let tree = Tree::new("cow-git-unborn");

@@ -11,7 +11,7 @@ use crate::forge::{self, Gh};
 use crate::json::Json;
 use crate::score::Sentence;
 use crate::{Problem, base, spec};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const SPEC: &str = "SPEC.md";
@@ -215,26 +215,32 @@ pub fn file_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, 
     )?))
 }
 
-/// The units of SPEC.md in the base that `head` doesn't have, and those that
-/// `head` waives and the base doesn't, because they were promises there or
-/// weren't there. A unit ignores whitespace, so a reflowed paragraph keeps its
-/// units, and a waiver leaves the text of its unit as it was.
+/// SPEC.md's units at a commit.
+struct Units {
+    /// Every unit, marked or not, in document order.
+    all: Vec<Sentence>,
+    /// Each unit that isn't marked, and the kind of its waiver, if it has one.
+    unmarked: HashMap<Sentence, Option<&'static str>>,
+}
+
+/// The units of SPEC.md in the base, marked or not, that `head` doesn't have
+/// or marks where the base didn't, and those that `head` waives and the base
+/// doesn't, because they were promises there or weren't there. A unit ignores
+/// whitespace, so a reflowed paragraph keeps its units. A waiver leaves the
+/// text of its unit as it was, and so does a marker elsewhere in its paragraph.
 fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Problem> {
-    let (before, after) = (waived_units(root, commit)?, waived_units(root, head)?);
-    let kept: HashSet<&Sentence> = after.iter().map(|(unit, _)| unit).collect();
-    let waived: HashSet<&Sentence> = (before.iter())
-        .filter(|(_, kind)| kind.is_some())
-        .map(|(unit, _)| unit)
-        .collect();
-    let mut reasons: Vec<String> = (before.iter())
-        .filter(|(unit, _)| !kept.contains(unit))
-        .map(|((heading, text), _)| {
+    let (before, after) = (units_at(root, commit)?, units_at(root, head)?);
+    let kept: HashSet<&Sentence> = after.all.iter().collect();
+    let marks = |unit| before.unmarked.contains_key(unit) && !after.unmarked.contains_key(unit);
+    let mut reasons: Vec<String> = (before.all.iter())
+        .filter(|unit| !kept.contains(unit) || marks(unit))
+        .map(|(heading, text)| {
             format!("it changes or removes this sentence of SPEC.md under `{heading}`: {text}")
         })
         .collect();
-    for (unit, kind) in &after {
-        if let Some(kind) = kind
-            && !waived.contains(unit)
+    for unit in &after.all {
+        if let Some(Some(kind)) = after.unmarked.get(unit)
+            && !matches!(before.unmarked.get(unit), Some(Some(_)))
         {
             let (heading, text) = unit;
             reasons.push(format!(
@@ -245,13 +251,19 @@ fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Pr
     Ok(reasons)
 }
 
-/// Each unit of SPEC.md at `at`, and the kind of the waiver beside it, if it
-/// has one.
-fn waived_units(root: &Path, at: &str) -> Result<Vec<(Sentence, Option<&'static str>)>, Problem> {
+fn units_at(root: &Path, at: &str) -> Result<Units, Problem> {
     let text = file_at(root, at, SPEC)?.unwrap_or_default();
-    let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md at {at}: {e}")))?;
-    let units = (extracted.units.into_iter()).map(|unit| ((unit.heading, unit.text), unit.waived));
-    Ok(units.collect())
+    let problem = |e| Problem(format!("SPEC.md at {at}: {e}"));
+    let all = spec::extract_all(&text).map_err(problem)?;
+    let unmarked = spec::extract(&text).map_err(problem)?.units;
+    Ok(Units {
+        all: (all.into_iter())
+            .map(|unit| (unit.heading, unit.text))
+            .collect(),
+        unmarked: (unmarked.into_iter())
+            .map(|unit| ((unit.heading, unit.text), unit.waived))
+            .collect(),
+    })
 }
 
 /// The entries of a list file that `head` has and the base doesn't, each as

@@ -334,6 +334,307 @@ fn build_reads_the_agentfile_in_path() {
     assert_eq!(scratch.layer_files().len(), 4);
 }
 
+// spec(Agentfile reference): Agent+ builds agents from the instructions in an Agentfile.
+// spec(Agentfile reference): `ap build` turns an Agentfile into an image in the local store.
+// spec(Overview): **Build** instructions are resolved when you run `ap build`.
+// spec(Overview): Their content is captured into the image.
+// spec(Overview): | [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
+// spec(Overview): | [`ADD`](#add) | build | yes | Copy host files into the image. |
+// spec(Overview): | [`REPO`](#repo) | build | yes | Clone a git repository into the image. |
+// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
+// spec(Overview): | [`SKILL`](#skill) | build | yes | Install Agent Skills. |
+// spec(Overview): | [`MCP`](#mcp) | build | yes | Register MCP servers. |
+// spec(Example): The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the harness sends the placeholder, and the proxy swaps in the real token on connections to `api.githubcopilot.com`.
+#[test]
+fn the_example_builds_into_an_image_that_holds_what_it_names() {
+    let scratch = Scratch::new("example");
+    common::seed_os_layers(&scratch.store());
+    let output = scratch.root.join("output.log");
+    fs::write(&output, "").unwrap();
+    let dir = scratch.project("notes", &common::example(&output));
+    fs::create_dir(dir.join("references")).unwrap();
+    fs::create_dir(dir.join("fixtures")).unwrap();
+    fs::write(dir.join("fixtures/database.sqlite"), "rows").unwrap();
+    // Each server serves every repository, and GitHub's are fetched from the
+    // last one. The two `.mcp.json` files are what GitHub has.
+    let own = plugin_remote(&scratch, "jgabor/agent-plus", |_| {});
+    let plugins = plugin_remote(&scratch, "anthropics/claude-plugins-official", |work| {
+        for (name, manifest) in [
+            (
+                "github",
+                r#"{"github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/",
+                    "headers": {"Authorization": "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"}}}"#,
+            ),
+            (
+                "context7",
+                r#"{"mcpServers": {"context7": {"type": "http",
+                    "url": "https://mcp.context7.com/mcp?client=claude-code-plugin"}}}"#,
+            ),
+        ] {
+            let plugin = work.join("external_plugins").join(name);
+            fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+            fs::write(plugin.join(".mcp.json"), manifest).unwrap();
+            let named = format!("{{\"name\": \"{name}\"}}\n");
+            fs::write(plugin.join(".claude-plugin/plugin.json"), named).unwrap();
+        }
+    });
+    let skills = plugin_remote(&scratch, "anthropics/skills", |work| {
+        skill(&work.join("skills/algorithmic-art"));
+    });
+    let via = PathBuf::from(common::git_server::Proxy::start(skills.server.port).url());
+
+    // Nothing in it is a warning.
+    let built = scratch.ap_with(&dir, &["build", "--strict"], &[("https_proxy", &via)]);
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let locked = [
+        ("jgabor/agent-plus HEAD", &own),
+        ("anthropics/claude-plugins-official main", &plugins),
+        ("anthropics/skills main", &skills),
+    ]
+    .map(|(source, remote)| {
+        format!(
+            "SOURCE https://github.com/{source} refs/heads/main {}",
+            remote.head()
+        )
+    });
+    let mut sources = source_lines(&dir);
+    sources.sort();
+    let mut expected = locked.to_vec();
+    expected.sort();
+    assert_eq!(sources, expected);
+
+    // The image is in the store, and holds what each build instruction
+    // names, even once the files are gone.
+    fs::remove_dir_all(dir.join("fixtures")).unwrap();
+    let system = configured(&scratch, "notes", ap::adapter::claude::INSTRUCTIONS).unwrap();
+    assert!(system.contains("You are a helpful assistant"), "{system}");
+    assert!(holds(
+        &layer_image(&scratch, "notes", "ADD ./fixtures/database.sqlite"),
+        "rows"
+    ));
+    let repo = layer_image(&scratch, "notes", "REPO jgabor/agent-plus");
+    let clone = unpacked(&scratch, &repo, "/home/agent/git/agent-plus");
+    check_clone(&clone, &own.work, own.head());
+    let tree = "https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins";
+    let plugin = plugin_files(
+        &scratch,
+        "notes",
+        &format!("PLUGIN {tree}/context7"),
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    assert!(
+        file_text(&plugin, ".mcp.json").contains("https://mcp.context7.com/mcp"),
+        "{plugin:?}"
+    );
+    let art = "SKILL https://github.com/anthropics/skills/tree/main/skills/algorithmic-art";
+    let art = layer_image(&scratch, "notes", art);
+    assert_eq!(skill_names(&art, CLAUDE_SKILLS), ["algorithmic-art"]);
+    // The harness gets the variable, which holds the placeholder in the
+    // guest. T1's `connects` sees the proxy swap in the value.
+    let servers = configured(&scratch, "notes", CLAUDE_MCP).unwrap();
+    let github = json_server(&servers, &["mcpServers"], "github");
+    let sent = (github.get("headers")).and_then(|headers| headers.get("Authorization"));
+    assert_eq!(
+        sent.and_then(|value| value.as_str()),
+        Some("Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"),
+        "{servers}"
+    );
+}
+
+// spec(Overview): **Run** instructions are stored in the image as declarations and bound each time the agent starts.
+// spec(Overview): A run instruction never bakes content from your disk or environment into the image.
+#[test]
+fn a_run_instruction_is_stored_as_written_and_bakes_nothing() {
+    let scratch = Scratch::new("run-declared");
+    let lines = [
+        ("ENV", &["GREETING hello $GREETED"][..]),
+        ("SECRET", &["API_TOKEN", "@api.example.com"]),
+        ("SECRET", &["NOTE", "visible"]),
+        ("AUTH", &["key"]),
+        ("SHARE", &["./notes", "rw"]),
+        ("WORKDIR", &["~/notes"]),
+        ("PERSIST", &["sessions"]),
+        ("PERMISSIONS", &["-read:.env"]),
+        ("PORT", &["5173"]),
+        ("NETWORK", &["-"]),
+        ("NETWORK", &["+api.example.com"]),
+        ("POLICY", &["-"]),
+    ];
+    let agentfile: String = (lines.iter())
+        .map(|(name, arguments)| format!("{name} {}\n", arguments.join(" ")))
+        .collect();
+    let dir = scratch.project("notes", &format!("AGENT claude\nOS minimal\n{agentfile}"));
+    // Every run instruction is here.
+    for definition in agentfile::INSTRUCTIONS {
+        if definition.phase == agentfile::Phase::Run {
+            let named = lines.iter().any(|(name, _)| *name == definition.name);
+            assert!(named, "{}", definition.name);
+        }
+    }
+    fs::create_dir(dir.join("notes")).unwrap();
+    let file = "only-in-your-file";
+    fs::write(dir.join("notes/.env"), file).unwrap();
+    let variables = [
+        ("GREETED", "only-in-greeted"),
+        ("API_TOKEN", "only-in-api-token"),
+        ("NOTE", "only-in-note"),
+        ("ANTHROPIC_API_KEY", "only-in-the-key"),
+    ];
+    let set = variables.map(|(name, value)| (name, Path::new(value)));
+    let output = scratch.ap_with(&dir, &["build"], &set);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let agent = scratch.agent("notes");
+    let expected: Vec<Declared> = (lines.iter())
+        .map(|(name, arguments)| declared(name, arguments))
+        .collect();
+    assert_eq!(agent.declared[2..], expected);
+
+    // No layer holds a value, and neither does another file in the store.
+    // The OS layer is a stand-in that holds nothing of yours.
+    let os = ap::fetch::os("minimal").sha256;
+    let layers = Layers::new(scratch.store());
+    let compressed = scratch.store().join("zstd-layers");
+    let images = (agent.layers.iter())
+        .filter(|layer| layer.digest != os)
+        .map(|layer| {
+            let image = layers.get(&layer.digest).unwrap();
+            (layer.instruction.clone(), image)
+        });
+    let files = (snapshot(&scratch.store()).into_keys())
+        .filter(|path| path.is_file() && !path.starts_with(&compressed))
+        .map(|path| (path.display().to_string(), fs::read(&path).unwrap()));
+    for (place, bytes) in images.chain(files) {
+        for value in variables.iter().map(|(_, value)| *value).chain([file]) {
+            assert!(!holds(&bytes, value), "{place} holds {value}");
+        }
+    }
+
+    // Nor does a build depend on one.
+    fs::write(dir.join("notes/.env"), "changed").unwrap();
+    let out = scratch.build(&dir, &[]);
+    assert!(rebuilt(&out).is_empty(), "{out}");
+    assert_eq!(scratch.agent("notes").layers, agent.layers);
+}
+
+// spec(Format): Apart from `AGENT`, which comes first, instruction order matters only for text: repeated `SYSTEM` values concatenate in file order.
+#[test]
+fn instruction_order_matters_only_for_text() {
+    let scratch = Scratch::new("order");
+    let build = |lines: &[&str]| {
+        scratch.write_agentfile(
+            &scratch.root.join("notes"),
+            &format!("AGENT claude\n{}\n", lines.join("\n")),
+        );
+        scratch.build(&scratch.root.join("notes"), &[]);
+        let agent = scratch.agent("notes");
+        let mut layers: Vec<(String, String)> = (agent.layers.into_iter())
+            .map(|layer| (layer.instruction, layer.digest))
+            .collect();
+        layers.sort();
+        let mut declared: Vec<(String, Vec<String>)> = (agent.declared.into_iter())
+            .map(|line| (line.name, line.arguments))
+            .collect();
+        declared.sort();
+        (layers, declared)
+    };
+    let dir = scratch.project("notes", "AGENT claude\n");
+    for file in ["a", "b"] {
+        fs::write(dir.join(file), file).unwrap();
+    }
+    skill(&dir.join("review"));
+    claude_plugin(&dir.join("lint"), Some("lint"));
+    mcp_source(&dir.join("servers"), "mcp.json", MORE_MCP);
+    let mut lines = vec![
+        "OS minimal",
+        "PROMPT Take notes.",
+        "MODEL opus",
+        "EFFORT high",
+        "MODE full",
+        "ADD ./a",
+        "ADD ./b",
+        "SKILL ./review",
+        "PLUGIN ./lint",
+        "MCP ./servers",
+        "MCP docs https://mcp.example.com/mcp",
+        "COMPRESSION 4",
+        "ENV ONE 1",
+        "ENV TWO 2",
+        "SECRET TOKEN @mcp.example.com",
+        "AUTH login",
+        "SHARE ./a /srv/a",
+        "WORKDIR ~/notes",
+        "PERSIST sessions",
+        "PERMISSIONS -read:/srv/a",
+        "PORT 5173",
+        "NETWORK -",
+        "NETWORK +mcp.example.com",
+        "POLICY -",
+    ];
+    let written = build(&lines);
+    lines.reverse();
+    assert_eq!(build(&lines), written);
+
+    let system = || configured(&scratch, "notes", ap::adapter::claude::INSTRUCTIONS).unwrap();
+    lines.extend(["SYSTEM One.", "SYSTEM Two."]);
+    build(&lines);
+    assert!(system().contains("One.\n\nTwo."), "{}", system());
+    let end = lines.len();
+    lines.swap(end - 1, end - 2);
+    build(&lines);
+    assert!(system().contains("Two.\n\nOne."), "{}", system());
+}
+
+/// `ap build` refuses a CPU without a feature that graviola needs, and
+/// builds on one without any of those that only make graviola faster. A
+/// debug build of graviola takes a feature's absence from a variable.
+///
+/// graviola looks for no BMI2 or SSSE3, and no variable hides AVX, because
+/// each comes with one that it looks for: every CPU with ADX has BMI2, and
+/// AVX2 includes AVX, which includes SSSE3.
+// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
+// spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
+#[cfg(all(target_arch = "x86_64", debug_assertions))]
+#[test]
+fn a_cpu_below_the_floor_of_graviola_builds_nothing() {
+    let scratch = Scratch::new("cpu-floor");
+    let dir = scratch.project("notes", SIMPLE);
+    fs::write(dir.join("data"), "one").unwrap();
+    let without = |features: &[&str]| {
+        let hidden: Vec<String> = (features.iter())
+            .map(|feature| format!("GRAVIOLA_CPU_DISABLE_{feature}"))
+            .collect();
+        let set: Vec<(&str, &Path)> = (hidden.iter())
+            .map(|name| (name.as_str(), Path::new("1")))
+            .collect();
+        scratch.ap_with(&dir, &["build"], &set)
+    };
+    for feature in ["aes", "pclmulqdq", "adx", "avx2"] {
+        let output = without(&[feature]);
+        assert!(!output.status.success(), "{feature}");
+        let message = stderr(&output);
+        assert!(
+            message.contains("graviola requires"),
+            "{feature}: {message}"
+        );
+        let agents = scratch.agents().list().unwrap().agents;
+        assert!(agents.is_empty(), "{feature}: {agents:?}");
+    }
+    let optional = [
+        "vaes",
+        "vpclmulqdq",
+        "avx512f",
+        "avx512bw",
+        "avx512vl",
+        "avx512vbmi",
+        "avx512vbmi2",
+        "sha",
+    ];
+    let output = without(&optional);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.agent("notes").directory, dir.to_str().unwrap());
+}
+
 // spec(Build): `ap build [path]` reads the Agentfile in `path` (default: the current directory) and writes an image into the local store.
 #[test]
 fn build_defaults_to_the_current_directory() {
@@ -1188,25 +1489,31 @@ fn literal_text_is_captured_too() {
 }
 
 // spec(Text values): A missing file is an error, never silently treated as text.
+// spec(Text values): Unquoted, `ap build` would look for a file named `/review` and fail.
 #[test]
 fn a_missing_text_file_is_an_error() {
     let scratch = Scratch::new("text-missing");
-    for (instruction, line) in [("SYSTEM", 3), ("PROMPT", 3)] {
-        let agentfile = match instruction {
-            "SYSTEM" => "AGENT claude\nOS minimal\nSYSTEM ./missing.md\n",
-            _ => "AGENT claude\nOS minimal\nPROMPT ./missing.md\n",
-        };
-        let dir = scratch.project(instruction, agentfile);
+    for (name, line) in [
+        ("system", "SYSTEM ./missing.md"),
+        ("prompt", "PROMPT ./missing.md"),
+        ("command", "PROMPT /review"),
+    ] {
+        let dir = scratch.project(name, &format!("AGENT claude\nOS minimal\n{line}\n"));
         let output = scratch.ap(&dir, &["build", "-t", "notes"]);
-        assert_eq!(output.status.code(), Some(1), "{instruction}");
+        assert_eq!(output.status.code(), Some(1), "{line}");
         let message = stderr(&output);
-        assert!(
-            message.starts_with(&format!("Agentfile:{line}: ")),
-            "{message}"
-        );
-        assert!(message.contains("missing.md"), "{message}");
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        let file = line.rsplit(['/', ' ']).next().unwrap();
+        assert!(message.contains(file), "{message}");
     }
     assert!(scratch.agents().list().unwrap().agents.is_empty());
+    // Quoted, it is a slash command.
+    let dir = scratch.project("quoted", "AGENT claude\nOS minimal\nPROMPT \"/review\"\n");
+    scratch.build(&dir, &[]);
+    assert_eq!(
+        configured(&scratch, "quoted", "/etc/ap/prompt").as_deref(),
+        Some("/review")
+    );
 }
 
 // spec(Build): To tell directories from files, `ap build` checks every share source, so a missing source is a build error (see [SHARE](#share)).

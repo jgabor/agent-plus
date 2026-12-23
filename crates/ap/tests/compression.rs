@@ -127,6 +127,7 @@ fn data() -> Vec<u8> {
 }
 
 // spec(COMPRESSION): `COMPRESSION` sets the zstd level for the layers this Agentfile builds.
+// spec(Overview): | [`COMPRESSION`](#compression) | build | no | Set the zstd level for this Agentfile's layers. |
 #[test]
 fn compression_sets_the_level_of_the_layers_a_build_makes() {
     let scratch = Scratch::new("sets");

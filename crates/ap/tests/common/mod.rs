@@ -56,6 +56,18 @@ pub fn seed_layer(root: &Path, sha256: &str) {
     fs::write(layers.join(sha256), level_frame).unwrap();
 }
 
+/// The Agentfile in SPEC.md's Example section, which shares the file
+/// `output` in place of `/var/log/output.log`, since a host may lack that.
+pub fn example(output: &Path) -> String {
+    let spec = include_str!("../../../../SPEC.md");
+    let section = spec.split("\n## Example\n").nth(1).unwrap();
+    let agentfile = section.split("\n````\n").nth(1).unwrap();
+    let shared = "SHARE /var/log/output.log rw\n";
+    assert_eq!(agentfile.matches(shared).count(), 1, "{agentfile}");
+    let ours = format!("SHARE {} rw\n", output.display());
+    format!("{}\n", agentfile.replace(shared, &ours))
+}
+
 /// The lockfile's line for the `OS minimal` layer in `guest/os/pin.toml`.
 pub fn os_line() -> String {
     os_lines(Os::Minimal)

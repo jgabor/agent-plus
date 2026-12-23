@@ -170,6 +170,7 @@ echo "lookup $?"
 }
 
 // spec(NETWORK): A bare `NETWORK -` denies every destination that no rule allows.
+// spec(Overview): | [`NETWORK`](#network) | run | yes | Allow or deny network destinations. |
 #[test]
 fn floor_closed_network() {
     let scratch = Scratch::new(

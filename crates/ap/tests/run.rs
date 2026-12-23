@@ -389,6 +389,7 @@ fn with_a_path_t_names_the_agent() {
 }
 
 // spec(Run): **Exit status.** If `ap` fails before the harness starts, for example on a missing secret or a refused approval, it exits with status 125.
+// spec(Variables): An unset variable without a default makes the run fail, and the error names the variable.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_fails_before_the_harness_starts_exits_125() {
@@ -404,6 +405,32 @@ fn a_run_that_fails_before_the_harness_starts_exits_125() {
         String::from_utf8_lossy(&set.stderr).contains(PAST_CHECKS),
         "{set:?}"
     );
+}
+
+// spec(Overview): **Run** instructions are stored in the image as declarations and bound each time the agent starts.
+// spec(Overview): Errors that depend on your host at run time, such as a missing secret or an unset variable, fail the run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_binds_its_declarations_again_each_time() {
+    let scratch = Scratch::new("bound");
+    let notes = scratch.root.join("bound/notes");
+    fs::create_dir_all(&notes).unwrap();
+    let lines = "NETWORK +api.example.com\nENV GREETING \"hi $WHO\"\n\
+                 SECRET API_TOKEN @api.example.com\nSHARE ./notes\n";
+    // The build needs no value, and so says nothing about one.
+    scratch.build("bound", &format!("{RUNNABLE}{lines}"));
+    let built = record(&scratch, "bound");
+    let run = |env: &[(&str, &str)]| scratch.ap(&["run", "bound", "-p", "hi"], env);
+    let (who, token) = (("WHO", "you"), ("API_TOKEN", "tok-1"));
+    // A run that had everything leaves nothing for the next one.
+    past_checks(&run(&[who, token]));
+    refused(&run(&[token]), "$WHO, which isn't set");
+    refused(&run(&[who]), "`SECRET API_TOKEN`");
+    fs::remove_dir(&notes).unwrap();
+    refused(&run(&[who, token]), "notes");
+    fs::create_dir(&notes).unwrap();
+    past_checks(&run(&[who, token]));
+    assert_eq!(record(&scratch, "bound"), built, "a run built it again");
 }
 
 // spec(Run): A run without a prompt opens the harness's interactive interface in your terminal.
@@ -2028,6 +2055,7 @@ fn an_agentfile_can_t_name_a_secret_s_command() {
 
 // spec(AUTH across harnesses): With `AUTH key`, on your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 // spec(AUTH): **`AUTH key`** uses the harness's API key.
+// spec(Overview): | [`AUTH`](#auth) | run | no | Choose how the harness signs in. |
 #[cfg(target_os = "linux")]
 #[test]
 fn auth_key_and_token_need_their_variable_before_the_vm_starts() {

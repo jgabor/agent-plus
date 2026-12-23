@@ -112,6 +112,7 @@ fn stop(scratch: &Scratch, run: Started, name: &str) {
 // spec(SHARE): | `ro` | Fail with a read-only error | Unchanged |
 // spec(SHARE): Edits still work through copy-on-write and `ap apply`.
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
+// spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
 #[test]
 fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
     let scratch = scratch("modes");
@@ -227,6 +228,7 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
 // spec(Run): **Working directory.** The harness starts in the first of these that applies.
 // spec(Run): the [`WORKDIR`](#workdir)
 // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
+// spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
 #[test]
 fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     let scratch = scratch("workdir");
@@ -254,6 +256,38 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
         "{report}"
     );
     assert_eq!(array(&report, &["files"]), ["inner.txt"], "{report}");
+}
+
+/// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
+/// repository and a file in the build context in place of the ones it names.
+// spec(Example): The agent starts in `~/git/agent-plus`, because of `WORKDIR`.
+// spec(Example): Without it, the agent would start in `/home/agent`, since `SHARE ./references` is a second directory.
+#[test]
+fn the_example_starts_in_its_repository_only_because_of_its_workdir() {
+    let scratch = scratch("example");
+    let dir = scratch.root.join("example");
+    let repo = dir.join("agent-plus");
+    for path in [&repo, &dir.join("references")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(dir.join("output.log"), "").unwrap();
+    git(&scratch, &repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("README"), "hello\n").unwrap();
+    git(&scratch, &repo, &["add", "README"]);
+    git(&scratch, &repo, &["commit", "-q", "-m", "start"]);
+    let without = "REPO ./agent-plus\nSHARE ./references\nSHARE ./output.log rw\n";
+    let workdir = "WORKDIR ~/git/agent-plus\n";
+    let spec = include_str!("../../../SPEC.md");
+    let example = spec.split("\n## Example\n").nth(1).unwrap();
+    assert!(example.contains(workdir), "the Example has another WORKDIR");
+    for (lines, starts_in) in [
+        (format!("{without}{workdir}"), "/home/agent/git/agent-plus"),
+        (without.to_owned(), "/home/agent"),
+    ] {
+        scratch.build("example", &agentfile(&lines));
+        let report = scratch.run("example");
+        assert_eq!(string(&report, &["directory"]), starts_in, "{report}");
+    }
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
@@ -432,6 +466,7 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
 // spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
 // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
+// spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     let scratch = scratch("permissions");

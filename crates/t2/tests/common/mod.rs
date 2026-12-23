@@ -23,7 +23,7 @@ use acp::{Message, Notification, Request};
 use ap::fetch;
 use ap::store::Store;
 use extensions::json::{self, Value};
-use guest::linux::{open_terminal, program_has_ended, readable, readable_within, take_terminal};
+use guest::linux::{open_terminal, program_has_ended, readable_within, take_terminal};
 use guest::protocol::Size;
 use t1::client::{Client, at};
 use t1::started::Started;
@@ -309,9 +309,9 @@ impl Interactive {
     }
 
     /// Waits until `done`, given what the terminal has shown, returns true,
-    /// and asks it again every 100 ms. Once the run has exited, asks a last
+    /// and asks it again every 100 ms. Once the run has exited, asks one last
     /// time, with everything the terminal was given. Fails, naming `what` it
-    /// waited for, if that isn't it either, or `within` passes.
+    /// waited for, if `done` is still false then, or once `within` passes.
     pub fn wait_until(&mut self, what: &str, within: Duration, mut done: impl FnMut(&str) -> bool) {
         let deadline = Instant::now() + within;
         loop {
@@ -369,12 +369,13 @@ impl Drop for Interactive {
 
 /// The reader is held until the wait stops it, which it does only once the run
 /// has exited. The output takes more than one read.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_wait_sees_the_last_output_of_a_run_that_has_exited() {
     let mut command = Command::new("sh");
     command.args(["-c", "printf '%8192s' 'the last output'"]);
     let mut run = Interactive::start_held(command, |stopped| {
-        readable([stopped.as_fd()]).unwrap();
+        guest::linux::readable([stopped.as_fd()]).unwrap();
     });
     run.run.wait().unwrap();
     run.wait_until("the last output", ENDS_WITHIN, |shown| {

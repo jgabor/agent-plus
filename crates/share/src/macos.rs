@@ -14,13 +14,21 @@ fn missing() -> io::Error {
 }
 
 pub mod landlock {
+    use std::ffi::c_long;
     use std::io;
     use std::os::fd::BorrowedFd;
+
+    /// No version of macOS is too old, because the server fails on each.
+    pub const LEAST: c_long = 0;
+
+    pub fn version() -> c_long {
+        LEAST
+    }
 
     /// No share can be confined, so there is no access to grant.
     pub enum Access {}
 
-    pub fn restrict(_roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
+    pub fn restrict(_roots: &[(BorrowedFd, Access)]) -> io::Result<()> {
         Err(super::missing())
     }
 }

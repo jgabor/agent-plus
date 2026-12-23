@@ -46,7 +46,7 @@ mod times;
 #[cfg(target_os = "macos")]
 use macos::{landlock, namespace, server, sys};
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString, c_long};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -112,7 +112,8 @@ pub struct Servers {
 /// holds nothing but its shares. Each server's standard error is a copy of
 /// `stderr`.
 /// Each server is killed when the thread that calls this ends, so call it
-/// from one that outlives the servers.
+/// from one that outlives the servers. It starts none on a kernel whose
+/// Landlock can't confine one.
 pub fn start(
     program: &Path,
     roots: &[Root<BorrowedFd>],
@@ -120,6 +121,26 @@ pub fn start(
     kept: Option<BorrowedFd>,
     stderr: BorrowedFd,
 ) -> io::Result<Servers> {
+    start_with(landlock::version(), program, roots, hidden, kept, stderr)
+}
+
+/// Starts share servers as [`start`] does, on a kernel whose Landlock has
+/// this version, so that a test can give one its kernel doesn't have.
+#[doc(hidden)]
+pub fn start_with(
+    version: c_long,
+    program: &Path,
+    roots: &[Root<BorrowedFd>],
+    hidden: &[String],
+    kept: Option<BorrowedFd>,
+    stderr: BorrowedFd,
+) -> io::Result<Servers> {
+    if version < landlock::LEAST && !roots.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a share or persisted state needs Linux 5.19 or newer with Landlock on",
+        ));
+    }
     let mut started = Vec::new();
     let mut serving = vec![0; roots.len()];
     for read_write in [true, false] {

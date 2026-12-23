@@ -268,8 +268,8 @@ pub enum Changes {
 /// It has one thread, so it starts none, and it reads requests from
 /// `socket` alone. It opens a file only relative to a descriptor it holds,
 /// one name at a time, and the opening code follows no symlink. A filter
-/// can't read a name, so Landlock holds the server to the roots too, where
-/// the kernel has it. Landlock checks an open only for reading or writing,
+/// can't read a name, so Landlock holds the server to the roots too, and
+/// none runs without it. Landlock checks an open only for reading or writing,
 /// so the filter refuses access mode 3, which asks for neither, and
 /// `openat2`, whose flags it can't read. A descriptor opened with `O_PATH`
 /// takes neither `fchmod` nor `futimens`. It takes and checks locks on the

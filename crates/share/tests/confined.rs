@@ -682,6 +682,39 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
     assert!(!run.join("tree/auth.json").exists());
 }
 
+// #1890: Landlock's first version refuses every move to another directory, and
+// a kernel with none, or with it turned off, answers -1.
+#[test]
+fn no_server_starts_on_a_kernel_whose_landlock_can_t_confine_it() {
+    let tree = Tree::new("confined-landlock-version");
+    let program = env::current_exe().unwrap();
+    let directory = File::open(&tree.root).unwrap();
+    let start = |version, mode| {
+        let root = share::Root::new(directory.as_fd(), mode);
+        let stderr = io::stderr();
+        share::start_with(version, &program, &[root], &[], None, stderr.as_fd())
+    };
+    for version in [-1, 0, 1] {
+        for mode in [share::Mode::ReadOnly, share::Mode::ReadWrite] {
+            let error = start(version, mode).err().unwrap().to_string();
+            assert!(
+                error.contains("needs Linux 5.19 or newer with Landlock on"),
+                "{version}: {error}"
+            );
+        }
+    }
+    let mut servers = start(2, share::Mode::ReadOnly).unwrap();
+    let share::Started {
+        mut process,
+        socket,
+    } = servers.started.remove(0);
+    drop(socket);
+    assert!(process.wait().unwrap().success());
+    // A run with nothing to share needs no Landlock.
+    let none = share::start_with(-1, &program, &[], &[], None, io::stderr().as_fd());
+    assert!(none.unwrap().started.is_empty());
+}
+
 /// Each server that `share::start` starts takes the rules of its shares.
 #[test]
 fn a_confined_server_refuses_what_its_share_s_rules_deny() {

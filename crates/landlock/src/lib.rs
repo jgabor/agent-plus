@@ -37,15 +37,20 @@ const REMOVE_FILE: u64 = 1 << 5;
 const MAKE_DIR: u64 = 1 << 7;
 const MAKE_REG: u64 = 1 << 8;
 const MAKE_SYM: u64 = 1 << 12;
-/// Every right the first version knows, which is every right but the ones
-/// later versions add.
-const VERSION_1: u64 = (1 << 13) - 1;
 const REFER: u64 = 1 << 13;
+/// Every right that [`LEAST`] knows, which is every right but the ones later
+/// versions add.
+const LEAST_RIGHTS: u64 = (1 << 14) - 1;
 const TRUNCATE: u64 = 1 << 14;
 const IOCTL_DEV: u64 = 1 << 15;
 /// The rights a rule on a file, not a directory, may hold, as far as
 /// [`allowed`] gives any.
 const FILE_RIGHTS: u64 = READ_FILE | WRITE_FILE | TRUNCATE;
+
+/// The oldest version that this crate restricts a process with, which Linux
+/// 5.19 has. The one before it refuses every move or link of a file to another
+/// directory, whatever the rules say.
+pub const LEAST: c_long = 2;
 
 /// `struct landlock_ruleset_attr`, as far as the first version reads it.
 #[repr(C)]
@@ -68,12 +73,9 @@ pub enum Access {
     ReadWrite,
 }
 
-/// Every file right this kernel's Landlock knows of.
+/// Every file right that `version`, [`LEAST`] or newer, knows of.
 fn handled(version: c_long) -> u64 {
-    let mut rights = VERSION_1;
-    if version >= 2 {
-        rights |= REFER;
-    }
+    let mut rights = LEAST_RIGHTS;
     if version >= 3 {
         rights |= TRUNCATE;
     }
@@ -109,20 +111,24 @@ fn check(result: c_long) -> io::Result<c_long> {
 }
 
 /// Lets this process open files only beneath `roots`, or a root that is a
-/// file, each as its access says, for the rest of its life. Returns false,
-/// and changes nothing, on a kernel without Landlock.
-pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
+/// file, each as its access says, for the rest of its life. Fails, and
+/// changes nothing, on a kernel whose Landlock is older than [`LEAST`], or
+/// that has none.
+pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<()> {
     let rules: Vec<(BorrowedFd, u64)> = (roots.iter())
         .map(|(root, access)| (*root, allowed(access)))
         .collect();
-    restrict_rights(1, u64::MAX, &rules)
+    match restrict_rights(u64::MAX, &rules)? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::Unsupported.into()),
+    }
 }
 
 /// Lets this process read what a file holds only beneath `roots`, or a root
 /// that is a file, for the rest of its life. It may still list any
 /// directory, and write, make, move, and remove anything its user may.
-/// Returns false, and changes nothing, on a kernel without Landlock, or with
-/// only its first version, which refuses every move to another directory.
+/// Returns false, and changes nothing, on a kernel whose Landlock is older
+/// than [`LEAST`], or that has none.
 pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
     // Landlock refuses to move or link a file to another directory unless a
     // rule allows it, even when the ruleset handles nothing else.
@@ -130,11 +136,12 @@ pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
     let rules: Vec<(BorrowedFd, u64)> = (roots.iter().map(|root| (*root, READ_FILE)))
         .chain([(everything.as_fd(), REFER)])
         .collect();
-    restrict_rights(2, READ_FILE | REFER, &rules)
+    restrict_rights(READ_FILE | REFER, &rules)
 }
 
-/// The version of this kernel's Landlock, which is below 1 without it.
-fn version() -> c_long {
+/// The version of this kernel's Landlock, which is below 1 when it has none, or
+/// has it turned off.
+pub fn version() -> c_long {
     // SAFETY: asking for the version takes no pointer.
     unsafe {
         syscall(
@@ -149,10 +156,10 @@ fn version() -> c_long {
 /// Restricts the rights in `only` that this kernel knows of, but where a
 /// rule allows them: each a root, and the rights it allows beneath it. Returns
 /// false, and changes nothing, on a kernel whose Landlock is older than
-/// `least`.
-fn restrict_rights(least: c_long, only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
+/// [`LEAST`].
+fn restrict_rights(only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
     let version = version();
-    if version < least {
+    if version < LEAST {
         return Ok(false);
     }
     let handled = handled(version) & only;
@@ -237,13 +244,11 @@ mod tests {
         let root = File::open(base.join("root")).unwrap();
         // A file of its own, beside the root, which only file rights reach.
         let file = File::open(base.join("file")).unwrap();
-        assert!(
-            restrict(&[
-                (root.as_fd(), Access::Read),
-                (file.as_fd(), Access::ReadWrite)
-            ])
-            .unwrap()
-        );
+        restrict(&[
+            (root.as_fd(), Access::Read),
+            (file.as_fd(), Access::ReadWrite),
+        ])
+        .unwrap();
         let file_read = fs::read(base.join("file")).map(drop);
         let file_written = OpenOptions::new()
             .write(true)
@@ -322,8 +327,7 @@ mod tests {
     #[test]
     fn a_process_restricted_in_reading_reads_only_beneath_its_roots_and_changes_anything() {
         let output = restricted("tests::reading_restricted_process", READING_VARIABLE);
-        // The first version refuses every move to another directory.
-        if version() < 2 {
+        if version() < LEAST {
             assert!(output.contains("unrestricted"), "{output}");
             return;
         }
@@ -339,7 +343,6 @@ mod tests {
 
     #[test]
     fn each_version_handles_the_rights_it_knows() {
-        assert_eq!(handled(1), 0x1fff);
         assert_eq!(handled(2), 0x3fff);
         assert_eq!(handled(4), 0x7fff);
         assert_eq!(handled(6), 0xffff);

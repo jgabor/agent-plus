@@ -26,8 +26,7 @@ runs:
         sudo loginctl enable-linger "$USER"
         sudo systemctl start "user@$(id -u).service"
         echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-    # The image's ShellCheck is another release than the one that the gate's
-    # `shell` check has on the Linux machine and in a sandbox.
+    # In place of the image's own, for the reason that setup.sh gives.
     - name: Install the ShellCheck release that the sandbox pins
       shell: bash
       run: |

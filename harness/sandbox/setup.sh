@@ -18,7 +18,7 @@ set -eu
 # The gate's `shell` check needs ShellCheck. Ubuntu 24.04 has 0.9.0, and
 # 26.04 has 0.11.0, whose rules fail scripts that pass on the Linux machine, so
 # this is the release that the Linux machine has. It goes in /usr/bin, where
-# Ubuntu's package would put it, because the image has a `boat` in
+# Ubuntu's package would put it, because boat.dev's image has a `boat` in
 # /usr/local/bin, and the tests of `--sandbox` leave each directory that has
 # one out of `PATH`.
 install_shellcheck() {

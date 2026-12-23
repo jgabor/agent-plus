@@ -3673,7 +3673,7 @@ const TARGETS: [Target; 55] = [
         ],
     },
     // The same driver with lines too long to pass on, apart from its other
-    // lines, because each takes as long as thousands of those.
+    // lines, because each takes as long as hundreds of those.
     Target {
         name: "pass-through-long",
         check: |input| {

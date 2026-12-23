@@ -128,28 +128,42 @@ impl HostPath {
     }
 }
 
-/// The target of the symlink at `path`, the names beneath `dir`, a directory
-/// that [`HostPath::open`] opened, if one is there. Each name on the way
-/// opens from the one before it, refusing a symlink, so this reads only what
-/// `dir` holds.
-pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
+/// Opens what is at `path`, the names beneath `dir`, a directory that
+/// [`HostPath::open`] opened, for reading. Each name opens from the one
+/// before it, refusing a symlink, so this reaches only what `dir` holds. It
+/// doesn't wait for a FIFO's writer.
+pub fn open_beneath(dir: &File, path: &Path) -> io::Result<File> {
+    let (parent, name) = parent_beneath(dir, path)?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+    open_at(&parent, &name, flags)
+}
+
+/// The directory that holds `path`, reached from `dir` as [`open_beneath`]
+/// reaches it, and the last name in `path`.
+fn parent_beneath(dir: &File, path: &Path) -> io::Result<(File, CString)> {
     let mut names = path.components().filter_map(|component| match component {
         Component::Normal(name) => Some(name.as_bytes()),
         _ => None,
     });
-    let last = c_name(names.next_back()?).ok()?;
-    let mut held = None;
+    let last = c_name(names.next_back().ok_or(io::ErrorKind::NotFound)?)?;
+    let mut parent = dir.try_clone()?;
     for name in names {
-        let at = held.as_ref().unwrap_or(dir);
-        held = Some(open_at(at, &c_name(name).ok()?, SEARCH).ok()?);
+        parent = open_at(&parent, &c_name(name)?, SEARCH)?;
     }
-    let at = held.as_ref().unwrap_or(dir);
+    Ok((parent, last))
+}
+
+/// The target of the symlink at `path`, the names beneath `dir`, a directory
+/// that [`HostPath::open`] opened, if one is there. It is reached as
+/// [`open_beneath`] reaches it.
+pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
+    let (parent, last) = parent_beneath(dir, path).ok()?;
     let mut target = vec![0u8; libc::PATH_MAX as usize];
     // SAFETY: the descriptor is open, the name is a valid C string, and
     // `target` has room for the length passed.
     let len = unsafe {
         libc::readlinkat(
-            at.as_raw_fd(),
+            parent.as_raw_fd(),
             last.as_ptr(),
             target.as_mut_ptr().cast(),
             target.len(),

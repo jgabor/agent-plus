@@ -5351,11 +5351,11 @@ fn a_local_repo_with_history_has_the_history_its_repository_has() {
     assert!(!repo.join(".git/shallow").exists());
 
     git(&["repack", "-q", "-a", "-d", "-f"]);
-    scratch.write_agentfile(&dir, &with_repo("REPO ./tools history\nMODEL opus\n"));
     // The same commit is a hit, so another branch makes the layer again.
     git(&["checkout", "-q", "-b", "packed"]);
     clone("22");
 
+    git(&["checkout", "-q", "-b", "shallow"]);
     let deep = scratch.root.join("deep");
     fs::rename(&work, &deep).unwrap();
     let url = format!("file://{}", deep.display());
@@ -5543,8 +5543,9 @@ fn a_local_repo_that_is_not_whole_in_its_directory_fails() {
         let output = scratch.ap(&dir, &["build"]);
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{name}: {message}");
-        let path = dir.join(name);
-        let start = format!("Agentfile:3: {}: ", path.display());
+        // A path that isn't there has no canonical form, so it is as written.
+        let message = message.replace("/./", "/");
+        let start = format!("Agentfile:3: {}: ", dir.join(name).display());
         assert!(message.starts_with(&start), "{name}: {message}");
         assert!(message.contains(why), "{name}: {message}");
         assert_eq!(message.lines().count(), 1, "{name}: {message}");

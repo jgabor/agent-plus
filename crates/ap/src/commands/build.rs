@@ -38,8 +38,9 @@
 //! it picks from a marketplace names, once the marketplace can be read, and
 //! your git credentials for it are a grant of their own. Two components that
 //! the harness shows by one name, from any `PLUGIN`, `SKILL`, or `MCP` lines,
-//! fail. A `REPO` with a local source, an `MCP` with a remote one, and the
-//! instructions that need any other fetch, fail. The build lists the hosts in
+//! fail. A `REPO` with a local source reads its `HEAD` on every build, and
+//! `ap::source` clones the commit into its layer without `git`. The
+//! instructions that need any other fetch fail. The build lists the hosts in
 //! the URLs of the servers the harness registers, each with a rule for it if
 //! `NETWORK` denies it.
 //!
@@ -73,7 +74,7 @@ use ap::lock::{self, Companion, Lock, Locked};
 use ap::network::Asked;
 use ap::output;
 use ap::paths::HostPath;
-use ap::source::{self, Credentials};
+use ap::source::{self, Credentials, Upstream};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::Kind;
 use graviola::hashing::sha2::Sha256Context;
@@ -1185,17 +1186,21 @@ fn store_layers(
             }
             Content::Repo(mut repo, cache) => {
                 let commit = &repo.resolved.commit;
-                let fetched = approving.anonymous_first(&repo.url, |credentials| {
-                    source::fetch(&repo.url, commit, repo.history, &cache, credentials)
-                })?;
-                // What your credentials fetched has a layer of its own.
-                if approving.needs(&repo.url) && !repo.credentials {
-                    repo.credentials = true;
-                    key = repo.key();
-                }
+                let fetched = match &mut repo.upstream {
+                    Upstream::Local(_) => Ok(PathBuf::new()),
+                    Upstream::Remote { url, credentials } => {
+                        let fetched = approving.anonymous_first(url, |with| {
+                            source::fetch(url, commit, repo.history, &cache, with)
+                        })?;
+                        // What your credentials fetched has a layer of its own.
+                        *credentials |= approving.needs(url);
+                        fetched
+                    }
+                };
+                key = repo.key();
                 fetched
-                    .and_then(|fetched| repo.image(&fetched, &cache))
-                    .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", repo.url)))
+                    .and_then(|fetched| repo.image(&fetched))
+                    .map_err(|error| source::named(&repo.upstream.to_string(), error))
                     .map(write)
             }
             Content::Fetch(_) => unreachable!("a fetch was made above"),
@@ -1884,18 +1889,15 @@ fn plan(
         }
     }
     for repo in sources.iter().flat_map(|sources| &sources.repo) {
-        let message = match &repo.source {
-            Source::Local(path) => format!(
-                "`REPO` with a local source, `{}`, is not built yet",
-                agentfile::print_argument(path)
-            ),
-            Source::Remote(remote) if remote.subdirectory.is_some() => format!(
+        if let Source::Remote(remote) = &repo.source
+            && remote.subdirectory.is_some()
+        {
+            let message = format!(
                 "a `REPO` source can't name a subdirectory, because `REPO` clones a whole repository, but `{}` does",
                 remote.repository
-            ),
-            Source::Remote(_) => continue,
-        };
-        errors.push(fail(repo.line, message));
+            );
+            errors.push(fail(repo.line, message));
+        }
     }
     // Checking `ADD` and `SHARE` on the host needs their typed values.
     let (Some(settings), Some(sources), Some(files), Some(guest)) =
@@ -1967,29 +1969,47 @@ fn plan(
     }
     for repo in &sources.repo {
         let line = repo.line;
-        let Source::Remote(remote) = &repo.source else {
-            continue;
+        let found = match &repo.source {
+            Source::Local(path) => {
+                let Some(host) = resolved.read(path, line) else {
+                    continue;
+                };
+                match host.and_then(|host| source::Local::read(&host, resolved.limit())) {
+                    Ok((local, head)) => Some((Upstream::Local(local), head)),
+                    Err(error) => {
+                        if !resolved.past_size(line, &error) {
+                            errors.push(fail(line, error.to_string()));
+                        }
+                        None
+                    }
+                }
+            }
+            Source::Remote(remote) if remote.subdirectory.is_some() => None,
+            Source::Remote(remote) => {
+                let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
+                let locked = cached.lock.source(&remote.repository, reference);
+                locked.map(|locked| {
+                    let upstream = Upstream::Remote {
+                        url: remote.repository.clone(),
+                        credentials: locked.credentials,
+                    };
+                    (upstream, locked.resolved.clone())
+                })
+            }
         };
-        if remote.subdirectory.is_some() {
-            continue;
-        }
-        let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
-        let (Some(guest), Some(locked), Some(cache)) = (
-            guest.iter().find(|path| path.line == line),
-            cached.lock.source(&remote.repository, reference),
-            cached.cache,
-        ) else {
+        let guest = guest.iter().find(|path| path.line == line);
+        let (Some((upstream, commit)), Some(guest), Some(cache)) = (found, guest, cached.cache)
+        else {
             // A source the lock doesn't pin resolves after approval, and
             // the build plans again. With no download cache, the harness
             // fails the plan.
             continue;
         };
         let repo = source::Repo {
-            url: remote.repository.clone(),
-            resolved: locked.resolved.clone(),
+            upstream,
+            resolved: commit,
             guest: guest.path.clone(),
             history: repo.history,
-            credentials: locked.credentials,
         };
         placed.push(Planned {
             line,

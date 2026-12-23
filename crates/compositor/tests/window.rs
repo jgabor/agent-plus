@@ -16,6 +16,7 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
+use std::slice::from_ref;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -1008,7 +1009,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     // A menu of a dismissed one, which the app opened before it heard, is
     // dismissed at once.
     let late = window.popup(&menu.xdg_surface, (60, 0, 50, 40), true);
-    assert_eq!(window.dismissed(&compositor), [late.popup.clone()]);
+    assert_eq!(window.dismissed(&compositor), from_ref(&late.popup));
     assert_eq!(window.focus(&compositor), Some(surface.clone()));
     for popup in [&late, &submenu, &menu] {
         window.close_popup(popup);
@@ -1028,7 +1029,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     press(&compositor);
     assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
-    assert_eq!(window.dismissed(&compositor), [menu.popup.clone()]);
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
     assert_eq!(window.focus(&compositor), None);
     window.close_popup(&menu);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
@@ -1054,7 +1055,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     let another = ask(&compositor, ToCompositor::Focus(2));
     assert_eq!(another, Ok(Carried::Settled));
-    assert_eq!(window.dismissed(&compositor), [menu.popup.clone()]);
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
     window.close_popup(&menu);
 
@@ -1063,7 +1064,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     let mut opened = Opened::new(&compositor, "opened", None);
     opened.show(&directory.join("opened"), 40, 40, 0);
     assert_eq!(opened.focus(&compositor), Some(opened.surface.clone()));
-    assert_eq!(window.dismissed(&compositor), [menu.popup.clone()]);
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
     window.close_popup(&menu);
 
     // A window that goes away with its menu open leaves the pointer and the

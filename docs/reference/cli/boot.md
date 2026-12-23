@@ -57,5 +57,5 @@ ap boot -- uname -a
 
 ## See also
 
-- [Install ap](../../get-started/install.md) lists what your host needs.
+- [Host requirements](../host-requirements.md) lists what your host needs.
 - [`ap boot` in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#ap-boot)

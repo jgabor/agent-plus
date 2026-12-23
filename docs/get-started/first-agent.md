@@ -13,7 +13,8 @@ plugin, which looks up current documentation for libraries.
 
 You need:
 
-- `ap`, on a host that [Install ap](install.md) lists
+- `ap`, on a host that
+  [Host requirements](../reference/host-requirements.md) lists
 - `git` on your host, because the plugin comes from GitHub
 - an account that Claude Code can sign in with
 

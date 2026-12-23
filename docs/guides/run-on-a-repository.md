@@ -15,7 +15,8 @@ you to review them.
 
 You need:
 
-- `ap`, on a host that [Install ap](../get-started/install.md) lists
+- `ap`, on a host that
+  [Host requirements](../reference/host-requirements.md) lists
 - an account that Claude Code, Codex, Antigravity, or OpenCode can sign in
   with
 - a repository to work on

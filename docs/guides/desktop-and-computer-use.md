@@ -14,7 +14,8 @@ desktop, while you watch it in a window.
 
 You need:
 
-- `ap`, on a host that [Install ap](../get-started/install.md) lists
+- `ap`, on a host that
+  [Host requirements](../reference/host-requirements.md) lists
 - on Linux, a Wayland session, to show the agent's desktop in a window
 - a web app to try, such as one that Vite serves
 

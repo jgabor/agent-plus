@@ -42,7 +42,9 @@
 //! reads one only when a reader asks for it, or, through [`Blobs`], when
 //! the layer is written. It reads no object larger than [`MAX_OBJECT`], at
 //! most [`MAX_TREE`] of the tree, and [`MAX_COMPONENTS`] of manifests and
-//! components, and the plugins' layer takes at most [`MAX_BLOCKS`].
+//! components, and the plugins' layer takes at most [`MAX_BLOCKS`]. An entry
+//! of a marketplace can name a plugin in another repository, whose tree takes
+//! its part of the same [`Budget`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -101,6 +103,9 @@ const PLUGINS: &str = "the plugins would take";
 
 /// What finding the plugins would do past [`MAX_TREE`].
 const FINDING: &str = "finding the plugins would read";
+
+/// What a `PLUGIN`'s pack indexes would do past [`MAX_OBJECT`] in all.
+const INDEXES: &str = "the plugins' pack indexes would take";
 
 /// The file whose directory is a skill.
 const SKILL_MD: &str = "SKILL.md";
@@ -1075,55 +1080,91 @@ fn stand_in(path: &str, root: &str, limit: Option<usize>) -> Vec<u8> {
     text
 }
 
-/// The tree of a `PLUGIN` line's remote source below its subdirectory, as
-/// this module says.
-pub(crate) struct Tree {
-    repository: Repository,
-    /// The source's repository, as its line names it.
-    url: String,
-    commit: Id,
-    subdirectory: String,
-    name: String,
-    limit: Option<usize>,
-    /// What finding the plugins may still read of the tree.
+/// What the trees that one `PLUGIN` line reads may still take.
+pub(crate) struct Budget {
+    /// What finding the plugins may still read of the trees.
     finding: RefCell<Layer>,
     /// What the manifests and components may still take.
     components: RefCell<Layer>,
+    /// What the pack indexes may still take.
+    indexes: RefCell<Layer>,
 }
 
-impl Tree {
-    /// Reads the names, the modes, and the blobs' names of the tree below
-    /// the subdirectory of `remote`, which resolved to `commit`, from the
-    /// bare repository `fetched`. With `limit` set, no object or pack index
-    /// larger than `limit` bytes is read, and one that is needed fails with
-    /// [`crate::add::past_size`].
-    pub(crate) fn read(
-        remote: &agentfile::Remote,
-        commit: &Id,
-        fetched: &Path,
-        limit: Option<usize>,
-    ) -> io::Result<(Tree, BTreeMap<Vec<u8>, Entry>)> {
-        let tree = Tree {
-            repository: Repository::at(fetched).with_limit(limit.unwrap_or(MAX_OBJECT)),
-            url: remote.repository.clone(),
-            commit: *commit,
-            subdirectory: remote.subdirectory.clone().unwrap_or_default(),
-            name: root_name(remote).to_string(),
-            limit,
+impl Budget {
+    pub(crate) fn new() -> Rc<Budget> {
+        Rc::new(Budget {
             finding: RefCell::new(Layer::new(MAX_TREE, FINDING)),
             components: RefCell::new(Layer::new(
                 MAX_COMPONENTS,
                 "the plugins' manifests and components would take",
             )),
+            indexes: RefCell::new(Layer::new(MAX_OBJECT as u64 / BLOCK, INDEXES)),
+        })
+    }
+
+    /// Takes the size of each pack index in the bare repository `fetched`,
+    /// which every tree of a `PLUGIN` with several holds in memory at once.
+    pub(crate) fn indexes(&self, fetched: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(fetched.join("objects/pack"))? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|it| it == "idx") {
+                self.indexes.borrow_mut().take(entry.metadata()?.len())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A repository that a `PLUGIN` reads, which its blobs are read from.
+pub(crate) struct Fetched {
+    repository: Repository,
+    /// Its URL, as the `PLUGIN` line or a marketplace's entry names it.
+    url: String,
+}
+
+/// The tree of a `PLUGIN` line's remote source below its subdirectory, or of
+/// one that an entry of its marketplace names, as this module says.
+pub(crate) struct Tree {
+    fetched: Rc<Fetched>,
+    commit: Id,
+    subdirectory: String,
+    name: String,
+    limit: Option<usize>,
+    budget: Rc<Budget>,
+}
+
+impl Tree {
+    /// Reads the names, the modes, and the blobs' names of the tree below
+    /// the subdirectory of `remote`, which resolved to `commit`, from the
+    /// bare repository `fetched`, within `budget`. With `limit` set, no
+    /// object or pack index larger than `limit` bytes is read, and one that is
+    /// needed fails with [`crate::add::past_size`].
+    pub(crate) fn read(
+        remote: &agentfile::Remote,
+        commit: &Id,
+        fetched: &Path,
+        limit: Option<usize>,
+        budget: &Rc<Budget>,
+    ) -> io::Result<(Tree, BTreeMap<Vec<u8>, Entry>)> {
+        let tree = Tree {
+            fetched: Rc::new(Fetched {
+                repository: Repository::at(fetched).with_limit(limit.unwrap_or(MAX_OBJECT)),
+                url: remote.repository.clone(),
+            }),
+            commit: *commit,
+            subdirectory: remote.subdirectory.clone().unwrap_or_default(),
+            name: root_name(remote).to_string(),
+            limit,
+            budget: budget.clone(),
         };
-        let id = source_tree(&tree.repository, remote, commit, tree.bounded())?;
+        let id = source_tree(&tree.fetched.repository, remote, commit, tree.bounded())?;
         let entries = tree.entries(&id, 0, 0)?;
         Ok((tree, entries))
     }
 
     /// The limit, with the repository that its error names.
     fn bounded(&self) -> Option<(usize, &str)> {
-        self.limit.map(|max| (max, self.url.as_str()))
+        self.limit.map(|max| (max, self.url()))
     }
 
     /// The entries of the tree `id`, whose path is `rel` bytes long, as `git
@@ -1133,9 +1174,11 @@ impl Tree {
             return Err(too_deep());
         }
         let read = {
-            let mut finding = self.finding.borrow_mut();
-            read_tree(&self.repository, id, rel, &mut finding, self.bounded())?
+            let mut finding = self.budget.finding.borrow_mut();
+            let repository = &self.fetched.repository;
+            read_tree(repository, id, rel, &mut finding, self.bounded())?
         };
+        let blob = |id| Data::Blob(self.fetched.clone(), id);
         let mut placed = BTreeMap::new();
         for entry in read {
             check_name(&entry.name)?;
@@ -1145,9 +1188,9 @@ impl Tree {
                     Entry::Dir(0o755, self.entries(&entry.id, rel, depth + 1)?)
                 }
                 0o160000 => Entry::Dir(0o755, BTreeMap::new()),
-                0o120000 => Entry::Symlink(Data::Blob(entry.id)),
-                0o100755 => Entry::File(0o755, Data::Blob(entry.id)),
-                0o100644 | 0o100664 => Entry::File(0o644, Data::Blob(entry.id)),
+                0o120000 => Entry::Symlink(blob(entry.id)),
+                0o100755 => Entry::File(0o755, blob(entry.id)),
+                0o100644 | 0o100664 => Entry::File(0o644, blob(entry.id)),
                 mode => return Err(unknown_mode(mode)),
             };
             placed.insert(entry.name, placed_entry);
@@ -1159,9 +1202,9 @@ impl Tree {
         self.limit
     }
 
-    /// The source's repository, as its line names it.
+    /// The repository's URL, as the line or the entry names it.
     pub(crate) fn url(&self) -> &str {
-        &self.url
+        &self.fetched.url
     }
 
     pub(crate) fn commit(&self) -> &Id {
@@ -1183,10 +1226,10 @@ impl Tree {
     /// with a limit, past which a [`stand_in`] takes its place. It takes its
     /// size up to [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
     pub(crate) fn component(&self, path: &str, id: &Id) -> io::Result<Vec<u8>> {
-        let mut data = blob_limited(&self.repository, id, self.bounded())?
+        let mut data = blob_limited(&self.fetched.repository, id, self.bounded())?
             .unwrap_or_else(|| stand_in(path, &self.name, self.limit));
         let len = data.len().min(MAX_COMPONENT);
-        self.components.borrow_mut().take(len as u64)?;
+        self.budget.components.borrow_mut().take(len as u64)?;
         if self.limit.is_none() {
             data.truncate(MAX_COMPONENT + 1);
             data.shrink_to_fit();
@@ -1198,8 +1241,11 @@ impl Tree {
     /// harness, which can make it longer. It takes its size of
     /// [`MAX_COMPONENTS`].
     pub(crate) fn whole(&self, id: &Id) -> io::Result<Vec<u8>> {
-        let data = blob(&self.repository, id)?;
-        self.components.borrow_mut().take(data.len() as u64)?;
+        let data = blob(&self.fetched.repository, id)?;
+        self.budget
+            .components
+            .borrow_mut()
+            .take(data.len() as u64)?;
         Ok(data)
     }
 
@@ -1212,31 +1258,32 @@ impl Tree {
     /// Takes the path of an entry, `len` bytes long, before it is listed
     /// where the plugins put it.
     pub(crate) fn finds(&self, len: usize) -> io::Result<()> {
-        self.finding.borrow_mut().take(len as u64)
-    }
-
-    /// What reads the blobs that the plugins' layer holds.
-    pub(crate) fn blobs(self) -> Blobs {
-        Blobs {
-            url: self.url,
-            repository: self.repository,
-            layer: Layer::new(MAX_BLOCKS, PLUGINS),
-        }
+        self.budget.finding.borrow_mut().take(len as u64)
     }
 }
 
 /// The blobs that a `PLUGIN` layer holds, which are read as it is written.
 pub(crate) struct Blobs {
-    url: String,
-    repository: Repository,
+    /// The line's source, which an error about the layer names.
+    source: String,
     layer: Layer,
 }
 
 impl Blobs {
-    /// The bytes of the blob `id`, read once, for a file or symlink that
-    /// takes them in the layer.
-    pub(crate) fn blob(&mut self, id: &Id) -> io::Result<Rc<[u8]>> {
-        let data = self.layer.blob(&self.repository, id)?;
+    /// The blobs in the layer of a `PLUGIN` whose source is shown as `source`.
+    pub(crate) fn new(source: &str) -> Blobs {
+        Blobs {
+            source: source.to_string(),
+            layer: Layer::new(MAX_BLOCKS, PLUGINS),
+        }
+    }
+
+    /// The bytes of the blob `id` in `fetched`, read once, for a file or
+    /// symlink that takes them in the layer. An error from reading it names
+    /// the repository.
+    pub(crate) fn blob(&mut self, fetched: &Fetched, id: &Id) -> io::Result<Rc<[u8]>> {
+        let data = self.layer.blob(&fetched.repository, id);
+        let data = data.map_err(|error| named(&fetched.url, error))?;
         self.take(data.len())?;
         Ok(data)
     }
@@ -1244,13 +1291,19 @@ impl Blobs {
     /// Takes what a file or symlink of `len` bytes takes in the layer, or a
     /// directory with `len` 0.
     pub(crate) fn take(&mut self, len: usize) -> io::Result<()> {
-        self.layer.take(len as u64)
+        let taken = self.layer.take(len as u64);
+        taken.map_err(|error| self.named(error))
     }
 
-    /// The source's repository, which an error from writing the layer names.
-    pub(crate) fn url(&self) -> &str {
-        &self.url
+    /// `error`, from writing the layer, after the source that it names.
+    pub(crate) fn named(&self, error: io::Error) -> io::Error {
+        named(&self.source, error)
     }
+}
+
+/// `error` after the source that it is about.
+pub(crate) fn named(source: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{source}: {error}"))
 }
 
 /// The entries of the tree `id`.

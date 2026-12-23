@@ -37,7 +37,9 @@
 //! or `HEAD` for none, the full name of the ref it resolved through, or `-`
 //! for a commit, and the commit, and then `credentials` if fetching it
 //! needed your git credentials. Each repository and ref has one line, in the
-//! order the Agentfile first names them.
+//! order the Agentfile first names them. Another repository, which the entry
+//! of a plugin that a `PLUGIN` picks from its marketplace names, comes after
+//! the marketplace.
 //!
 //! ```text
 //! MODEL opus claude-opus-5-5

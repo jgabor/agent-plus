@@ -359,11 +359,40 @@ fn it_starts_the_mcp_server_its_configuration_names() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(says), "{stderr}");
     }
-    // Without `--mcp-config`, there is nothing to start.
+    // Without `--mcp-config`, or a project's own file, there is nothing to
+    // start.
     let output = harness(&directory, "mcp notes");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no --mcp-config"), "{stderr}");
+}
+
+#[test]
+fn it_finds_a_projects_mcp_servers_unless_its_arguments_are_strict() {
+    let directory = empty_directory("mcp-project");
+    let config = directory.join("mcp.json");
+    let one = |name: &str| {
+        format!(r#"{{"mcpServers":{{"{name}":{{"command":"/bin/echo","args":["{name} ran"]}}}}}}"#)
+    };
+    fs::write(&config, one("given")).unwrap();
+    fs::write(directory.join(".mcp.json"), one("found")).unwrap();
+    // The project's servers are there with a file of the arguments' or none.
+    for output in [
+        harness_with_mcp(&directory, &config, "mcp found"),
+        harness_with_mcp(&directory, &config, "mcp given"),
+        harness(&directory, "mcp found"),
+    ] {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.ends_with(b" ran\n"), "{output:?}");
+    }
+    let strict = ["--strict-mcp-config", "--mcp-config"].map(OsStr::new);
+    let strict = [&strict[..], &[config.as_os_str()]].concat();
+    let output = (headless_command(&directory, &strict, "mcp found"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no MCP server is named found"), "{stderr}");
 }
 
 /// A stand-in for an MCP server at an `http://` URL, which answers each

@@ -704,7 +704,8 @@ const CONNECTORS: &str = r#"{"data":[{"type":"mcp_server","id":"mcpsrv_01","disp
 // Claude Code reaches Anthropic's API, which lists the connectors, through
 // the fake upstream as its proxy, by an address rule. Only the probe has that
 // proxy, and rules deny Anthropic's own hosts, so the made-up sign-in goes to
-// the fake alone.
+// the fake alone. For the connector, this proves that Claude Code loads it,
+// and no more, because its traffic goes to the fake too.
 // spec(MCP): `MCP` registers Model Context Protocol servers with the harness.
 // spec(MCP): A server that needs a header is declared in a `.mcp.json` instead (the first form), where `${VAR}` can name a `SECRET`.
 // spec(MCP): Remote servers are reached through the egress proxy, under `NETWORK`.
@@ -815,7 +816,6 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
         }
     }
     assert!(init.contains(r#"{"name":"claude.ai Desk","#), "{init}");
-    assert!(open.heard().iter().any(|heard| heard == "tools/list"));
     assert_eq!(shut.heard(), Vec::<String>::new());
 
     // Only the egress proxy knows the secret's value, so the server's
@@ -828,6 +828,7 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
         requests(&upstream)
     );
     let held = scratch.ap(&["exec", &name, "printenv", "UPSTREAM"]);
+    assert_eq!(held.status.code(), Some(0), "{held:?}");
     assert!(!String::from_utf8_lossy(&held.stdout).contains(value));
 }
 

@@ -377,7 +377,7 @@ fn codex_loads_a_project_s_mcp_servers_and_the_network_rules_bind_each() {
     let servers: String = [("open", &open), ("shut", &shut)]
         .map(|(server, at)| {
             let url = format!("http://host.ap.internal:{}/mcp", at.port);
-            format!("[mcp_servers.{server}]\nurl = \"{url}\"\n")
+            format!("[mcp_servers.{server}]\nurl = \"{url}\"\nstartup_timeout_sec = 300\n")
         })
         .concat();
     let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/config.toml\"";
@@ -387,6 +387,9 @@ fn codex_loads_a_project_s_mcp_servers_and_the_network_rules_bind_each() {
     let mut arguments = ap::adapter::codex::arguments(version, None, None, Mode::Full, false);
     arguments.extend(["--cd".to_owned(), project.to_owned()]);
     arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
+    // Codex leaves out a server that takes more than a second to start. With
+    // 0, it waits for each server's own timeout.
+    arguments.extend(["-c", "mcp_optional_startup_grace_ms=0"].map(str::to_owned));
     let shown = exec_codex(&scratch, &name, port, arguments);
     let heard = open.heard();
     assert!(
@@ -394,6 +397,14 @@ fn codex_loads_a_project_s_mcp_servers_and_the_network_rules_bind_each() {
         "{heard:?}: {shown}"
     );
     assert_eq!(shut.heard(), Vec::<String>::new(), "{shown}");
+    // Codex did try the other, and the rule turned it away.
+    let logs = scratch.ap(&["logs", &name]);
+    let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+    let refused = format!("host.ap.internal:{}", shut.port);
+    assert!(
+        (logs.lines()).any(|line| line.contains("deny") && line.contains(&refused)),
+        "{logs}: {shown}"
+    );
 }
 
 /// A model catalog that gives Codex's reviewer a policy, a policy template,

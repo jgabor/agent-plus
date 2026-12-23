@@ -566,6 +566,11 @@ fn server(arguments: &[String], name: &str) -> Result<Value, String> {
         .map(|pair| pair[1].as_str());
     let strict = arguments.iter().any(|one| one == "--strict-mcp-config");
     let found = (!strict && Path::new(PROJECT_MCP).exists()).then_some(PROJECT_MCP);
+    if given.or(found).is_none() {
+        return Err(format!(
+            "there is no --mcp-config, and no {PROJECT_MCP}, to find an MCP server in"
+        ));
+    }
     for config in given.into_iter().chain(found) {
         let text =
             fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;

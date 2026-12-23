@@ -328,17 +328,11 @@ fn reads_the_claude_code_example() {
     );
 }
 
-// Which names a marketplace takes is `ap build`'s to say, so its checks prove
-// that a plugin in Agent Plugins' format is never one.
+// The checks of marketplaces prove which file each format has for one.
 // spec(PLUGIN): | Claude Code | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` |
 // spec(PLUGIN): | Codex | The Agent Plugins 1.0 `plugin.json` at the plugin root, with `.codex-plugin/plugin.json` as a fallback | `.agents/plugins/marketplace.json` |
 #[test]
 fn each_format_is_known_by_its_own_manifests() {
-    let marketplace = ".claude-plugin/marketplace.json";
-    assert_eq!(marketplace::Format::ClaudeCode.file(), marketplace);
-    let marketplace = ".agents/plugins/marketplace.json";
-    assert_eq!(marketplace::Format::Codex.file(), marketplace);
-
     let portable = root("p");
     let own = named("p");
     for target in ALL {
@@ -351,16 +345,9 @@ fn each_format_is_known_by_its_own_manifests() {
             assert_eq!((&*plugin.name, plugin.format), ("p", format), "{target:?}");
         }
     }
-    // Codex reads its own manifest only without the portable one.
-    let both = Source::new(&[
-        ("plugin.json", &root("portable")),
-        (".codex-plugin/plugin.json", &named("fallback")),
-    ]);
-    let plugin = both.plugin(Harness::Codex);
-    assert_eq!(plugin.name, "portable");
-    assert_eq!(plugin.format, Format::AgentPlugins);
 }
 
+// spec(PLUGIN): | Codex | The Agent Plugins 1.0 `plugin.json` at the plugin root, with `.codex-plugin/plugin.json` as a fallback | `.agents/plugins/marketplace.json` |
 #[test]
 fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
     let all = Source::new(&[

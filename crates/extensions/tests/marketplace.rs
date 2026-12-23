@@ -53,6 +53,9 @@ fn one(source: &str) -> String {
     format!(r#"{{"name": "m", "plugins": [{{"name": "p", "source": {source}}}]}}"#)
 }
 
+// The checks of plugins prove which manifests each format has.
+// spec(PLUGIN): | Claude Code | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` |
+// spec(PLUGIN): | Codex | The Agent Plugins 1.0 `plugin.json` at the plugin root, with `.codex-plugin/plugin.json` as a fallback | `.agents/plugins/marketplace.json` |
 #[test]
 fn each_format_has_its_own_file() {
     assert_eq!(Format::ClaudeCode.file(), ".claude-plugin/marketplace.json");

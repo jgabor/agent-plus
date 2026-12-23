@@ -44,8 +44,8 @@ impl Remote {
     }
 }
 
-/// Answers the one request on `stream`: a `POST` with the result of its MCP
-/// message, and any other with a 405, which says that the server opens no
+/// Answers the one request on `stream`: a `POST` of an MCP message with its
+/// result, and any other with a 405, which says that the server opens no
 /// stream of its own.
 fn answer(stream: TcpStream, heard: &Mutex<Vec<String>>) -> io::Result<()> {
     stream.set_read_timeout(Some(QUIET))?;

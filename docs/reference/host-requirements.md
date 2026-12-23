@@ -16,12 +16,13 @@ walks through the same checks as you set up.
 |---|---|---|
 | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
 | macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
-| Linux arm64 | next | Read and write access to `/dev/kvm` |
-| Windows x86_64 | next | Windows Hypervisor Platform turned on |
-| macOS on Intel | not planned | |
 
-Agent+ has no release yet. v0.1.0, the first release, will support the
-two hosts marked with it.
+Agent+ has no release yet. v0.1.0, the first release, will support these
+two hosts.
+
+After v0.1.0, `ap` will run on two more hosts. Linux arm64 will need read
+and write access to `/dev/kvm`, and Windows x86_64 will need Windows
+Hypervisor Platform turned on. Support for macOS on Intel isn't planned.
 
 On Linux, this prints `ok` when your user can use KVM:
 

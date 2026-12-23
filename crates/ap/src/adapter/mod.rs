@@ -2458,4 +2458,28 @@ mod tests {
             assert!(!antigravity.read_model);
         }
     }
+
+    // spec(ap trace): A replay under Antigravity starts none of the agent's MCP servers.
+    #[test]
+    fn a_replay_of_antigravity_reads_its_sessions_and_not_its_configuration() {
+        let replay = super::replay(Harness::Antigravity, false, false, None, |_| false).unwrap();
+        let option = |name: &str| {
+            let value = (replay.argv.iter())
+                .find_map(|argument| std::str::from_utf8(argument).unwrap().strip_prefix(name));
+            value.unwrap_or_else(|| panic!("no {name} in {replay:?}"))
+        };
+        // Antigravity starts the servers that it finds in `config` there, and
+        // nothing can make a directory in `/proc`.
+        let gemini = option("--gemini-dir=");
+        assert_eq!(parts(gemini)[0], "proc");
+        // It takes the other directory from that one, and finds in it the
+        // sessions and the settings of the run.
+        let data = format!("{gemini}/{}", option("--app-data-dir="));
+        for (path, name) in [
+            (antigravity::SESSIONS, "conversations"),
+            (antigravity::SETTINGS, "settings.json"),
+        ] {
+            assert_eq!(parts(&format!("{data}/{name}")), parts(path));
+        }
+    }
 }

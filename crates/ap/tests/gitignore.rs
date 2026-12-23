@@ -112,7 +112,7 @@ fn agrees(name: &str, tree: Tree) {
     let mut all = Vec::new();
     paths(&root, Path::new(""), &mut all);
     let want = oracle(&root, &all);
-    let ignore = Gitignore::load(&root).unwrap();
+    let ignore = Gitignore::load(&root, std::iter::empty()).unwrap();
     let got: Vec<PathBuf> = all
         .iter()
         .filter(|(path, is_dir)| ignore.is_ignored(path, *is_dir))
@@ -391,7 +391,7 @@ fn a_nul_ends_a_pattern() {
 fn a_leading_dot_component_is_the_root() {
     let root = scratch("dot");
     build(&root, &[(".gitignore", "/secret\n*\n!keep\n")]);
-    let ignore = Gitignore::load(&root).unwrap();
+    let ignore = Gitignore::load(&root, std::iter::empty()).unwrap();
     assert!(ignore.is_ignored(Path::new("./secret"), false));
     assert!(!ignore.is_ignored(Path::new("./keep"), false));
 }
@@ -407,7 +407,7 @@ fn names_that_are_not_utf8() {
     let mut all = Vec::new();
     paths(&root, Path::new(""), &mut all);
     let want = oracle(&root, &all);
-    let ignore = Gitignore::load(&root).unwrap();
+    let ignore = Gitignore::load(&root, std::iter::empty()).unwrap();
     let got: Vec<PathBuf> = all
         .iter()
         .filter(|(path, is_dir)| ignore.is_ignored(path, *is_dir))

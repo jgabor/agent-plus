@@ -227,6 +227,11 @@ impl Records {
         Some(())
     }
 
+    /// Each path the agent changed, and some of them twice.
+    fn touched(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        (self.bases.keys().chain(self.entries.keys())).map(Vec::as_slice)
+    }
+
     /// What the agent sees at `path`, as the share server shows it.
     fn view(&self, path: &[u8]) -> View<'_> {
         let above = parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1);
@@ -272,7 +277,7 @@ fn time(word: &[u8]) -> Option<i128> {
 }
 
 /// Each directory above `path`, from the root's first down.
-fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     (path.iter().enumerate())
         .filter(|(_, byte)| **byte == b'/')
         .map(|(at, _)| &path[..at])
@@ -1185,7 +1190,9 @@ impl Share<'_> {
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;
         let ignore = match host.stat(b".")? {
-            Some(metadata) if metadata.is_dir() && !one_file => Gitignore::load(directory)?,
+            Some(metadata) if metadata.is_dir() && !one_file => {
+                Gitignore::load(directory, records.touched())?
+            }
             _ => Gitignore::default(),
         };
         let repository = !one_file && host.stat(b".git")?.is_some_and(|m| m.is_dir());
@@ -1304,7 +1311,7 @@ impl Share<'_> {
         }
         let ignore = match one_file {
             true => Gitignore::default(),
-            false => Gitignore::load(directory)?,
+            false => Gitignore::load(directory, records.touched())?,
         };
         let mut applied = Applied {
             text: Vec::new(),

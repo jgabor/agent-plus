@@ -1818,10 +1818,13 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
     if !inside("a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer") {
         return;
     }
-    // The proxy refuses a name's connection to loopback.
+    // The proxy refuses a name's connection to loopback, so these are routed
+    // there. The kernel finishes adding an IPv6 address to an interface only
+    // after `ip` ends, but a route is there at once.
+    std::fs::write("/proc/sys/net/ipv6/ip_nonlocal_bind", "1").unwrap();
     for address in V6.into_iter().chain([V4]) {
         let added = Command::new("ip")
-            .args(["addr", "add", &address.to_string(), "dev", "lo"])
+            .args(["route", "add", "local", &address.to_string(), "dev", "lo"])
             .status();
         assert!(
             added.as_ref().is_ok_and(|added| added.success()),

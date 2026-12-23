@@ -161,7 +161,12 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
 // spec(SEAL): For a PKCS#8 file, an encrypted `ssh-rsa` `PEM` one, or another cipher, the error says instead that `ssh-keygen -p` rewrites the file.
 #[test]
 fn a_private_key_in_a_format_that_does_not_work_can_be_rewritten() {
-    for name in ["ed25519_chacha", "rsa_pem_locked", "rsa_pkcs8"] {
+    for name in [
+        "ed25519_chacha",
+        "rsa_pem_locked",
+        "rsa_pkcs8",
+        "rsa_pkcs8_locked",
+    ] {
         let error = private(name, Some(PASSPHRASE)).err().unwrap();
         assert_eq!(
             error.to_string(),

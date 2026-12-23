@@ -6,134 +6,13 @@
     expect(dead_code, reason = "the tests that build `ap` need Linux")
 )]
 
+use checkout::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "common/dist.rs"]
+mod checkout;
 mod common;
-
-/// Uses `noted`, and in ways that leave nothing in the binary, three crates
-/// with no license text.
-const AP: &str = r#"[package]
-name = "ap"
-version = "0.2.0"
-edition = "2024"
-license = "Apache-2.0"
-
-[dependencies]
-noted = { path = "../../others/noted" }
-macros = { path = "../../others/macros" }
-
-[build-dependencies]
-builds = { path = "../../others/builds" }
-
-[dev-dependencies]
-tests = { path = "../../others/tests" }
-"#;
-const MAIN: &str = "fn main() {\n    println!(\"{}\", noted::name());\n}\n";
-const NOTED: &str = "Copyright 2026 The noted authors. Keep this notice.\n";
-const TAKEN: &str = "Copyright 2020 The authors noted took a table from.\n";
-/// What each checkout's own license says, which stands in for Apache-2.0's.
-const LICENSE: &str = "The license of this checkout.\n";
-const MUSL: &str = "Copyright 2005 The musl authors.\n";
-const COMMITTED: &str = "2026-01-02T03:04:05Z";
-const NAME: &str = "ap-0.2.0-x86_64-unknown-linux-musl";
-
-struct Checkout(PathBuf);
-
-impl Checkout {
-    /// A checkout with one commit, where `files` are written over the rest.
-    fn new(name: &str, files: &[(&str, &str)]) -> Checkout {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("dist")
-            .join(name);
-        if parent.exists() {
-            fs::remove_dir_all(&parent).unwrap();
-        }
-        let checkout = Checkout(parent.join("repo"));
-        let bare = |name: &str| format!("{}license = \"MIT\"\n", common::manifest(name));
-        let macros = format!("{}\n[lib]\nproc-macro = true\n", bare("macros"));
-        let ours = [
-            ("LICENSE", LICENSE),
-            ("harness/licenses/musl-1.2.5.txt", MUSL),
-            ("crates/ap/Cargo.toml", AP),
-            ("crates/ap/build.rs", "fn main() {}\n"),
-            ("others/noted/Cargo.toml", &bare("noted")),
-            (
-                "others/noted/src/lib.rs",
-                "pub fn name() -> &'static str {\n    \"noted\"\n}\n",
-            ),
-            ("others/noted/LICENSE-MIT", NOTED),
-            ("others/noted/table/COPYING", TAKEN),
-            ("others/noted/tests/data/LICENSE", "For a test's data.\n"),
-            ("others/macros/Cargo.toml", &macros),
-            ("others/macros/src/lib.rs", ""),
-            ("others/builds/Cargo.toml", &bare("builds")),
-            ("others/builds/src/lib.rs", ""),
-            ("others/tests/Cargo.toml", &bare("tests")),
-            ("others/tests/src/lib.rs", ""),
-        ];
-        common::workspace(&checkout.0, MAIN, ours.iter().chain(files));
-        checkout.git(&["init", "-q", "-b", "main"]);
-        checkout.git(&["add", "-A"]);
-        let commit = checkout
-            .command("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(["commit", "-q", "-m", "change"])
-            .env("GIT_COMMITTER_DATE", COMMITTED)
-            .status()
-            .unwrap();
-        assert!(commit.success());
-        checkout
-    }
-
-    /// Another checkout of the same commit, at `path` beside this one.
-    fn again(&self, path: &str) -> Checkout {
-        let other = self.0.with_file_name(path);
-        self.git(&["clone", "-q", ".", other.to_str().unwrap()]);
-        Checkout(other)
-    }
-
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
-        command
-            .current_dir(&self.0)
-            .env("CARGO_HOME", common::cargo_home())
-            .env("PATH", common::path(&[]))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("XTASK_ACTIVITY_HELD");
-        command
-    }
-
-    #[track_caller]
-    fn git(&self, args: &[&str]) {
-        let output = self.command("git").args(args).output().unwrap();
-        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
-    }
-
-    fn dist(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_xtask"))
-            .arg("dist")
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    /// A file that `dist` wrote.
-    fn wrote(&self, name: &str) -> PathBuf {
-        self.0.join("target/dist").join(name)
-    }
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 /// Refused, saying `message`, before anything was built.
 #[track_caller]
@@ -142,6 +21,14 @@ fn assert_refused(checkout: &Checkout, output: &Output, message: &str) {
     assert_eq!(stdout(output), "");
     assert!(stderr(output).contains(message), "{}", stderr(output));
     assert!(!checkout.0.join("target").exists());
+}
+
+/// The repository's `install.sh`, with what makes it the one of `tag`.
+fn installer(tag: &str, digest: &str) -> String {
+    let empty = "\ntag=\nversion=\nlinux=\n";
+    assert_eq!(INSTALLER.matches(empty).count(), 1);
+    let filled = format!("\ntag={tag}\nversion=0.2.0\nlinux={digest}\n");
+    INSTALLER.replace(empty, &filled)
 }
 
 #[cfg(target_os = "linux")]
@@ -166,6 +53,7 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
         .output()
         .unwrap();
     assert!(checked.status.success(), "{}", stderr(&checked));
+    assert_eq!(one.installer(), installer("v0.2.0", digest));
 
     // Another path, a stricter umask, and later files.
     let two = one.again("deeper/copy");
@@ -181,6 +69,7 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
         fs::read(&archive).unwrap() == fs::read(two.wrote(&format!("{NAME}.tar.gz"))).unwrap(),
         "the archives differ"
     );
+    assert_eq!(two.installer(), installer("v0.2.0-rc.1", digest));
 
     let listing = Command::new("tar")
         .args(["-tvz", "--numeric-owner", "--full-time", "--utc", "-f"])

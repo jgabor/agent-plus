@@ -456,7 +456,7 @@ export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
         &scratch,
         &format!(
             "ADD ./opencode.json ~/later.json\n\
-             ADD ./later.js ~/later.js\n\
+             ADD ./later.js ~/later/index.js\n\
              ADD ./own.md ~/.opencode/commands/own.md\n\
              {UPSTREAM_LINES}MODEL fake/fake#no-such-variant\n"
         ),
@@ -475,14 +475,10 @@ export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
     assert_eq!(api_list(&scratch, &name, "/api/model"), []);
     let exec = |script: &str| scratch.ap(&["exec", &name, "sh", "-c", script]).status;
     // OpenCode loads the adapter's plugin again after a project's new one.
-    // It loads one only when it sees the copy, so this copies it until then.
-    let copy = "mkdir -p .opencode/plugins && cp later.js .opencode/plugins";
+    let plugins = r#"echo '{"plugins":["/home/agent/later"]}' > .opencode/opencode.json"#;
+    assert_eq!(exec(plugins).code(), Some(0));
     run.wait_until("OpenCode to load its plugins again", WITHIN, |_| {
-        let loaded = exec("test -f /tmp/later").success();
-        if !loaded {
-            assert_eq!(exec(copy).code(), Some(0));
-        }
-        loaded
+        exec("test -f /tmp/later").success()
     });
     assert_eq!(exec("cp later.json opencode.json").code(), Some(0));
     reaches(&mut run, &upstream, ("exit", ""), ("fake", None));

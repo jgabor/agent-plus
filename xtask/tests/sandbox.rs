@@ -1875,11 +1875,11 @@ HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
 const MACHINE: [(&str, &str); 10] = [
     (
         "systemd-run",
-        "echo \"$*\" > \"$d/scope\"; echo $$ > \"$d/scope.pid\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
+        "echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
     ),
     (
         "systemctl",
-        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -TERM -s \"$(cat \"$d/scope.pid\")\" ;;\nesac",
+        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -TERM -s $(cat \"$d/session\") ;;\nesac",
     ),
     (
         "free",
@@ -2225,7 +2225,7 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
 fn a_vm_lost_halfway_sends_the_command_on_to_boat() {
     let machine = Machine::new("vm-lost");
     let mut xtask = machine.hold(&["gate", "--sandbox"]);
-    let session = machine.read("scope.pid");
+    let session = machine.read("session");
     let mut kill = Command::new("pkill");
     let killed = kill.args(["-KILL", "-s", session.trim()]).status().unwrap();
     assert!(killed.success());

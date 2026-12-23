@@ -41,11 +41,13 @@ fn agent(harness: Harness, version: &str) -> Agent {
     }
 }
 
+// spec(AGENT): | `claude` | Claude Code |
 #[test]
 fn agent_claude_is_the_claude_code_harness() {
     assert_eq!(settings("AGENT claude\n").agent.harness, Harness::Claude);
 }
 
+// spec(AGENT): | `codex` | OpenAI Codex CLI |
 #[test]
 fn agent_codex_is_the_codex_harness() {
     assert_eq!(settings("AGENT codex\n").agent.harness, Harness::Codex);

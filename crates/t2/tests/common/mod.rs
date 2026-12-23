@@ -568,8 +568,9 @@ const ENDS_WITHIN: Duration = Duration::from_secs(600);
 /// How long the VM may take to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
 
-/// How long the fake upstream may run, in seconds.
-const UPSTREAM_TIMEOUT: &str = "1200";
+/// How long the fake upstream may run, in seconds: a guard for a run that
+/// hangs, far past seven starts of a harness on a loaded machine.
+const UPSTREAM_TIMEOUT: &str = "3600";
 
 /// Starts the fake upstream in `directory`, and returns it with the port
 /// its HTTPS listener took.

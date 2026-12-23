@@ -1261,7 +1261,7 @@ fn a_file_that_replaces_a_removed_one_syncs_nothing() {
     for name in names {
         guest.create(1, name, 0).unwrap();
     }
-    guest.mkdir(1, b"dir").unwrap();
+    guest.mkdir(1, b"made").unwrap();
     let (z, handle) = guest.create(1, b"z", 0).unwrap();
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     log.take();
@@ -1284,8 +1284,8 @@ fn a_file_that_replaces_a_removed_one_syncs_nothing() {
     let expected: Vec<_> = steps.chain(["sync records", "sync tree/z"]).collect();
     assert_eq!(log.take(), expected);
 
-    assert_eq!(guest.remove(RMDIR, 1, b"dir"), 0);
-    guest.create(1, b"dir", 0).unwrap();
+    assert_eq!(guest.remove(RMDIR, 1, b"made"), 0);
+    guest.create(1, b"made", 0).unwrap();
     assert_eq!(log.take(), ["step", "step", "sync records"]);
 }
 

@@ -1,10 +1,12 @@
 //! Which issues can be taken, and taking one. HARNESS.md defines the states.
 
 use crate::forge::{Comment, Forge, Gh, Issue, LISTED_COMMENTS};
-use crate::json::quoted;
+use crate::json::{self, Json, quoted};
 use crate::merge::changing_worktrees;
 use crate::{Problem, Verdict, base, lock, remove, workspace};
 use std::collections::HashSet;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +33,8 @@ pub fn seconds(stamp: &str) -> Option<i64> {
     let mut time = time.split(':').map(str::parse::<i64>);
     let (hour, minute) = (time.next()?.ok()?, time.next()?.ok()?);
     let second = time.next().unwrap_or(Ok(0)).ok()?;
-    if !(1..=12).contains(&month)
+    if !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
         || !(1..=31).contains(&day)
         || !(0..24).contains(&hour)
         || !(0..60).contains(&minute)
@@ -330,6 +333,7 @@ impl Host {
         })
     }
 
+    /// How many workers run here when no setting is in force.
     fn worker_slots(self) -> usize {
         match self {
             Host::Linux => 10,
@@ -354,6 +358,93 @@ impl Host {
             )),
         }
     }
+}
+
+/// The file in the shared `xtask` directory that holds the number of workers
+/// that `workers` set last, as `workers` prints it.
+const WORKERS: &str = "workers";
+
+/// How many workers run on this machine, and until when, if someone set it.
+struct Workers {
+    count: usize,
+    until: Option<i64>,
+}
+
+impl Workers {
+    /// The number in force. A setting whose time is over counts as none, and
+    /// so does one that can't be read, which this says on stderr.
+    fn here(root: &Path, host: Host, now: i64) -> Result<Workers, Problem> {
+        let usual = Workers {
+            count: host.worker_slots(),
+            until: None,
+        };
+        let path = lock::directory_path(root)?.join(WORKERS);
+        let read = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(usual),
+            Err(e) => Err(e.to_string()),
+            Ok(text) => Workers::parse(&text).ok_or(format!("it holds `{}`", text.trim())),
+        };
+        Ok(match read {
+            Ok(set) if set.until > Some(now) => set,
+            Ok(_) => usual,
+            Err(why) => {
+                eprintln!(
+                    "note: the number of workers set in {} can't be read, so it is {}: {why}",
+                    path.display(),
+                    usual.count
+                );
+                usual
+            }
+        })
+    }
+
+    fn parse(text: &str) -> Option<Workers> {
+        let set = json::parse(text).ok()?;
+        Some(Workers {
+            count: usize::try_from(set.get("workers")?.as_u64()?).ok()?,
+            until: Some(set.get("until").and_then(Json::as_str).and_then(seconds)?),
+        })
+    }
+
+    fn render(&self) -> String {
+        let until = self.until.map_or("null".to_string(), |u| quoted(&stamp(u)));
+        format!("{{\"workers\":{},\"until\":{until}}}\n", self.count)
+    }
+}
+
+/// Prints the number of workers in force on this machine, after setting it to
+/// a count until a time, if given both.
+pub fn run_workers(set: Option<(&str, &str)>) -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let now = now_seconds()?;
+    if let Some((count, until)) = set {
+        let count = count.parse().map_err(|_| {
+            Problem(format!(
+                "`workers` takes a number of workers, but got `{count}`"
+            ))
+        })?;
+        // A stamp stops at the minute.
+        let until = seconds(until)
+            .map(|until| until - until.rem_euclid(60))
+            .filter(|until| *until > now)
+            .ok_or_else(|| {
+                Problem(format!(
+                    "`workers --until` takes a time to come, such as `{}`, but got `{until}`",
+                    stamp(now + 86400)
+                ))
+            })?;
+        let set = Workers {
+            count,
+            until: Some(until),
+        };
+        let directory = lock::directory(&root)?;
+        let new = directory.join(format!("{WORKERS}.{}", std::process::id()));
+        fs::write(&new, set.render())
+            .and_then(|()| fs::rename(&new, directory.join(WORKERS)))
+            .map_err(|e| Problem(format!("couldn't set the number of workers: {e}")))?;
+    }
+    print!("{}", Workers::here(&root, Host::here()?, now)?.render());
+    Ok(Verdict::Pass)
 }
 
 /// Everything the states are worked out from.
@@ -577,13 +668,14 @@ fn next(
     forge: &dyn Forge,
     now: i64,
     host: Host,
+    slots: usize,
     branches: &[LocalBranch],
     excluded: &HashSet<u64>,
 ) -> Result<Vec<Entry>, Problem> {
     let view = View::read_for_next(forge, now, host)?;
     let states = view.states()?;
     let (mut taken, held) = view.held(&states);
-    let free = host.worker_slots().saturating_sub(held);
+    let free = slots.saturating_sub(held);
     let mut entries = Vec::new();
     for (issue, state) in &states {
         if entries.len() == free {
@@ -703,10 +795,13 @@ pub fn run_next(excluded: &[&str]) -> Result<Verdict, Problem> {
     let changing = changing_worktrees(&root)?;
     base::git_text(&root, &["worktree", "prune"])?;
     drop(changing);
+    let now = now_seconds()?;
+    let host = Host::here()?;
     let entries = next(
         &Gh::new(&root),
-        now_seconds()?,
-        Host::here()?,
+        now,
+        host,
+        Workers::here(&root, host, now)?.count,
         &local_branches(&root)?,
         &skip,
     )?;
@@ -1056,6 +1151,7 @@ mod tests {
 
     const OWNER: &str = "owner";
     const NOW: i64 = 60_000_000;
+    const SLOTS: usize = 10;
     const TOUCHES: &str = "## Touches\n`crates/a`\n";
 
     type Interference = Box<dyn Fn(&mut Vec<Issue>)>;
@@ -1270,6 +1366,7 @@ mod tests {
             "2026-11-09-01T14:00Z",
             "2026-11-09T14:00:60Z",
             "2026-11-09T14:00:00:00Z",
+            "999999999999999-01-01T00:00Z",
         ] {
             assert_eq!(seconds(text), None, "{text}");
         }
@@ -1308,7 +1405,7 @@ mod tests {
             other.number = 2;
             other.body = format!("## Touches\n`{held}`\n");
             let forge = Fake::new(vec![mine, other]);
-            let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
+            let entries = next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap();
             assert_eq!(
                 entries.iter().any(|e| e.issue == 7),
                 claimable,
@@ -1650,7 +1747,7 @@ mod tests {
         assert!(fresh.body_of(100).contains("**State:** working"));
         assert_eq!(fresh.writes(), ["post 7", "label 7 in-progress"]);
         assert_eq!(
-            next(&fresh, NOW, Host::Linux, &[], &HashSet::new()).unwrap(),
+            next(&fresh, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap(),
             []
         );
         // Not parked beside `in-progress`, so it becomes abandoned once the lease expires.
@@ -1658,6 +1755,7 @@ mod tests {
             &fresh,
             NOW + 12 * 3600 + 60,
             Host::Linux,
+            SLOTS,
             &[],
             &HashSet::new(),
         )
@@ -1728,7 +1826,7 @@ mod tests {
         };
         let stays_abandoned = |forge: &Fake| {
             assert_eq!(forge.body_of(40), earlier);
-            let entries = next(forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
+            let entries = next(forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].issue, 7);
             assert_eq!(entries[0].branch.as_deref(), Some("b"));
@@ -1830,7 +1928,7 @@ mod tests {
         let mut forge = Fake::new(vec![parked]);
         forge.branch_date = Some(stamp(NOW - 7200));
         assert_eq!(
-            next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap(),
+            next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap(),
             []
         );
 
@@ -1841,7 +1939,7 @@ mod tests {
             name: name.to_string(),
             worktree: Some(format!("/w/{name}")),
         });
-        let entries = next(&forge, NOW, Host::Linux, &branches, &HashSet::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, SLOTS, &branches, &HashSet::new()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(entries[0].worktree.as_deref(), Some("/w/b"));
@@ -1865,7 +1963,7 @@ mod tests {
         comments.push(comment(500, OWNER, &status_of("parked", NOW - 60, "old")));
         let mut forge = Fake::new(vec![issue(comments)]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
     }
 
@@ -1881,7 +1979,7 @@ mod tests {
         blocked.body.push_str("\nBlocked by #3.\n");
         let forge = Fake::new(vec![blocker, blocked]);
         let listed = || {
-            next(&forge, NOW, Host::Linux, &[], &HashSet::new())
+            next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new())
                 .unwrap()
                 .len()
         };
@@ -1899,7 +1997,7 @@ mod tests {
             comment(41, OWNER, &loser),
         ])]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(update(&forge, "won", &winner), Ok(40));
     }
@@ -1911,7 +2009,7 @@ mod tests {
             OWNER,
             &status_of("parked", NOW - 3600, "old"),
         )])]);
-        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, SLOTS, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch, None);
         assert!(matches!(try_claim_on(&forge, "7-x"), Claim::Won { .. }));
     }
@@ -2081,7 +2179,7 @@ mod tests {
         let forge = Fake::new(vec![issue(vec![])]);
         let listed = || {
             let branches = local_branches(&main).unwrap();
-            let entry = next(&forge, NOW, Host::Linux, &branches, &HashSet::new())
+            let entry = next(&forge, NOW, Host::Linux, SLOTS, &branches, &HashSet::new())
                 .unwrap()
                 .remove(0);
             (entry.branch, entry.worktree)

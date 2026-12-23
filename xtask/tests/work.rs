@@ -733,10 +733,7 @@ fn an_abandoned_issue_does_not_hold_its_paths() {
 
 #[test]
 fn entries_are_in_number_order_up_to_the_free_slots() {
-    let issues: Vec<String> = (5..17)
-        .rev()
-        .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
-        .collect();
+    let issues: Vec<String> = twelve().into_iter().rev().collect();
     assert_eq!(listed("slots-free", &issues), (5..15).collect::<Vec<_>>());
 
     let mut one_held = issues.clone();
@@ -758,6 +755,113 @@ fn entries_are_in_number_order_up_to_the_free_slots() {
     let mut full = issues;
     full.extend(held(10));
     assert_eq!(listed("slots-full", &full), Vec::<u64>::new());
+}
+
+/// Twelve issues that don't overlap, two more than Linux has slots for.
+fn twelve() -> Vec<String> {
+    (5..17)
+        .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
+        .collect()
+}
+
+impl Repo {
+    /// What `workers` prints, for arguments that it takes.
+    fn workers(&self, args: &[&str]) -> String {
+        let output = self.xtask(&[&["workers"], args].concat());
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        stdout(&output)
+    }
+
+    /// Replaces the setting that `workers` keeps for every worktree.
+    fn write_workers(&self, setting: &str) {
+        common::write(&self.root, ".git/xtask/workers", setting);
+    }
+}
+
+#[test]
+fn with_no_setting_each_host_has_its_own_number_of_workers() {
+    let repo = Repo::new("workers-none", &[]);
+    assert_eq!(repo.workers(&[]), "{\"workers\":10,\"until\":null}\n");
+    repo.set_host("Darwin");
+    assert_eq!(repo.workers(&[]), "{\"workers\":2,\"until\":null}\n");
+}
+
+#[test]
+fn a_set_number_of_workers_holds_in_every_worktree() {
+    let repo = Repo::new("workers-set", &twelve());
+    let set = format!("{{\"workers\":20,\"until\":\"{LIVE}\"}}\n");
+    assert_eq!(repo.workers(&["20", "--until", LIVE]), set);
+    assert_eq!(repo.numbers(), (5..17).collect::<Vec<_>>());
+
+    let worktree = repo.add_worktree("other");
+    fs::copy(repo.root.join("Cargo.toml"), worktree.join("Cargo.toml")).unwrap();
+    let shown = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("workers")
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&shown), set, "{}", stderr(&shown));
+
+    // A later setting replaces it, and can be lower than the usual number.
+    repo.workers(&["1", "--until", LIVE]);
+    assert_eq!(repo.numbers(), vec![5]);
+    repo.workers(&["0", "--until", LIVE]);
+    assert_eq!(repo.numbers(), Vec::<u64>::new());
+}
+
+#[test]
+fn a_number_of_workers_whose_time_is_over_counts_as_none() {
+    let repo = Repo::new("workers-over", &twelve());
+    repo.write_workers(&format!("{{\"workers\":1,\"until\":\"{EXPIRED}\"}}\n"));
+    assert_eq!(repo.workers(&[]), "{\"workers\":10,\"until\":null}\n");
+    assert_eq!(stderr(&repo.xtask(&["next"])), "");
+    assert_eq!(repo.numbers(), (5..15).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_number_of_workers_that_can_not_be_read_counts_as_none_and_is_reported() {
+    let repo = Repo::new("workers-unreadable", &twelve());
+    let no_number = format!("{{\"until\":\"{LIVE}\"}}");
+    for setting in [
+        "",
+        "20",
+        "{\"workers\":20}",
+        "{\"workers\":20,\"until\":\"Monday\"}",
+        "{\"workers\":20,\"until\":\"999999999999999-01-01T00:00Z\"}",
+        &no_number,
+    ] {
+        repo.write_workers(setting);
+        for command in ["next", "workers"] {
+            let output = repo.xtask(&[command]);
+            assert_eq!(output.status.code(), Some(0), "{setting}");
+            let said = stderr(&output);
+            assert!(said.contains("can't be read"), "{setting}: {said}");
+        }
+        assert_eq!(repo.numbers(), (5..15).collect::<Vec<_>>(), "{setting}");
+    }
+}
+
+#[test]
+fn workers_rejects_bad_arguments_and_keeps_the_setting() {
+    let repo = Repo::new("workers-args", &[]);
+    let set = repo.workers(&["3", "--until", LIVE]);
+    for args in [
+        &["workers", "20"][..],
+        &["workers", "20", "--until"][..],
+        &["workers", "20", "--until", LIVE, "extra"][..],
+        &["workers", "many", "--until", LIVE][..],
+        &["workers", "-1", "--until", LIVE][..],
+        &["workers", "20", "--until", "Monday"][..],
+        &["workers", "20", "--until", EXPIRED][..],
+    ] {
+        let output = repo.xtask(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let said = stderr(&output);
+        assert!(said.contains("`workers"), "{args:?}: {said}");
+    }
+    assert_eq!(repo.workers(&[]), set);
 }
 
 #[test]

@@ -155,16 +155,19 @@ Drafter targets, in order:
    abandoned issue, which is still in progress, so count each issue once:
 
    ```sh
-   mkdir -p target
-   cargo xtask next > target/next.json
+   mkdir -p target &&
+   cargo xtask workers > target/workers.json &&
+   cargo xtask next > target/next.json &&
    gh issue list --state open --label in-progress --limit 1000 \
      --json number,labels --jq 'map(select(all(.labels[];
-     .name != "host:macos")) | .number)' > target/held.json
-   jq -s '.[0] + (.[1] | map(.issue)) | unique | length' \
-     target/held.json target/next.json
+     .name != "host:macos")) | .number)' > target/held.json &&
+   jq -s '{count: (.[0] + (.[1] | map(.issue)) | unique | length),
+     slots: .[2].workers}' \
+     target/held.json target/next.json target/workers.json
    ```
 
-   If the count is 10 or more, say so and stop.
+   If it doesn't exit 0, report the error and stop. `slots` is the number of
+   workers in force. If `count` is `slots` or more, say so and stop.
 6. Find the parent: the open issue that has an `auto:*` label, no
    `answer-needed` label, and a line in its body that reads `Milestone:
    <name>.`, with your milestone's name. Don't use `--search`, because
@@ -432,9 +435,9 @@ Drafter targets, in order:
     Add `host:macos` to no other issue, such as a blocker from step 1, and
     never to one that you filed or adopted earlier, because the worker on the
     Mac removes the label when it hands the issue to Linux.
-11. File or adopt at most the smaller of 10 minus the sum from step 5, and 5
-    minus the count from step 7. File each new one as a sub-issue of the
-    parent, with `gh issue create --parent <parent>`. Follow Issues in
+11. File or adopt at most the smaller of `slots` minus `count`, both from step
+    5, and 5 minus the count from step 7. File each new one as a sub-issue of
+    the parent, with `gh issue create --parent <parent>`. Follow Issues in
     AGENTS.md:
     - One issue is one problem and one PR.
     - `Definition of done` names the journey step, the budget, or the exact SPEC

@@ -38,9 +38,11 @@ $releases/latest/download/install.sh"
   name=ap-$version-$target
   bin=$HOME/.local/bin
   new=$bin/.ap.$$
+  [ ! -d "$bin/ap" ] || fail "nothing was installed, because $bin/ap is a \
+directory"
   work=$(mktemp -d)
   trap 'rm -rf "$work" "$new"' EXIT
-  trap 'exit 1' HUP INT TERM
+  trap 'exit 1' HUP INT PIPE TERM
 
   echo "Downloading ap $version for $target"
   curl -fsSL -o "$work/archive" "$releases/download/$tag/$name.tar.gz" ||

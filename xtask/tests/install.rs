@@ -287,6 +287,30 @@ fn a_bad_download_leaves_the_ap_you_had() {
 }
 
 #[test]
+fn an_archive_that_unpacks_in_part_leaves_the_ap_you_had() {
+    let (archive, script) = &*RELEASE;
+    let server = Server::sending(archive, archive.len());
+    let user = User::with_ap("part");
+    user.fake("tar", "echo half; echo 'no space' >&2; exit 1");
+    let output = user.pipes(script, &server, &[]);
+    user.assert_refused(&output, "no space");
+}
+
+#[test]
+fn a_directory_in_the_place_of_ap_is_refused() {
+    let (_, script) = &*RELEASE;
+    let server = Server::new(Vec::new());
+    let user = User::new("directory");
+    fs::create_dir_all(user.bin().join("ap")).unwrap();
+    let output = user.pipes(script, &server, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let why = "nothing was installed, because ";
+    assert!(stderr(&output).contains(why), "{}", stderr(&output));
+    assert!(user.files().is_empty());
+    user.assert_no_work();
+}
+
+#[test]
 fn a_script_that_ends_early_installs_nothing() {
     let (archive, script) = &*RELEASE;
     let server = Server::sending(archive, archive.len());

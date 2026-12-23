@@ -1271,10 +1271,12 @@ release's copy: the tag it was given, or `v` and the version without one, and
 the digest of the archive it built. The Mac's digest stays empty until `dist`
 builds that archive. The copy downloads the archive from the GitHub release
 with that tag. When the digest is right, it puts `ap` in `~/.local/bin`, over
-one that is there. On any failure, it exits with an error, and leaves the `ap`
-that was there. It runs in any POSIX `sh`, and needs `curl` and `tar`. To
-install from another server, such as a local one in a test, change the one
-URL in the script.
+one that is there. It edits no startup file of your shell. When that directory
+isn't on your `PATH`, it prints the line to add. On any failure, it exits with
+an error, and leaves the `ap` that was there. It runs in any POSIX `sh`, and
+needs only `curl` and `tar` beyond what both hosts have. To install from
+another server, such as a local one in a test, change the one URL in the
+script.
 
 A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code

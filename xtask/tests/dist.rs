@@ -8,7 +8,9 @@
 
 use checkout::*;
 use std::fs;
-use std::process::{Command, Output};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::Output;
 
 #[path = "common/dist.rs"]
 mod checkout;

@@ -4101,6 +4101,50 @@ mod tests {
     }
 
     #[test]
+    fn the_fetch_before_the_slot_moves_only_refs_of_its_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/early-fetch");
+        let _ = fs::remove_dir_all(&directory);
+        let remote = directory.join("remote");
+        let root = directory.join("root");
+        let git = |at: &Path, args: &[&str]| git_text(at, args).unwrap().trim().to_string();
+        for repository in [&remote, &root] {
+            fs::create_dir_all(repository).unwrap();
+            git(repository, &["init", "-q"]);
+        }
+        let tree = git(&remote, &["write-tree"]);
+        let commit = |branch: &str, message: &str| {
+            let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let commit = ["commit-tree", "-m", message, &tree];
+            let made = git(&remote, &[&names[..], &commit].concat());
+            git(
+                &remote,
+                &["update-ref", &format!("refs/heads/{branch}"), &made],
+            );
+            made
+        };
+        commit("main", "old main");
+        commit("branch", "old branch");
+        // `remote add` configures the default `remote.origin.fetch`.
+        git(&root, &["remote", "add", "origin", "../remote"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        let shared = || git(&root, &["for-each-ref", "refs/remotes"]);
+        let before = shared();
+        let main = commit("main", "new main");
+        let branch = commit("branch", "new branch");
+
+        let early = Early::fetch(&root, 7, "branch").unwrap().unwrap();
+        assert_eq!(shared(), before);
+        assert_eq!(
+            early
+                .refs
+                .each_ref()
+                .map(|name| git(&root, &["rev-parse", name])),
+            [&main, &branch]
+        );
+        assert_eq!([&early.main, &early.branch], [&main, &branch]);
+    }
+
+    #[test]
     fn a_tree_path_is_padded_to_its_length() {
         let path = long(Path::new("/tmp"), "xtask-merge-0123456789abcdef-9");
         assert_eq!(path.as_os_str().len(), TREE_PATH);

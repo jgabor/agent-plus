@@ -37,7 +37,7 @@ use ap::output;
 use super::discard::hold_pending;
 
 /// Reads the arguments of `ap rm` and `ap reset`: an optional `--force`,
-/// then one agent's name, and returns the name and whether `--force` was
+/// then one agent's name, or an image's digest, and returns the name and whether `--force` was
 /// given. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<(String, bool)> {
     let (force, args) = match args {
@@ -86,12 +86,13 @@ pub fn unknown(name: &str) -> String {
     format!("ap: no agent named {shown}")
 }
 
-/// Says that nothing is `done` because of the runs of the agent `name` in
-/// `pending`, which have pending changes.
+/// Says that nothing is `done` because of the runs in `pending` of `name`,
+/// an agent or an image's digest, which have pending changes.
 pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
     format!(
-        "ap: agent {name} has pending changes, so nothing is {done}. \
+        "ap: {} has pending changes, so nothing is {done}. \
          Apply or discard them first:\n{}",
+        ap::store::called(name),
         pending.join("\n")
     )
 }

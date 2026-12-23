@@ -431,6 +431,17 @@ How approval works:
   of the image starts with empty state. `ap reset` also takes a digest, so
   you can delete an old version's state. The question about such an
   image's grants shows its digest.
+- Such an image asks only for what its runs use, so its grants leave out
+  what only its build read, such as an `ADD` source and your git
+  credentials.
+- An image's digest covers its layers, the instructions its Agentfile
+  declared, whether each `SHARE` was a file or a directory, and the guest
+  path of each `ADD`, `SHARE`, and `REPO`. So a change to any of them, such
+  as to a `SHARE` or `MODEL` line, makes a new version. The agent's name, and
+  the directory it was built from, change nothing in the digest, unless a
+  guest path has that directory's name (see [Paths](#paths)).
+- Where `ap` names the agent of such an image's run, as `ap ps` does, it
+  shows the digest.
 
 ## Build
 
@@ -1562,6 +1573,10 @@ specifies `ap reset <digest>`.
 - Without `--force`, while the agent has pending changes, it lists the runs
   that have them on standard error, newest first, and exits 1 (see
   [SHARE](#share)).
+- `ap reset <digest>` does the same for an image with no local Agentfile,
+  with the same messages and exit statuses, and keeps the image's approval.
+- If the store has no approval, state, or run under the digest, it says so on
+  standard error and exits 1.
 
 ### ap secret
 

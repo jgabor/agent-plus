@@ -63,6 +63,27 @@ impl Scratch {
     }
 }
 
+// spec(Grants): Where `ap` names the agent of such an image's run, as `ap ps` does, it shows the digest.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_ps_shows_the_digest_of_an_image_with_no_local_agentfile() {
+    let scratch = Scratch::new("digest");
+    let digest = store::sha256(b"image");
+    let (run, _record, _socket) = scratch.run(&digest, 1_794_567_729 * SECOND);
+
+    let output = scratch.ap(&["ps"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let agent = "AGENT";
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "NAME      {agent:64}  STARTED\n\
+             {run}  {digest}  2026-11-13T11:02:09Z\n"
+        )
+    );
+}
+
 // spec(ap ps): It exits 0, even when no run is active.
 #[test]
 fn with_no_active_run_ap_ps_prints_its_header_and_exits_0() {

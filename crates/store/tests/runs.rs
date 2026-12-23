@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use store::{Runs, TranscriptMark, random_name, valid_run_name};
+use store::{Runs, TranscriptMark, random_name, sha256, valid_run_name};
 
 /// A fresh store root for one test.
 fn store_root(test: &str) -> PathBuf {
@@ -32,6 +32,22 @@ fn a_name_the_store_has_is_picked_again() {
     assert_eq!(runs.get("k3x9q2mf").unwrap(), Some(second));
     // Only the two records are left, with no unfinished file.
     assert_eq!(fs::read_dir(root.join("runs")).unwrap().count(), 2);
+}
+
+#[test]
+fn a_run_is_of_an_agent_or_of_an_image_by_its_digest() {
+    let runs = Runs::new(store_root("digest"));
+    let digest = sha256(b"image");
+    for of in ["notes", &digest] {
+        let run = runs.create(of, 7).unwrap();
+        assert_eq!(run.agent, *of);
+        assert_eq!(runs.get(&run.name).unwrap(), Some(run));
+    }
+    for of in ["Notes", &digest[1..], &digest.to_uppercase(), ".."] {
+        // One digit short of a digest, it is an agent's name.
+        let is_name = of.len() == 63;
+        assert_eq!(runs.create(of, 7).is_ok(), is_name, "{of}");
+    }
 }
 
 // spec(Run): A command that takes a run accepts a name of any length, so names can get longer later.

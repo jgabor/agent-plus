@@ -303,7 +303,7 @@ impl WrittenLayer {
 }
 
 /// Whether `text` is a SHA-256 digest in lowercase hex.
-pub(crate) fn is_digest(text: &str) -> bool {
+pub fn is_digest(text: &str) -> bool {
     let lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     text.len() == 64 && text.bytes().all(lowercase_hex)
 }

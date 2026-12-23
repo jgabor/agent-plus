@@ -1,13 +1,14 @@
 //! Asks you to approve an Agentfile's grants, by "How approval works" under
 //! SPEC.md's Grants section. The approval is kept in the store with the
-//! Agentfile's canonical path.
+//! Agentfile's canonical path, or with an image's digest if it has no local
+//! Agentfile.
 //!
 //! A build asks for every grant. A run asks again only for its shares, which
-//! resolve again at every run, as [`Shares`] checks them. With
-//! `--approve=<file>`, on either, the file approves instead, and nothing
-//! asks. A session's client is asked about them instead of you, once its run
-//! has a name, by SPEC.md's Questions section. The promises that need a
-//! pulled image, or another agent, aren't kept yet.
+//! resolve again at every run, as [`Shares`] checks them. The first run of an
+//! image with no local Agentfile asks for every grant, because no build here
+//! did. With `--approve=<file>`, on either, the file approves instead, and
+//! nothing asks. A session's client is asked about them instead of you, once
+//! its run has a name, by SPEC.md's Questions section.
 //!
 //! A run also asks you before it opens a URL that the guest asks it to, by
 //! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
@@ -28,9 +29,9 @@ use std::{ptr, thread};
 
 use acp::Outcome;
 use agentfile::printable;
-use agentfile::{Error, Grants, Instruction, Location, PathGrant, Widening, print_argument};
+use agentfile::{Error, Grants, Instruction, Location, print_argument};
 use control::calls::Question;
-use store::Approvals;
+use store::{Approvals, Subject};
 
 use crate::output;
 use crate::paths::HostPath;
@@ -102,22 +103,11 @@ pub fn approve(
         covered(file, &shown, grants)?;
         return keep();
     }
-    let asking = match &approved {
-        None => format!(
-            "{shown} asks for these grants:\n{}",
-            indented(grants.to_string().lines().map(str::to_string))
-        ),
-        Some(old) => {
-            let wider = grants.widening(old, crate::adapter::reserved);
-            if wider.is_empty() {
-                return Ok(());
-            }
-            format!(
-                "{shown} asks for more than you approved:\n{}",
-                indented(wider.iter().map(ToString::to_string))
-            )
-        }
-    };
+    let wider = wider(grants, approved.as_ref());
+    if wider.is_empty() {
+        return Ok(());
+    }
+    let asking = asking(&shown, approved.is_none(), &wider);
     ask(&asking, "nothing was built").map_err(|message| format!("ap: {message}"))?;
     keep()
 }
@@ -125,55 +115,66 @@ pub fn approve(
 /// Fails unless the grants that `file` lists cover `grants`, which the
 /// escaped `shown` asks for.
 fn covered(file: &Path, shown: &str, grants: &Grants) -> Result<(), String> {
-    let listed = listed(file)?;
-    let wider = grants.widening(&listed, crate::adapter::reserved);
+    let wider = wider(grants, Some(&listed(file)?));
     if wider.is_empty() {
         return Ok(());
     }
     Err(format!(
         "ap: {shown} asks for more than {} approves:\n{}",
         print_argument(&file.display().to_string()),
-        indented(wider.iter().map(ToString::to_string))
+        indented(&wider)
     ))
 }
 
-/// What a run's shares ask for, as they resolve now, beyond what you approved
-/// for its Agentfile.
+/// What a run asks for, with its shares as they resolve now, beyond what you
+/// approved for its Agentfile, or for its image if that has none.
 pub struct Shares {
-    /// The Agentfile's canonical path.
-    agentfile: PathBuf,
-    /// The Agentfile, as errors and questions call it, escaped.
+    subject: Subject,
+    /// The Agentfile or the image, as errors and questions call it, escaped.
     shown: String,
-    /// Every grant of the run: the approved ones, with the shares' paths in
-    /// place of the approved paths.
+    /// Every grant of the run. For an Agentfile, they are the approved ones,
+    /// with the shares' paths in place of the approved paths.
     now: Grants,
-    /// What `now` asks for that you haven't approved.
-    wider: Vec<Widening>,
+    /// Whether nothing is approved yet, so that you are asked for every grant.
+    first: bool,
+    /// What `now` asks for that you haven't approved, a line each.
+    wider: Vec<String>,
 }
 
 impl Shares {
-    /// Checks `paths`, the grants of a run's shares as they resolve now,
-    /// against what you approved for the Agentfile at the canonical path
-    /// `agentfile`, which errors and questions call `shown`.
+    /// Checks `grants`, what a run asks for with its shares as they resolve
+    /// now, against what you approved for `subject`. A build approved an
+    /// Agentfile's other grants, so only the paths in `grants` count then.
+    /// Nothing did for an image with no local Agentfile, so its first run
+    /// asks for each of them.
     pub fn check(
         approvals: &Approvals,
-        agentfile: &Path,
-        shown: &str,
-        paths: Vec<PathGrant>,
+        subject: Subject,
+        grants: Grants,
     ) -> Result<Shares, String> {
-        let shown = print_argument(shown);
-        let approved = approval_of(approvals, agentfile, &shown)?;
-        // Only the paths differ, so only they can widen.
-        let now = Grants {
-            paths,
-            ..approved.clone()
+        let shown = match &subject {
+            Subject::Agentfile(path) => print_argument(&path.display().to_string()),
+            Subject::Image(digest) => crate::store::called(digest),
         };
-        let wider = now.widening(&approved, crate::adapter::reserved);
+        let approved = approvals
+            .get(subject.clone())
+            .map_err(|error| error.to_string())?;
+        let now = match (&subject, &approved) {
+            (Subject::Image(_), _) => grants,
+            (Subject::Agentfile(_), Some(approved)) => Grants {
+                paths: grants.paths,
+                ..approved.clone()
+            },
+            (Subject::Agentfile(_), None) => {
+                return Err(format!("nothing is approved for {shown}. Build it again"));
+            }
+        };
         Ok(Shares {
-            agentfile: agentfile.to_owned(),
+            first: approved.is_none(),
+            wider: wider(&now, approved.as_ref()),
+            subject,
             shown,
             now,
-            wider,
         })
     }
 
@@ -203,21 +204,22 @@ impl Shares {
     /// Why the run didn't start when its question was answered no, on one
     /// line, which names each grant you didn't approve.
     pub fn refused(&self) -> String {
-        let wider: Vec<String> = self.wider.iter().map(ToString::to_string).collect();
         format!(
             "you didn't approve {}, so the run didn't start",
-            wider.join("; ")
+            self.wider.join("; ")
         )
     }
 
-    /// Adds what you hadn't approved to the Agentfile's approval as it is
-    /// now, so that the next run doesn't ask, and what was approved since
-    /// the check stays.
+    /// Adds what you hadn't approved to the approval as it is now, so that
+    /// the next run doesn't ask, and what was approved since the check stays.
     pub fn keep(self, approvals: &Approvals) -> Result<(), String> {
         if self.approved() {
             return Ok(());
         }
-        let mut kept = approval_of(approvals, &self.agentfile, &self.shown)?;
+        let mut kept = approvals
+            .get(self.subject.clone())
+            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|| self.now.clone());
         for path in self.now.paths {
             match kept.paths.iter_mut().find(|old| old.path == path.path) {
                 Some(old) => old.write |= path.write,
@@ -226,27 +228,35 @@ impl Shares {
         }
         kept.paths.sort_by(|a, b| a.path.cmp(&b.path));
         approvals
-            .put(&self.agentfile, &kept)
+            .put(self.subject, &kept)
             .map_err(|error| error.to_string())
     }
 
-    /// What the shares ask for that you haven't approved, a line each.
+    /// What the run asks for that you haven't approved, a line each.
     fn asking(&self) -> String {
-        format!(
-            "{} asks for more than you approved:\n{}",
-            self.shown,
-            indented(self.wider.iter().map(ToString::to_string))
-        )
+        asking(&self.shown, self.first, &self.wider)
     }
 }
 
-/// What you approved for the Agentfile at the canonical path `agentfile`,
-/// which errors call `shown`, escaped.
-fn approval_of(approvals: &Approvals, agentfile: &Path, shown: &str) -> Result<Grants, String> {
-    approvals
-        .get(agentfile)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("nothing is approved for {shown}. Build it again"))
+/// What `now` asks for beyond `approved`, a line each, which is every grant
+/// when nothing is approved yet.
+fn wider(now: &Grants, approved: Option<&Grants>) -> Vec<String> {
+    match approved {
+        None => now.to_string().lines().map(str::to_string).collect(),
+        Some(approved) => (now.widening(approved, crate::adapter::reserved).iter())
+            .map(ToString::to_string)
+            .collect(),
+    }
+}
+
+/// Says that the escaped `shown` asks for `wider`, from [`wider`], which is
+/// every grant if this is the `first` time.
+fn asking(shown: &str, first: bool, wider: &[String]) -> String {
+    let what = match first {
+        true => "these grants",
+        false => "more than you approved",
+    };
+    format!("{shown} asks for {what}:\n{}", indented(wider))
 }
 
 /// What a question about grants asks, after the grants it lists.
@@ -521,8 +531,9 @@ fn start_opener(opener: &str, url: &str) -> io::Result<()> {
 }
 
 /// Each line, indented by two spaces.
-fn indented(lines: impl Iterator<Item = String>) -> String {
+fn indented(lines: &[String]) -> String {
     lines
+        .iter()
         .map(|line| format!("  {line}"))
         .collect::<Vec<_>>()
         .join("\n")

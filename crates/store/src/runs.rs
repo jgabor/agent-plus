@@ -6,8 +6,9 @@
 //! PORT 5173 5174
 //! ```
 //!
-//! `AGENT` is the agent the run started, and `STARTED` is when, in
-//! nanoseconds since the Unix epoch. A record appears under its name complete
+//! `AGENT` is the agent the run started, or the digest of an image that has
+//! no local Agentfile, and `STARTED` is when, in nanoseconds since the Unix
+//! epoch. A record appears under its name complete
 //! and synced, or not at all, and never replaces another run's. Before the
 //! run is active, `ap run` adds a `PORT` line for each port it forwards: the
 //! port in the guest, then the one on your host, as the Agentfile's `PORT`
@@ -54,7 +55,7 @@ use std::path::{Path, PathBuf};
 
 use std::os::unix::ffi::OsStringExt;
 
-use crate::agents::{Agents, valid_name};
+use crate::agents::{Agents, names_image};
 use crate::layers::{create_partial, sync_up_from};
 
 /// Why a transcript lacks some of its run.
@@ -108,7 +109,8 @@ const STEP: usize = (16 * MASK * NAME_LEN).div_ceil(10 * NAME_ALPHABET.len());
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub name: String,
-    /// The agent the run started.
+    /// The agent the run started, or the digest of an image that has no local
+    /// Agentfile.
     pub agent: String,
     /// When the run started, in nanoseconds since the Unix epoch.
     pub started: u128,
@@ -242,10 +244,10 @@ impl Runs {
         started: u128,
         mut pick: impl FnMut() -> io::Result<String>,
     ) -> io::Result<Run> {
-        if !valid_name(agent) {
+        if !names_image(agent) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{agent:?} isn't an agent's name"),
+                format!("{agent:?} isn't an agent's name or an image's digest"),
             ));
         }
         fs::create_dir_all(&self.dir)?;
@@ -665,7 +667,7 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
     let mut chain = None;
     for line in text.lines() {
         match line.split_once(' ') {
-            Some(("AGENT", value)) if agent.is_none() && valid_name(value) => {
+            Some(("AGENT", value)) if agent.is_none() && names_image(value) => {
                 agent = Some(value.to_owned());
             }
             Some(("STARTED", value)) if started.is_none() => {

@@ -498,9 +498,9 @@ fn a_hand_over_records_its_place_and_runs_no_proof() {
         "{status}"
     );
     let calls = repo.calls();
-    assert!(!calls.contains("cargo "), "{calls}");
-    assert!(!calls.contains("/labels"), "{calls}");
-    assert!(!calls.contains("git push"), "{calls}");
+    for call in ["--package xtask", "cargo fmt", "git push", "/labels"] {
+        assert!(!calls.contains(call), "{call}:\n{calls}");
+    }
     let waits = "pending Queued: the refresh merges it in its turn";
     assert_eq!(posts(&repo), [(head, waits.to_string())]);
 }

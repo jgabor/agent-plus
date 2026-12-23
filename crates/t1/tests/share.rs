@@ -113,6 +113,7 @@ fn stop(scratch: &Scratch, run: Started, name: &str) {
 // spec(SHARE): Edits still work through copy-on-write and `ap apply`.
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
 // spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
+// spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
 #[test]
 fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
     let scratch = scratch("modes");

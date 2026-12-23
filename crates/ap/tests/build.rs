@@ -1443,6 +1443,29 @@ fn an_effort_the_locked_version_doesnt_take_is_a_warning() {
     assert_eq!(stderr(&output), "");
 }
 
+// spec(EFFORT): `ap` doesn't know which levels each model supports, because `MODEL` is passed through unchecked.
+// spec(EFFORT): A level the model doesn't support is left to the harness, at run time.
+#[test]
+fn an_effort_with_a_model_ap_doesnt_know_builds_without_a_warning() {
+    let scratch = Scratch::new("effort-unknown-model");
+    for (agent, model) in [
+        ("claude:2.1.323", "no-such-model"),
+        ("codex:0.171.0", "no-such-model"),
+        ("antigravity:1.5.30", "no-such-model"),
+        ("opencode:2.5.1", "no-such/model"),
+    ] {
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            let dir = scratch.project(
+                "notes",
+                &format!("AGENT {agent}\nOS minimal\nMODEL {model}\nEFFORT {effort}\n"),
+            );
+            let output = scratch.ap(&dir, &["build", "--strict"]);
+            assert_eq!(output.status.code(), Some(0), "{agent}: {output:?}");
+            assert_eq!(stderr(&output), "", "{agent} {effort}");
+        }
+    }
+}
+
 #[test]
 fn literal_text_is_captured_too() {
     let scratch = Scratch::new("text-literal");
@@ -2289,6 +2312,8 @@ impl Settling {
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
 // spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
 // spec(AGENT): **Redistribution.** `ap` downloads each proprietary harness from its vendor on your machine during the build, verifies it against the lockfile, and never redistributes it.
+// spec(AGENT): | `claude` | Claude Code |
+// spec(AGENT): `<version>` is an exact version or a channel the harness publishes, such as `latest` or `stable`.
 #[test]
 fn claude_stable_resolves_downloads_and_writes_the_lock() {
     let digest = common::digest(common::HARNESS);
@@ -2388,6 +2413,7 @@ fn a_download_that_always_ends_early_fails_after_4_tries() {
 }
 
 // spec(AGENT): Without a version, `ap` uses `latest`.
+// spec(AGENT): `<version>` is an exact version or a channel the harness publishes, such as `latest` or `stable`.
 #[test]
 fn claude_without_a_version_resolves_latest() {
     let digest = common::digest(common::HARNESS);
@@ -2401,6 +2427,7 @@ fn claude_without_a_version_resolves_latest() {
     );
 }
 
+// spec(AGENT): `<version>` is an exact version or a channel the harness publishes, such as `latest` or `stable`.
 #[test]
 fn an_exact_version_resolves_without_a_channel() {
     let digest = common::digest(common::HARNESS);
@@ -2981,6 +3008,8 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
 
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
 // spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
+// spec(AGENT): | `codex` | OpenAI Codex CLI |
+// spec(AGENT): Open-source harnesses, such as Codex, ship inside images as-is.
 #[test]
 fn codex_latest_resolves_downloads_and_writes_the_lock() {
     let file = common::codex_file();
@@ -3002,13 +3031,12 @@ fn codex_latest_resolves_downloads_and_writes_the_lock() {
     // the binary it holds where the adapter starts it.
     let out = settling.scratch.build(&settling.dir, &[]);
     assert!(out.contains("built AGENT codex:0.169.0\n"), "{out}");
-    let layers = settling.scratch.agent("notes").layers;
-    assert_eq!(layers[1].instruction, "AGENT codex:0.169.0");
-    let image = Layers::new(settling.scratch.store())
-        .get(&layers[1].digest)
-        .unwrap();
-    assert!(holds(&image, std::str::from_utf8(common::HARNESS).unwrap()));
-    assert!(holds(&image, "codex"));
+    let layer = layer_image(&settling.scratch, "notes", "AGENT codex:0.169.0");
+    let (entries, _) = common::erofs::read_image(&layer);
+    assert_eq!(
+        entries.get("/usr/local/bin/codex"),
+        Some(&common::erofs::Entry::File(0o755, common::HARNESS.to_vec()))
+    );
 }
 
 // spec(AGENT): Without a version, `ap` uses `latest`.
@@ -6456,6 +6484,29 @@ fn the_adapter_writes_skills_to_the_harness_skills_directory() {
         let manifest = format!("{skills}/review/SKILL.md");
         assert_eq!(files, [manifest.as_str(), script.as_str()], "{harness}");
     }
+}
+
+// Real Claude Code runs the tools a skill allows without asking in T2. This
+// checks the adapter's part: Claude Code gets the line as the skill has it,
+// and the build says nothing about it.
+// spec(MODE under Claude Code): With Claude Code, the tools that a command or skill allows (`allowed-tools`) run without asking while it is active.
+#[test]
+fn a_skill_keeps_the_tools_it_allows_under_claude_code() {
+    let scratch = Scratch::new("skill-allows");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./open\n");
+    skill(&dir.join("open"));
+    let text =
+        "---\nname: open\ndescription: Opens.\nallowed-tools: Bash, Write\n---\n\nOpen it.\n";
+    fs::write(dir.join("open/SKILL.md"), text).unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stderr(&output), "");
+    let image = layer_image(&scratch, "notes", "SKILL ./open");
+    let (found, _) = common::erofs::read_image(&image);
+    assert_eq!(
+        found.get(&format!("{CLAUDE_SKILLS}/open/SKILL.md")),
+        Some(&common::erofs::Entry::File(0o644, text.into()))
+    );
 }
 
 // spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.

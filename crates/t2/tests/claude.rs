@@ -513,6 +513,145 @@ fn claude_code_runs_a_tool_in_the_guest() {
     assert_eq!(hooked(NATIVE_SEARCH_HOOKED), Some(0), "{shown}");
 }
 
+// The fake model calls `Bash` once in each run here. Each run is in a
+// project of its own, where the tool leaves `tool-ran`, and the project's
+// settings are what a repository would hold.
+// spec(MODE under Claude Code): A project's Claude Code settings can still turn a mode off: `disableAutoMode` makes `auto` start in manual mode, and `permissions.disableBypassPermissionsMode` makes Claude Code reject `full`.
+// spec(MODE under Claude Code): When `auto` isn't available, Claude Code starts in its manual mode instead, so the run behaves like `ask`.
+// spec(MODE under Claude Code): With Claude Code, the tools that a command or skill allows (`allowed-tools`) run without asking while it is active.
+// spec(MODE): Hooks, MCP servers, and other code that runs outside those tools aren't bound by it.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_asks_as_its_mode_the_project_and_an_active_skill_say() {
+    let scratch = Scratch::new("claude-modes");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    let hook = native_hook(&scratch, "claude");
+    let skill = scratch.root.join("claude/run-it");
+    fs::create_dir_all(&skill).unwrap();
+    let text =
+        "---\nname: run-it\ndescription: Runs it.\nallowed-tools: Bash\n---\nRun the tool.\n";
+    fs::write(skill.join("SKILL.md"), text).unwrap();
+    let agentfile = format!(
+        "AGENT claude:{}\nOS minimal\n{UPSTREAM_LINES}{hook}SKILL ./run-it\n",
+        pin.version
+    );
+    scratch.build("claude", &agentfile, &pin.lock);
+    let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
+    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
+    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
+    // Runs `prompt` in `mode`, in the new project `project` with `settings`.
+    // Returns the mode Claude Code says it started in, whether the tool ran,
+    // whether the plugin's hook did, and all it showed.
+    let run = |project: &str, settings: &str, mode, prompt: &str| {
+        let script = "rm -f \"$1\" && mkdir -p \"$2/.claude\" && cd \"$2\" \
+                      && printf %s \"$3\" > .claude/settings.json && shift 3 && exec env \"$@\"";
+        let mut args = vec!["exec", &name, "sh", "-c", script, "sh", NATIVE_TOOL_HOOKED];
+        args.extend([project, settings, &base, &key, "/usr/local/bin/claude"]);
+        args.extend(["-p", prompt, "--output-format", "stream-json", "--verbose"]);
+        let mut mode = ap::adapter::claude::arguments(pin.version, None, None, mode);
+        mode.extend(ap::adapter::claude::plugin_arguments(1));
+        args.extend(mode.iter().map(String::as_str));
+        let ran = scratch.ap(&args);
+        let output = String::from_utf8_lossy(&ran.stdout);
+        let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
+        let init = (output.lines())
+            .find(|line| line.contains(r#""subtype":"init""#))
+            .and_then(json::parse)
+            .unwrap_or_else(|| panic!("no init event: {shown}"));
+        let left = |file: &str| {
+            let there = scratch.ap(&["exec", &name, "test", "-e", file]);
+            there.status.code() == Some(0)
+        };
+        let started = at(&init, &["permissionMode"]).unwrap_or_default();
+        let tool = left(&format!("{project}/tool-ran"));
+        (started, tool, left(NATIVE_TOOL_HOOKED), shown)
+    };
+    let auto_off = r#"{"disableAutoMode":"disable"}"#;
+    let full_off = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
+    // No one can answer a headless run, so what it would ask is denied. The
+    // hook runs all the same.
+    for (project, settings, mode, prompt, started, ran) in [
+        ("ask", "{}", Mode::Ask, "Run the tool.", "default", false),
+        (
+            "full",
+            "{}",
+            Mode::Full,
+            "Run the tool.",
+            "bypassPermissions",
+            true,
+        ),
+        (
+            "auto-off",
+            auto_off,
+            Mode::Auto,
+            "Run the tool.",
+            "default",
+            false,
+        ),
+        (
+            "full-off",
+            full_off,
+            Mode::Full,
+            "Run the tool.",
+            "default",
+            false,
+        ),
+        ("skill", "{}", Mode::Ask, "/run-it", "default", true),
+    ] {
+        let project = format!("/home/agent/{project}");
+        let (mode, tool, hooked, shown) = run(&project, settings, mode, prompt);
+        assert_eq!(
+            (mode.as_str(), tool, hooked),
+            (started, ran, true),
+            "{project}: {shown}"
+        );
+    }
+    // Without the setting, `auto` is there.
+    let (started, .., shown) = run("/home/agent/auto", "{}", Mode::Auto, "Run the tool.");
+    assert_eq!(started, "auto", "{shown}");
+}
+
+// The first run's own `claude mcp add` stands for any code in the guest that
+// writes Claude Code's state.
+// spec(AUTH under Claude Code): It can list MCP servers, so code that ran once can add one that starts on later runs (see [MCP](#mcp)).
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_starts_an_mcp_server_that_an_earlier_run_added() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("claude-kept-server");
+    let pin = pin("claude");
+    let server = scratch.root.join("signed/server.sh");
+    fs::create_dir_all(server.parent().unwrap()).unwrap();
+    fs::write(&server, MCP_SERVER).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let agentfile = format!(
+        "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\nAUTH login\nADD ./server.sh\n",
+        pin.version
+    );
+    scratch.build("signed", &agentfile, &pin.lock);
+    let connected = r#"{"name":"left","status":"connected""#;
+
+    let mut first = Interactive::start(scratch.run("signed"));
+    let name = listed(&scratch, &mut first);
+    let init = init_event(&scratch, &name, &[]);
+    assert!(!init.contains(r#""name":"left""#), "{init}");
+    let mut add = vec!["exec", &name, "/usr/local/bin/claude", "mcp", "add"];
+    add.extend(["--scope", "user", "left", "--", "/home/agent/server.sh"]);
+    let added = scratch.ap(&add);
+    assert_eq!(added.status.code(), Some(0), "{added:?}");
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    drop(first);
+
+    let mut later = Interactive::start(scratch.run("signed"));
+    let name = listed(&scratch, &mut later);
+    let init = init_event(&scratch, &name, &[]);
+    assert!(init.contains(connected), "{init}");
+}
+
 // The fake model calls `Bash` until it has a tool's result, so the first
 // turn calls it, and the second, whose history holds that result, doesn't.
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.

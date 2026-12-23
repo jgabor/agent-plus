@@ -1161,11 +1161,14 @@ impl Share<'_> {
     }
 
     /// The share's journal, whose bases are what an `ap apply` left at each
-    /// path it changed, by the path's last record.
+    /// path it changed, by the path's last record. A power loss can garble a
+    /// record that was never synced, so one that can't be read is left out,
+    /// and hides no other.
     fn landed(&self) -> io::Result<Records> {
         let mut landed = Records::default();
-        for line in self.text(LANDED)?.split_inclusive(|&byte| byte == b'\n') {
-            let mut record = Records::read(line).map_err(io::Error::other)?;
+        let text = self.text(LANDED)?;
+        let lines = text.split_inclusive(|&byte| byte == b'\n');
+        for mut record in lines.filter_map(|line| Records::read(line).ok()) {
             landed.bases.append(&mut record.bases);
             for (path, temps) in record.temps {
                 landed.temps.entry(path).or_default().extend(temps);
@@ -1410,15 +1413,10 @@ impl Share<'_> {
     /// Removes what an `ap apply` stopped before it renamed the agent's file
     /// into place left beside yours, and syncs that, because nothing names
     /// it once the journal is gone. The journal names one for each file that
-    /// landed too, where nothing is left. It reads each record on its own, so
-    /// one that a crash garbled hides no other, and looks at your files only
-    /// if one names such a copy.
+    /// landed too, where nothing is left. It looks at your files only if a
+    /// record names such a copy.
     fn remove_temps(&self) -> io::Result<()> {
-        let temps: Vec<Vec<u8>> = (self.text(LANDED)?)
-            .split_inclusive(|&byte| byte == b'\n')
-            .filter_map(|line| Records::read(line).ok())
-            .flat_map(|record| record.temps.into_values().flatten())
-            .collect();
+        let temps = self.landed()?.temps;
         if temps.is_empty() {
             return Ok(());
         }
@@ -1430,7 +1428,7 @@ impl Share<'_> {
             }
             Ok(())
         };
-        for temp in &temps {
+        for temp in temps.values().flatten() {
             remove(temp).map_err(|error: io::Error| {
                 let copy = chosen(bytes_path(temp).display());
                 io::Error::new(error.kind(), format!("{copy}: {error}"))
@@ -1757,27 +1755,34 @@ fn landed_by_apply(
     dir: &Path,
     path: &[u8],
 ) -> io::Result<bool> {
+    let noted = landed.bases.get(path).copied().flatten();
+    let about_to = landed.temps.contains_key(path);
+    if noted.is_none() && !about_to {
+        return Ok(false);
+    }
     let Some(now) = host.stat(path)?.filter(|now| !now.is_dir()) else {
         return Ok(false);
     };
-    if landed.bases.get(path) == Some(&Some(Base::of(&now))) {
+    if noted == Some(Base::of(&now)) {
         return Ok(true);
     }
     let View::Agent(entry) = records.view(path) else {
         return Ok(false);
     };
-    if !landed.temps.contains_key(path) {
+    if !about_to {
         return Ok(false);
     }
     let from = tree_file(dir, path);
     match (host.same(path, entry, &from), entry) {
         // The agent can leave a file so that you can't read it. Its mode and
-        // size have to do then, if no record says how it landed.
-        (Err(error), Entry::File { mode })
-            if error.kind() == io::ErrorKind::PermissionDenied
-                && !landed.bases.contains_key(path) =>
-        {
-            Ok(now.mode() & 0o7777 == *mode && now.size() == fs::metadata(from)?.size())
+        // size decide then, unless it is the one you had before, or the
+        // journal says that it changed since it landed.
+        (Err(error), Entry::File { mode }) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let old = records.bases.get(path).copied().flatten();
+            Ok(noted.is_none()
+                && old.is_none_or(|old| old.ino != now.ino())
+                && now.mode() & 0o7777 == *mode
+                && now.size() == fs::metadata(from)?.size())
         }
         (same, _) => same,
     }

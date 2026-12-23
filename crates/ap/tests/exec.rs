@@ -16,6 +16,8 @@ use std::thread::{self, JoinHandle};
 
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
 use common::fake_run::Scratch;
+#[cfg(target_os = "linux")]
+use common::fake_run::send_until_hung_up;
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::{Exec, Size};
 
@@ -179,6 +181,23 @@ fn a_run_that_ends_while_the_command_runs_fails_with_125() {
         stderr.contains(&format!("run {name} ended before the command did")),
         "{stderr}"
     );
+}
+
+// spec(ap exec): If what reads `ap exec`'s standard output or standard error goes away, as `head` does once it has its lines, `ap exec` exits with status 141 when the command next writes there.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_exec_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away() {
+    let scratch = Scratch::new("reader");
+    for output in [FromRun::Stdout, FromRun::Stderr] {
+        let (name, _record, listener) = scratch.run();
+        let run = fake_run(listener, move |mut stream| {
+            command(&mut stream);
+            send_until_hung_up(stream, &output(b"y\n".to_vec()))
+        });
+        let status = scratch.ap_whose_reader_leaves(&["exec", &name, "yes"]);
+        assert!(run.join().unwrap(), "{status:?}");
+        assert_eq!(status.code(), Some(141), "{status:?}");
+    }
 }
 
 #[cfg(target_os = "linux")]

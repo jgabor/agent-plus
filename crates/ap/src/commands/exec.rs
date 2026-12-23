@@ -3,7 +3,9 @@
 //! [`ap::runs`] says, and sends the command. It passes your input to the
 //! command, writes the command's output to its own, filtered as `ap run`'s
 //! is, and exits with the command's status, or with 125 if the run has
-//! finished, doesn't exist, or ends first.
+//! finished, doesn't exist, or ends first. Once what reads its output goes
+//! away, it exits with [`NO_READER`], which hangs up on the run, so `ap run`
+//! resets the command's connection.
 //!
 //! When both your input and your output are terminals, the command gets a
 //! terminal in the guest, and yours is put in raw mode while it runs, as an
@@ -23,6 +25,10 @@ use guest::protocol::Exec;
 use store::Runs;
 
 use super::run::{RawMode, pass_keys, take_signals, taken_signals, terminal_size};
+
+/// The status `ap exec` and `ap attach` exit with once what reads their
+/// output has gone away, as a shell shows a program that `SIGPIPE` ended.
+const NO_READER: u8 = 128 + libc::SIGPIPE as u8;
 
 /// The arguments of `ap exec`.
 pub struct Args {
@@ -130,22 +136,25 @@ fn exec(args: &Args) -> Result<u8, String> {
     }
 }
 
+/// Writes `bytes` to `output`, and returns how the relay ends if what reads
+/// `output` has gone away. Other write errors are ignored, as `ap run`'s are.
+pub(super) fn pass_on(mut output: impl Write, bytes: &[u8]) -> Option<End> {
+    match output.write_all(bytes).and_then(|()| output.flush()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Some(End::Exited(NO_READER)),
+        _ => None,
+    }
+}
+
 /// Writes the command's output to this process's, filtered, until the
-/// command ends. Write errors are ignored, as `ap run`'s are.
+/// command ends, or what reads the output goes away.
 fn relay(stream: &mut UnixStream) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
     loop {
-        match runs::read_from_run(stream)? {
-            Some(FromRun::Stdout(bytes)) => {
-                let mut stdout = output::stdout();
-                let _ = stdout.write_all(&stdout_filter.push(&bytes));
-                let _ = stdout.flush();
-            }
-            Some(FromRun::Stderr(bytes)) => {
-                let _ = output::stderr().write_all(&stderr_filter.push(&bytes));
-            }
-            Some(FromRun::End(end)) => return Ok(end),
+        let ended = match runs::read_from_run(stream)? {
+            Some(FromRun::Stdout(bytes)) => pass_on(output::stdout(), &stdout_filter.push(&bytes)),
+            Some(FromRun::Stderr(bytes)) => pass_on(output::stderr(), &stderr_filter.push(&bytes)),
+            Some(FromRun::End(end)) => Some(end),
             Some(
                 FromRun::ForExec(..)
                 | FromRun::Open(_)
@@ -158,6 +167,9 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
             | None => {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
+        };
+        if let Some(end) = ended {
+            return Ok(end);
         }
     }
 }

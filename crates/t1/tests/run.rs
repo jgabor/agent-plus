@@ -3351,6 +3351,8 @@ fn the_guest_s_clock_agrees_with_the_host_s_when_a_run_starts() {
 // spec(ap exec): If the command isn't found, `ap exec` exits with status 127, and if it can't be run, with status 126.
 // spec(ap exec): If the run has finished or doesn't exist, `ap exec` says so on standard error and exits with status 125.
 // spec(ap exec): If the run ends while the command runs, `ap exec` exits with status 125.
+// spec(ap exec): If what reads `ap exec`'s standard output or standard error goes away, as `head` does once it has its lines, `ap exec` exits with status 141 when the command next writes there.
+// spec(ap exec): Nothing reads the command's output from then on, so `SIGPIPE` soon ends a command that goes on writing, unless it handles that.
 // spec(Host requirements): The guest's CPU architecture always matches the host's.
 #[test]
 fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
@@ -3430,6 +3432,26 @@ fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
     signal("-TERM", abandoned.0.id());
     wait_within(&mut abandoned, Duration::from_secs(10));
     printed(&scratch.exec(&name, &["id", "-un"], b""), "agent\n");
+
+    // Once the reader of `ap exec`'s output goes away, a command that goes on
+    // writing ends too.
+    let mut endless = Started(
+        scratch
+            .exec_command(&name, &["sh", "-c", "yes; echo $? >/tmp/ended"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut first = [0; 2];
+    let mut reader = endless.0.stdout.take().unwrap();
+    reader.read_exact(&mut first).unwrap();
+    drop(reader);
+    assert_eq!(&first, b"y\n");
+    let status = wait_within(&mut endless, ANSWERED_WITHIN);
+    assert_eq!(status.code(), Some(141), "{status:?}");
+    let ended = "until test -s /tmp/ended; do sleep 0.1; done; cat /tmp/ended";
+    printed(&exec_within(&scratch, &name, &["sh", "-c", ended]), "141\n");
 
     // The run ends while a command runs.
     let mut sleeper = Started(

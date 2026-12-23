@@ -12,13 +12,13 @@ use std::os::unix::net::UnixListener;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use std::time::Duration;
-#[cfg(target_os = "linux")]
 use std::{fs, io, process, thread};
 
 #[cfg(target_os = "linux")]
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_attached, send_to_exec};
 use common::fake_run::Scratch;
+#[cfg(target_os = "linux")]
+use common::fake_run::{HANG, send_until_hung_up};
 #[cfg(target_os = "linux")]
 use guest::linux::open_terminal;
 #[cfg(target_os = "linux")]
@@ -29,9 +29,6 @@ mod common;
 /// The status `ap attach` exits with when `ap` fails.
 #[cfg(target_os = "linux")]
 const FAILED: u8 = 125;
-/// Far past how long a fake run waits for `ap attach` to send what it does.
-#[cfg(target_os = "linux")]
-const HANG: Duration = Duration::from_secs(60);
 
 // spec(ap attach): For a headless run, it streams the output from then on, and sends no input.
 // spec(ap attach): When the run ends, `ap attach` exits with the run's exit status.
@@ -168,6 +165,25 @@ fn an_attach_that_ap_run_cuts_off_says_why_and_fails_with_125() {
     assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
     assert_eq!(stderr, "ap: fell too far behind the run's output\n");
     run.join().unwrap();
+}
+
+// spec(ap attach): If what reads `ap attach`'s standard output or standard error goes away, `ap attach` exits with status 141 when the run next writes there.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away() {
+    let scratch = Scratch::new("reader");
+    for output in [FromRun::Stdout, FromRun::Stderr] {
+        let (name, _record, listener) = scratch.run();
+        let run = thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            read_from_exec(&mut stream).unwrap();
+            send_to_exec(&mut stream, &FromRun::Attached(false)).unwrap();
+            send_until_hung_up(stream, &output(b"y\n".to_vec()))
+        });
+        let status = scratch.ap_whose_reader_leaves(&["attach", &name]);
+        assert!(run.join().unwrap(), "{status:?}");
+        assert_eq!(status.code(), Some(141), "{status:?}");
+    }
 }
 
 /// All that `ap attach` adds to what a harness has drawn, when it leaves the

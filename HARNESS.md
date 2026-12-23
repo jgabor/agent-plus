@@ -433,12 +433,14 @@ for. The last leaves out `t1` and `t2`, whose checks run on a host and don't
 build for musl. Linux can't link or run a macOS build, but it can compile and
 lint one, so the code that only macOS builds stays checked. A change can affect
 a budget that the bench measures when its diff touches `.cargo/`,
-`guest/kernel/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+`guest/kernel/`, `guest/os/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
 `harness/budgets.toml`, `xtask/src/accepts.rs`, `xtask/src/bench.rs`, or what
 `ap` and `fake-harness` are built from under `crates/`. Under `crates/`, neither
-is built from a package's `tests/` directory, or from the packages `t1`, `t2`,
-`fuzz`, `fake-upstream`, and `fake-vm`. Every other path there counts, and a
-test fails when a package is on neither side of that rule.
+is built from a package's `tests/` directory, or from the packages `compositor`,
+`counting-alloc`, `fake-client`, `fake-upstream`, `fake-vm`, `fuzz`, `t1`, and
+`t2`. Every other path there counts. A test fails when a package is on neither
+side of that rule, or when one that counts includes a file outside
+`crates/` that doesn't.
 
 **Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
 video tools below, and fails there only for a fault on macOS. A test, or

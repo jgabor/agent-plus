@@ -1458,6 +1458,7 @@ fn affects_a_budget(path: &str) -> bool {
         &[
             ".cargo/",
             "guest/kernel/",
+            "guest/os/",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",

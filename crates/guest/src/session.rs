@@ -61,7 +61,8 @@ use std::time::Duration;
 /// How long after a harness's session opens its first prompt waits for the
 /// MCP servers that [`PassThroughConfig::servers`] names, as long as
 /// Antigravity 1.5.30 waits before it answers a `session/new` that names a
-/// server that never starts.
+/// server that never starts. OpenCode's plugin holds a first prompt as long,
+/// from when OpenCode opens the directory.
 pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 
 /// The directory of each server in `config`, the contents of an

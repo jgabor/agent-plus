@@ -72,6 +72,9 @@ registers one remote server, named `example`.
 - In an Antigravity [session](../cli/api.md#sessions), `ap` holds the first
   prompt until the servers from `MCP`, from plugins, and from the project's
   `.agents` have started, for 15 seconds at most.
+- With OpenCode, a headless run holds its prompt, and a
+  [session](../cli/api.md#sessions) its first, until every server has started
+  or failed, for 15 seconds at most.
 
 `ap`'s own server lets the agent call other agents, as
 [`POLICY`](policy.md) allows, and gives it computer-use tools in the

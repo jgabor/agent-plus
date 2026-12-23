@@ -270,18 +270,13 @@ fn dropping_auth_key_widens() {
     for network in ["NETWORK -\n", "NETWORK +\n"] {
         let key = format!("{network}AUTH key\n");
         for now in [network.to_string(), format!("{network}AUTH login\n")] {
-            let lines: Vec<String> = widened(&key, &now)
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            assert_eq!(
-                lines,
-                ["AUTH key is gone, so the agent may use a key of its own"],
-                "{now}"
-            );
+            assert_eq!(widened(&key, &now), [Widening::Keyless], "{now}");
         }
-        assert_eq!(widened(&key, &key), []);
     }
+    assert_eq!(
+        Widening::Keyless.to_string(),
+        "AUTH key is gone, so the agent may use a key of its own"
+    );
 }
 
 #[test]

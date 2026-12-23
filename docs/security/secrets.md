@@ -122,6 +122,8 @@ A later build asks again for:
 - a new secret, or a new bound host for one
 - a secret that becomes `visible`, or moves from `SECRET` to `SEAL`
 - adding `AUTH key` or `AUTH token`, or changing one to the other
+- removing `AUTH key`, or changing it to `AUTH login`, because the agent can
+  then send data to the key's hosts with a key of its own
 - with `AUTH key`, a change of `MODEL`, or of `AGENT` to or from OpenCode,
   that makes it read another variable
 

@@ -174,7 +174,9 @@ and nothing is kept after the run.
 
 `AUTH key` and `AUTH token` are
 [grants](../../get-started/concepts.md#grants). A build asks again when
-you add one of them, or change one to the other. `AUTH login` asks for no
+you add one of them, or change one to the other. It also asks again when you
+remove `AUTH key`, or change it to `AUTH login`, because the agent can then
+send data to the key's hosts with a key of its own. `AUTH login` asks for no
 grant.
 
 With OpenCode, the grant for `AUTH key` names the provider beside the

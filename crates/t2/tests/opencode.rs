@@ -447,6 +447,11 @@ fn a_new_interactive_opencode_run_keeps_its_prompt_until_it_has_a_model() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     write_provider(&scratch, port, "fake");
+    let config = scratch.root.join("opencode/opencode.json");
+    let plugins = r#"{"plugins":["/home/agent/later"]"#;
+    let provider = fs::read_to_string(&config).unwrap();
+    let provider = provider.replacen('{', &format!("{plugins},"), 1);
+    fs::write(config, provider).unwrap();
     fs::write(scratch.root.join("opencode/own.md"), "own words\n").unwrap();
     let plugin = r#"import { writeFileSync } from "node:fs"
 export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
@@ -474,9 +479,10 @@ export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
     });
     assert_eq!(api_list(&scratch, &name, "/api/model"), []);
     let exec = |script: &str| scratch.ap(&["exec", &name, "sh", "-c", script]).status;
-    // OpenCode loads the adapter's plugin again after a project's new one.
-    let plugins = r#"echo '{"plugins":["/home/agent/later"]}' > .opencode/opencode.json"#;
-    assert_eq!(exec(plugins).code(), Some(0));
+    // OpenCode loads the adapter's plugin again after a project's new one. In a
+    // VM, it watches this file, and not the directory `.opencode`.
+    let added = format!("echo '{plugins}}}' > opencode.json");
+    assert_eq!(exec(&added).code(), Some(0));
     run.wait_until("OpenCode to load its plugins again", WITHIN, |_| {
         exec("test -f /tmp/later").success()
     });

@@ -1445,6 +1445,56 @@ fn the_compositor_layer_holds_only_the_compositor() {
     assert!(owners.values().all(|owner| *owner == (0, 0)), "{owners:?}");
 }
 
+/// The scripts that build the OS layers. The first two build every layer, and
+/// the third the ones above `minimal`. `standard.sh` also gives the last, which
+/// builds the compositor, its Rust toolchain.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const OS_SCRIPTS: [&str; 4] = ["build.sh", "debian.sh", "standard.sh", "compositor.sh"];
+
+/// The guest runs the OS layers that `guest/os/pin.toml` pins, not ones built
+/// here. Its `[scripts]` table has the digest of the scripts that built each
+/// layer, which the layer's release holds, so a change to one here fails until
+/// each layer it builds is published again with it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn each_pinned_os_layer_was_built_by_the_scripts_here() {
+    let root = workspace();
+    let mut found: Vec<_> = fs::read_dir(root.join("guest/os"))
+        .expect("list guest/os")
+        .map(|entry| entry.expect("read guest/os").file_name())
+        .filter(|name| name.as_bytes().ends_with(b".sh"))
+        .collect();
+    found.sort();
+    let mut known = OS_SCRIPTS;
+    known.sort();
+    assert_eq!(found, known, "OS_SCRIPTS has each script in guest/os/");
+
+    let mut pins = os_pins(&root);
+    let built_by = pins.remove("scripts").expect("the pin has a scripts table");
+    let mut stale = String::new();
+    for (layer, table) in pins {
+        let scripts = match layer.trim_end_matches("_arm64") {
+            "minimal" => &OS_SCRIPTS[..2],
+            "compositor" => &OS_SCRIPTS[..],
+            _ => &OS_SCRIPTS[..3],
+        };
+        let files = scripts.iter().map(|name| Path::new("guest/os").join(name));
+        let here = digest(&root, Vec::new(), files);
+        if here != pinned(&built_by, &layer) {
+            let tag = layer.replace('_', "-");
+            let version = pinned(&table, "version");
+            stale += &format!("\n  os-{tag}-{version}, with `{layer} = \"{here}\"`");
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "a script in guest/os/ differs from the one that built an OS layer that \
+         guest/os/pin.toml pins. Copy the scripts to the repository that publishes the \
+         layers, publish each of these again, and pin it, with its digest in the \
+         [scripts] table:{stale}"
+    );
+}
+
 /// The guest runs the compositor from its own OS layer, not the one this
 /// workspace builds. The layer's `sources` in `guest/os/pin.toml` is what
 /// `compositor_sources` gives at the Agent+ commit that the layer's
@@ -1455,31 +1505,49 @@ fn the_compositor_layer_holds_only_the_compositor() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = root.canonicalize().expect("find the workspace");
-    let pin = fs::read_to_string(root.join("guest/os/pin.toml")).expect("read the pin");
-    let (_, table) = pin
-        .split_once("\n[compositor]\n")
-        .expect("guest/os/pin.toml has a compositor table");
-    let table = table.split("\n[").next().unwrap_or_default();
-    let pinned = |key: &str| {
-        table
-            .lines()
-            .find_map(|line| {
-                let value = line.strip_prefix(key)?.strip_prefix(" = \"")?;
-                value.strip_suffix('"')
-            })
-            .unwrap_or_else(|| panic!("the compositor's pin has a {key}"))
-    };
+    let root = workspace();
+    let table = &os_pins(&root)["compositor"];
     let here = compositor_sources(&root);
-    let version = pinned("version");
+    let version = pinned(table, "version");
     assert!(
-        here == pinned("sources"),
+        here == pinned(table, "sources"),
         "the compositor, or a package it is built from, differs from the one in the \
          OS layer os-compositor-{version}. Publish the compositor's layer again from a \
          commit that has this change, and pin it in guest/os/pin.toml, with \
          `sources = \"{here}\"`"
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn workspace() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    root.canonicalize().expect("find the workspace")
+}
+
+/// Each table in `guest/os/pin.toml`, by its name. The top-level keys are the
+/// table of `minimal`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn os_pins(root: &Path) -> BTreeMap<String, String> {
+    let pin = fs::read_to_string(root.join("guest/os/pin.toml")).expect("read the pin");
+    format!("minimal]\n{pin}")
+        .split("\n[")
+        .map(|table| {
+            let (name, keys) = table.split_once("]\n").expect("a table has a name");
+            (name.to_string(), keys.to_string())
+        })
+        .collect()
+}
+
+/// The value of `key` in a `table` of `guest/os/pin.toml`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn pinned<'a>(table: &'a str, key: &str) -> &'a str {
+    table
+        .lines()
+        .find_map(|line| {
+            let value = line.strip_prefix(key)?.strip_prefix(" = \"")?;
+            value.strip_suffix('"')
+        })
+        .unwrap_or_else(|| panic!("a table in guest/os/pin.toml has no {key}"))
 }
 
 /// The SHA-256 of what `guest/os/compositor.sh` builds the compositor from:
@@ -1489,9 +1557,6 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
 /// what only a test build compiles, as `without_test_items` says.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compositor_sources(root: &Path) -> String {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let tree = Command::new(var("CARGO"))
         .current_dir(root)
         .args(["tree", "--frozen", "--package", "compositor"])
@@ -1526,7 +1591,7 @@ fn compositor_sources(root: &Path) -> String {
             }
         }
     }
-    let mut sources: Vec<u8> = (packages.into_iter())
+    let packages = (packages.into_iter())
         .flat_map(|p| (p + "\n").into_bytes())
         .collect();
     let mut files = Vec::new();
@@ -1548,6 +1613,16 @@ fn compositor_sources(root: &Path) -> String {
         }
     }
     files.sort();
+    digest(root, packages, files)
+}
+
+/// The SHA-256 of `sources`, and then each of `files` in `root`, by path and
+/// contents. A Rust file is read `without_test_items`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn digest(root: &Path, mut sources: Vec<u8>, files: impl IntoIterator<Item = PathBuf>) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+
     for path in files {
         let mut data = fs::read(root.join(&path)).expect("read a source");
         if path.extension() == Some(OsStr::new("rs")) {

@@ -2,7 +2,8 @@
 
 use crate::forge::{Comment, Forge, Gh, Issue, LISTED_COMMENTS};
 use crate::json::quoted;
-use crate::{Problem, Verdict, base, lock, workspace};
+use crate::merge::changing_worktrees;
+use crate::{Problem, Verdict, base, lock, remove, workspace};
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
@@ -634,7 +635,8 @@ fn render_next(entries: &[Entry]) -> String {
     format!("[{}]", items.join(","))
 }
 
-/// A branch of this repository, and the worktree that holds it.
+/// A branch of this repository, and the worktree that a worker can start in
+/// because it holds the branch.
 struct LocalBranch {
     name: String,
     worktree: Option<String>,
@@ -651,23 +653,29 @@ fn relaunched(issue: u64, branches: &[LocalBranch]) -> Option<&LocalBranch> {
         .min_by_key(|local| local.worktree.is_none())
 }
 
-/// Every local branch, with the newest commit first.
+/// Every local branch, with the newest commit first. It leaves out the main
+/// checkout, which no worker may start in and git lists first, and a worktree
+/// whose directory is gone.
 fn local_branches(root: &Path) -> Result<Vec<LocalBranch>, Problem> {
+    let worktrees = remove::list(root)?;
     let listing = base::git_text(
         root,
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname:lstrip=2) %(worktreepath)",
+            "--format=%(refname:lstrip=2)",
             "refs/heads",
         ],
     )?;
     Ok(listing
         .lines()
-        .filter_map(|line| line.split_once(' '))
-        .map(|(name, worktree)| LocalBranch {
+        .map(|name| LocalBranch {
             name: name.to_string(),
-            worktree: (!worktree.is_empty()).then(|| worktree.to_string()),
+            worktree: worktrees
+                .iter()
+                .skip(1)
+                .find(|worktree| worktree.branch.as_deref() == Some(name) && worktree.path.is_dir())
+                .map(|worktree| worktree.path.display().to_string()),
         })
         .collect())
 }
@@ -690,6 +698,11 @@ pub fn run_next(excluded: &[&str]) -> Result<Verdict, Problem> {
         skip.insert(parsed);
     }
     let root = workspace::root()?;
+    // Git refuses to check out a branch again while a worktree holds it, even
+    // one whose directory was deleted.
+    let changing = changing_worktrees(&root)?;
+    base::git_text(&root, &["worktree", "prune"])?;
+    drop(changing);
     let entries = next(
         &Gh::new(&root),
         now_seconds()?,

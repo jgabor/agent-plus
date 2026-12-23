@@ -30,12 +30,12 @@ const ATTEMPTS: usize = 10;
 const WAIT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, PartialEq, Eq)]
-struct Worktree {
-    path: PathBuf,
-    branch: Option<String>,
+pub(crate) struct Worktree {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: Option<String>,
 }
 
-/// Reads `git worktree list --porcelain -z`. The main worktree comes first.
+/// Reads `git worktree list --porcelain -z`.
 fn parse(listing: &str) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
     for field in listing.split('\0') {
@@ -67,13 +67,14 @@ fn text(dir: &Path, args: &[&str]) -> Result<String, Problem> {
     String::from_utf8(output.stdout).map_err(|_| {
         Problem(format!(
             "`git {}` printed a path or branch that isn't UTF-8, which \
-             `remove` doesn't handle",
+             `xtask` doesn't handle",
             args.join(" ")
         ))
     })
 }
 
-fn list(dir: &Path) -> Result<Vec<Worktree>, Problem> {
+/// Every worktree of the repository of `dir`. The main one comes first.
+pub(crate) fn list(dir: &Path) -> Result<Vec<Worktree>, Problem> {
     Ok(parse(&text(
         dir,
         &["worktree", "list", "--porcelain", "-z"],

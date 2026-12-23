@@ -1080,8 +1080,8 @@ fn a_rename_syncs_each_directory_the_server_put_a_name_in_for_it() {
             "sync tree/b",
             "sync tree/c",
             "sync tree/c/file",
-            "sync ",
             "sync records",
+            "sync ",
             "step",
             "sync tree/b/deep",
             "step",
@@ -1109,8 +1109,8 @@ fn an_fsync_of_the_directory_of_a_renamed_file_finds_the_copy_synced() {
             "sync tree/a/file",
             "sync tree",
             "sync tree/a",
-            "sync ",
             "sync records",
+            "sync ",
             "step",
             "sync tree/a",
             "step",
@@ -1139,6 +1139,12 @@ fn an_fsync_syncs_the_directory_that_a_rename_failed_to() {
     log.take();
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     assert_eq!(log.take(), ["sync tree/z", "sync tree/made"]);
+
+    // The records on disk still end at the rename, which counts only while
+    // the copy it moved is there, so another in its place waits for them.
+    assert_eq!(guest.remove(UNLINK, made, b"moved"), 0);
+    guest.create(made, b"moved", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
 }
 
 // The records are one file, so a sync for one path makes the records of
@@ -1177,13 +1183,165 @@ fn an_fsync_syncs_each_copy_the_records_name_before_them() {
             "sync tree/a/file",
             "sync tree/b",
             "sync tree/made",
-            "sync ",
             "sync records",
+            "sync ",
         ]
     );
     // The next one syncs no more than the file.
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     assert_eq!(log.take(), ["sync tree/z"]);
+}
+
+// A sync of anything can put a removal on disk, where the records may still
+// name the copy that went. So the removal's record is synced before anything
+// else is, and before the tree gets a new name, which the records need
+// synced first. The two steps are the removal's record and the removal.
+#[test]
+fn a_removal_is_in_the_records_on_disk_before_anything_else_is_synced() {
+    let host = Tree::new("cow-remove-syncs");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let a = guest.mkdir(1, b"a").unwrap();
+    guest.mkdir(a, b"dir").unwrap();
+    for name in ["one", "two", "three", "four", "five"] {
+        guest.create(a, name.as_bytes(), 0).unwrap();
+    }
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    let sync = |guest: &mut Guest| assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    sync(&mut guest);
+    log.take();
+
+    // The directory it was in, and then another file.
+    assert_eq!(guest.remove(UNLINK, a, b"one"), 0);
+    let listing = guest.opendir(a).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, a, listing), 0);
+    assert_eq!(log.take(), ["step", "step", "sync records", "sync tree/a"]);
+    assert_eq!(guest.remove(RMDIR, a, b"dir"), 0);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["step", "step", "sync records", "sync tree/z"]);
+
+    // A new name after the removal, and then one before it.
+    assert_eq!(guest.remove(UNLINK, a, b"two"), 0);
+    guest.create(a, b"after", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["sync tree/z", "sync tree/a", "sync records"]);
+    assert_eq!(guest.remove(UNLINK, a, b"after"), 0);
+    guest.mkdir(a, b"after").unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    sync(&mut guest);
+    log.take();
+    guest.create(a, b"before", 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, a, b"three"), 0);
+    assert_eq!(log.take(), ["sync tree/a", "step", "step"]);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["sync records", "sync tree/z"]);
+
+    // A rename syncs too, once it has recorded what it will move.
+    assert_eq!(guest.remove(UNLINK, a, b"four"), 0);
+    log.take();
+    assert_eq!(guest.rename(a, b"five", 1, b"moved", 0), 0);
+    assert_eq!(
+        log.take(),
+        [
+            "step",
+            "sync records",
+            "sync tree/a/five",
+            "step",
+            "sync tree",
+            "step",
+        ]
+    );
+}
+
+// `git checkout` removes each file it changes and makes it again. The disk
+// has the old copy or the new one, whatever is synced first, so no number of
+// them costs a sync. A new file with another name still does, as does one
+// that takes the place of a directory.
+#[test]
+fn a_file_that_replaces_a_removed_one_syncs_nothing() {
+    let host = Tree::new("cow-remove-replaced");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let names = [&b"one"[..], b"two"];
+    for name in names {
+        guest.create(1, name, 0).unwrap();
+    }
+    guest.mkdir(1, b"made").unwrap();
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    for _ in 0..2 {
+        for name in names {
+            assert_eq!(guest.remove(UNLINK, 1, name), 0);
+            guest.create(1, name, 0).unwrap();
+        }
+    }
+    assert_eq!(log.take(), ["step"; 8]);
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(log.take(), ["sync tree/z", "sync records"]);
+
+    // Once it is gone for good, its record goes first again.
+    assert_eq!(guest.remove(UNLINK, 1, b"one"), 0);
+    guest.create(1, b"one", 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, 1, b"one"), 0);
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    let steps = ["step"; 4].into_iter();
+    let expected: Vec<_> = steps.chain(["sync records", "sync tree/z"]).collect();
+    assert_eq!(log.take(), expected);
+
+    assert_eq!(guest.remove(RMDIR, 1, b"made"), 0);
+    guest.create(1, b"made", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+
+    // The tree holds an empty file for a symlink, which isn't a copy of the
+    // removed file that the records on disk name.
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    assert_eq!(guest.remove(UNLINK, 1, b"two"), 0);
+    guest.symlink(1, b"two", b"z").unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    assert_eq!(guest.remove(UNLINK, 1, b"two"), 0);
+    guest.create(1, b"two", 0).unwrap();
+
+    // Until its last record is synced, the records on disk count a rename
+    // only while the file it moved is there. No other file will do.
+    let replaced = ["step", "step"].as_slice();
+    let ordered = ["step", "step", "sync records"].as_slice();
+    for (synced, expected) in [(false, ordered), (true, replaced)] {
+        assert_eq!(guest.rename(1, b"two", 1, b"moved", 0), 0);
+        if synced {
+            assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+        }
+        log.take();
+        assert_eq!(guest.remove(UNLINK, 1, b"made"), 0);
+        guest.create(1, b"made", 0).unwrap();
+        assert_eq!(log.take(), replaced);
+        assert_eq!(guest.remove(UNLINK, 1, b"moved"), 0);
+        guest.create(1, b"moved", 0).unwrap();
+        assert_eq!(log.take(), expected, "synced: {synced}");
+        guest.create(1, b"two", 0).unwrap();
+    }
+}
+
+// The server has synced no record of a file that was made since it last did,
+// so an agent can make and remove many with no sync.
+#[test]
+fn a_removal_of_a_file_that_no_synced_record_names_syncs_nothing() {
+    let host = Tree::new("cow-remove-temporary");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    for _ in 0..2 {
+        guest.create(1, b"temporary", 0).unwrap();
+        assert_eq!(guest.remove(UNLINK, 1, b"temporary"), 0);
+        // Nor has it synced one of the copy of your file.
+        guest.overwrite("hello.txt", b"the agent's").unwrap();
+    }
+    assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), 0);
+    assert_eq!(log.take(), ["step"; 6]);
 }
 
 // A reader of a file you replaced stays on it, so its fsync isn't one of the

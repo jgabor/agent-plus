@@ -277,7 +277,7 @@ fn time(word: &[u8]) -> Option<i128> {
 }
 
 /// Each directory above `path`, from the root's first down.
-pub(crate) fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     (path.iter().enumerate())
         .filter(|(_, byte)| **byte == b'/')
         .map(|(at, _)| &path[..at])

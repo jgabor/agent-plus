@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -415,6 +415,35 @@ fn names_that_are_not_utf8() {
         .collect();
     assert_eq!(got, want);
     assert_eq!(want.len(), 1);
+}
+
+/// You can search `data`, but not list it, so only the paths given say
+/// which directories in it to look in. The root is one of them.
+#[test]
+fn a_directory_you_can_t_list_is_searched_for_the_paths_given() {
+    let root = scratch("unlistable");
+    build(
+        &root,
+        &[
+            ("data/given/.gitignore", "*.log\n"),
+            ("data/above/.gitignore", "*.log\n"),
+        ],
+    );
+    let data = root.join("data");
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o311)).unwrap();
+    let changed = [&b""[..], b"data/given", b"data/above/a.log", b"data/gone"];
+
+    let ignore = Gitignore::load(&root, changed.into_iter());
+
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    let ignore = ignore.unwrap();
+    for (path, ignored) in [
+        ("data/given/a.log", true),
+        ("data/above/a.log", true),
+        ("data/a.log", false),
+    ] {
+        assert_eq!(ignore.is_ignored(Path::new(path), false), ignored, "{path}");
+    }
 }
 
 /// A small generator, so a failure prints the seed that reproduces it.

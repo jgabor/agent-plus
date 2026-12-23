@@ -63,7 +63,7 @@ impl Gitignore {
     /// Reads every `.gitignore` under `root`. Like git, it doesn't look
     /// inside an ignored directory or `.git`, and doesn't follow symlinks,
     /// including a `.gitignore` that is one. In a directory you can't list,
-    /// it looks only in the directories that hold one of `changed`, paths
+    /// it looks only in the directories at or above one of `changed`, paths
     /// relative to `root`, because someone who can search it can still reach
     /// what it holds by name.
     pub fn load<'a>(
@@ -87,15 +87,20 @@ impl Gitignore {
             self.push(dir.clone(), &fs::read(&file)?);
         }
         let names = match directories(&here) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => changed
-                .clone()
-                .filter_map(|path| path.strip_prefix(&dir[..]))
-                .filter_map(|below| crate::pending::parents(below).next())
-                .filter(|name| {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let below = changed
+                    .clone()
+                    .filter_map(|path| path.strip_prefix(&dir[..]));
+                let mut names: BTreeSet<Vec<u8>> = below
+                    .filter_map(|path| path.split(|&b| b == b'/').next())
+                    .filter(|name| !name.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .collect();
+                names.retain(|name| {
                     fs::symlink_metadata(here.join(bytes_to_path(name))).is_ok_and(|m| m.is_dir())
-                })
-                .map(<[u8]>::to_vec)
-                .collect(),
+                });
+                names
+            }
             names => names?,
         };
         let mut subdirs = Vec::new();

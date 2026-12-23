@@ -1960,7 +1960,7 @@ fn changed_beneath(
 }
 
 /// Why a symlink at `path` with this target would leave the share, if it
-/// would. The target is read as your host would read it once applied, and
+/// would, or could. The target is read as your host would read it once applied, and
 /// a symlink on the way, yours or the agent's, could lead anywhere. One of
 /// yours counts even where the agent changed it, because that change may
 /// be skipped.
@@ -1972,6 +1972,9 @@ fn leaves(
 ) -> io::Result<Option<&'static str>> {
     const OUTSIDE: Option<&str> = Some("it is a symlink whose target leaves the share");
     const THROUGH: Option<&str> = Some("it is a symlink whose target goes through a symlink");
+    // A symlink on the way can't be ruled out.
+    const UNSEEN: Option<&str> =
+        Some("it is a symlink whose target goes through a directory you can't search");
     if target.starts_with(b"/") || target.is_empty() {
         return Ok(OUTSIDE);
     }
@@ -1991,7 +1994,11 @@ fn leaves(
         let reached = at.join(&b'/');
         // Yours counts too, because the agent's change there may not land.
         let agent = matches!(records.view(&reached), View::Agent(Entry::Symlink { .. }));
-        if agent || host.stat(&reached)?.is_some_and(|m| m.is_symlink()) {
+        let yours = match host.stat(&reached) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(UNSEEN),
+            yours => yours?,
+        };
+        if agent || yours.is_some_and(|m| m.is_symlink()) {
             return Ok(THROUGH);
         }
     }

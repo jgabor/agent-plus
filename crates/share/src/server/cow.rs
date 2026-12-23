@@ -55,12 +55,13 @@
 //!   never names a copy that a server removed before it stopped. A sync of
 //!   any file can put the removal on disk, so the share syncs the removal's
 //!   record before it syncs anything else. In a share of your files, a new
-//!   name waits for that too, because it is synced before the records. One
-//!   that replaces a removed file doesn't, and isn't synced before them,
-//!   because the disk has a copy there either way. So an agent can remove or
-//!   replace many files with no sync. What the share didn't sync itself can
-//!   still reach the disk out of order, as when another process syncs the
-//!   same filesystem.
+//!   name waits for that too, because it is synced before the records. A
+//!   regular file that replaces a removed file doesn't, and isn't synced
+//!   before them, because the disk has a copy there either way, unless the
+//!   removed one was just renamed there. So an agent can remove or replace
+//!   many files with no sync. What the share didn't sync itself can still
+//!   reach the disk out of order, as when another process syncs the same
+//!   filesystem.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -331,15 +332,15 @@ impl Store {
     }
 
     /// Syncs `records`, unless nothing was recorded since it last was. The
-    /// first time, it also syncs the pending directory, which holds the
+    /// first time, it then syncs the pending directory too, which holds the
     /// names `records` and `tree`.
     fn sync_records(&self) -> Result<(), i32> {
         let recorded = self.recorded.get();
         if self.synced.get() != recorded {
+            sync(self.records.as_fd(), true)?;
             if self.synced.get() == 0 {
                 sync(self.pending.as_fd(), false)?;
             }
-            sync(self.records.as_fd(), true)?;
             self.synced.set(recorded);
         }
         Ok(())
@@ -378,9 +379,9 @@ pub(super) struct Cow {
     /// share of kept state has none, because another server can sync them.
     made: BTreeSet<Vec<u8>>,
     /// Each other path whose copy left the tree since the records were last
-    /// synced, and whether a new file there replaces it, which only a share
-    /// of your files needs to know. While that has any, `unsynced` is empty,
-    /// so that the records can be synced before all else.
+    /// synced, and whether a regular file there replaces it, which only a
+    /// share of your files needs to know. While that has any, `unsynced` is
+    /// empty, so that the records can be synced before all else.
     removed: BTreeMap<Vec<u8>, bool>,
     /// Where the last move put its copy, and how long the records were with
     /// its group. While they are synced no further, that group is the last
@@ -1778,15 +1779,15 @@ impl Cow {
         Ok(made)
     }
 
-    /// Whether a new file at `path` takes the place of one whose removal
-    /// isn't synced. The disk then has one of the two there for the records
-    /// to name, whichever of them and the tree is synced first.
+    /// Whether a regular file made at `path` takes the place of a copy whose
+    /// removal isn't synced. The disk then has one of the two there for the
+    /// records to name, whether the records or the tree is synced first.
     fn replaces(&self, path: &[u8]) -> bool {
         self.removed.get(path) == Some(&true)
     }
 
-    /// Gets the tree ready for a new name, which is synced before the
-    /// records, by syncing the removals that the records are synced before.
+    /// Syncs the records of any removals, because the tree gets a new name,
+    /// which is synced before the records are.
     fn ready_name(&mut self) -> Result<(), i32> {
         match self.kept() {
             true => Ok(()),
@@ -2330,6 +2331,10 @@ impl Cow {
     /// with an empty file in the tree to hold its attributes.
     fn make(&mut self, parent: u64, name: &CStr, entry: Entry) -> Answer {
         let path = self.fresh(parent, name)?;
+        if !matches!(entry, Entry::File { .. }) {
+            // A record of a removed file must never name this empty one.
+            self.ready_name()?;
+        }
         self.create_upper(&path, libc::O_WRONLY)?;
         self.keep(&path, entry)?;
         self.remember(path)
@@ -2984,8 +2989,9 @@ impl Cow {
     /// Syncs what the records rely on in the tree, and then the records.
     fn sync_records(&mut self) -> Result<(), i32> {
         self.sync_names()?;
-        self.shared().sync_records()?;
+        // A sync that fails can still put some of them on disk.
         self.made.clear();
+        self.shared().sync_records()?;
         self.removed.clear();
         Ok(())
     }

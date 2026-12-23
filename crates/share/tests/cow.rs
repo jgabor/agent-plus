@@ -1080,8 +1080,8 @@ fn a_rename_syncs_each_directory_the_server_put_a_name_in_for_it() {
             "sync tree/b",
             "sync tree/c",
             "sync tree/c/file",
-            "sync ",
             "sync records",
+            "sync ",
             "step",
             "sync tree/b/deep",
             "step",
@@ -1109,8 +1109,8 @@ fn an_fsync_of_the_directory_of_a_renamed_file_finds_the_copy_synced() {
             "sync tree/a/file",
             "sync tree",
             "sync tree/a",
-            "sync ",
             "sync records",
+            "sync ",
             "step",
             "sync tree/a",
             "step",
@@ -1139,6 +1139,12 @@ fn an_fsync_syncs_the_directory_that_a_rename_failed_to() {
     log.take();
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     assert_eq!(log.take(), ["sync tree/z", "sync tree/made"]);
+
+    // The records on disk still end at the rename, which counts only while
+    // the copy it moved is there, so another in its place waits for them.
+    assert_eq!(guest.remove(UNLINK, made, b"moved"), 0);
+    guest.create(made, b"moved", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
 }
 
 // The records are one file, so a sync for one path makes the records of
@@ -1177,8 +1183,8 @@ fn an_fsync_syncs_each_copy_the_records_name_before_them() {
             "sync tree/a/file",
             "sync tree/b",
             "sync tree/made",
-            "sync ",
             "sync records",
+            "sync ",
         ]
     );
     // The next one syncs no more than the file.
@@ -1288,6 +1294,16 @@ fn a_file_that_replaces_a_removed_one_syncs_nothing() {
     guest.create(1, b"made", 0).unwrap();
     assert_eq!(log.take(), ["step", "step", "sync records"]);
 
+    // The tree holds an empty file for a symlink, which isn't a copy of the
+    // removed file that the records on disk name.
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    assert_eq!(guest.remove(UNLINK, 1, b"two"), 0);
+    guest.symlink(1, b"two", b"z").unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    assert_eq!(guest.remove(UNLINK, 1, b"two"), 0);
+    guest.create(1, b"two", 0).unwrap();
+
     // Until its last record is synced, the records on disk count a rename
     // only while the file it moved is there. No other file will do.
     let replaced = ["step", "step"].as_slice();
@@ -1298,6 +1314,9 @@ fn a_file_that_replaces_a_removed_one_syncs_nothing() {
             assert_eq!(guest.fsync(FSYNC, z, handle), 0);
         }
         log.take();
+        assert_eq!(guest.remove(UNLINK, 1, b"made"), 0);
+        guest.create(1, b"made", 0).unwrap();
+        assert_eq!(log.take(), replaced);
         assert_eq!(guest.remove(UNLINK, 1, b"moved"), 0);
         guest.create(1, b"moved", 0).unwrap();
         assert_eq!(log.take(), expected, "synced: {synced}");

@@ -894,7 +894,7 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
         let listing = guest.opendir(1).unwrap();
         assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0);
     };
-    let records_first = ["sync ", "sync records", "sync tree"];
+    let records_first = ["sync records", "sync ", "sync tree"];
 
     let dir = state("remove-syncs");
     let (mut guest, log) = logging(&dir);
@@ -935,7 +935,7 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
     guest.mkdir(1, b"x").unwrap();
     log.take();
     sync_root(&mut guest);
-    assert_eq!(log.take(), records_first[1..]);
+    assert_eq!(log.take(), ["sync records", "sync tree"]);
     let d = guest.walk("d").unwrap();
     assert_eq!(guest.remove(UNLINK, d, b"y"), 0);
     assert_eq!(guest.remove(RMDIR, 1, b"d"), 0);
@@ -1255,8 +1255,8 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
     let file = &[
         "step",
         "sync tree/a",
-        "sync ",
         "sync records",
+        "sync ",
         "step",
         "sync tree",
         "step",
@@ -1271,8 +1271,8 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
             &[
                 "step",
                 "sync tree/d/a",
-                "sync ",
                 "sync records",
+                "sync ",
                 "step",
                 "sync tree/e",
                 "step",
@@ -1283,7 +1283,7 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
             "directory",
             &[("d", None), ("d/one", Some("1"))][..],
             ("d", "e", 0),
-            &["step", "sync ", "sync records", "step", "sync tree", "step"][..],
+            &["step", "sync records", "sync ", "step", "sync tree", "step"][..],
         ),
         (
             "exchange",
@@ -1292,8 +1292,8 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
             &[
                 "step",
                 "sync tree/d/a",
-                "sync ",
                 "sync records",
+                "sync ",
                 "sync tree/e/b",
                 "step",
                 "sync tree/e",
@@ -1321,8 +1321,8 @@ fn a_rename_syncs_only_what_the_share_keeps() {
             &[
                 "step",
                 "sync run/tree/new",
-                "sync kept",
                 "sync kept/records",
+                "sync kept",
                 "step",
                 "sync kept/tree",
                 "step",

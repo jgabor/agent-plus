@@ -1317,21 +1317,13 @@ fn idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Prob
 }
 
 /// MiB that the `OS desktop` agent `<name>-desktop` holds idle past the `OS
-/// minimal` agent `name`, or `None` if this build exits with its usage
-/// status. Each is the lesser of two runs, as `idle_once` measures them,
-/// because the guest of a run now and then touches 2 to 3 MiB more, whatever
-/// its OS image, which is as much as the budget's target.
+/// minimal` agent `name`, each in one run as `idle_once` measures it, or
+/// `None` if this build exits with its usage status.
 fn desktop_idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Problem> {
-    let lesser = |name: &str| -> Result<Option<f64>, Problem> {
-        let Some(first) = idle_once(binary, name, home)? else {
-            return Ok(None);
-        };
-        Ok(idle_once(binary, name, home)?.map(|second| first.min(second)))
-    };
-    let Some(desktop) = lesser(&format!("{name}-desktop"))? else {
+    let Some(desktop) = idle_once(binary, &format!("{name}-desktop"), home)? else {
         return Ok(None);
     };
-    Ok(lesser(name)?.map(|minimal| desktop - minimal))
+    Ok(idle_once(binary, name, home)?.map(|minimal| desktop - minimal))
 }
 
 /// The sum of the proportional set sizes of `processes`, in MiB.

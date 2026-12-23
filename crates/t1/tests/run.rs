@@ -4637,6 +4637,45 @@ fn a_remote_mcp_server_on_your_host_is_reached_only_with_a_network_rule() {
     assert_eq!(decided, ["allow", "deny"]);
 }
 
+// The fake harness finds a project's servers as Claude Code does. Real
+// harnesses prove each of the other places in T2.
+// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
+#[test]
+fn the_network_rules_bind_a_server_that_the_harness_finds_in_a_project() {
+    let scratch = scratch("mcp-found");
+    let (open, shut) = (Remote::start(), Remote::start());
+    let project = scratch.root.join("found/project");
+    fs::create_dir_all(&project).unwrap();
+    let server = |name: &str, port: u16| {
+        format!(r#""{name}":{{"type":"http","url":"http://host.ap.internal:{port}/mcp"}}"#)
+    };
+    let servers = [server("open", open.port), server("shut", shut.port)].join(",");
+    fs::write(
+        project.join(".mcp.json"),
+        format!(r#"{{"mcpServers":{{{servers}}}}}"#),
+    )
+    .unwrap();
+    let lines = format!(
+        "SHARE ./project\nWORKDIR ~/project\nNETWORK +host.ap.internal\n\
+         NETWORK -host.ap.internal:{}\n",
+        shut.port
+    );
+    scratch.build("found", &fake(&lines));
+
+    let called = scratch.ap(&["run", "found", "-p", "call open note {}"]);
+    assert_eq!(called.status.code(), Some(STATUS), "{called:?}");
+    assert_eq!(open.heard(), ["connected", "tools/call"]);
+    let denied = scratch.ap(&["run", "found", "-p", "call shut note {}"]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("couldn't call the MCP server shut"),
+        "{stderr}"
+    );
+    assert_eq!(shut.heard(), Vec::<String>::new());
+}
+
 /// A file of conversation history, as [`sessions`] lists it.
 fn kept(path: &str, text: &str) -> (String, String) {
     (path.to_owned(), text.to_owned())

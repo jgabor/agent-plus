@@ -509,8 +509,8 @@ fn lock(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the stdio MCP server `name` from the file that follows
-/// `--mcp-config` in `arguments`, as a harness does: its `command`, with its
+/// Starts the stdio MCP server `name` that [`server`] finds with
+/// `arguments`, as a harness does: its `command`, with its
 /// `args`, and its `env` added to the harness's own. Its output follows the
 /// harness's, or is what the step says when `turn` holds standard output,
 /// and it fails unless the server exits 0.
@@ -557,18 +557,30 @@ fn start_server(arguments: &[String], name: &str, turn: &mut dyn Turn) -> Result
 }
 
 /// The MCP server `name` in the file that follows `--mcp-config` in
-/// `arguments`.
+/// `arguments`, or else in the `.mcp.json` of the project in the working
+/// directory, which Claude Code finds on its own unless `arguments` has
+/// `--strict-mcp-config`.
 fn server(arguments: &[String], name: &str) -> Result<Value, String> {
-    let config = (arguments.windows(2))
+    let given = (arguments.windows(2))
         .find(|pair| pair[0] == "--mcp-config")
-        .map(|pair| &pair[1])
-        .ok_or("there is no --mcp-config to find an MCP server in")?;
-    let text = fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;
-    let servers = json::parse(&text)
-        .and_then(|value| value.get("mcpServers").cloned())
-        .ok_or_else(|| format!("{config} has no mcpServers"))?;
-    (servers.get(name).cloned()).ok_or_else(|| format!("no MCP server is named {name}"))
+        .map(|pair| pair[1].as_str());
+    let strict = arguments.iter().any(|one| one == "--strict-mcp-config");
+    let found = (!strict && Path::new(PROJECT_MCP).exists()).then_some(PROJECT_MCP);
+    for config in given.into_iter().chain(found) {
+        let text =
+            fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;
+        let servers = json::parse(&text)
+            .and_then(|value| value.get("mcpServers").cloned())
+            .ok_or_else(|| format!("{config} has no mcpServers"))?;
+        if let Some(server) = servers.get(name) {
+            return Ok(server.clone());
+        }
+    }
+    Err(format!("no MCP server is named {name}"))
 }
+
+/// The file in a project that declares its MCP servers.
+const PROJECT_MCP: &str = ".mcp.json";
 
 /// How long a call may wait for its answer: past the 10 seconds that the
 /// built-in server's `launch` waits for a window, and the desktop's start.

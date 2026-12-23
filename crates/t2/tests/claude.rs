@@ -721,11 +721,12 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
     let (open, shut) = (Remote::start(), Remote::start());
 
     // Each place has a server that the rules let the agent reach, and one
-    // that they don't.
+    // that they don't. Each has its own URL, because Claude Code leaves out a
+    // plugin's server when another server has the same one.
     let dir = scratch.root.join("found");
     let pair = |from: &str, open: &str, shut: &str| {
         let server = |name: &str, port: &str| {
-            let url = format!("http://host.ap.internal:{port}/mcp");
+            let url = format!("http://host.ap.internal:{port}/{from}");
             format!(r#""{from}-{name}":{{"type":"http","url":"{url}"}}"#)
         };
         format!("{},{}", server("open", open), server("shut", shut))

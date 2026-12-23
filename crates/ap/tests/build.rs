@@ -14657,6 +14657,7 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
 
 // spec(MCP): A `${VAR}` without a default, in a server's configuration, gets a build warning that names the server and the variable, unless an `ENV` key, a `SECRET`, or a `SEAL` names it, or [Guest environment](#guest-environment) lists it for this agent.
 // spec(MCP): The plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
+// spec(MCP): A server that needs a header is declared in a `.mcp.json` instead (the first form), where `${VAR}` can name a `SECRET`.
 #[test]
 fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     let scratch = Scratch::new("mcp-unbound-vars");
@@ -14804,6 +14805,9 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     let strict = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     assert_eq!(stderr(&strict), "");
+    // The harness puts the secret's placeholder in the header.
+    let file = configured(&scratch, "clean-desktop", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains("Bearer ${API_KEY}"), "{file}");
 
     // 3. Harness-specific variables from `SPEC.md#guest-environment` -> Harnesses:
     // `ANTHROPIC_API_KEY` with `AUTH key`, `CLAUDE_CONFIG_DIR` with `AUTH login`,

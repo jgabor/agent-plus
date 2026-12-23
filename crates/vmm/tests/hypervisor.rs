@@ -30,7 +30,7 @@ const MEMORY: hv_ipa_t = 0x4000_0000;
 
 /// The distributor's peripheral ID register, whose bits 4 to 7 hold the
 /// version of the interrupt controller's architecture.
-const PIDR2: hv_ipa_t = 0xffe8;
+const PIDR2: hv_ipa_t = hv_gic_distributor_reg_t::PIDR2 as hv_ipa_t;
 
 /// Where the guest's number is in its memory. Its answer comes 8 bytes later.
 const NUMBER: usize = 0x100;

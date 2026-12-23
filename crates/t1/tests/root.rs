@@ -85,6 +85,18 @@ fn layers(probe: Vec<u8>) -> [Vec<u8>; 2] {
     [image(bottom), image(top)]
 }
 
+/// Puts `images` in a store at `store`, and returns them as layers, in order.
+fn attach(store: &Path, images: &[Vec<u8>]) -> Vec<Layer> {
+    let stored = Layers::new(store);
+    (images.iter())
+        .map(|image| {
+            let digest = stored.put(image, LEVEL).unwrap();
+            let disk = Box::new(stored.get(&digest).unwrap());
+            Layer { digest, disk }
+        })
+        .collect()
+}
+
 /// Boots `ap` as the init, with these layers, runs the probe, and returns what
 /// it printed, by name.
 fn boot_with(init: &[u8], kernel: &[u8], layers: Vec<Layer>) -> BTreeMap<String, String> {
@@ -196,15 +208,7 @@ fn ten_layers_stack_in_order() {
         )]))
     });
     let images: Vec<Vec<u8>> = [bottom].into_iter().chain(middle).chain([top]).collect();
-    let stored = Layers::new(&store);
-    let attached: Vec<Layer> = images
-        .iter()
-        .map(|image| {
-            let digest = stored.put(image, LEVEL).unwrap();
-            let disk = Box::new(stored.get(&digest).unwrap());
-            Layer { digest, disk }
-        })
-        .collect();
+    let attached = attach(&store, &images);
     fs::remove_dir_all(&store).unwrap();
 
     let kernel = fs::read(kernel::vmlinux()).unwrap();
@@ -227,15 +231,7 @@ fn the_root_and_tmp_share_256_mib() {
     let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("root-fill-{}", process::id()));
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("fill-probe")).unwrap();
-    let stored = Layers::new(&store);
-    let attached: Vec<Layer> = layers(probe)
-        .iter()
-        .map(|image| {
-            let digest = stored.put(image, LEVEL).unwrap();
-            let disk = Box::new(stored.get(&digest).unwrap());
-            Layer { digest, disk }
-        })
-        .collect();
+    let attached = attach(&store, &layers(probe));
     fs::remove_dir_all(&store).unwrap();
 
     let kernel = fs::read(kernel::vmlinux()).unwrap();
@@ -261,4 +257,20 @@ fn the_root_and_tmp_share_256_mib() {
     let options: Vec<&str> = seen["tmp_options"].split(',').collect();
     assert!(options.contains(&"nosuid"), "{seen:?}");
     assert!(options.contains(&"nodev"), "{seen:?}");
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, `ap` reads the project's files as the user `agent`, so it lists no server from a file that only root can read, even through a symlink in the project.
+#[test]
+fn a_project_s_servers_come_only_from_files_the_agent_can_read() {
+    let scratch = format!("root-servers-{}", process::id());
+    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(scratch);
+    let _ = fs::remove_dir_all(&store);
+    let probe = fs::read(guest_binary::build("servers-probe")).unwrap();
+    let attached = attach(&store, &layers(probe));
+    fs::remove_dir_all(&store).unwrap();
+
+    let kernel = fs::read(kernel::vmlinux()).unwrap();
+    let init = fs::read(guest_binary::ap()).unwrap();
+    let seen = boot_with(&init, &kernel, attached);
+    assert_eq!(seen["listed"], "open_shown", "{seen:?}");
 }

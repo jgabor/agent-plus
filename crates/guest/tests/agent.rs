@@ -3,11 +3,12 @@
 #![cfg(target_os = "linux")]
 
 use guest::agent::{self, Split};
+use guest::linux::O_NONBLOCK;
 use guest::protocol::{GuestFile, MAX_OUTPUT, ProtocolError, Servers, ToGuest, ToHost};
 use guest::session;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -623,13 +624,7 @@ fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
     let link = dir.join("link.json");
     std::os::unix::fs::symlink(&kept, &link).unwrap();
     let fifo = dir.join("fifo.json");
-    let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    drop(turn);
-    assert!(made.success());
+    make_fifo(&fifo);
     // First the file is missing, and then it is each of them.
     for unread in [None, Some(link), Some(fifo)] {
         if let Some(unread) = &unread {
@@ -639,6 +634,16 @@ fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
         agent::wait_for_servers(&servers, within);
         assert!(start.elapsed() < within, "{unread:?}");
     }
+}
+
+/// Makes a FIFO at `path`.
+fn make_fifo(path: &Path) {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
 }
 
 /// Writes `contents` at `path`, and makes the directories above it.
@@ -803,4 +808,29 @@ fn a_harness_s_file_that_only_a_project_s_servers_make_is_gone_once_they_are_tak
     );
     added.take_out().unwrap();
     assert!(!file.exists());
+}
+
+// spec(MCP under Antigravity): It lists none from a file that isn't a regular one, such as a FIFO.
+#[test]
+fn a_project_s_file_that_isn_t_a_regular_one_lists_no_server() {
+    let dir = fresh_root("servers-project-fifo");
+    let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    let before = fs::read(&file).unwrap();
+    let agents = dir.join("project/.agents");
+    fs::create_dir_all(&agents).unwrap();
+    let fifo = dir.join("fifo.json");
+    make_fifo(&fifo);
+    std::os::unix::fs::symlink(&fifo, agents.join("mcp_config.json")).unwrap();
+    // A FIFO that a reader holds keeps what a writer that has gone left in
+    // it, so whoever reads it next gets a whole file, and then its end.
+    let _held = File::options()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    fs::write(&fifo, r#"{"mcpServers": {"piped": {"command": "x"}}}"#).unwrap();
+    let added = agent::add_project_servers(&servers, &dir.join("project")).unwrap();
+    assert!(added.is_none(), "{}", fs::read_to_string(&file).unwrap());
+    assert_eq!(fs::read(&file).unwrap(), before);
 }

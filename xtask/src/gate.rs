@@ -182,7 +182,7 @@ pub fn run() -> Result<Verdict, Problem> {
     Ok(verdict(&failed))
 }
 
-/// Runs every step of the gate but `t2`, which the runner gate runs in a job
+/// Runs every step of the gate but `t2`, which the runner gate runs in jobs
 /// of its own with [`run_only_t2`].
 pub fn run_without_t2() -> Result<Verdict, Problem> {
     let root = workspace::root()?;
@@ -191,23 +191,62 @@ pub fn run_without_t2() -> Result<Verdict, Problem> {
     Ok(verdict(&failed))
 }
 
-/// Runs the gate's `t2` step alone. No step before it brought the guest files
-/// from the shared git directory, as `tests` does in a whole gate, so this
-/// does.
-pub fn run_only_t2() -> Result<Verdict, Problem> {
+/// The test programs of `t2` to run: each of them, the one that checks a
+/// harness, or each but that one. The last two never overlap, and together
+/// they are the first, whatever programs `t2` has.
+#[derive(Clone, Copy)]
+pub enum Programs<'a> {
+    Every,
+    Of(&'a str),
+    Without(&'a str),
+}
+
+impl Programs<'_> {
+    /// Whether it has the program that checks `harness`, or one that checks
+    /// none.
+    fn has(self, harness: Option<&str>) -> bool {
+        match self {
+            Programs::Every => true,
+            Programs::Of(named) => harness == Some(named),
+            Programs::Without(named) => harness != Some(named),
+        }
+    }
+}
+
+/// Runs those programs of the gate's `t2` step alone. No step before it
+/// brought the guest files from the shared git directory, as `tests` does in a
+/// whole gate, so this does.
+pub fn run_only_t2(programs: Programs) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
-    let mut hold = lock::testing(&root)?;
-    let mut failed = Failed::new();
     let t2 = workspace::packages(&root)?
         .into_iter()
         .find(|package| package.name == T2_PACKAGE)
         .ok_or_else(|| Problem(format!("the workspace has no `{T2_PACKAGE}` package")))?;
+    if let Programs::Of(named) | Programs::Without(named) = programs {
+        let harnesses: Vec<String> = harnesses_of(&t2).map(str::to_string).collect();
+        if !harnesses.iter().any(|harness| harness == named) {
+            return Err(Problem(format!(
+                "`{T2_PACKAGE}` has no test program for `{named}`. It has {}",
+                series(&harnesses)
+            )));
+        }
+    }
+    let mut hold = lock::testing(&root)?;
+    let mut failed = Failed::new();
     let guest = Kept::guest(&root)?;
     for kept in &guest {
         kept.copy(Side::Tree);
     }
     let mut results = testrun::Results::none();
-    test_t2(&root, t2, &mut hold, None, &mut results, &mut failed)?;
+    test_t2(
+        &root,
+        t2,
+        programs,
+        &mut hold,
+        None,
+        &mut results,
+        &mut failed,
+    )?;
     for kept in &guest {
         kept.copy(Side::Store);
     }
@@ -391,7 +430,15 @@ fn test(
         if !with_t2 {
             println!("skip t2");
             eprintln!("t2: `--without-t2` leaves T2 out, so it didn't run");
-        } else if test_t2(root, t2, hold, merging, &mut results, failed)? {
+        } else if test_t2(
+            root,
+            t2,
+            Programs::Every,
+            hold,
+            merging,
+            &mut results,
+            failed,
+        )? {
             ran.push(T2_PACKAGE.to_string());
         }
     }
@@ -404,22 +451,19 @@ fn test(
     }))
 }
 
-/// Runs the test programs of `t2` that the change can affect, records `t2`,
-/// and says whether it ran. A program for a harness that the change can't
-/// affect is left out, and the rest of `t2` runs.
+/// Runs those of `programs` that the change can affect, records `t2`, and
+/// says whether it ran. A program for a harness that the change can't affect
+/// is left out, and the rest of `programs` runs.
 fn test_t2(
     root: &Path,
     mut t2: Package,
+    programs: Programs,
     hold: &mut Hold,
     merging: Option<&Merging>,
     results: &mut testrun::Results,
     failed: &mut Failed,
 ) -> Result<bool, Problem> {
-    let harnesses: Vec<&str> = t2
-        .programs
-        .iter()
-        .filter_map(|p| harness_of(&p.selects))
-        .collect();
+    let harnesses: Vec<&str> = harnesses_of(&t2).collect();
     let Some(affected) = affected_harnesses(root, &harnesses)? else {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
@@ -427,7 +471,7 @@ fn test_t2(
     };
     let left_out: Vec<String> = harnesses
         .iter()
-        .filter(|harness| !affected.contains(*harness))
+        .filter(|harness| programs.has(Some(harness)) && !affected.contains(*harness))
         .map(|harness| harness.to_string())
         .collect();
     if !left_out.is_empty() {
@@ -436,10 +480,15 @@ fn test_t2(
             series(&left_out),
             if left_out.len() == 1 { "its" } else { "their" },
         );
-        t2.programs.retain(|program| {
-            harness_of(&program.selects)
-                .is_none_or(|harness| !left_out.iter().any(|each| each == harness))
-        });
+    }
+    t2.programs.retain(|program| {
+        let harness = harness_of(&program.selects);
+        programs.has(harness)
+            && harness.is_none_or(|harness| !left_out.iter().any(|each| each == harness))
+    });
+    if t2.programs.is_empty() {
+        println!("skip t2");
+        return Ok(false);
     }
     if let Some(merging) = merging {
         (merging.starting)(T2_PACKAGE);
@@ -454,6 +503,11 @@ fn test_t2(
     }
     record("t2", passed, failed);
     Ok(true)
+}
+
+/// The harnesses that the test programs of `t2` check.
+fn harnesses_of(t2: &Package) -> impl Iterator<Item = &str> {
+    (t2.programs.iter()).filter_map(|program| harness_of(&program.selects))
 }
 
 /// The harness that a test program of `t2` checks: the name of an

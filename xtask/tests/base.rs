@@ -606,6 +606,27 @@ fn a_change_to_one_harness_s_own_files_runs_only_its_t2_program() {
     });
 }
 
+/// `--only-t2` narrows what an adapter change runs, and never widens it.
+#[test]
+fn only_t2_with_a_harness_the_change_can_t_affect_skips_t2() {
+    let repo = with_two_harnesses("t2-only-other-harness");
+    repo.write("crates/ap/src/adapter/alpha.rs", "// changed\n");
+    repo.commit();
+    let only = |args: &[&str]| {
+        let mut command = repo.gate_command();
+        command.arg("--only-t2").args(args).output().unwrap()
+    };
+    let output = only(&["beta"]);
+    assert_passes(&output);
+    assert_eq!(stdout(&output), "skip t2\ngate: pass\n");
+    let error = stderr(&output);
+    assert!(error.contains("t2: left out beta, because"), "{error}");
+
+    let output = only(&["alpha"]);
+    assert_fails(&output, "t2", "planted_in_alpha");
+    assert!(!stderr(&output).contains("beta"), "{}", stderr(&output));
+}
+
 #[test]
 fn a_change_to_a_file_the_harnesses_share_runs_every_t2_program() {
     let paths: Vec<(usize, &str)> = [

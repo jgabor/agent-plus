@@ -1,13 +1,14 @@
 # Runs the gate on a GitHub-hosted runner at each push to `main`, so that a
 # fault that shows only there is found within one merge of the commit that
 # brought it. It decides no merge, and it posts no status. When the gate fails
-# or runs out of time in either job, one open issue says so.
+# or runs out of time in any job, one open issue says so.
 #
 # The gate and T2 jobs run the repository's code, each with a token that can
-# only read. T2 has a job of its own because it takes longer than any other
-# step, and together the two run each step of `cargo xtask gate` once. The
-# report job holds the token that files or updates the issue, and runs no code
-# from the repository.
+# only read. T2 has two jobs of its own because it takes longer than any other
+# step. OpenCode's tests take about as long as the rest of T2, so one job runs
+# those, and the other runs the rest, with any harness added later. Together
+# the three run each test of `cargo xtask gate` once. The report job holds the
+# token that files or updates the issue, and runs no code from the repository.
 name: Runner gate
 
 on:
@@ -210,21 +211,25 @@ jobs:
           fi
 
   t2:
-    name: Run T2
+    name: Run T2 without OpenCode
     runs-on: ubuntu-26.04
     # As for the gate job.
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      T2_PROGRAMS: --without opencode
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
-    steps:
+    steps: &t2-steps
       - *checkout
       - *setup
       - *keys
       # The gate job saves this cache, which holds most of what this job builds.
       - *restore-cargo
       - *clear-cargo
+      # Each T2 job downloads only the harnesses that it runs, so each has a
+      # cache of its own.
       - name: Restore T2 downloads
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -232,7 +237,7 @@ jobs:
         timeout-minutes: 2
         with:
           path: ${{ env.T2_CACHED }}
-          key: runner-gate-t2-${{ steps.keys.outputs.t2 }}
+          key: runner-gate-${{ github.job }}-${{ steps.keys.outputs.t2 }}
       - name: Clear partial T2 downloads
         if: steps.downloads.outputs.cache-hit != 'true'
         run: rm -rf $T2_CACHED
@@ -241,7 +246,7 @@ jobs:
           RUST_TEST_THREADS: "4"
         run: |
           set -o pipefail
-          cargo xtask gate --only-t2 | tee "$RUNNER_TEMP/gate.out"
+          cargo xtask gate --only-t2 $T2_PROGRAMS | tee "$RUNNER_TEMP/gate.out"
         timeout-minutes: 50
       - name: Save T2 downloads
         if: steps.downloads.outputs.cache-hit != 'true'
@@ -253,11 +258,24 @@ jobs:
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - *failures
 
+  t2-opencode:
+    name: Run T2 for OpenCode
+    runs-on: ubuntu-26.04
+    # As for the gate job.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      T2_PROGRAMS: opencode
+    outputs:
+      failures: ${{ steps.failures.outputs.lines }}
+    steps: *t2-steps
+
   # A step that ran out of time failed, so `failure()` covers it. A run that a
   # newer push replaced, or that someone cancelled, files or updates nothing.
   report:
     name: Report failure
-    needs: [gate, t2]
+    needs: [gate, t2, t2-opencode]
     if: failure()
     runs-on: ubuntu-26.04
     # The run holds the group until this job ends.
@@ -274,13 +292,15 @@ jobs:
           TITLE: The gate fails on a GitHub runner at `main`
           GATE_FAILURES: ${{ needs.gate.outputs.failures }}
           T2_FAILURES: ${{ needs.t2.outputs.failures }}
+          OPENCODE_FAILURES: ${{ needs.t2-opencode.outputs.failures }}
         run: |
           open=$(gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" \
             --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number')
           body=$(printf '%s\n' \
             "The runner gate failed or ran out of time on a GitHub-hosted runner at" \
             "$COMMIT, in $RUN.")
-          failures=$(printf '%s\n' "$GATE_FAILURES" "$T2_FAILURES" | sed '/^$/d')
+          failures=$(printf '%s\n' "$GATE_FAILURES" "$T2_FAILURES" "$OPENCODE_FAILURES" |
+            awk 'NF && !seen[$0]++')
           if [ -n "$failures" ]; then
             fence="\`\`\`"
             body=$(printf '%s\n\n%s\n%s\n%s' "$body" "$fence" "$failures" "$fence")

@@ -1260,6 +1260,72 @@ fn another_name_of_a_protected_entry_is_protected_beside_it() {
     assert_eq!(guest.remove(UNLINK, 1, b"AGENTF~2"), 0);
 }
 
+// spec(SHARE): On vfat, a new name counts as the short name that vfat could give it, such as `co nfig`, which opens as `config` too when vfat is mounted with `nonumtail`.
+#[test]
+fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
+    // Mounting vfat takes root, so the server takes the filesystem beneath
+    // its first share for vfat.
+    for vfat in [true, false] {
+        let tree = Tree::new(&format!("shortened-{vfat}"));
+        let root = &tree.root;
+        for dir in [".git", "bare/objects", "bare/refs", "staged"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let directory = OwnedFd::from(File::open(root).unwrap());
+        let mut guest = Guest::made(move || {
+            share::serve_as_vfat(vfat);
+            Server::new(vec![Root::new(directory, Mode::ReadWrite)]).unwrap()
+        });
+        let refused = |error: i32| if vfat { error } else { 0 };
+        let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
+        let git = guest.walk(".git").unwrap();
+        for name in ["co nfig", ".config", "conf\u{131}g", "ho oks", "git dir"] {
+            let path = root.join(".git").join(name);
+            let name = name.as_bytes();
+            let gone = |step: &str| {
+                assert_eq!(path.symlink_metadata().is_err(), vfat, "{step} {path:?}");
+                let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir(&path));
+            };
+            let created = guest.create(git, name, 0).map(|(node, handle)| {
+                guest.release(handle);
+                node
+            });
+            assert_eq!(error(created), refused(EPERM), "{path:?}");
+            gone("create");
+            assert_eq!(error(guest.mkdir(git, name)), refused(EPERM), "{path:?}");
+            gone("mkdir");
+            let linked = guest.symlink(git, name, b"/x");
+            assert_eq!(error(linked), refused(EPERM), "{path:?}");
+            gone("symlink");
+            let hello = guest.walk("hello.txt").unwrap();
+            let linked = guest.link(hello, git, name);
+            assert_eq!(error(linked), refused(EPERM), "{path:?}");
+            gone("link");
+            fs::write(root.join("own"), b"agent").unwrap();
+            let renamed = guest.rename(1, b"own", git, name, 0);
+            assert_eq!(renamed, refused(EPERM), "{path:?}");
+            gone("rename");
+        }
+        // No directory of the agent's becomes one that holds git directories.
+        let moved = guest.rename(1, b"staged", git, b"mod ules", 0);
+        assert_eq!(moved, refused(EPERM));
+        // Nor does one become a bare repository.
+        let bare = guest.walk("bare").unwrap();
+        let made = guest.create(bare, b"H EAD", 0);
+        assert_eq!(made.err().unwrap_or(0), refused(EPERM));
+        assert_eq!(root.join("bare/H EAD").exists(), !vfat);
+        // A name with an extension, or one vfat shortens to another, is free.
+        for name in [&b"con.fig"[..], b"config 2", b"common dir"] {
+            let (_, handle) = guest.create(git, name, 0).unwrap();
+            guest.release(handle);
+        }
+        // An entry that is there, with a short name of its own, changes.
+        fs::write(root.join(".git/con fig"), b"host").unwrap();
+        guest.overwrite(".git/con fig", b"agent").unwrap();
+        assert_eq!(guest.rename(1, b"hello.txt", git, b"con fig", 0), 0);
+    }
+}
+
 // spec(SHARE): File locks pass through to the host.
 // spec(SHARE): A lock that would wait for another holder fails at once with an `Operation not supported` error, because the agent's machine waits for each answer from your host.
 #[test]

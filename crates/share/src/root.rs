@@ -356,6 +356,35 @@ pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
     among(&BARE, &fold(name)?)
 }
 
+/// The entry of a git directory that a new entry `name` can also open as on
+/// vfat, by its short name, as git spells it. As the kernel's
+/// `vfat_create_shortname` makes one, a short name has no spaces, and no dot
+/// but the one its extension follows. None of these has an extension.
+#[cfg(target_os = "linux")]
+pub(crate) fn vfat_short_name(name: &[u8]) -> Option<&'static str> {
+    // In code pages 850 and 857, the capital of a dotless `i` is `I`, and in
+    // 857, a dotted `I` in lowercase is `i`. A byte that isn't UTF-8 can be
+    // either in the filesystem's character set.
+    let mut long = String::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        long.push_str(&chunk.valid().replace(['\u{130}', '\u{131}'], "i"));
+        long.extend(chunk.invalid().iter().map(|_| 'i'));
+    }
+    let skipped = |c: char| matches!(c, ' ' | '.');
+    let (base, _) = long
+        .trim_end_matches('.')
+        .rsplit_once('.')
+        .unwrap_or_default();
+    if !base.chars().all(skipped) {
+        return None;
+    }
+    long.retain(|c| !skipped(c));
+    [&GIT_FILES[..], &HOLDERS, &BARE]
+        .into_iter()
+        .find_map(|names| among(names, &long))
+        .filter(|short| short.len() <= 8)
+}
+
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,
 /// and either `commondir` or both `objects` and `refs`. `holds` says
 /// whether it holds an entry, and is asked no more than the answer needs.
@@ -465,6 +494,36 @@ mod tests {
             (b"\xffX/A.b.", b"\xffx/a.b/"),
         ] {
             assert_eq!(fold_dir(path), folded, "{path:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_shortens_as_vfat_shortens_it() {
+        for (name, short) in [
+            (&b"co nfig"[..], Some("config")),
+            (b" CONFIG", Some("config")),
+            (b".config", Some("config")),
+            (b". .config", Some("config")),
+            (b"co nfig..", Some("config")),
+            // Some code pages take these letters for an `i`. In another
+            // character set, one byte that isn't UTF-8 can be such a letter.
+            ("conf\u{131}g".as_bytes(), Some("config")),
+            ("conf\u{130}g".as_bytes(), Some("config")),
+            (b"g\xfdtd\x98r", Some("gitdir")),
+            (b"mod ules", Some("modules")),
+            (b"H EAD", Some("HEAD")),
+            // A dot after a name starts an extension.
+            (b"con.fig", None),
+            (b"co nfig.x", None),
+            (b"config 2", None),
+            ("c\u{f3}nfig".as_bytes(), None),
+            // A short name has no more than 8 characters before its dot.
+            (b"common dir", None),
+            (b"config .worktree", None),
+            (b"", None),
+        ] {
+            assert_eq!(vfat_short_name(name), short, "{name:?}");
         }
     }
 

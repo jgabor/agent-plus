@@ -3331,6 +3331,9 @@ In `rw` shares, the files your host acts on are read-only to the agent.
 - A second name in the same directory for one of these entries is protected
   as that entry is, such as `AGENTF~1`, the short name that vfat gives
   `Agentfile`.
+- On vfat, a new name counts as the short name that vfat could give it, such
+  as `co nfig`, which opens as `config` too when vfat is mounted with
+  `nonumtail`.
 - A file with more than one hard link can't be changed in place in an `rw`
   share, because another of its names may be one of these.
 - A change these rules refuse fails with an `Operation not permitted`

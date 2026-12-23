@@ -52,7 +52,7 @@ const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 /// Filesystem magic numbers from `<linux/magic.h>` that are case-insensitive
 /// across the whole mount, used when a directory has no entries to probe.
 const CASE_INSENSITIVE_FS: [u32; 6] = [
-    0x4d44,      // MSDOS_SUPER_MAGIC (vfat, msdos)
+    super::MSDOS_SUPER_MAGIC,
     0x2011_bab0, // EXFAT_SUPER_MAGIC
     0x517b,      // SMB_SUPER_MAGIC
     0xff53_4d42, // CIFS_SUPER_MAGIC

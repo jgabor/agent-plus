@@ -29,6 +29,17 @@ On Linux, this prints `ok` when your user can use KVM:
 test -r /dev/kvm && test -w /dev/kvm && echo ok
 ```
 
+On Linux, a run with a share or persisted state, such as a sign-in that
+`AUTH login` keeps, also needs Linux 5.19 or newer with Landlock on. `ap` uses
+Landlock to keep the process that serves your files from reaching any others.
+Without it, the run fails before the harness starts, and the error says what it
+needs. Run `uname -r` to see your kernel's version. Where the kernel shows its
+security modules, this prints `landlock` when it is on:
+
+```sh
+grep -o landlock /sys/kernel/security/lsm
+```
+
 The guest's CPU architecture is always the host's, so an x86_64 host runs
 x86_64 agents, and an arm64 host runs arm64 agents. Debian builds the same
 packages for both.

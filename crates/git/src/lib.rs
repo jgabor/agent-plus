@@ -494,10 +494,10 @@ impl Repository {
         }
     }
 
-    /// The same repository, whose `reader` reads each object, pack, and ref
-    /// that is asked for by its name. [`Repository::commits`],
-    /// [`Repository::contains`], and what lists the refs don't use it, and
-    /// still follow symlinks. An object whose contents don't have its name is refused as
+    /// The same repository, whose objects, packs, and refs `reader` reads.
+    /// [`Repository::commits`], [`Repository::contains`], and what lists the
+    /// refs still look for loose files by their paths, and follow symlinks
+    /// there. An object whose contents don't have its name is refused as
     /// corrupt.
     pub fn read_by(self, reader: Arc<dyn Reader>) -> Repository {
         Repository {

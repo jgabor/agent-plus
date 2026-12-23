@@ -5618,33 +5618,20 @@ fn a_local_repo_with_an_object_or_a_pack_index_larger_than_512_mib_fails() {
     fails();
 }
 
-/// The repository's file is at the end of a chain of 513 deltas that each
-/// make 512 MiB, in a pack of a few hundred KiB. `ap build` refuses it for
-/// the sizes the deltas say, and the CPU limit only stops a hang.
-// spec(REPO): `ap build` fails with an error that names a local repository when it would read more than 256 GiB of its objects in all, counted as [SHARE](#share) counts an agent's.
+/// The repository's file is at the end of a chain of 2,049 deltas that each
+/// make 512 MiB, in a small pack. `ap build` refuses it for the sizes the
+/// deltas say, and the CPU limit only stops a hang.
+// spec(REPO): `ap build` fails with an error that names a local repository when it would read more than 1 TiB of its objects in all, counted as [SHARE](#share) counts an agent's.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_local_repo_that_takes_more_than_256_gib_to_read_fails() {
-    const BASE: usize = 64 << 10;
-    const RESULT: usize = 512 << 20;
+fn a_local_repo_that_takes_more_than_1_tib_to_read_fails() {
     let scratch = Scratch::new("local-chain");
     let dir = scratch.project("notes", &with_repo("REPO ./tools\n"));
     let work = dir.join("tools");
     local_repo(&work);
-    let id = |n: u32| {
-        let mut id = [1; 20];
-        id[16..].copy_from_slice(&n.to_be_bytes());
-        git::Id(id)
-    };
-    let mut entries = vec![(id(0), plant::whole(3, &[0; BASE]))];
-    let copies = vec![0x80; RESULT / BASE];
-    for n in 1..=513 {
-        let from = if n == 1 { BASE } else { RESULT };
-        let delta = [plant::delta_header(from, RESULT), copies.clone()].concat();
-        entries.push((id(n), plant::ref_delta(&id(n - 1), &delta)));
-    }
-    plant::plant_pack(&work, &entries);
-    let root = format!("100644 blob {}\tbig\n", id(513));
+    let tip = git::Id([1; 20]);
+    plant::plant_pack(&work, &plant::chain(tip, 2049));
+    let root = format!("100644 blob {tip}\tbig\n");
     let root = common::repo::run_with(&work, &["mktree", "--missing"], root.as_bytes());
     let commit = common::repo::run(&work, &["commit-tree", &root, "-m", "big"]);
     common::repo::run(&work, &["update-ref", "HEAD", &commit]);

@@ -2446,7 +2446,7 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   borrows objects from another repository. So is one whose object format isn't
   SHA-1.
 - `ap build` fails with an error that names a local repository when it would
-  read more than 256 GiB of its objects in all, counted as [SHARE](#share)
+  read more than 1 TiB of its objects in all, counted as [SHARE](#share)
   counts an agent's.
 - With `history`, the clone of a shallow local repository has the history
   that the repository has.

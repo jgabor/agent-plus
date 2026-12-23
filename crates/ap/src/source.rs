@@ -83,10 +83,10 @@ const MAX_DEPTH: usize = 2048;
 /// local `REPO`, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
 
-/// The most bytes of objects that a local `REPO` may take to read, 256 GiB,
-/// as [`Repository::with_total`] counts them. The history of this repository,
-/// with 21,569 objects in one pack in December 2026, takes under 8 GiB.
-const MAX_READ: u64 = 256 << 30;
+/// The most bytes of objects that a local `REPO` may take to read, 1 TiB, as
+/// [`Repository::with_total`] counts them. In December 2026, the history of
+/// python/cpython took 437 GiB, with 980,800 objects.
+const MAX_READ: u64 = 1 << 40;
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
@@ -1031,33 +1031,32 @@ fn reachable(
     shallow: Option<&BTreeSet<Id>>,
     layer: &Layer,
 ) -> io::Result<(BTreeSet<Id>, BTreeSet<Id>)> {
-    let object = |id: &Id| (repository.object(id).map_err(read_failed)?).ok_or_else(|| missing(id));
     let mut ids = BTreeSet::from([*head]);
     let mut cut = BTreeSet::new();
-    let mut commits = vec![*head];
-    let mut trees = Vec::new();
-    while let Some(id) = commits.pop() {
-        let commit = object(&id)?.commit().map_err(read_failed)?;
-        if ids.insert(commit.tree) {
-            trees.push(commit.tree);
-        }
-        if shallow.is_none_or(|shallow| shallow.contains(&id)) {
-            if !commit.parents.is_empty() {
+    let mut next = vec![(*head, Kind::Commit)];
+    while let Some((id, kind)) = next.pop() {
+        let object = (repository.object(&id).map_err(read_failed)?).ok_or_else(|| missing(&id))?;
+        if kind == Kind::Commit {
+            let commit = object.commit().map_err(read_failed)?;
+            if ids.insert(commit.tree) {
+                next.push((commit.tree, Kind::Tree));
+            }
+            if shallow.is_some_and(|shallow| !shallow.contains(&id)) {
+                let parents = commit.parents.into_iter().filter(|id| ids.insert(*id));
+                next.extend(parents.map(|id| (id, Kind::Commit)));
+            } else if !commit.parents.is_empty() {
                 cut.insert(id);
             }
         } else {
-            commits.extend(commit.parents.into_iter().filter(|id| ids.insert(*id)));
-        }
-        while let Some(id) = trees.pop() {
-            for entry in object(&id)?.entries().map_err(read_failed)? {
+            for entry in object.entries().map_err(read_failed)? {
                 // A submodule's commit is in another repository.
                 if entry.mode != 0o160000 && ids.insert(entry.id) && entry.mode == 0o40000 {
-                    trees.push(entry.id);
+                    next.push((entry.id, Kind::Tree));
                 }
             }
-            if ids.len() as u64 > layer.left * BLOCK / LEAST_OBJECT {
-                return Err(layer.past());
-            }
+        }
+        if ids.len() as u64 > layer.left * BLOCK / LEAST_OBJECT {
+            return Err(layer.past());
         }
     }
     Ok((ids, cut))
@@ -2258,35 +2257,40 @@ mod tests {
     }
 
     /// Past what a layer can hold, naming objects fails before any of them
-    /// is looked for, because a tree can name millions that don't exist.
+    /// is looked for, because a tree or a commit can name millions that
+    /// don't exist.
     #[test]
     fn more_objects_than_a_layer_holds_are_refused_unread() {
         let dir = bare("many");
         let repository = Repository::at(&dir);
-        let names = |count: u32| {
-            let entries = (0..count).map(|n| {
-                let mut id = Id([1; 20]);
-                id.0[..4].copy_from_slice(&n.to_be_bytes());
-                entry(0o100644, format!("{n}").as_bytes(), id)
-            });
+        let id = |n: u32| {
+            let mut id = Id([1; 20]);
+            id.0[..4].copy_from_slice(&n.to_be_bytes());
+            id
+        };
+        let commit = |files: u32, parents: &[Id]| {
+            let entries = (0..files).map(|n| entry(0o100644, format!("{n}").as_bytes(), id(n)));
             let tree = repository.write(&Object::tree(entries.collect())).unwrap();
-            let commit = Object::new_commit(tree, &[], "A <a@example.com>", 0, "m\n");
+            let commit = Object::new_commit(tree, parents, "A <a@example.com>", 0, "m\n");
             repository.write(&commit).unwrap()
         };
         let layer = Layer::new((1 << 20) / BLOCK, "the clone would take");
         // The commit and its tree count too.
         let most = ((1 << 20) / LEAST_OBJECT) as u32 - 2;
-        let read = |count| {
-            let read = reachable(&repository, &names(count), None, &layer);
+        let read = |head: Id, shallow: Option<&BTreeSet<Id>>| {
+            let read = reachable(&repository, &head, shallow, &layer);
             read.map(|(ids, _)| ids.len()).map_err(|e| e.to_string())
         };
-        let (fits, past) = (read(most), read(most + 1));
+        let fits = read(commit(most, &[]), None);
+        let files = read(commit(most + 1, &[]), None);
+        // The last parent, which is read first, has the same tree.
+        let mut parents: Vec<Id> = (0..=most).map(id).collect();
+        parents.push(commit(1, &[]));
+        let parents = read(commit(1, &parents), Some(&BTreeSet::new()));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(fits, Ok(most as usize + 2));
-        assert_eq!(
-            past,
-            Err("the clone would take more than 1 MiB".to_string())
-        );
+        let past = Err("the clone would take more than 1 MiB".to_string());
+        assert_eq!([files, parents], [past.clone(), past]);
     }
 
     #[test]

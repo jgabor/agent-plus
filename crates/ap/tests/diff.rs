@@ -978,17 +978,6 @@ fn an_object_larger_than_the_limit_is_said_first() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_long_chain_of_large_deltas_is_said_first() {
-    const BASE: usize = 64 << 10;
-    const RESULT: usize = 512 << 20;
-    let numbered = |n: u32| {
-        let mut id = [0; 20];
-        id[16..].copy_from_slice(&n.to_be_bytes());
-        git::Id(id)
-    };
-    let delta = |from| {
-        let copies = vec![0x80; RESULT / BASE];
-        [plant::delta_header(from, RESULT), copies].concat()
-    };
     for blob in [true, false] {
         let scratch = Scratch::new(&format!("long-chain-{blob}"));
         let share = &scratch.share;
@@ -1009,16 +998,8 @@ fn a_long_chain_of_large_deltas_is_said_first() {
             repo::run(&guest, &["update-ref", "HEAD", &commit]);
             repo::land(&guest, share, &pending);
         }
-        let mut entries = vec![(numbered(0), plant::whole(3, &[0; BASE]))];
-        for n in 1..=128 {
-            let id = match n {
-                128 => git::Id::from_hex(&tip).unwrap(),
-                n => numbered(n),
-            };
-            let delta = delta(if n == 1 { BASE } else { RESULT });
-            entries.push((id, plant::ref_delta(&numbered(n - 1), &delta)));
-        }
-        plant::plant_pack(&scratch.root, &entries);
+        let tip = git::Id::from_hex(&tip).unwrap();
+        plant::plant_pack(&scratch.root, &plant::chain(tip, 128));
         for file in ["pack-planted.pack", "pack-planted.idx"] {
             let path = format!(".git/objects/pack/{file}");
             let data = fs::read(scratch.root.join(&path)).unwrap();

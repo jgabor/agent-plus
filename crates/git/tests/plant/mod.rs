@@ -111,3 +111,26 @@ pub fn symbolic_record(name: &str, target: &str) -> Vec<u8> {
     let target = [&varint(target.len()), target.as_bytes()].concat();
     ref_record(0, name, 3, &target)
 }
+
+/// The entries of a pack where `tip` is at the end of a chain of `deltas`
+/// that each make 512 MiB, by copying a block of 64 KiB again and again.
+#[allow(dead_code, reason = "only the tests of `ap` plant one")]
+pub fn chain(tip: Id, deltas: u32) -> Vec<(Id, Vec<u8>)> {
+    const BASE: usize = 64 << 10;
+    const RESULT: usize = 512 << 20;
+    let id = |n: u32| {
+        let mut id = [0; 20];
+        id[16..].copy_from_slice(&n.to_be_bytes());
+        if n == deltas { tip } else { Id(id) }
+    };
+    let copies = vec![0x80; RESULT / BASE];
+    let delta = |n| {
+        let from = if n == 1 { BASE } else { RESULT };
+        let delta = [delta_header(from, RESULT), copies.clone()].concat();
+        (id(n), ref_delta(&id(n - 1), &delta))
+    };
+    let base = (id(0), whole(3, &[0; BASE]));
+    std::iter::once(base)
+        .chain((1..=deltas).map(delta))
+        .collect()
+}

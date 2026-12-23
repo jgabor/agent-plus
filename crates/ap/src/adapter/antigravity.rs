@@ -435,6 +435,18 @@ pub fn session_arguments(
     arguments
 }
 
+/// The arguments after `agy` for the ACP server that replays a run from
+/// [`SESSIONS`]. `agy acp` 1.5.30 starts the MCP servers in the `config` of
+/// its `--gemini-dir` as soon as a client initializes it, so the replay gets
+/// one that isn't there, and that nothing can make under `/proc`.
+/// `--app-data-dir` takes only a path relative to it, and names the directory
+/// that holds [`SESSIONS`] and [`SETTINGS`].
+pub(super) const REPLAY_ARGUMENTS: &[&str] = &[
+    "acp",
+    "--gemini-dir=/proc/ap-replay",
+    "--app-data-dir=../../home/agent/.gemini/antigravity-cli",
+];
+
 /// What [`guest::session::PassThrough`] needs for a session of Antigravity:
 /// `authenticate` with [`AUTH_KEY_METHOD`] under `AUTH key`, `session/set_mode`
 /// for every mode except `full` (`default` for `read` and `ask`, `accept-edits`

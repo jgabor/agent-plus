@@ -17,7 +17,8 @@ pub enum Source {
 pub struct Remote {
     /// The form the source was written in.
     pub form: Form,
-    /// The URL to clone, such as `https://github.com/torvalds/linux`.
+    /// The URL to clone, such as `https://github.com/torvalds/linux`. A
+    /// GitLab page's ends in `.git`.
     pub repository: String,
     /// A path inside the repository, without slashes at either end.
     pub subdirectory: Option<String>,
@@ -29,7 +30,7 @@ pub struct Remote {
 pub enum Form {
     /// `owner/repo`, with an optional subdirectory and `@ref`.
     Shorthand,
-    /// A repository page, such as a GitHub `/tree/<ref>/` URL.
+    /// A directory's page, such as a GitHub `/tree/<ref>/` URL.
     Forge,
     /// A repository root, with an optional `@ref`.
     Git,
@@ -394,6 +395,11 @@ fn url(text: &str, scheme: &str, rest: &str) -> Result<Remote, String> {
     if scheme == "https" && matches!(host, "github.com" | "www.github.com") {
         return github(text, authority, path);
     }
+    if scheme == "https"
+        && let Some(page) = page(text, authority, path)
+    {
+        return page;
+    }
     let (path, reference) = split_reference(path).map_err(|_| empty_reference(text))?;
     Ok(Remote {
         form: Form::Git,
@@ -411,6 +417,7 @@ fn github(text: &str, authority: &str, path: &str) -> Result<Remote, String> {
         && let [owner, repository] = root.split('/').collect::<Vec<_>>().as_slice()
         && !owner.is_empty()
         && !repository.is_empty()
+        && !root.contains(['?', '#'])
     {
         if reference.is_empty() {
             return Err(empty_reference(text));
@@ -422,7 +429,7 @@ fn github(text: &str, authority: &str, path: &str) -> Result<Remote, String> {
             reference: Some(reference.to_string()),
         });
     }
-    let parts: Vec<&str> = path.split('/').collect();
+    let parts = page_parts(path);
     let (owner, repository, rest) = match parts.as_slice() {
         [owner, repository, rest @ ..] if !owner.is_empty() && !repository.is_empty() => {
             (owner, repository, rest)
@@ -438,20 +445,80 @@ fn github(text: &str, authority: &str, path: &str) -> Result<Remote, String> {
             reference: None,
         }),
         ["tree", reference, subdirectory @ ..] if !reference.is_empty() => {
-            let subdirectory = decode(text, &subdirectory.join("/"))?;
-            let subdirectory: Vec<&str> = match subdirectory.as_str() {
-                "" => Vec::new(),
-                joined => joined.split('/').collect(),
-            };
-            Ok(Remote {
-                form: Form::Forge,
-                repository: root,
-                subdirectory: subdirectory_of(text, &subdirectory)?,
-                reference: Some(decode(text, reference)?),
-            })
+            forge(text, root, "", reference, subdirectory)
         }
         _ => Err(not_github(text)),
     }
+}
+
+/// Reads a page on a GitLab or a Forgejo, by the first layout in `path`. The
+/// host's name can't tell, because either can be self-hosted. `None` for a
+/// Git URL, whose ref may look like a layout after its `@`.
+fn page(text: &str, authority: &str, path: &str) -> Option<Result<Remote, String>> {
+    let parts = page_parts(path);
+    for (at, part) in parts.iter().enumerate() {
+        if part.contains('@') {
+            return None;
+        }
+        let (root, rest) = parts.split_at(at);
+        let is_repository = root.len() >= 2 && !root.contains(&"");
+        let repository = format!("https://{authority}/{}", root.join("/"));
+        match rest {
+            ["-", "tree", reference, subdirectory @ ..]
+                if is_repository && !reference.is_empty() =>
+            {
+                // GitLab redirects a URL without `.git`, and a fetch with
+                // your credentials follows no redirect.
+                let repository = format!("{repository}.git");
+                return Some(forge(text, repository, "", reference, subdirectory));
+            }
+            ["-", ..] => return Some(Err(not_gitlab(text))),
+            [
+                "src",
+                kind @ ("branch" | "tag" | "commit"),
+                reference,
+                subdirectory @ ..,
+            ] if is_repository && !reference.is_empty() => {
+                // A branch and a tag can have one name.
+                let prefix = match *kind {
+                    "branch" => "refs/heads/",
+                    "tag" => "refs/tags/",
+                    _ => "",
+                };
+                return Some(forge(text, repository, prefix, reference, subdirectory));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The parts of a page's path, without its query and fragment.
+fn page_parts(path: &str) -> Vec<&str> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    path.trim_end_matches('/').split('/').collect()
+}
+
+/// The directory that a page is for, from the parts of its URL. `prefix` is
+/// what the layout says comes before the ref's name.
+fn forge(
+    text: &str,
+    repository: String,
+    prefix: &str,
+    reference: &str,
+    subdirectory: &[&str],
+) -> Result<Remote, String> {
+    let subdirectory = decode(text, &subdirectory.join("/"))?;
+    let subdirectory: Vec<&str> = match subdirectory.as_str() {
+        "" => Vec::new(),
+        joined => joined.split('/').collect(),
+    };
+    Ok(Remote {
+        form: Form::Forge,
+        repository,
+        subdirectory: subdirectory_of(text, &subdirectory)?,
+        reference: Some(format!("{prefix}{}", decode(text, reference)?)),
+    })
 }
 
 /// The host in a URL's authority, without its user or port.
@@ -493,6 +560,12 @@ pub fn percent_decoded(part: &str) -> Option<String> {
 fn not_github(text: &str) -> String {
     format!(
         "a GitHub URL is `https://github.com/<owner>/<repo>`, or a directory in one under `/tree/<ref>/`, but found `{text}`"
+    )
+}
+
+fn not_gitlab(text: &str) -> String {
+    format!(
+        "a GitLab page is a directory in a repository, `https://<host>/<group>/<project>/-/tree/<ref>/`, but found `{text}`"
     )
 }
 

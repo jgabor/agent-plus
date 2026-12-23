@@ -1,7 +1,7 @@
 # Agentfile reference
 
-> **Status: draft.** Nothing described here is implemented. Items marked
-> *Proposed* are design proposals that still need review.
+<!-- waived: intro -->
+> **Status: draft.** Nothing described here is implemented.
 
 Agent+ builds agents from the instructions in an
 Agentfile. <!-- waived: term -->An Agentfile is a text file that declares which
@@ -271,13 +271,38 @@ Everywhere else, `$` is literal.
 | Form | Example | Meaning |
 |---|---|---|
 | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
-| Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | A repository page; the ref and subdirectory are read from the URL. *Proposed:* GitHub, GitLab, and Forgejo (including Codeberg) URL layouts |
+| Forge URL | `https://github.com/anthropics/skills/tree/main/skills/algorithmic-art` | The page of a directory in a repository on GitHub, GitLab, or Forgejo, which Codeberg runs; the ref and subdirectory are read from the URL |
 | Git URL | `https://codeberg.org/forgejo/forgejo` | A repository root at its default branch, with an optional `@ref` |
 | Local path | `./my-plugin` | A directory on the host, captured at build time |
 
 A ref in a shorthand or Git URL runs from the first `@` in the path to the
 end, so it may contain `/`, as in `torvalds/linux@v6.12` or
 `https://codeberg.org/forgejo/forgejo@release/v1`.
+
+A forge URL has its forge's layout:
+
+| Forge | Layout |
+|---|---|
+| GitHub | `https://github.com/<owner>/<repo>/tree/<ref>/<subdirectory>` |
+| GitLab | `https://<host>/<group>/<project>/-/tree/<ref>/<subdirectory>`, where a group can be in other groups |
+| Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, where `branch`, `tag`, or `commit` says what the ref is |
+
+- The subdirectory is optional.
+- On any host but `github.com` and `www.github.com`, the layout says which
+  forge a page is on. So a page on a GitLab or a Forgejo that you host, even
+  under a path of its host, is read as one on `gitlab.com` or `codeberg.org`
+  is.
+- The first layout in the path is the page's, and an `@` in the path before
+  it makes the URL a Git URL.
+- The ref is one part of the path, so a `/` in it is written `%2F`, as in
+  `/-/tree/release%2Fv1/docs`.
+- The query and the fragment of a page, or of a repository's root on
+  `github.com`, are ignored, such as GitLab's `?ref_type=heads`.
+- `ap build` fetches a GitLab page's repository from its URL with `.git` at
+  the end, because GitLab redirects the URL without it.
+- Any other page on `github.com`, such as a file's, is an error. So is any
+  other page with `/-/` in its path, which is GitLab's even when another
+  layout comes after it.
 
 Every ref resolves to a commit at build time and is recorded in the
 lockfile. <!-- waived: advice -->A local path is useful when you develop a
@@ -2778,8 +2803,9 @@ Rules:
   with a `+` rule (see [NETWORK](#network)).
 - Commands like `npx` and `uvx` use the OS toolchains. Packages they
   download at run time need `NETWORK` to allow the registry, and they are
-  not in the lockfile. *Proposed:* prefetching and locking them at build
-  time comes later.
+  not in the lockfile.
+- **Planned.** After v0.1.0, `ap build` will fetch those packages and lock
+  them.
 - `${VAR}` references in server configuration resolve against the guest
   environment, which includes `ENV` values and `SECRET`
   placeholders. <!-- waived: pointer -->Under Codex, this differs, as
@@ -3059,8 +3085,9 @@ keys.
 
 A hidden secret does not stop misuse during a run: the agent can still call
 its bound hosts with it. Narrow what it can reach with `NETWORK` URL rules.
-*Proposed:* method restrictions per secret, such as a read-only GitHub
-token, come later.
+
+**Planned.** After v0.1.0, a `SECRET` will be able to restrict the methods it
+works with, as for a read-only GitHub token.
 
 ### SEAL
 

@@ -2076,6 +2076,8 @@ fn a_secret_bound_to_a_parent_host_never_reaches_its_subdomain() {
     }
 }
 
+// spec(SECRET): A hidden secret does not stop misuse during a run: the agent can still call its bound hosts with it.
+// spec(SECRET): Narrow what it can reach with `NETWORK` URL rules.
 // spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
 #[test]
 fn a_bound_host_with_url_rules_gets_the_value_in_the_requests_they_allow() {
@@ -2090,8 +2092,14 @@ fn a_bound_host_with_url_rules_gets_the_value_in_the_requests_they_allow() {
     let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(tls.alpn_protocol(), Some(&b"http/1.1"[..]));
+    // A request that the rules deny never reaches the bound host.
+    let elsewhere = String::from_utf8(holding_placeholder(NAME))
+        .unwrap()
+        .replacen("/path", "/elsewhere", 1);
+    let answer = guest.exchange(handle, Some(&mut tls), elsewhere.as_bytes());
+    assert_eq!(answer, Err("reset".to_owned()));
     let seen = settled(&seen);
-    assert_eq!(seen.len(), 1);
+    assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
         "{seen:?}"

@@ -5445,6 +5445,38 @@ fn two_repos_with_one_name_fail_before_any_fetch() {
     assert_eq!(first.server.requests(), 0);
 }
 
+/// The commit of a Forgejo page's branch, though a tag has its name, and of
+/// a GitLab page, whose repository is fetched from its URL with `.git`.
+// spec(Sources): | Forgejo | `https://<host>/<owner>/<repo>/src/branch/<ref>/<subdirectory>`, where `branch`, `tag`, or `commit` says what the ref is |
+// spec(Sources): `ap build` fetches a GitLab page's repository from its URL with `.git` at the end, because GitLab redirects the URL without it.
+#[test]
+fn a_forge_page_resolves_to_the_commit_it_shows() {
+    let scratch = Scratch::new("repo-pages");
+    let forgejo = Remote::serve_at(&scratch, "team/forgejo", Access::Public, |_| {});
+    let [first, second] = [&forgejo.commits[0], &forgejo.commits[1]];
+    common::repo::run(&forgejo.bare, &["tag", "main", first]);
+    let gitlab = Remote::serve_at(&scratch, "team/gitlab.git", Access::Public, |_| {});
+    let page = gitlab.url.strip_suffix(".git").unwrap();
+    let url = &forgejo.url;
+    let dir = scratch.project(
+        "notes",
+        &with_repo(&format!(
+            "REPO {url}/src/branch/main ~/branch\nREPO {url}/src/tag/main ~/tag\n\
+             REPO {url}/src/commit/{first} ~/commit\nREPO {page}/-/tree/main ~/gitlab\n"
+        )),
+    );
+    scratch.build(&dir, &[]);
+    assert_eq!(
+        source_lines(&dir),
+        [
+            format!("SOURCE {url} refs/heads/main refs/heads/main {second}"),
+            format!("SOURCE {url} refs/tags/main refs/tags/main {first}"),
+            format!("SOURCE {url} {first} - {first}"),
+            format!("SOURCE {page}.git main refs/heads/main {}", gitlab.head()),
+        ]
+    );
+}
+
 /// A branch, an annotated tag, and a commit each resolve to the commit they
 /// name. A ref that names nothing fails, and the error names the source.
 // spec(REPO): Otherwise its `HEAD` is detached at the commit.

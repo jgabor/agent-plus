@@ -744,10 +744,10 @@ pub(crate) mod tests {
         FAKES, FLOORS, READS, UPPER_OS, fetched_cache_files, prepare_cache, read_steps, reads,
         step_processes,
     };
-    use crate::{base, score, workspace};
+    use crate::{base, gate, score, workspace};
     use std::collections::HashSet;
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     #[test]
@@ -856,6 +856,13 @@ pub(crate) mod tests {
             Tree::new(&root).named(&words(script), Path::new("harness/journey")),
             ["README.md", "crates/t2/harnesses.lock"]
         );
+        // Step 25 makes a `docs/readme.md` of its own, and APFS finds the
+        // tree's `docs/README.md` by that name.
+        assert!(
+            Tree::new(&root)
+                .named(&["docs/readme.md"], Path::new("harness/journey"))
+                .is_empty()
+        );
     }
 
     /// The directory of each workspace package under `crates/` that a build
@@ -910,7 +917,6 @@ pub(crate) mod tests {
 
     /// The files that git tracks.
     struct Tree {
-        root: std::path::PathBuf,
         tracked: HashSet<String>,
     }
 
@@ -918,7 +924,6 @@ pub(crate) mod tests {
         fn new(root: &Path) -> Tree {
             let listing = base::git_text(root, &["ls-files", "-z"]).unwrap();
             Tree {
-                root: root.canonicalize().unwrap(),
                 tracked: listing
                     .split('\0')
                     .filter(|path| !path.is_empty())
@@ -930,23 +935,18 @@ pub(crate) mod tests {
         /// Each of `paths` that names a tracked file, as a path from the
         /// root. A path names it from `directory`, as a script's
         /// `"$(dirname "$0")/../../x"` does, or from the root, as `x/y` does,
-        /// or its end does, as `"$root/x/y"` does.
+        /// or its end does, as `"$root/x/y"` does. It compares names and asks
+        /// no filesystem, because APFS finds a file by a name in another case.
         fn named(&self, paths: &[&str], directory: &Path) -> Vec<String> {
             paths
                 .iter()
                 .filter_map(|path| {
                     let ends = path.match_indices('/').map(|(at, _)| &path[at + 1..]);
                     std::iter::once(directory.join(path))
-                        .chain(
-                            std::iter::once(*path)
-                                .chain(ends)
-                                .map(Path::new)
-                                .map(Path::to_path_buf),
-                        )
+                        .chain(std::iter::once(*path).chain(ends).map(PathBuf::from))
                         .find_map(|candidate| {
-                            let file = self.root.join(candidate).canonicalize().ok()?;
-                            let inside = file.strip_prefix(&self.root).ok()?.to_str()?;
-                            self.tracked.contains(inside).then(|| inside.to_string())
+                            let path = gate::from_root(Path::new(""), &candidate)?;
+                            self.tracked.contains(&path).then_some(path)
                         })
                 })
                 .collect()

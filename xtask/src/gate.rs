@@ -809,7 +809,7 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
 
 /// `path` from `root`, with each `.` and `..` taken, when it is inside the
 /// root and isn't the root.
-fn from_root(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn from_root(root: &Path, path: &Path) -> Option<String> {
     let relative = path.strip_prefix(root).ok()?;
     let mut parts: Vec<&str> = Vec::new();
     for component in relative.components() {

@@ -711,10 +711,13 @@ fn kept(directory: &Path) -> Vec<Vec<Result<(acp::Message, acp::TranscriptMeta),
         .collect()
 }
 
-const COUNTS: &str = r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
-
+/// The fake harness reads a new session's ID from `/proc`, which macOS
+/// doesn't have.
+#[cfg(target_os = "linux")]
 #[test]
 fn it_keeps_a_turn_that_tells_of_its_model() {
+    const COUNTS: &str =
+        r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
     let directory = empty_directory("told");
     let configuration = directory.join("claude");
     let tell = |options: &[&OsStr], prompt: &str| {

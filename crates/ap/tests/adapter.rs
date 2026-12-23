@@ -2938,8 +2938,9 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
 
     // `prepare_run` installs `first_prompt` only for a new interactive run with
     // `MODEL` and a prompt that OpenCode's input takes, `session_prompt` for one
-    // that it doesn't and when resuming with a prompt, and `keep_alive`
-    // alone otherwise. Every variant disables `keepAliveTimeout`.
+    // that it doesn't and when resuming with a prompt, and `keep_alive` alone
+    // for any other. A headless run and a session get `held_prompt`. Every
+    // variant disables `keepAliveTimeout`.
     let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
         let source = format!("AGENT opencode\n{model_line}");
@@ -3061,9 +3062,10 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         plugin_of(&word),
         Some(opencode::session_prompt(b"exit\n").as_slice())
     );
-    let keep_alive = opencode::keep_alive();
+    let (keep_alive, held_prompt) = (opencode::keep_alive(), opencode::held_prompt());
     for (name, script) in [
         ("keep_alive", keep_alive.as_slice()),
+        ("held_prompt", held_prompt.as_slice()),
         ("first_prompt", opencode::first_prompt(b"hi").as_slice()),
         ("session_prompt", opencode::session_prompt(b"hi").as_slice()),
     ] {
@@ -3080,11 +3082,16 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, Taking::Interactive, false, Some(&b"\r\n"[..])),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
         (None, Taking::Headless, true, Some(&b"hi"[..])),
+        (Some("a/b"), Taking::Session, false, None),
     ] {
         let prepared = prepare(model, taking, resume, prompt);
+        let expected = match taking {
+            Taking::Interactive => &keep_alive,
+            Taking::Headless | Taking::Session => &held_prompt,
+        };
         assert_eq!(
             plugin_of(&prepared),
-            Some(keep_alive.as_slice()),
+            Some(expected.as_slice()),
             "{model:?} {taking:?} {resume} {prompt:?}"
         );
     }

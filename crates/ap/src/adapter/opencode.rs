@@ -44,6 +44,7 @@ use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::PassThroughConfig;
+use guest::session::SERVERS_WITHIN;
 
 use super::{
     ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
@@ -66,8 +67,9 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
-/// The file of [`keep_alive`], [`first_prompt`], or [`session_prompt`]. A plugin
-/// in [`CONFIG`] is a directory, whose `index.js` OpenCode loads.
+/// The file of [`keep_alive`], [`held_prompt`], [`first_prompt`], or
+/// [`session_prompt`]. A plugin in [`CONFIG`] is a directory, whose `index.js`
+/// OpenCode loads.
 pub const PLUGIN: &str = "/etc/opencode/index.js";
 
 /// Disables the idle keep-alive timeout on OpenCode's private `node:http`
@@ -105,7 +107,8 @@ if (!globalThis.apKeepAlive) {
 }
 "#;
 
-/// What [`PLUGIN`] holds after [`KEEP_ALIVE`] when a run needs no prompt hook.
+/// What [`PLUGIN`] holds after [`KEEP_ALIVE`] when an interactive run needs no
+/// prompt hook.
 const KEEP_ALIVE_PLUGIN: &str = r#"export default {
   id: "ap.keep-alive",
   setup: () => {},
@@ -113,9 +116,42 @@ const KEEP_ALIVE_PLUGIN: &str = r#"export default {
 "#;
 
 /// The plugin that disables idle keep-alive timeouts on OpenCode's private
-/// server for runs that need neither [`first_prompt`] nor [`session_prompt`].
+/// server for interactive runs that need neither [`first_prompt`] nor
+/// [`session_prompt`].
 pub fn keep_alive() -> Vec<u8> {
     format!("{KEEP_ALIVE}{KEEP_ALIVE_PLUGIN}").into_bytes()
+}
+
+/// What [`PLUGIN`] holds after `within`, which [`held_prompt`] writes before it.
+const HOLD: &str = r#"export default {
+  id: "ap.held-prompt",
+  setup: ({ location, mcp, session }) => {
+    const limits = (globalThis.apLimits ??= {})
+    const limit = (limits[location.directory] ??= performance.now() + within)
+    const starting = async () =>
+      (await mcp.list()).data.some(({ status }) => status.status === "pending")
+    return session.hook("prompt", async () => {
+      while (performance.now() < limit && (await starting())) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    })
+  },
+}
+"#;
+
+/// The plugin that holds a headless run's prompt, and a session's first, while
+/// an MCP server is starting, until [`SERVERS_WITHIN`] after OpenCode opened
+/// the directory. OpenCode 2.5.1 itself holds a request to the model for at
+/// most 2 seconds from when a server began to start, and has no setting for it.
+///
+/// OpenCode calls this hook once it has loaded every plugin and listed the
+/// servers of every configuration, and before it takes the prompt. A server is
+/// `pending` until it has listed its tools, or failed. OpenCode can load the
+/// file again, so `globalThis` keeps each directory's limit, and that doesn't
+/// extend it.
+pub fn held_prompt() -> Vec<u8> {
+    let within = SERVERS_WITHIN.as_millis();
+    format!("const within = {within}\n{KEEP_ALIVE}{HOLD}").into_bytes()
 }
 
 /// Where [`resume`] and [`create`] write their session's ID for
@@ -908,9 +944,10 @@ fn typed(prompt: &[u8]) -> Vec<u8> {
 
 /// Prepares OpenCode's per-run [`CONFIG`] and [`PLUGIN`] ([`session_prompt`]
 /// for an interactive run's prompt that goes [`through_server`],
-/// [`first_prompt`] for another one with `MODEL`, or [`keep_alive`] otherwise),
-/// and takes over an interactive run's prompt so the guest doesn't append it as
-/// a positional argument.
+/// [`first_prompt`] for another one with `MODEL`, [`keep_alive`] for any other
+/// interactive run, or [`held_prompt`] otherwise), and takes over an
+/// interactive run's prompt so the guest doesn't append it as a positional
+/// argument.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,
@@ -935,7 +972,8 @@ pub(super) fn prepare_run(
     let plugin = match option.as_deref() {
         Some(prompt) if through_server(prompt, context.resume) => session_prompt(prompt),
         Some(prompt) if context.settings.model.is_some() => first_prompt(prompt),
-        _ => keep_alive(),
+        _ if context.taking == Taking::Interactive => keep_alive(),
+        _ => held_prompt(),
     };
     let image = (context.configured)(CONFIG)?;
     let files = vec![

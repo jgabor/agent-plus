@@ -101,6 +101,17 @@ fn agent_text(session_id: &str, text: &str) -> Json {
     )
 }
 
+/// What OpenCode replays where it compacted a session.
+fn compaction(session_id: &str) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "session_info_update",
+            "_meta": {"opencode/compaction": {"status": "completed"}}
+        }),
+    )
+}
+
 fn acp_command(harness: &Path, replay_dir: &Path, env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(harness);
     command
@@ -162,7 +173,6 @@ fn assert_valid_acp_messages(messages: &[Vec<u8>]) {
                     "tool_call_update" => "ToolCallUpdate",
                     "plan" => "Plan",
                     "usage_update" => "UsageUpdate",
-                    "session_info_update" => "SessionInfoUpdate",
                     other => panic!("unexpected sessionUpdate {other}: {text}"),
                 };
                 check_schema_object(update, defs, update_def, Some("sessionUpdate"), text);
@@ -219,7 +229,8 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
         user_text(sid, "a.txt."),
         // An update belonging to a different session ID must be ignored.
         agent_text("other-session", "wrong session leak"),
-        // Known non-transcript setup notifications are skipped without setting left_out.
+        // Known notifications that are no part of a turn are skipped without
+        // setting left_out.
         update_msg(
             sid,
             serde_json::json!({
@@ -262,14 +273,6 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
             }),
         ),
         agent_text(sid, "All set."),
-        // Compaction session_info_update preserved (and wrong-session ignored).
-        update_msg(
-            "other-session",
-            serde_json::json!({
-                "sessionUpdate": "session_info_update",
-                "title": "Wrong session title"
-            }),
-        ),
         update_msg(
             sid,
             serde_json::json!({
@@ -296,10 +299,10 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
     assert_valid_acp_messages(&outcome.messages);
 
     // Turn 1: prompt + thought + tool_call + tool_call_update + agent_msg +
-    // session_info_update + answer (7), turn 2: prompt + agent_msg + answer (3).
+    // answer (6), turn 2: prompt + agent_msg + answer (3).
     assert_eq!(
         outcome.messages.len(),
-        10,
+        9,
         "got: {:?}",
         outcome
             .messages
@@ -314,7 +317,6 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!combined.contains("wrong session leak"), "{combined}");
-    assert!(!combined.contains("Wrong session title"), "{combined}");
 
     let (msg0, _) = acp::read_with_meta(&outcome.messages[0]).unwrap();
     match msg0 {
@@ -356,14 +358,8 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
             ..
         }) if t == "All set."
     ));
-    let info: Json = serde_json::from_slice(&outcome.messages[5]).unwrap();
-    assert_eq!(
-        info["params"]["update"]["sessionUpdate"],
-        "session_info_update"
-    );
-    assert_eq!(info["params"]["update"]["title"], "Inspect a.txt");
 
-    let (ans1, meta1) = acp::read_with_meta(&outcome.messages[6]).unwrap();
+    let (ans1, meta1) = acp::read_with_meta(&outcome.messages[5]).unwrap();
     match ans1 {
         Message::Response {
             result: Ok(val), ..
@@ -382,21 +378,21 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
     }
 
     assert!(matches!(
-        acp::read(&outcome.messages[7]).unwrap(),
+        acp::read(&outcome.messages[6]).unwrap(),
         Message::Request {
             request: Request::Prompt { ref prompt, .. },
             ..
         } if prompt == &[Content::Text("Follow up.".to_owned())]
     ));
     assert!(matches!(
-        acp::read(&outcome.messages[8]).unwrap(),
+        acp::read(&outcome.messages[7]).unwrap(),
         Message::Notification(Notification::Update {
             update: SessionUpdate::AgentMessage(Content::Text(ref t)),
             ..
         }) if t == "Done."
     ));
     assert!(matches!(
-        acp::read(&outcome.messages[9]).unwrap(),
+        acp::read(&outcome.messages[8]).unwrap(),
         Message::Response { result: Ok(_), .. }
     ));
 }
@@ -518,6 +514,8 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     let initial_updates = vec![
         user_text(parent_id, "First prompt"),
         agent_text(parent_id, "First reply"),
+        // Counted neither here nor in the replay.
+        compaction(parent_id),
         user_text(parent_id, "Unanswered prompt"),
     ];
     write_replay_session(&dir, parent_id, &parent_header, &initial_updates);
@@ -670,8 +668,9 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
     );
 
     // 3. Multiple new sessions created in one run replay in chronological RFC 3339
-    // order. Session A ends on an unanswered prompt; it closes with `cancelled` so
-    // session B's reply does not attach to session A's prompt.
+    // order. Session A ends on an unanswered prompt, after which the harness only
+    // marks a compaction; it closes with `cancelled` so session B's reply does not
+    // attach to session A's prompt.
     write_replay_session(
         &dir,
         "ses-new-b",
@@ -693,7 +692,10 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
             "cwd": run_cwd,
             "updatedAt": "2026-12-21T12:00:05Z",
         }),
-        &[user_text("ses-new-a", "Unanswered first session")],
+        &[
+            user_text("ses-new-a", "Unanswered first session"),
+            compaction("ses-new-a"),
+        ],
     );
 
     let multi = replay::run(
@@ -789,6 +791,7 @@ fn replay_omits_answer_for_cut_short_last_turn_and_records_end_turn_for_finished
             user_text(sid1, "Finished"),
             agent_text(sid1, "Done"),
             user_text(sid1, "Cut off before reply"),
+            compaction(sid1),
         ],
     );
     let out1 = replay::run(
@@ -1329,6 +1332,7 @@ fn replay_reads_what_antigravity_replays() {
 // spec(ap trace): OpenCode doesn't replay whether you interrupted a turn, its run's end cut it short, or an error ended it.
 // spec(ap trace): So, even then, the turn has stop reason `end_turn`, if the agent sent an update in it and left no tool call unfinished.
 // spec(ap trace): A `!` command that you give OpenCode isn't in the transcript, because OpenCode doesn't replay it.
+// spec(ap trace): The `session_info_update` with which OpenCode marks a compaction isn't in the transcript, because it is none of a turn's updates.
 #[test]
 fn replay_reads_what_opencode_replays() {
     let (_turn, _) = turn();

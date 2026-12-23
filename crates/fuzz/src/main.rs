@@ -5604,23 +5604,8 @@ fn replay_input(input: &str) -> (usize, bool) {
         assert_eq!(replayed, replay(longest), "in pieces of {input:?}");
     }
     let (outcome, messages) = replayed;
-    let count = messages.len();
-    // A session's title is no part of a turn, and the host takes none. Until
-    // #3008 says what becomes of it, only ACP's own types can read it.
-    let (titles, turns): (Vec<_>, Vec<_>) =
-        messages.into_iter().partition(|message| is_title(message));
-    for title in titles {
-        by_theirs(acp::Method::Update, std::str::from_utf8(&title).unwrap());
-    }
-    read_turns(&turns, input);
-    (count, outcome.left_out)
-}
-
-/// Whether `message` is an update of a session's title.
-fn is_title(message: &[u8]) -> bool {
-    let message = extensions::json::object(message, acp::MAX_MESSAGE).unwrap();
-    let update = (message.get("params")).and_then(|params| params.get("update"));
-    text(update.and_then(|update| update.get("sessionUpdate"))) == Some("session_info_update")
+    read_turns(&messages, input);
+    (messages.len(), outcome.left_out)
 }
 
 /// The most bytes that the transcript of the `run-transcript` target holds.
@@ -10578,7 +10563,7 @@ mod tests {
             replayed,
             [
                 (0, true),
-                (9, false),
+                (8, false),
                 (5, true),
                 (3, false),
                 (1, false),

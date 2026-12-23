@@ -17,7 +17,7 @@ use crate::session::{
     refuse_unexpected,
 };
 use acp::{
-    Answer, ConfigOption, Content, Envelope, Error, Id, LoadSession, MAX_MESSAGE, Message, Method,
+    Answer, ConfigOption, Content, Error, Id, LoadSession, MAX_MESSAGE, Message, Method,
     Notification, Request, SessionUpdate, StopReason, ToolStatus, TranscriptMeta, VERSION, Value,
 };
 use extensions::json;
@@ -60,12 +60,15 @@ const MAX_PRESERVE_BYTES: u64 = 64 << 10;
 /// Read chunk size from the ACP server's standard output.
 const READ_CHUNK: usize = 64 << 10;
 
-/// Known ACP setup `session/update` kinds that are never part of a turn's
-/// transcript and can be ignored without setting `left_out`.
+/// Known ACP `session/update` kinds that are never part of a turn's
+/// transcript and can be ignored without setting `left_out`: those that set a
+/// session up, and `session_info_update`, with which OpenCode marks a
+/// compaction.
 const IGNORED_UPDATES: &[&str] = &[
     "available_commands_update",
     "current_mode_update",
     "config_option_update",
+    "session_info_update",
 ];
 
 /// Options that steer one ACP replay pass.
@@ -690,7 +693,6 @@ impl Replayer {
                 }
                 Vec::new()
             }
-            Err(_) if self.try_record_session_info_update(line, emit) => Vec::new(),
             other => {
                 let refusal = refuse_unexpected(other);
                 if refusal.is_none() {
@@ -705,8 +707,8 @@ impl Replayer {
     }
 
     /// Marks `left_out` if `line` received during `session/load` is an
-    /// unparseable `session/update` for the loaded session (other than known
-    /// non-transcript setup updates) or garbled JSON.
+    /// unparseable `session/update` for the loaded session (other than one of
+    /// [`IGNORED_UPDATES`]) or garbled JSON.
     fn check_unparsed_loading_line(&mut self, line: &[u8]) {
         let Stage::Loading { target, .. } = &self.stage else {
             return;
@@ -741,30 +743,6 @@ impl Replayer {
         if matches!(self.mode, Mode::Replay { .. }) && self.seen_updates > target.skip_updates {
             self.left_out = true;
         }
-    }
-
-    /// Preserves ACP `session_info_update` notifications belonging to the
-    /// currently loading session (which `crates/acp`'s `SessionUpdate` omits
-    /// for live control sessions, but OpenCode emits during compaction replay).
-    fn try_record_session_info_update(
-        &mut self,
-        line: &[u8],
-        emit: &mut impl FnMut(Vec<u8>) -> bool,
-    ) -> bool {
-        let Stage::Loading { target, .. } = &self.stage else {
-            return false;
-        };
-        let target_id = target.id.clone();
-        let skip = target.skip_updates;
-        let Some(normalized) = parse_session_info_update(line, &target_id) else {
-            return false;
-        };
-        self.seen_updates += 1;
-        if matches!(self.mode, Mode::Snapshot) || self.seen_updates <= skip {
-            return true;
-        }
-        self.push_update_bytes(normalized, skip == 0, emit);
-        true
     }
 
     fn answered(
@@ -1156,9 +1134,6 @@ impl Replayer {
         keep_preamble: bool,
         emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) {
-        if self.overflowed || self.sink_closed {
-            return;
-        }
         if self.emitted_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
             self.overflowed = true;
             self.left_out = true;
@@ -1497,77 +1472,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
-}
-
-/// Validates and normalizes an ACP `session_info_update` notification
-/// belonging to `expected_session_id` (which `crates/acp`'s `SessionUpdate`
-/// leaves out for live control sessions, but OpenCode emits on compaction
-/// replay). Returns normalized JSON bytes compliant with ACP v1's
-/// `SessionInfoUpdate` schema, or `None` if `line` is not a valid
-/// `session_info_update` for `expected_session_id`.
-fn parse_session_info_update(line: &[u8], expected_session_id: &str) -> Option<Vec<u8>> {
-    let value = json::object(line, MAX_MESSAGE).ok()?;
-    if value.repeated().is_some() {
-        return None;
-    }
-    let Envelope::Notification {
-        method,
-        params: Some(params),
-    } = Envelope::read(value).ok()?
-    else {
-        return None;
-    };
-    if method != Method::Update.name() {
-        return None;
-    }
-    if params.get("sessionId").and_then(Value::as_str) != Some(expected_session_id) {
-        return None;
-    }
-    let update = params.get("update")?;
-    if update.get("sessionUpdate").and_then(Value::as_str) != Some("session_info_update") {
-        return None;
-    }
-    let mut out_update = vec![(
-        "sessionUpdate".to_owned(),
-        Value::String("session_info_update".to_owned()),
-    )];
-    if let Some(title) = update.get("title") {
-        if !matches!(title, Value::String(_) | Value::Null) {
-            return None;
-        }
-        out_update.push(("title".to_owned(), title.clone()));
-    }
-    if let Some(updated_at) = update.get("updatedAt") {
-        if !matches!(updated_at, Value::String(_) | Value::Null) {
-            return None;
-        }
-        out_update.push(("updatedAt".to_owned(), updated_at.clone()));
-    }
-    if let Some(meta) = update.get("_meta") {
-        if !matches!(meta, Value::Object(_) | Value::Null) {
-            return None;
-        }
-        out_update.push(("_meta".to_owned(), meta.clone()));
-    }
-    let normalized = Value::Object(vec![
-        ("jsonrpc".to_owned(), Value::String("2.0".to_owned())),
-        (
-            "method".to_owned(),
-            Value::String(Method::Update.name().to_owned()),
-        ),
-        (
-            "params".to_owned(),
-            Value::Object(vec![
-                (
-                    "sessionId".to_owned(),
-                    Value::String(expected_session_id.to_owned()),
-                ),
-                ("update".to_owned(), Value::Object(out_update)),
-            ]),
-        ),
-    ]);
-    let text = json::line(&normalized)?;
-    (text.len() <= MAX_MESSAGE).then(|| text.into_bytes())
 }
 
 /// The `messageId` of the `session/update` in `line`, which `crates/acp`'s

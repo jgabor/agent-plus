@@ -1463,6 +1463,8 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
   unfinished.
 - A `!` command that you give OpenCode isn't in the transcript, because
   OpenCode doesn't replay it.
+- The `session_info_update` with which OpenCode marks a compaction isn't in
+  the transcript, because it is none of a turn's updates.
 
 Where `ap` keeps a transcript, and for how long:
 

@@ -33,7 +33,6 @@ opencode> {"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name
   to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled","_meta":{"ap/model":"anthropic/fake"}}}
   to host: {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_d61655755ffe1o3ZsYKBuoE3XE","prompt":[{"type":"text","text":"Go on."}]}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d61655755ffe1o3ZsYKBuoE3XE","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}
-  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d61655755ffe1o3ZsYKBuoE3XE","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/compaction":{"status":"completed","messageId":"msg_29e9abd24001GKLNngw6esKLgn","reason":"manual"}}}}}
   to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"ap/model":"anthropic/fake"}}}
   to host: {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"ses_d61655755ffe1o3ZsYKBuoE3XE","prompt":[{"type":"text","text":"After it."}]}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d61655755ffe1o3ZsYKBuoE3XE","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}

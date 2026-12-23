@@ -7,7 +7,10 @@ use std::fmt;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
+use agentfile::Harness;
 use net::Swap;
+
+use crate::adapter;
 
 /// A hidden secret, whose value stays out of the run process and the guest.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -41,6 +44,8 @@ impl fmt::Debug for Hidden {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Injection {
     pub headers: Vec<String>,
+    /// The query parameters that no request to a key's host may have.
+    pub parameters: Vec<String>,
     pub secrets: Vec<Hidden>,
 }
 
@@ -56,6 +61,16 @@ const CHUNK: usize = 16 * 1024;
 const LONGEST: usize = 16 * 1024 * 1024;
 
 impl Injection {
+    /// `secrets`, in a run of `harness`.
+    pub fn new(harness: Harness, secrets: Vec<Hidden>) -> Injection {
+        let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        Injection {
+            headers: owned(adapter::headers(harness)),
+            parameters: owned(adapter::parameters(harness)),
+            secrets,
+        }
+    }
+
     /// Whether a hidden secret is bound to `name`.
     pub fn binds(&self, name: &str) -> bool {
         self.bound(name).next().is_some()
@@ -92,11 +107,18 @@ impl Injection {
         self.headers.iter().map(String::as_str).collect()
     }
 
+    /// The parameters, as [`net::has_parameter`] takes them.
+    pub fn parameter_names(&self) -> Vec<&str> {
+        self.parameters.iter().map(String::as_str).collect()
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        count(&mut out, self.headers.len());
-        for header in &self.headers {
-            field(&mut out, header.as_bytes());
+        for names in [&self.headers, &self.parameters] {
+            count(&mut out, names.len());
+            for name in names {
+                field(&mut out, name.as_bytes());
+            }
         }
         count(&mut out, self.secrets.len());
         for secret in &self.secrets {
@@ -115,23 +137,28 @@ impl Injection {
     fn decode(mut bytes: &[u8]) -> Option<Injection> {
         let bytes = &mut bytes;
         let text = |bytes: &mut &[u8]| String::from_utf8(take(bytes)?.to_vec()).ok();
-        let headers = (0..number(bytes)?)
-            .map(|_| text(bytes))
-            .collect::<Option<_>>()?;
+        let texts = |bytes: &mut &[u8]| {
+            (0..number(bytes)?)
+                .map(|_| text(bytes))
+                .collect::<Option<Vec<_>>>()
+        };
+        let (headers, parameters) = (texts(bytes)?, texts(bytes)?);
         let secrets = (0..number(bytes)?)
             .map(|_| {
                 Some(Hidden {
                     name: text(bytes)?,
                     value: take(bytes)?.to_vec(),
                     placeholder: take(bytes)?.to_vec(),
-                    hosts: (0..number(bytes)?)
-                        .map(|_| text(bytes))
-                        .collect::<Option<_>>()?,
+                    hosts: texts(bytes)?,
                     required: flag(bytes)?,
                 })
             })
             .collect::<Option<_>>()?;
-        bytes.is_empty().then_some(Injection { headers, secrets })
+        bytes.is_empty().then_some(Injection {
+            headers,
+            parameters,
+            secrets,
+        })
     }
 
     /// Sends this to the network process on `socket`, which keeps message
@@ -245,6 +272,7 @@ mod tests {
     fn an_injection_reads_back_as_it_was_sent() {
         let injection = Injection {
             headers: vec!["Authorization".into(), "x-api-key".into()],
+            parameters: vec!["access_token".into()],
             secrets: vec![
                 Hidden {
                     name: "STRIPE_API_KEY".into(),
@@ -304,6 +332,7 @@ mod tests {
         };
         let injection = Injection {
             headers: vec!["Authorization".into()],
+            parameters: Vec::new(),
             secrets: vec![hidden.clone()],
         };
         let value_bytes = format!("{:?}", hidden.value);

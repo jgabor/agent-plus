@@ -113,6 +113,11 @@ pub const KEY_HOSTS: &[&str] = &["generativelanguage.googleapis.com"];
 /// `X-Goog-Api-Key`, in addition to `Authorization` and `X-Api-Key`.
 pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key", "X-Goog-Api-Key"];
 
+/// The query parameters that Google reads a credential from on
+/// [`KEY_HOSTS`], as it answered on 2026-12-23. It decodes escapes in their
+/// names, and refuses the names in another case.
+pub const PARAMETERS: &[&str] = &["access_token", "bearer_token", "oauth_token", "key", "$key"];
+
 /// The hosts Antigravity connects to for its model API and Google sign-in.
 /// `generativelanguage.googleapis.com` serves the Gemini API key path;
 /// `oauth2.googleapis.com` and `www.googleapis.com` handle Google OAuth token

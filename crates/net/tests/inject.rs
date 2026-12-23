@@ -2,7 +2,7 @@
 //! SPEC.md. The proxy's own tests drive it over TLS. These check each
 //! header on its own.
 
-use net::{NameCheck, Swap, inject};
+use net::{NameCheck, Swap, has_parameter, inject};
 
 const NAME: &str = "api.example.com";
 const PLACEHOLDER: &[u8] = b"0123456789abcdef0123456789abcdef";
@@ -201,6 +201,46 @@ fn it_says_whether_a_header_held_a_placeholder_and_nothing_else() {
         let basic = STANDARD.encode(&text);
         assert!(!held(&format!("Authorization: Basic {basic}")).1, "{text}");
     }
+}
+
+#[test]
+fn it_says_whether_the_query_has_a_parameter_of_a_name() {
+    let has = |target: &str| {
+        let head = format!("GET {target} HTTP/1.1\r\nHost: {NAME}\r\nX-Other: /?key=1\r\n\r\n");
+        has_parameter(head.as_bytes(), &["access_token", "$key"])
+    };
+    for target in [
+        "/?access_token=1",
+        "/?access_token",
+        "/?access%5Ftoken=1",
+        "/?%61ccess%5ftoken=1",
+        "/?$key=1",
+        "/?%24key=1",
+        "/?a=1&access_token=1",
+        "/?%zz=1&&access_token=1",
+        "*?access_token=1",
+    ] {
+        assert!(has(target), "{target}");
+    }
+    for target in [
+        "/",
+        "/?",
+        "/access_token=1",
+        "/%3Faccess_token=1",
+        "/?a=access_token",
+        "/?a=1%26access_token=1",
+        "/?my_access_token=1",
+        "/?access_token2=1",
+        "/?Access_Token=1",
+        "/?access%255Ftoken=1",
+        "/?access_token%=1",
+        "/?key=1",
+    ] {
+        assert!(!has(target), "{target}");
+    }
+    // An empty line before the request line is read as the server reads it.
+    let late = format!("\r\nGET /?$key=1 HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
+    assert!(has_parameter(late.as_bytes(), &["$key"]));
 }
 
 #[test]

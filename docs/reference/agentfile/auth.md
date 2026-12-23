@@ -80,7 +80,8 @@ Pro, or to your account, through the harness's own flow.
   placeholder, so code in the agent can't use a key it brought itself
   there. The placeholder goes in a header alone, or after `Bearer` in
   `Authorization`. The proxy refuses it in `Basic` credentials, and refuses
-  a chunked request with trailers.
+  a chunked request with trailers. With Antigravity, it also refuses a
+  request with a credential in its URL, such as `?key=`.
 - With Claude Code, the run's `~/.claude.json` approves the placeholder,
   so an interactive run doesn't ask whether to use the key.
 

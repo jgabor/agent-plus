@@ -1850,19 +1850,14 @@ fn bound_to(host: &str) -> Injection {
 
 /// As [`bound_to`], under `harness`'s adapter.
 fn bound_under(harness: agentfile::Harness, host: &str) -> Injection {
-    Injection {
-        headers: ap::adapter::headers(harness)
-            .iter()
-            .map(|header| header.to_string())
-            .collect(),
-        secrets: vec![Hidden {
-            name: "API_TOKEN".to_owned(),
-            value: VALUE.as_bytes().to_vec(),
-            placeholder: PLACEHOLDER.as_bytes().to_vec(),
-            hosts: vec![host.to_owned()],
-            required: false,
-        }],
-    }
+    let secret = Hidden {
+        name: "API_TOKEN".to_owned(),
+        value: VALUE.as_bytes().to_vec(),
+        placeholder: PLACEHOLDER.as_bytes().to_vec(),
+        hosts: vec![host.to_owned()],
+        required: false,
+    };
+    Injection::new(harness, vec![secret])
 }
 
 /// The run's `AUTH key`, as [`bound_to`]'s secret, whose placeholder every

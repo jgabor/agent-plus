@@ -102,13 +102,36 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
     any && each
 }
 
+/// Whether the query of `head`'s target has a parameter that `names` holds,
+/// once its escapes are decoded, in the same case.
+pub fn has_parameter(head: &[u8], names: &[&str]) -> bool {
+    let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
+    let target = parsed(head, &mut fields).and_then(|request| request.path);
+    let query = target.and_then(|target| target.split_once('?'));
+    query.is_some_and(|(_, query)| {
+        query.split('&').any(|parameter| {
+            let name = parameter.split('=').next().unwrap_or_default();
+            agentfile::percent_decoded(name).is_some_and(|name| names.contains(&name.as_str()))
+        })
+    })
+}
+
+/// `head`, a whole request head, with its headers in `fields`, or `None` if
+/// it doesn't read.
+fn parsed<'h, 'b>(
+    head: &'b [u8],
+    fields: &'h mut [httparse::Header<'b>],
+) -> Option<httparse::Request<'h, 'b>> {
+    let mut request = httparse::Request::new(fields);
+    matches!(request.parse(head), Ok(httparse::Status::Complete(_))).then_some(request)
+}
+
 /// Whether `head`'s one `Host` header names `name`.
 fn hosts_name(head: &[u8], name: &str) -> bool {
     let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
-    let mut request = httparse::Request::new(&mut fields);
-    if !matches!(request.parse(head), Ok(httparse::Status::Complete(_))) {
+    let Some(request) = parsed(head, &mut fields) else {
         return false;
-    }
+    };
     let mut hosts = (request.headers.iter())
         .filter(|header| header.name.eq_ignore_ascii_case("host"))
         .map(|header| header.value.trim_ascii());

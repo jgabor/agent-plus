@@ -1290,8 +1290,8 @@ mod tests {
                 required,
             };
             Injection {
-                headers: Vec::new(),
                 secrets: vec![secret],
+                ..Injection::default()
             }
         };
         let decryption = "deny   example.com:443  the host's decryption, which only TCP passes";

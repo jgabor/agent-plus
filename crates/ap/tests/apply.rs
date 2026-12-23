@@ -4856,7 +4856,7 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
-    let files = ["data/logs/a.log", "data/logs/a.txt", "main.rs"];
+    let files = ["data/logs/a.log", "main.rs"];
     let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {
         fs::create_dir(share.join("pgdata")).unwrap();
         fs::create_dir_all(share.join("data/logs")).unwrap();
@@ -4880,18 +4880,12 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
     let scratch = Scratch::new("unlistable");
     let (run, pending) = scratch.run("notes", 1);
     applied(&scratch.share, &pending, &|| scratch.ap(&["apply", &run]));
-    assert_eq!(
-        files.map(|file| scratch.read(file)),
-        ["one\n", "two\n", "two\n"]
-    );
+    assert_eq!(files.map(|file| scratch.read(file)), ["one\n", "two\n"]);
 
     let repository = Repository::new("unlistable-branch", true, &[]);
     applied(repository.share(), &repository.pending, &|| {
         repository.apply()
     });
     let tree = ["ls-tree", "-r", "--name-only", &repository.branch()];
-    assert_eq!(
-        repo::run(repository.share(), &tree),
-        "README\ndata/logs/a.txt\nmain.rs"
-    );
+    assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
 }

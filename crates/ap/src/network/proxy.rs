@@ -1204,6 +1204,9 @@ fn hung_up(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use std::net::TcpListener;
+
     use super::*;
 
     /// What reads a connection to `name` over TCP on port 443 under the
@@ -1311,6 +1314,15 @@ mod tests {
         );
     }
 
+    /// The pool's address that `resolver` answers `example.com` with.
+    #[cfg(target_os = "linux")]
+    fn pooled(resolver: &mut Resolver) -> IpAddr {
+        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+        let answer = resolver.answer(query).unwrap();
+        let address: [u8; 4] = *answer.last_chunk().unwrap();
+        address.into()
+    }
+
     // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
     // spec(ap logs): A TCP connection whose lookup takes longer than 15 seconds counts as one.
     // spec(Run): It leaves out a connection to a name that gets no address.
@@ -1328,10 +1340,7 @@ mod tests {
             Proxy::new(network, harness, UnixDatagram::from(lookups)).reporting(Rc::new(reporter));
         let mut stack = super::super::stack();
 
-        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
-        let answer = resolver.answer(query).unwrap();
-        let pooled: [u8; 4] = *answer.last_chunk().unwrap();
-        let destination = SocketAddr::from((pooled, 443));
+        let destination = SocketAddr::new(pooled(&mut resolver), 443);
         let source = |port| SocketAddr::from((guest::net::IPV4, port));
         let tcp = |port| Flow::Tcp {
             source: source(port),
@@ -1366,6 +1375,133 @@ mod tests {
         }
         let line = "deny   example.com:443  no address from your host's resolver";
         assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
+    }
+
+    /// A proxy that looked `example.com` up for a guest's connection.
+    #[cfg(target_os = "linux")]
+    struct Raced {
+        proxy: Proxy,
+        stack: Stack,
+        /// When the lookup was answered.
+        start: Instant,
+        link: OwnedFd,
+        /// The other ends of the link and of the lookups.
+        _ends: (OwnedFd, UnixDatagram),
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Raced {
+        /// One whose lookup found `addresses`, for a connection to `port`.
+        fn new(addresses: [Ipv4Addr; 2], port: u16) -> Raced {
+            // An IP rule allows loopback, and nothing reads the connection.
+            let (network, harness) = read_rules(&["+", "+127.0.0.0/8"]);
+            let (guest, link) = super::super::link().unwrap();
+            let (ap_run, lookups) = super::super::link().unwrap();
+            let ap_run = UnixDatagram::from(ap_run);
+            let mut resolver = super::super::resolver_for(&network, &harness, None).unwrap();
+            let mut proxy = Proxy::new(network, harness, UnixDatagram::from(lookups));
+            let mut stack = super::super::stack();
+            let flow = Flow::Tcp {
+                source: SocketAddr::from((guest::net::IPV4, 49152)),
+                destination: SocketAddr::new(pooled(&mut resolver), port),
+            };
+            let start = Instant::now();
+            proxy.decide(&flow, &resolver, start);
+            let mut question = [0; 512];
+            ap_run.recv(&mut question).unwrap();
+            let mut answer = question[1..5].to_vec();
+            for address in addresses {
+                answer.push(4);
+                answer.extend(address.octets());
+            }
+            ap_run.send(&answer).unwrap();
+            proxy.answers(&mut stack, start).unwrap();
+            Raced {
+                proxy,
+                stack,
+                start,
+                link,
+                _ends: (guest, ap_run),
+            }
+        }
+
+        /// Takes a turn `millis` after the lookup, with no socket ready.
+        fn pass(&mut self, millis: u64) {
+            let now = self.start + Duration::from_millis(millis);
+            self.proxy.connects(&mut self.stack, &[], now);
+        }
+
+        /// Waits for a socket to be ready, takes a turn `millis` after the
+        /// lookup, and returns the address the connection opened to, if it
+        /// did. The wait's limit only guards against a hang.
+        fn opened(&mut self, millis: u64) -> Option<IpAddr> {
+            let now = self.start + Duration::from_millis(millis);
+            let guard = Duration::from_secs(10);
+            let ready = self.proxy.wait(self.link.as_raw_fd(), guard).unwrap();
+            self.proxy.connects(&mut self.stack, &ready, now);
+            let waiting = self.proxy.waiting.first()?;
+            Some(waiting.upstream.peer_addr().unwrap().ip())
+        }
+    }
+
+    /// The addresses a lookup finds, in its order.
+    #[cfg(target_os = "linux")]
+    const FIRST: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+    #[cfg(target_os = "linux")]
+    const SECOND: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
+
+    /// A listener on `address` that answers no connection until the one it
+    /// holds is accepted, and that one.
+    #[cfg(target_os = "linux")]
+    fn silent(address: Ipv4Addr, port: u16) -> (TcpListener, TcpStream) {
+        let listener = TcpListener::bind((address, port)).unwrap();
+        // SAFETY: a plain call on a socket that `listener` owns.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        poll_ready(listener.as_raw_fd(), libc::POLLIN);
+        (listener, held)
+    }
+
+    // spec(NETWORK): **Several addresses.** The proxy opens a TCP connection to a name through the first to answer of the name's addresses that the rules allow.
+    // spec(NETWORK): It starts on the next address 250 milliseconds after it started on the last one, or as soon as that one fails, and the earlier ones can still answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_s_next_address_is_tried_250_milliseconds_after_a_silent_one() {
+        let second = TcpListener::bind((SECOND, 0)).unwrap();
+        second.set_nonblocking(true).unwrap();
+        let port = second.local_addr().unwrap().port();
+        let _first = silent(FIRST, port);
+        let mut raced = Raced::new([FIRST, SECOND], port);
+        raced.pass(249);
+        assert!(waited(&second.accept().unwrap_err()));
+        raced.pass(250);
+        assert_eq!(raced.opened(250), Some(SECOND.into()));
+    }
+
+    // spec(NETWORK): It starts on the next address 250 milliseconds after it started on the last one, or as soon as that one fails, and the earlier ones can still answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_s_earlier_address_can_still_answer() {
+        let (first, _held) = silent(FIRST, 0);
+        let port = first.local_addr().unwrap().port();
+        let _second = silent(SECOND, port);
+        let mut raced = Raced::new([FIRST, SECOND], port);
+        raced.pass(250);
+        // It answers the next SYN that the kernel sends it.
+        first.accept().unwrap();
+        assert_eq!(raced.opened(250), Some(FIRST.into()));
+    }
+
+    // spec(NETWORK): It starts on the next address 250 milliseconds after it started on the last one, or as soon as that one fails, and the earlier ones can still answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_s_next_address_is_tried_as_soon_as_one_fails() {
+        // Nothing listens on the first address, so it refuses.
+        let second = TcpListener::bind((SECOND, 0)).unwrap();
+        let port = second.local_addr().unwrap().port();
+        let mut raced = Raced::new([FIRST, SECOND], port);
+        assert_eq!(raced.opened(0), None);
+        assert_eq!(raced.opened(0), Some(SECOND.into()));
     }
 
     /// `ap run` holds the other end of the socket the proxy asks for
@@ -1529,7 +1665,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn wait_sleeps_when_an_idle_pipe_s_upstream_hung_up_or_reset() {
-        use std::net::{Shutdown, TcpListener};
+        use std::net::Shutdown;
 
         let loopback_pipe = |stack: &mut Stack| {
             let id = accepted_connection(stack);

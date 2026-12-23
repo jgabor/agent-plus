@@ -362,19 +362,20 @@ pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
 /// but the one its extension follows. None of these has an extension.
 #[cfg(target_os = "linux")]
 pub(crate) fn vfat_short_name(name: &[u8]) -> Option<&'static str> {
-    // In code pages 850 and 857, the capital of a dotless `i` is `I`. A byte
-    // that isn't UTF-8 can be one in the filesystem's character set.
+    // In code pages 850 and 857, the capital of a dotless `i` is `I`, and in
+    // 857, a dotted `I` in lowercase is `i`. A byte that isn't UTF-8 can be
+    // either in the filesystem's character set.
     let mut long = String::with_capacity(name.len());
     for chunk in name.utf8_chunks() {
-        long.push_str(&chunk.valid().replace('\u{131}', "i"));
+        long.push_str(&chunk.valid().replace(['\u{130}', '\u{131}'], "i"));
         long.extend(chunk.invalid().iter().map(|_| 'i'));
     }
     let skipped = |c: char| matches!(c, ' ' | '.');
-    let blank = |part: &str| part.chars().all(skipped);
-    if let Some((base, extension)) = long.trim_end_matches('.').rsplit_once('.')
-        && !blank(base)
-        && !blank(extension)
-    {
+    let (base, _) = long
+        .trim_end_matches('.')
+        .rsplit_once('.')
+        .unwrap_or_default();
+    if !base.chars().all(skipped) {
         return None;
     }
     long.retain(|c| !skipped(c));
@@ -501,18 +502,18 @@ mod tests {
     fn a_name_shortens_as_vfat_shortens_it() {
         for (name, short) in [
             (&b"co nfig"[..], Some("config")),
-            (b" CONFIG ", Some("config")),
+            (b" CONFIG", Some("config")),
             (b".config", Some("config")),
             (b". .config", Some("config")),
-            (b"c.onfig. ", Some("config")),
-            (b"config. .", Some("config")),
-            // In two code pages, this letter's capital is `I`. In another
-            // character set, one byte that isn't UTF-8 can be that letter.
+            (b"co nfig..", Some("config")),
+            // Some code pages take these letters for an `i`. In another
+            // character set, one byte that isn't UTF-8 can be such a letter.
             ("conf\u{131}g".as_bytes(), Some("config")),
-            (b"g\xfdtd\x8dr", Some("gitdir")),
+            ("conf\u{130}g".as_bytes(), Some("config")),
+            (b"g\xfdtd\x98r", Some("gitdir")),
             (b"mod ules", Some("modules")),
             (b"H EAD", Some("HEAD")),
-            // A dot with a name on each side starts an extension.
+            // A dot after a name starts an extension.
             (b"con.fig", None),
             (b"co nfig.x", None),
             (b"config 2", None),
@@ -521,7 +522,6 @@ mod tests {
             (b"common dir", None),
             (b"config .worktree", None),
             (b"", None),
-            (b" . ", None),
         ] {
             assert_eq!(vfat_short_name(name), short, "{name:?}");
         }

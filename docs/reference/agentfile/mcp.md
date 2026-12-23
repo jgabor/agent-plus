@@ -110,7 +110,7 @@ Each `MCP` line with a source has a data directory,
 `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of
 the SHA-256 of a local source as written. For a remote source, it is of the
 URL of its repository, followed by `/` and its subdirectory if it names
-one. So moving the line, or moving to another commit, tag, or branch, keeps
+one. A shorthand's URL is `https://github.com/<owner>/<repo>`. So moving the line, or moving to another commit, tag, or branch, keeps
 the directory, and another source gets another one.
 
 - `ap build` makes it in the image, empty, and the agent owns it.

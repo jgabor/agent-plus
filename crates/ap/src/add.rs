@@ -1690,7 +1690,8 @@ fn manifest(
     }
 }
 
-/// Adds which tree a `PLUGIN` reads, and whether your credentials fetched it.
+/// Adds which tree a `PLUGIN` or an `MCP` reads, and whether your credentials
+/// fetched it.
 fn tree_fields(hash: &mut Sha256Context, tree: &Tree, credentials: bool) {
     field(hash, tree.url().as_bytes());
     field(hash, &tree.commit().0);

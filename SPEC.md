@@ -2799,8 +2799,9 @@ Rules:
   another one.
 - Each `MCP` line with a remote source has one too, where `<id>` comes in the
   same way from the URL of the source's repository, followed by `/` and the
-  subdirectory if it names one. That leaves out the ref, so moving to another
-  commit, tag, or branch keeps the directory.
+  subdirectory if it names one. For a shorthand, that URL is
+  `https://github.com/<owner>/<repo>`. `<id>` leaves out the ref, so moving to
+  another commit, tag, or branch keeps the directory.
 - `ap build` makes the directory, empty, in the image, and the agent owns
   it. It is in the agent's home, so `PERSIST home` keeps what the servers
   write there, through a rebuild too.

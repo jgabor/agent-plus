@@ -1061,8 +1061,8 @@ fn source_tree(
     })
 }
 
-/// The name of the directory that a `SKILL` or `PLUGIN` source `remote`
-/// names: the last part of its subdirectory, or else the repository's name.
+/// The name of the directory that a `SKILL`, `PLUGIN`, or `MCP` source
+/// `remote` names: the last part of its subdirectory, or else the repository's name.
 fn root_name(remote: &agentfile::Remote) -> &str {
     match remote.subdirectory.as_deref() {
         None | Some("") => remote.name(),

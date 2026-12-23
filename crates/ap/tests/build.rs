@@ -11071,6 +11071,27 @@ fn plugin_remote(scratch: &Scratch, path: &str, fill: impl FnOnce(&Path)) -> Rem
     })
 }
 
+/// Commits a submodule at `path` to `remote`, which a fetch could get, because
+/// it is the repository itself.
+fn add_submodule(remote: &mut Remote, path: &str) {
+    let url = &remote.url;
+    let module = format!("[submodule \"shared\"]\n\tpath = {path}\n\turl = {url}\n");
+    fs::write(remote.work.join(".gitmodules"), module).unwrap();
+    common::repo::run(&remote.work, &["add", ".gitmodules"]);
+    let gitlink = format!("160000,{},{path}", remote.commits[0]);
+    let args = ["update-index", "--add", "--cacheinfo", &gitlink];
+    common::repo::run(&remote.work, &args);
+    remote.advance("two, with a submodule\n");
+}
+
+/// Gives each file under `work` the mode that git keeps for it, so that a
+/// local source has the modes that a remote one has.
+fn plain_modes(work: &Path) {
+    let mut chmod = Command::new("chmod");
+    let status = chmod.args(["-R", "u=rwX,go=rX"]).arg(work).status();
+    assert!(status.unwrap().success());
+}
+
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
 // spec(PLUGIN): At the root of a remote source, that is the repository's name.
@@ -11083,16 +11104,7 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
     let scratch = Scratch::new("plugin-remote");
     let mut remote = plugin_remote(&scratch, "plugged/tidy", |work| claude_plugin(work, None));
     let url = remote.url.clone();
-    // A submodule that a fetch could get, because it is the repository itself.
-    let module = format!("[submodule \"shared\"]\n\tpath = skills/shared\n\turl = {url}\n");
-    fs::write(remote.work.join(".gitmodules"), module).unwrap();
-    common::repo::run(&remote.work, &["add", ".gitmodules"]);
-    let gitlink = format!("160000,{},skills/shared", remote.commits[0]);
-    common::repo::run(
-        &remote.work,
-        &["update-index", "--add", "--cacheinfo", &gitlink],
-    );
-    remote.advance("two, with a submodule\n");
+    add_submodule(&mut remote, "skills/shared");
     let label = format!("PLUGIN {url}");
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     let out = scratch.build(&dir, &[]);
@@ -11219,15 +11231,7 @@ fn a_remote_plugin_is_rendered_as_a_local_one_is() {
         fs::write(work.join("skills/lint/SKILL.md"), text).unwrap();
         skill(&work.join("skills/lint/inner"));
         symlink("../../server.sh", work.join("skills/lint/run")).unwrap();
-        // What a local source leaves out has no place in the comparison.
-        let chmod = ["-R", "u=rwX,go=rX", work.to_str().unwrap()];
-        assert!(
-            Command::new("chmod")
-                .args(chmod)
-                .status()
-                .unwrap()
-                .success()
-        );
+        plain_modes(work);
     };
     let remote = plugin_remote(&scratch, "plugged/tools", fill);
     let line = format!("PLUGIN {}", remote.url);
@@ -12220,16 +12224,7 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
         mcp_source(work, ".mcp.json", NOTES_MCP);
     });
     let url = remote.url.clone();
-    // A submodule that a fetch could get, because it is the repository itself.
-    let module = format!("[submodule \"shared\"]\n\tpath = shared\n\turl = {url}\n");
-    fs::write(remote.work.join(".gitmodules"), module).unwrap();
-    common::repo::run(&remote.work, &["add", ".gitmodules"]);
-    let gitlink = format!("160000,{},shared", remote.commits[0]);
-    common::repo::run(
-        &remote.work,
-        &["update-index", "--add", "--cacheinfo", &gitlink],
-    );
-    remote.advance("two, with a submodule\n");
+    add_submodule(&mut remote, "shared");
     let label = format!("MCP {url}");
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     let out = scratch.build(&dir, &[]);
@@ -12270,6 +12265,13 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
     assert_eq!(snapshot(&scratch.store()), before);
     assert_eq!(source_lines(&dir), locked(&locked_at));
 
+    // With an empty download cache, a build fetches the locked commit.
+    let git = scratch.home.join(".cache/ap/git");
+    fs::remove_dir_all(&git).unwrap();
+    scratch.build(&dir, &[]);
+    assert!(git.join(&locked_at).is_dir());
+    assert_eq!(source_lines(&dir), locked(&locked_at));
+
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(source_lines(&dir), locked(&moved));
@@ -12287,7 +12289,8 @@ const REMOTE_DATA: &str = "/home/agent/.local/share/ap/mcp/d9f830deb0e0cb4b";
 // spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
 // spec(MCP): A subdirectory that a remote source's commit doesn't have is an error that names it.
 // spec(MCP): Each `MCP` line with a remote source has one too, where `<id>` comes in the same way from the URL of the source's repository, followed by `/` and the subdirectory if it names one.
-// spec(MCP): That leaves out the ref, so moving to another commit, tag, or branch keeps the directory.
+// spec(MCP): For a shorthand, that URL is `https://github.com/<owner>/<repo>`.
+// spec(MCP): `<id>` leaves out the ref, so moving to another commit, tag, or branch keeps the directory.
 // spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
 #[test]
 fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
@@ -12380,15 +12383,7 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
         fs::create_dir_all(cwd.join("data")).unwrap();
         fs::write(cwd.join("data/kept"), "").unwrap();
         mcp_source(&work.join("data"), "mcp.json", DATA_MCP);
-        // What a local source leaves out has no place in the comparison.
-        let chmod = ["-R", "u=rwX,go=rX", work.to_str().unwrap()];
-        assert!(
-            Command::new("chmod")
-                .args(chmod)
-                .status()
-                .unwrap()
-                .success()
-        );
+        plain_modes(work);
     };
     let remote = plugin_remote(&scratch, "served/three", fill);
     let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());

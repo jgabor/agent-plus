@@ -129,18 +129,19 @@ const SESSION_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:f
 export default {
   id: "ap.session-prompt",
   setup: ({ agent, model, session }) => {
-    let sessionID
+    let first = false
     try {
-      sessionID = readFileSync(file, "utf8").trim()
+      const sessionID = readFileSync(file, "utf8").trim()
       unlinkSync(file)
-    } catch {
-      return
-    }
-    if (!sessionID) return
-    let active = false
+      globalThis.apSession = { sessionID, active: false }
+      first = true
+    } catch {}
+    const state = globalThis.apSession
+    if (!state?.sessionID) return
+    const { sessionID } = state
     session.hook("prompt", async ({ sessionID: id }) => {
-      if (!active || id !== sessionID) return
-      active = false
+      if (!state.active || id !== sessionID) return
+      state.active = false
       const its = await session.get({ sessionID })
       const own = !its.model && its.agent && (await agent.get({ agentID: its.agent })).data
       const named = its.model ?? own?.model
@@ -163,7 +164,7 @@ export default {
       while (!(await model.list()).data.length) {
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
-      active = true
+      state.active = true
       try {
         if (given.startsWith("/")) {
           const space = given.slice(1).search(/\s/)
@@ -180,10 +181,10 @@ export default {
         }
         await session.prompt({ sessionID, text: given })
       } finally {
-        active = false
+        state.active = false
       }
     }
-    void send().catch((error) => console.error("ap.session-prompt:", error))
+    if (first) void send().catch((error) => console.error("ap.session-prompt:", error))
   },
 }
 "#;
@@ -198,7 +199,8 @@ export default {
 ///
 /// While `opencode api` runs, [`PROMPT_SESSION`] doesn't exist yet, so the
 /// plugin does nothing there. When interactive OpenCode starts, it reads and
-/// removes [`PROMPT_SESSION`], so a plugin reload never sends the prompt again.
+/// removes [`PROMPT_SESSION`], so a plugin reload never sends the prompt again,
+/// and `globalThis` keeps the session for the reloaded plugin's hook.
 /// A server slash command runs as a command, and an unavailable variant is
 /// cleared on the session before the turn, as OpenCode's interface does. A
 /// session with no model of its own gets its agent's from OpenCode, so the
@@ -921,13 +923,13 @@ pub(super) fn prepare_run(
             Some(prompt) => Some(prompt),
             None => (context.configured)(context.prompt_path)?,
         };
-        // OpenCode sends no prompt that is only white space.
-        option = (option.filter(|prompt| !prompt.trim_ascii().is_empty())).map(|prompt| {
-            match through_server(&prompt, context.resume) {
-                true => prompt,
-                false => typed(&prompt),
+        // A new OpenCode's interface sends no prompt that is only white space.
+        option = match option.filter(|prompt| !prompt.is_empty()) {
+            Some(prompt) if !context.resume && !prompt.starts_with(b"/") => {
+                (!prompt.trim_ascii().is_empty()).then(|| typed(&prompt))
             }
-        });
+            prompt => prompt,
+        };
         prompt = Some(Vec::new());
     }
     let plugin = match option.as_deref() {

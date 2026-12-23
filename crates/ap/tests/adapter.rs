@@ -2897,6 +2897,7 @@ fn opencode_gets_the_images_servers_at_every_start() {
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 // spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
+// spec(Run under OpenCode): A new run sends no prompt that is only white space.
 // spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
@@ -2999,6 +3000,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         ("@src\r\n", "@src\n"),
         ("@src here", "@src here"),
         ("me@src /own", "me@src /own"),
+        ("exit\r\n", "exit\n"),
     ] {
         let prepared = prepare(
             Some("a/b"),
@@ -3024,6 +3026,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, false, "/own a\r\n@b"),
         (Some("a/b"), false, "exit"),
         (None, false, " quit\n"),
+        (None, true, " \r\n"),
         (None, false, ":q"),
     ] {
         let prepared = prepare(model, Taking::Interactive, resume, Some(prompt.as_bytes()));
@@ -3069,7 +3072,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, None),
         (Some("a/b"), Taking::Interactive, false, Some(&b" \n"[..])),
-        (None, Taking::Interactive, true, Some(&b"\r\n"[..])),
+        (None, Taking::Interactive, false, Some(&b"\r\n"[..])),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
         (None, Taking::Headless, true, Some(&b"hi"[..])),
     ] {

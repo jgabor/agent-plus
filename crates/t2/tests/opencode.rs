@@ -448,12 +448,17 @@ fn a_new_interactive_opencode_run_keeps_its_prompt_until_it_has_a_model() {
     let (_upstream, port) = start_upstream(&upstream);
     write_provider(&scratch, port, "fake");
     fs::write(scratch.root.join("opencode/own.md"), "own words\n").unwrap();
+    let plugin = r#"import { writeFileSync } from "node:fs"
+export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
+"#;
+    fs::write(scratch.root.join("opencode/later.js"), plugin).unwrap();
     build(
         &scratch,
         &format!(
             "ADD ./opencode.json ~/later.json\n\
+             ADD ./later.js ~/later.js\n\
              ADD ./own.md ~/.opencode/commands/own.md\n\
-             {UPSTREAM_LINES}MODEL fake/fake\n"
+             {UPSTREAM_LINES}MODEL fake/fake#no-such-variant\n"
         ),
     );
     let mut command = reaching(scratch.run("opencode"), &upstream);
@@ -468,8 +473,14 @@ fn a_new_interactive_opencode_run_keeps_its_prompt_until_it_has_a_model() {
                 .is_ok_and(|listed| listed.iter().any(|one| field(one, "name") == "own"))
     });
     assert_eq!(api_list(&scratch, &name, "/api/model"), []);
-    let added = scratch.ap(&["exec", &name, "cp", "later.json", "opencode.json"]);
-    assert_eq!(added.status.code(), Some(0), "{added:?}");
+    let exec = |script: &str| scratch.ap(&["exec", &name, "sh", "-c", script]).status;
+    // OpenCode loads the adapter's plugin again after a project's new one.
+    let added = "mkdir .opencode/plugins && cp later.js .opencode/plugins";
+    assert_eq!(exec(added).code(), Some(0));
+    run.wait_until("OpenCode to load its plugins again", WITHIN, |_| {
+        exec("test -f /tmp/later").success()
+    });
+    assert_eq!(exec("cp later.json opencode.json").code(), Some(0));
     reaches(&mut run, &upstream, ("exit", ""), ("fake", None));
     stop(&scratch, &name);
 }
@@ -512,26 +523,27 @@ fn opencode_picks_the_model_for_what_you_type() {
     }
 }
 
-/// Finds the private server of the run, its port, and its password.
+/// Finds the private server of the run, its port, and its password. A process
+/// that the server has just forked still looks like the server, until it starts
+/// its own program and closes its sockets. So this goes on past one with no
+/// port.
 const FIND_SERVER: &str = r#"
-server=
-for process in /proc/[0-9]*; do
-  [ "$(readlink "$process/exe")" = /usr/local/bin/opencode ] || continue
-  tr '\0' '\n' < "$process/cmdline" | grep -qx serve && server=$process && break
-done
-[ -n "$server" ] || exit 1
-OPENCODE_PASSWORD=$(tr '\0' '\n' < "$server/environ" | sed -n 's/^OPENCODE_PASSWORD=//p')
-export OPENCODE_PASSWORD
 port=
-for socket in "$server"/fd/*; do
-  inode=$(readlink "$socket" | sed -n 's/^socket:\[\(.*\)\]$/\1/p')
-  [ -n "$inode" ] || continue
-  # A listening socket is in state 0A, and its inode is the tenth field. The
-  # server for `ap`'s own tools listens here too.
-  port=$(awk -v inode="$inode" '$4 == "0A" && $10 == inode && sub("^0100007F:", "", $2) { print $2 }' /proc/net/tcp)
-  [ -z "$port" ] || break
+for server in /proc/[0-9]*; do
+  [ "$(readlink "$server/exe")" = /usr/local/bin/opencode ] || continue
+  tr '\0' '\n' < "$server/cmdline" | grep -qx serve || continue
+  OPENCODE_PASSWORD=$(tr '\0' '\n' < "$server/environ" | sed -n 's/^OPENCODE_PASSWORD=//p')
+  for socket in "$server"/fd/*; do
+    inode=$(readlink "$socket" | sed -n 's/^socket:\[\(.*\)\]$/\1/p')
+    [ -n "$inode" ] || continue
+    # A listening socket is in state 0A, and its inode is the tenth field. The
+    # server for `ap`'s own tools listens here too.
+    port=$(awk -v inode="$inode" '$4 == "0A" && $10 == inode && sub("^0100007F:", "", $2) { print $2 }' /proc/net/tcp)
+    [ -z "$port" ] || break 2
+  done
 done
 [ -n "$port" ] || exit 1
+export OPENCODE_PASSWORD
 port=$((0x$port))
 "#;
 

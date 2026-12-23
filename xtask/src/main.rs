@@ -8,6 +8,7 @@ mod accepts;
 mod base;
 mod bench;
 mod bisect;
+mod dist;
 mod floors;
 mod forge;
 mod fuzz;
@@ -61,6 +62,7 @@ commands:
   journey [<step>] run the journey against a release build, or one step
                    and the steps it needs
   bench            compare the budgets with the base build
+  dist [<tag>]     build the release archive, and check that it is the tag's
   report [--json]  print the nightly report
   nightly          run the slow checks on main, and post the report
   warm             build the warm sandbox, and the second machine's warm
@@ -137,6 +139,9 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["journey", step] => journey::run(Some(step)),
         ["journey", ..] => Err(Problem(format!("`journey` takes `[<step>]`\n\n{USAGE}"))),
         ["bench"] => bench::run(),
+        ["dist"] => dist::run(None),
+        ["dist", tag] => dist::run(Some(tag)),
+        ["dist", ..] => Err(Problem(format!("`dist` takes `[<tag>]`\n\n{USAGE}"))),
         ["report"] => report::run(false),
         ["report", "--json"] => report::run(true),
         ["report", ..] => Err(Problem(format!("`report` takes only `--json`\n\n{USAGE}"))),

@@ -1146,6 +1146,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
+| `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive), and prints its SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
 | `cargo xtask next` | Prints claimable issues as JSON |
 | `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
@@ -1225,6 +1226,47 @@ in seconds for `github lookup`, `place`, `activity lock`, `test compile`
 test programs. `test compile` and `test run` are parts of `tests`, without lock
 waits (neither adds to `tests` toward `total`), as `journey setup` and per-step
 lines are parts of `journey`.
+
+### Release archive
+
+`cargo xtask dist` empties `target/dist`, and writes two files there:
+`ap-<version>-x86_64-unknown-linux-musl.tar.gz`, and the same name with
+`.sha256`, which `sha256sum --check` reads. It takes a
+[place](#check-tiers) while it builds. The archive holds one directory, with
+the archive's name before `.tar.gz`, and these files in it:
+
+- `ap`, the static build that the journey uses, with nothing added
+- `LICENSE`, this repository's
+- `NOTICES`, with the license text of each crate in `ap`, and of what Rust
+  links into every program: its standard library, LLVM's libunwind, and musl
+
+A crate that ships no license text fails the command, which names it, unless
+the crate offers Apache-2.0, whose text is `LICENSE`. A crate that only a
+build script or a proc macro uses isn't in `ap`.
+
+A tag is one of the version in `crates/ap/Cargo.toml` when it is `v` and that
+version, or a candidate for it, such as `v0.1.0-rc.1` for `0.1.0`.
+
+Two builds of one commit give the same bytes, whatever directory each is in.
+Times in the archive are the commit's. Another toolchain, another system
+linker, `tar`, or `gzip`, or another `CARGO_HOME`, whose path is in `ap`'s
+panic messages, can give other bytes.
+
+A guest artifact and an exported agent hold code that the archive doesn't.
+Each copy has to carry this for what it holds. A program that links other code
+needs that code's notices too, as `NOTICES` has them for `ap`.
+
+| Part | Where | License | What goes with it |
+|---|---|---|---|
+| Linux | The kernel's release, and each export | GPL-2.0 | The license text, and the source it was built from: kernel.org's archive, `config`, and `build.sh`. The release has them. An export has the text, and names that release |
+| Debian's packages | The `minimal`, `standard`, and `desktop` layers, and an export with that layer | Each package's own, often the GPL | `/usr/share/doc/<package>/copyright` for each, and the texts in `/usr/share/common-licenses` that those name. For the source, the packages file and the snapshot.debian.org timestamp in the layer's release, which an export names |
+| Rust, Go, Python, Node.js, pnpm, rustup, uv, and vp | The `standard` layer, and an export with it | Each one's own | The license file of each, and the notices of what it bundles |
+| The compositor | Its layer, and an export with it | Apache-2.0 | `LICENSE`, and the notices of the crates in it, as `NOTICES` has them for `ap` |
+| `ap`, as the guest's init | Each export | Apache-2.0 | The archive's `LICENSE` and `NOTICES` |
+| Codex and its code-mode host | An export that runs Codex | Apache-2.0 | Its repository's `LICENSE` and `NOTICE`, because its downloads are only programs. They link crates and musl |
+| bubblewrap, which `ap` installs beside Codex | An export that runs Codex | LGPL-2.0-or-later | Its `COPYING`, and its source, which is `codex-rs/vendor/bubblewrap` in Codex's repository at the version's tag. An export has the text, and names that directory. It links libcap and musl |
+| OpenCode, and the Bun runtime in it | An export that runs it | MIT, and LGPL-2.0 for the JavaScriptCore in Bun | OpenCode's `LICENSE`, because its download is only a program. Bun's `LICENSE.md` at the version that built it, which names WebKit's source and says how to link Bun again |
+| Claude Code and Antigravity | No artifact or export for others | Proprietary | Nothing, because `ap build --exe` leaves them out |
 
 ## Issue states
 

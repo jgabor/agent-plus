@@ -619,24 +619,24 @@ pub fn read(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    let (instructions, errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
+    let (instructions, mut errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
     if !errors.is_empty() {
         // The other checks go on without the host. They find the errors of
         // one line again, and take a line that wasn't split for an empty one.
         let lines = Lines::read(&instructions, dir_name);
         let split =
             |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
-        let more =
-            (lines.errors.into_iter()).filter(|error| split(error.line) && !errors.contains(error));
-        let mut all: Vec<Error> = errors.iter().cloned().chain(more).collect();
-        all.sort_by_key(|error| error.line);
+        for error in lines.errors {
+            if split(error.line) && !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+        errors.sort_by_key(|error| error.line);
         return Ok(Reading {
-            findings: found(Level::Error, all).collect(),
+            findings: found(Level::Error, errors).collect(),
             unread: Vec::new(),
-            texts: Texts {
-                errors: found(Level::Error, errors).collect(),
-                ..Texts::default()
-            },
+            // `ap lint` and `ap check` stop at these errors before this.
+            texts: Texts::default(),
             checked: None,
         });
     }
@@ -1752,8 +1752,8 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         .map_err(|error| error.format_at(shown))
 }
 
-/// What the lines of an Agentfile say, and the errors in them that only `ap
-/// build` looks for, as far as both are found without the host.
+/// What the lines of an Agentfile say, and the errors in them that parsing
+/// doesn't look for, as far as both are found without the host.
 struct Lines {
     settings: Option<Settings>,
     /// The sources and the files that can be read. None is left out when

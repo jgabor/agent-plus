@@ -935,6 +935,7 @@ fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
     window.close_popup(&menu);
     assert_eq!(window.focus(&compositor), Some(surface.clone()));
     assert_eq!(listed(&compositor), one);
+    window.pointed(&compositor);
     press(&compositor);
     assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
 
@@ -976,11 +977,16 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     other.show(&directory.join("other"), 40, 40, 0);
     let away = ask(&compositor, moved(2, 200, 200, None));
     assert_eq!(away, Ok(Carried::Settled));
+    // Opens a menu once the app hears of a click in its window.
+    let open = |window: &mut Opened| {
+        click(&compositor, 5, 70);
+        window.hear(&compositor);
+        window.menu(&parent, (10, 10), pool)
+    };
 
     // A click in the menu's window goes to the app, and so does one in a
     // menu that lies past the window's edge. Neither dismisses a menu.
-    click(&compositor, 5, 70);
-    let menu = window.menu(&parent, (10, 10), pool);
+    let menu = open(&mut window);
     let submenu = window.menu(&menu.xdg_surface, (60, 0), pool);
     window.pointed(&compositor);
     click(&compositor, 6, 70);
@@ -1009,7 +1015,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
 
     // One on another window dismisses the menu, and reaches that window,
     // which gets the keyboard.
-    let menu = window.menu(&parent, (10, 10), pool);
+    let menu = open(&mut window);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     other.pointed(&compositor);
     click(&compositor, 210, 210);
@@ -1030,8 +1036,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
 
     // The `focus` tool dismisses the menu for another window, and not for
     // its own.
-    click(&compositor, 5, 70);
-    let menu = window.menu(&parent, (10, 10), pool);
+    let menu = open(&mut window);
     let own = ask(&compositor, ToCompositor::Focus(1));
     assert_eq!(own, Ok(Carried::Settled));
     assert!(window.dismissed(&compositor).is_empty());
@@ -1043,8 +1048,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     window.close_popup(&menu);
 
     // A window that opens gets the keyboard, and dismisses the menu.
-    click(&compositor, 5, 70);
-    let menu = window.menu(&parent, (10, 10), pool);
+    let menu = open(&mut window);
     let mut opened = Opened::new(&compositor, "opened", None);
     opened.show(&directory.join("opened"), 40, 40, 0);
     assert_eq!(opened.focus(&compositor), Some(opened.surface.clone()));
@@ -1053,8 +1057,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
 
     // A window that goes away with its menu open leaves the pointer and the
     // keyboard to the rest.
-    click(&compositor, 5, 70);
-    let menu = window.menu(&parent, (10, 10), pool);
+    let menu = open(&mut window);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     window.close();
     other.pointed(&compositor);

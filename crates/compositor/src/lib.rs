@@ -1977,10 +1977,13 @@ impl State {
             topmost @ Some(Focus::Menu(_)) => {
                 self.keyboard.clone().set_focus(self, topmost, serial);
             }
-            // The pointer's grab ends the keyboard's with it.
+            // The pointer's grab ends the keyboard's with it, and tells the
+            // app under the pointer where it is, in a frame of its own.
             _ => {
                 self.menus = None;
-                self.pointer.clone().unset_grab(self, serial, event_time());
+                let pointer = self.pointer.clone();
+                pointer.unset_grab(self, serial, event_time());
+                pointer.frame(self);
             }
         }
     }

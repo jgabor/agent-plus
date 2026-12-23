@@ -2473,8 +2473,9 @@ ADD ./prompts /opt/prompts
   always copied.
 - A `<src>` outside the build context is a [grant](#grants).
 
-`ADD` is the instruction for putting arbitrary files in the image. Never
-use it for credentials; use [`SECRET`](#secret).
+`ADD` is the instruction for putting arbitrary files in the
+image. <!-- waived: advice -->Never use it for credentials; use
+[`SECRET`](#secret).
 
 ### REPO
 
@@ -2995,8 +2996,8 @@ ENV EDITOR ${EDITOR:-vi}
 - The value is either literal or uses [variables](#variables) read from
   the host at run time. A host value is never baked into the image. Reading
   a host variable is a [grant](#grants).
-- Every `ENV` value is visible to the agent and to every process in the VM.
-  Never put credentials in `ENV`; use `SECRET`.
+- Every `ENV` value is visible to the agent and to every process in the
+  VM. <!-- waived: advice -->Never put credentials in `ENV`; use `SECRET`.
 
 Whether an `ENV` value can read a secret's host variable:
 
@@ -3607,6 +3608,7 @@ REPO torvalds/linux
 WORKDIR ~/app/packages/web
 ```
 
+<!-- waived: vendor -->
 Harnesses read project instructions, settings, and MCP servers from their
 working directory, so where they start decides which project they see. You
 need `WORKDIR` only to start somewhere other than the default: an Agentfile

@@ -2111,10 +2111,14 @@ fn configured_servers(config: &Path) -> Vec<String> {
     names
 }
 
-/// What `file` holds, to [`MAX_BODY`], or nothing, if it can't be read.
+/// What `file` holds, to [`MAX_BODY`], or nothing, if it can't be read, or
+/// isn't a regular file.
 fn contents(file: io::Result<File>) -> Vec<u8> {
     let mut contents = Vec::new();
-    let read = file.and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut contents));
+    let read = file.and_then(|file| match file.metadata()?.is_file() {
+        true => file.take(MAX_BODY as u64).read_to_end(&mut contents),
+        false => Ok(0),
+    });
     if read.is_err() {
         contents.clear();
     }
@@ -2158,7 +2162,7 @@ pub fn add_project_servers(
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
     let mut taken = configured_servers(config);
-    let mut added = project_servers(config, directory);
+    let mut added = as_agent(|| project_servers(config, directory))?;
     added.retain(|(name, _)| {
         let new = !taken.contains(name);
         taken.push(name.clone());
@@ -2200,12 +2204,24 @@ pub fn add_project_servers(
     Ok(Some(added))
 }
 
+/// What `read` returns on a thread of its own, which opens each file as
+/// `agent`, so nothing in the agent's files leads it to one that the agent
+/// can't open. Every other thread stays root.
+fn as_agent<T: Send>(read: impl FnOnce() -> T + Send) -> io::Result<T> {
+    thread::scope(|scope| {
+        let reading = thread::Builder::new()
+            .spawn_scoped(scope, || linux::open_files_as(ID).map(|()| read()))?;
+        (reading.join()).unwrap_or_else(|_| Err(io::Error::other("the reading thread panicked")))
+    })
+}
+
 /// The servers that Antigravity 1.5.30 starts for the project at
 /// `directory`, by the name it gives each, with the one it runs first where
 /// two have the same name. Its files are in `.agents` in `directory`, and in
 /// each directory above it up to the first with a `.git`, if one has it: an
 /// `mcp_config.json`, and one for each plugin in `plugins`, unless `config`
-/// turns that plugin off. It follows a symlink to any of them.
+/// turns that plugin off. It follows a symlink to any of them, as Antigravity
+/// does, so [`add_project_servers`] calls it [`as_agent`].
 fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
     // A FIFO there holds nothing up.
     let read = |path: PathBuf| {

@@ -903,6 +903,32 @@ pub fn leave_network() -> io::Result<()> {
     bring_up(&datagram_socket(AF_INET)?, LOOPBACK)
 }
 
+/// Makes this thread, and no other, open files as the user and the group
+/// `id`, without root's power to open any file. It keeps its other groups,
+/// of which the init has none, and its user, so no process of `id`'s can
+/// signal it. A thread that isn't root stays as it is.
+pub fn open_files_as(id: u32) -> io::Result<()> {
+    // Their numbers on x86_64. macOS has neither to link, as `unshare` above.
+    const SETFSUID: c_long = 122;
+    const SETFSGID: c_long = 123;
+    // Each returns the ID from before, and never an error, so a second call,
+    // with an ID that no user has, tells whether the first one worked.
+    let set = |call: c_long, id: u32| {
+        // SAFETY: neither call takes a pointer.
+        unsafe { syscall(call, id) }
+    };
+    if set(SETFSUID, u32::MAX) != 0 {
+        return Ok(());
+    }
+    for call in [SETFSGID, SETFSUID] {
+        set(call, id);
+        if set(call, u32::MAX) != c_long::from(id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(())
+}
+
 /// Waits until the link's IPv6 address can be used. The kernel finishes
 /// bringing the link up on a worker of its own, and until then the address
 /// is tentative, and nothing can send from it.

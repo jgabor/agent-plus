@@ -724,13 +724,14 @@ fn overlayfs_puts_in_its_upper_layer_what_the_rules_let_the_agent_change() {
         ("-write:3", "upper/fixed"),
         ("+write:4", "upper/fixed/open"),
         ("-write:4", "upper/repo/.github"),
+        ("-write:3", "upper/empty"),
     ];
     let mut overlay = Overlay::new(&dir, &rules);
     let (upper, work) = (overlay.upper, overlay.work);
 
     // A copy of a lower directory changes nothing the guest sees, so a rule
     // for it, or for a path beneath it, allows it.
-    for name in [&b"repo"[..], b"fixed"] {
+    for name in [&b"repo"[..], b"fixed", b"empty"] {
         overlay.guest.mkdir(work, b"#1").unwrap();
         assert_eq!(overlay.place(b"#1", upper, name, 0), 0);
     }
@@ -759,10 +760,9 @@ fn overlayfs_puts_in_its_upper_layer_what_the_rules_let_the_agent_change() {
     // whiteout, and one removed with a new whiteout.
     overlay.whiteout(repo, b"gone");
     overlay.guest.mkdir(work, b"#5").unwrap();
-    assert_eq!(
-        overlay.place(b"#5", fixed, b"open", RENAME_EXCHANGE),
-        EACCES
-    );
+    for name in [&b"fixed"[..], b"empty"] {
+        assert_eq!(overlay.place(b"#5", upper, name, RENAME_EXCHANGE), EACCES);
+    }
     assert_eq!(overlay.place(b"#5", repo, b"gone", RENAME_EXCHANGE), 0);
     let gone = overlay.guest.walk("upper/repo/gone").unwrap();
     overlay.whiteout(gone, b"old");

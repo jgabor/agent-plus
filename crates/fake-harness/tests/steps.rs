@@ -564,10 +564,7 @@ fn it_goes_on_after_a_tool_it_tries_answers_with_an_error() {
             "try notes launch",
             "`try notes launch` needs a server, a tool, and its arguments",
         ),
-        (
-            "try missing launch {}",
-            "no MCP server is named missing",
-        ),
+        ("try missing launch {}", "no MCP server is named missing"),
     ] {
         let output = harness_with_mcp(&directory, &config, prompt);
         assert_eq!(output.status.code(), Some(1), "{prompt}: {output:?}");

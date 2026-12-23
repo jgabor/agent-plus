@@ -1160,9 +1160,9 @@ impl Outline {
     }
 
     /// Ends the message's own member that the last byte was in, if it was in
-    /// one. An ID too long to keep is too long to answer, so it is left out,
-    /// and a method too long to keep is one that nobody knows, so it is as
-    /// good as an empty one.
+    /// one. An ID too long to keep is left out, and its request gets no
+    /// answer. A method too long to keep is one that nobody knows, so it is
+    /// as good as an empty one.
     fn end_member(&mut self) {
         if self.depth != 1 {
             return;
@@ -1182,8 +1182,8 @@ impl Outline {
         }
     }
 
-    /// The outline, once the line has ended. It isn't a message if the line
-    /// isn't one.
+    /// The outline, once the line has ended. It isn't JSON if none of the
+    /// outlined members came.
     fn end(mut self) -> Vec<u8> {
         self.kept.push(b'}');
         self.kept

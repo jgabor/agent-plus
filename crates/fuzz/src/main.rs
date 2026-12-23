@@ -4792,8 +4792,8 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
 /// other line that starts with `>` is a message from the host, which
 /// sends none once its input ends, and any other line is the harness's
 /// output, which comes in two parts, and is too long for a message if it has
-/// a `%`, as [`pass_through_long`] says. Returns how many messages reached the host,
-/// and whether the session failed.
+/// a `%`, as [`pass_through_long`] says. Returns how many messages reached
+/// the host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let mut lines = input.split('\n').peekable();
     let config = match lines.peek().and_then(|line| line.strip_prefix('@')) {

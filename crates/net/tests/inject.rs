@@ -217,6 +217,8 @@ fn it_says_whether_the_query_has_a_parameter_of_a_name() {
         "/?$key=1",
         "/?%24key=1",
         "/?a=1&access_token=1",
+        "/?%EF%BB%BF$key=1",
+        "/?\u{feff}$key=1",
         "/?%zz=1&&access_token=1",
         "*?access_token=1",
     ] {

@@ -103,7 +103,8 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
 }
 
 /// Whether the query of `head`'s target has a parameter that `names` holds,
-/// once its escapes are decoded, in the same case.
+/// once its escapes are decoded, in the same case. A byte order mark before
+/// the name doesn't count, because Google drops it.
 pub fn has_parameter(head: &[u8], names: &[&str]) -> bool {
     let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
     let target = parsed(head, &mut fields).and_then(|request| request.path);
@@ -111,7 +112,8 @@ pub fn has_parameter(head: &[u8], names: &[&str]) -> bool {
     query.is_some_and(|(_, query)| {
         query.split('&').any(|parameter| {
             let name = parameter.split('=').next().unwrap_or_default();
-            agentfile::percent_decoded(name).is_some_and(|name| names.contains(&name.as_str()))
+            agentfile::percent_decoded(name)
+                .is_some_and(|name| names.contains(&name.trim_start_matches('\u{feff}')))
         })
     })
 }

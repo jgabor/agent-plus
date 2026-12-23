@@ -115,7 +115,8 @@ pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key", "X-Goog-Api-Key"];
 
 /// The query parameters that Google reads a credential from on
 /// [`KEY_HOSTS`], as it answered on 2026-12-23. It decodes escapes in their
-/// names, and refuses the names in another case.
+/// names, drops a byte order mark before one, and refuses the names in
+/// another case. A key there wins over one in `X-Goog-Api-Key`.
 pub const PARAMETERS: &[&str] = &["access_token", "bearer_token", "oauth_token", "key", "$key"];
 
 /// The hosts Antigravity connects to for its model API and Google sign-in.

@@ -2340,7 +2340,7 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     assert_eq!(seen.len(), alone.len(), "{seen:?}");
 }
 
-// spec(NETWORK): Under Antigravity, the proxy also refuses a request there whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, or `$key`, percent-encoded or not, because Google reads a credential from each.
+// spec(NETWORK): Under Antigravity, the proxy also refuses a request to the key's host whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, or `$key`, percent-encoded or not, and even after a byte order mark, because Google reads a credential from each.
 #[test]
 fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
     let (root, config) = server();
@@ -2373,6 +2373,7 @@ fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
         "/v1beta/models?%6bey=other",
         "/v1beta/models?%24key=other",
         "/v1beta/models?alt=sse&key=other",
+        "/v1beta/models?%EF%BB%BFkey=other",
         &own,
     ]
     .into_iter()

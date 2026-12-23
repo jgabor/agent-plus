@@ -994,7 +994,7 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
         }
         send_raw(&mut guest, handle, &out);
         guest.sockets.get_mut::<tcp::Socket>(handle).close();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + WAIT;
         while Instant::now() < deadline {
             guest.poll();
             if guest.sockets.get_mut::<tcp::Socket>(handle).state() == tcp::State::Closed {

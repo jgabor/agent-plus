@@ -733,10 +733,7 @@ fn an_abandoned_issue_does_not_hold_its_paths() {
 
 #[test]
 fn entries_are_in_number_order_up_to_the_free_slots() {
-    let issues: Vec<String> = (5..17)
-        .rev()
-        .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
-        .collect();
+    let issues: Vec<String> = twelve().into_iter().rev().collect();
     assert_eq!(listed("slots-free", &issues), (5..15).collect::<Vec<_>>());
 
     let mut one_held = issues.clone();
@@ -832,6 +829,7 @@ fn a_number_of_workers_that_can_not_be_read_counts_as_none_and_is_reported() {
         "20",
         "{\"workers\":20}",
         "{\"workers\":20,\"until\":\"Monday\"}",
+        "{\"workers\":20,\"until\":\"999999999999999-01-01T00:00Z\"}",
         &no_number,
     ] {
         repo.write_workers(setting);

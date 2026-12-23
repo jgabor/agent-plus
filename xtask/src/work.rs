@@ -33,7 +33,8 @@ pub fn seconds(stamp: &str) -> Option<i64> {
     let mut time = time.split(':').map(str::parse::<i64>);
     let (hour, minute) = (time.next()?.ok()?, time.next()?.ok()?);
     let second = time.next().unwrap_or(Ok(0)).ok()?;
-    if !(1..=12).contains(&month)
+    if !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
         || !(1..=31).contains(&day)
         || !(0..24).contains(&hour)
         || !(0..60).contains(&minute)
@@ -1365,6 +1366,7 @@ mod tests {
             "2026-11-09-01T14:00Z",
             "2026-11-09T14:00:60Z",
             "2026-11-09T14:00:00:00Z",
+            "999999999999999-01-01T00:00Z",
         ] {
             assert_eq!(seconds(text), None, "{text}");
         }

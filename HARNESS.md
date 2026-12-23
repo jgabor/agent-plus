@@ -439,8 +439,7 @@ a budget that the bench measures when its diff touches `.cargo/`,
 is built from a package's `tests/` directory, or from the packages `compositor`,
 `counting-alloc`, `fake-client`, `fake-upstream`, `fake-vm`, `fuzz`, `t1`, and
 `t2`. Every other path there counts. A test fails when a package is on neither
-side of that rule, or when one that counts includes a file outside
-`crates/` that doesn't.
+side of that rule, or when one that counts includes a file that doesn't.
 
 **Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
 video tools below, and fails there only for a fault on macOS. A test, or

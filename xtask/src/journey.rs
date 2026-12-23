@@ -872,8 +872,9 @@ pub(crate) mod tests {
         built
     }
 
-    /// Each tracked file that a Rust file includes, for each package whose
-    /// manifest `counts` accepts, and each of its files that `counts` accepts.
+    /// The tracked files that `include_str!` and `include_bytes!` name in each
+    /// Rust file that `counts` accepts, in the packages whose manifest it
+    /// accepts.
     pub(crate) fn included_by(root: &Path, counts: fn(&str) -> bool) -> Vec<String> {
         let tree = Tree::new(root);
         let mut named = Vec::new();

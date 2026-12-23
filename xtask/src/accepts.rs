@@ -1656,8 +1656,8 @@ mod tests {
             included.contains(&"guest/os/pin.toml".to_string()),
             "{included:?}"
         );
-        for path in included.iter().filter(|path| !path.starts_with("crates/")) {
-            assert!(affects_a_budget(path), "{path}");
+        for path in included {
+            assert!(affects_a_budget(&path), "{path}");
         }
     }
 

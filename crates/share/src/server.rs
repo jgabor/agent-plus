@@ -403,7 +403,7 @@ pub struct Server {
 /// A share, as the server serves it.
 enum Served {
     /// The host's own files, read-only or read-write.
-    Direct(Share),
+    Direct(Box<Share>),
     /// A copy-on-write share, or a share of kept state.
     CopyOnWrite(Box<cow::Cow>),
 }
@@ -1642,7 +1642,9 @@ impl Server {
                         mode => {
                             let place = root_place(&directory);
                             let read_only = matches!(mode, Mode::ReadOnly);
-                            Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                            Share::new(directory, file, read_only, place, owner)
+                                .map(Box::new)
+                                .map(Served::Direct)
                         }
                     }
                 },

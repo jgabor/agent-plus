@@ -257,25 +257,34 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
         "{report}"
     );
     assert_eq!(array(&report, &["files"]), ["inner.txt"], "{report}");
+
+    // A repository counts as a share does, so a `SHARE` beside it leaves no
+    // only directory.
+    for (name, lines, directory) in [
+        ("repo", "REPO ./tools\n", "/home/agent/git/tools"),
+        ("both", "SHARE ./project ro\nREPO ./tools\n", "/home/agent"),
+    ] {
+        let dir = scratch.root.join(name);
+        fs::create_dir_all(dir.join("project")).unwrap();
+        repository(&scratch, &dir.join("tools"));
+        scratch.build(name, &agentfile(lines));
+        let report = scratch.run(name);
+        assert_eq!(string(&report, &["directory"]), directory, "{report}");
+    }
 }
 
 /// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
 /// repository and a file in the build context in place of the ones it names.
 /// The check that builds the Example sees that its `WORKDIR` is this one.
 // spec(Example): The agent starts in `~/git/agent-plus`, because of `WORKDIR`.
+// spec(Example): Without it, the agent would start in `/home/agent`, since `SHARE ./references` is a second directory.
 #[test]
 fn the_example_starts_in_its_repository_because_of_its_workdir() {
     let scratch = scratch("example");
     let dir = scratch.root.join("example");
-    let repo = dir.join("agent-plus");
-    for path in [&repo, &dir.join("references")] {
-        fs::create_dir_all(path).unwrap();
-    }
+    fs::create_dir_all(dir.join("references")).unwrap();
     fs::write(dir.join("output.log"), "").unwrap();
-    git(&scratch, &repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("README"), "hello\n").unwrap();
-    git(&scratch, &repo, &["add", "README"]);
-    git(&scratch, &repo, &["commit", "-q", "-m", "start"]);
+    repository(&scratch, &dir.join("agent-plus"));
     let without = "REPO ./agent-plus\nSHARE ./references\nSHARE ./output.log rw\n";
     let workdir = "WORKDIR ~/git/agent-plus\n";
     let starts_in = |lines: &str| {
@@ -285,7 +294,7 @@ fn the_example_starts_in_its_repository_because_of_its_workdir() {
     };
     let repository = "/home/agent/git/agent-plus";
     assert_eq!(starts_in(&format!("{without}{workdir}")), repository);
-    assert_ne!(starts_in(without), repository);
+    assert_eq!(starts_in(without), "/home/agent");
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
@@ -971,6 +980,15 @@ fn git(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Makes a git repository with one commit at `dir`.
+fn repository(scratch: &Scratch, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    git(scratch, dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join("README"), "hello\n").unwrap();
+    git(scratch, dir, &["add", "README"]);
+    git(scratch, dir, &["commit", "-q", "-m", "start"]);
+}
+
 // spec(SHARE): In a linked worktree, `.git` is a file that points outside the share, so git doesn't work inside the guest, and `ap apply` applies files rather than a branch.
 // spec(SHARE): Share the main working tree if the agent needs git.
 #[test]
@@ -978,11 +996,7 @@ fn a_linked_worktree_gets_files_and_the_main_working_tree_a_branch() {
     let scratch = scratch("worktree");
     let dir = scratch.root.join("worktree");
     let (main, linked) = (dir.join("main"), dir.join("linked"));
-    fs::create_dir_all(&main).unwrap();
-    git(&scratch, &main, &["init", "-q", "-b", "main"]);
-    fs::write(main.join("README"), "hello\n").unwrap();
-    git(&scratch, &main, &["add", "README"]);
-    git(&scratch, &main, &["commit", "-q", "-m", "start"]);
+    repository(&scratch, &main);
     git(
         &scratch,
         &main,

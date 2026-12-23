@@ -1657,12 +1657,14 @@ fn fetched<'a>(
 /// each with whether it is a directory, its mode, and its canonical host path,
 /// and of the persisted state, as a run places it, by SPEC.md's PERMISSIONS.
 /// A build can't know a run's `--share`, so a relative rule resolves against
-/// the working directory the Agentfile gives.
+/// the working directory the Agentfile gives, which depends on the guest paths
+/// of its `repos` too.
 fn check_rules(
     instructions: &[Instruction],
     settings: &Settings,
     files: &Files,
     shares: &[(String, bool, ShareMode, PathBuf)],
+    repos: &[&str],
 ) -> Result<Vec<Error>, Vec<Error>> {
     if files.permissions.is_empty() {
         return Ok(Vec::new());
@@ -1672,11 +1674,12 @@ fn check_rules(
     let harness = settings.agent.harness;
     let (persisted, _) =
         ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home));
-    let directory_shares: Vec<&String> = (shares.iter())
-        .filter(|(_, directory, _, _)| *directory)
-        .map(|(path, _, _, _)| path)
-        .collect();
-    let directory = super::run::working_directory(None, files.workdir.as_ref(), &directory_shares);
+    let directory = super::run::working_directory(
+        files.workdir.as_ref(),
+        (shares.iter())
+            .map(|(path, directory, _, _)| (path.as_str(), *directory))
+            .chain(repos.iter().map(|repo| (*repo, true))),
+    );
     let share_targets: Vec<ShareTarget> = shares
         .iter()
         .map(|(path, directory, mode, host)| ShareTarget {
@@ -2603,7 +2606,11 @@ fn plan(
         }
     }
     if !unread {
-        match check_rules(instructions, &settings, &files, &shares) {
+        let repos: Vec<&str> = (guest.iter())
+            .filter(|path| (sources.repo.iter()).any(|repo| repo.line == path.line))
+            .map(|path| path.path.as_str())
+            .collect();
+        match check_rules(instructions, &settings, &files, &shares, &repos) {
             Ok(rule_warnings) => warnings.extend(rule_warnings),
             Err(rule_errors) => errors.extend(rule_errors),
         }

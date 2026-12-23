@@ -4246,7 +4246,7 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     let repo = "/home/agent/git/tools";
     scratch.build_locked("repo", &fake(&format!("REPO {url}\n")), &source);
     // The agent writes in the repository, and the run ends.
-    let first = scratch.run(&["repo", "-p", "put git/tools/scratch.txt written"]);
+    let first = scratch.run(&["repo", "-p", "put scratch.txt written"]);
     // The repository joins the harness's workspace.
     assert!(
         (array(&first, &["arguments"]).windows(2)).any(|pair| pair == ["--add-dir", repo]),
@@ -4254,20 +4254,15 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     );
     let second = scratch.run(&["repo", "-p", PROMPT]);
     let files = array(&second, &["files"]);
-    assert!(
-        files.iter().any(|file| file == "git/tools/README.md"),
-        "{second}"
-    );
-    assert!(
-        !files.iter().any(|file| file == "git/tools/scratch.txt"),
-        "{second}"
-    );
+    assert!(files.iter().any(|file| file == "README.md"), "{second}");
+    assert!(!files.iter().any(|file| file == "scratch.txt"), "{second}");
 
     // In a run, the guest's `git` finds the repository clean at its commit.
+    // The fake harness writes where it starts, so it starts in the home.
     scratch.build_locked(
         "repo-held",
         &fake(&format!(
-            "REPO {url}\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+            "REPO {url}\nWORKDIR ~\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
         )),
         &source,
     );
@@ -4279,6 +4274,34 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     printed(&git("rev-parse HEAD"), &format!("{commit}\n"));
     printed(&git("status --porcelain --untracked-files=all"), "");
     drop(run);
+}
+
+// spec(REPO): A run that would start in that repository fails, and the error names it.
+#[test]
+fn a_run_fails_when_the_agent_deleted_the_repo_it_starts_in() {
+    let scratch = scratch("deleted-repo");
+    let url = "https://localhost:1/tools.git";
+    let (_, source) = cached_repo(&scratch, url);
+    let agentfile = fake(&format!(
+        "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+    ));
+    // The fake harness writes where it starts, which would race the removal.
+    let elsewhere = format!("{agentfile}WORKDIR ~\n");
+    scratch.build_locked("deleted", &elsewhere, &source);
+    let repo = "/home/agent/git/tools";
+    let (mut run, name) = start_headless(&scratch, "deleted");
+    printed(&scratch.exec(&name, &["rm", "-rf", repo], b""), "");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+
+    scratch.build_locked("deleted", &agentfile, &source);
+    let output = scratch.ap(&["run", "deleted"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+    assert!(
+        stderr.contains(&format!("the working directory {repo} isn't a directory")),
+        "{stderr}"
+    );
 }
 
 // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
@@ -4297,8 +4320,9 @@ fn persist_home_keeps_a_repo_whole_across_rebuilds() {
     ] {
         fs::write(work.join(path), text).unwrap();
     }
+    // The fake harness writes where it starts, which would be work here.
     let agentfile = fake(&format!(
-        "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+        "REPO {url}\nWORKDIR ~\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
     ));
     // One run of the agent, in which a shell in its repository prints this.
     let run = |script: &str, prints: &str| {

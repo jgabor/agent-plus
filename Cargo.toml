@@ -23,7 +23,7 @@ unimplemented = "deny"
 # `age` translates its messages with these three, and they bring in `walkdir`,
 # whose package holds a C file. `seal` shows none of the messages, so stand-ins
 # that do nothing take their place. When `Cargo.lock` moves to a version that no
-# stand-in has, the published package comes back, and the C floor fails.
+# stand-in has, the published package comes back, and the gate fails.
 [patch.crates-io]
 i18n-embed = { path = "crates/seal/stand-ins/i18n-embed" }
 i18n-embed-fl = { path = "crates/seal/stand-ins/i18n-embed-fl" }

@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 use age::secrecy::SecretString;
-use age::ssh::{Identity, ParseRecipientKeyError, UnsupportedKey};
+use age::ssh::{Identity, ParseRecipientKeyError, Recipient};
 use age::{DecryptError, Decryptor, Encryptor, scrypt};
 
 /// The scrypt work factor of a value sealed to a passphrase, as a power of
@@ -24,17 +24,12 @@ const WORK: u8 = 18;
 const MOST_WORK: u8 = 22;
 
 /// An SSH public key that a value can be sealed to.
-pub struct PublicKey(age::ssh::Recipient);
+pub struct PublicKey(Recipient);
 
 impl PublicKey {
     /// Reads a line of `~/.ssh/<name>.pub`, whose comment it ignores.
     pub fn parse(line: &str) -> Result<PublicKey, BadKey> {
-        line.parse().map(PublicKey).map_err(|e| match e {
-            ParseRecipientKeyError::Unsupported(kind) => BadKey::Kind(kind),
-            ParseRecipientKeyError::RsaModulusTooSmall => BadKey::Short,
-            ParseRecipientKeyError::RsaModulusTooLarge => BadKey::Long,
-            _ => BadKey::NotAKey,
-        })
+        Ok(PublicKey(line.parse()?))
     }
 }
 
@@ -45,27 +40,26 @@ impl PrivateKey {
     /// Reads a private key file, and decrypts it with `passphrase` if it is
     /// encrypted.
     pub fn parse(file: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
-        let key = match Identity::from_buffer(file.as_bytes(), None) {
-            Ok(Identity::Encrypted(key)) => {
-                let passphrase = passphrase.ok_or(BadKey::Locked)?;
-                key.decrypt(SecretString::from(passphrase))
-                    .map_err(|_| BadKey::WrongPassphrase)?
-                    .into()
+        let key = Identity::from_buffer(file.as_bytes(), None).map_err(|_| {
+            match file.lines().next() {
+                Some(
+                    "-----BEGIN PRIVATE KEY-----"
+                    | "-----BEGIN ENCRYPTED PRIVATE KEY-----"
+                    | "-----BEGIN EC PRIVATE KEY-----",
+                ) => BadKey::Format,
+                _ => BadKey::NotAKey,
             }
-            Ok(Identity::Unsupported(key)) => {
-                return Err(match key {
-                    UnsupportedKey::Hardware(kind) | UnsupportedKey::Type(kind) => {
-                        BadKey::Kind(kind)
-                    }
-                    UnsupportedKey::EncryptedPem | UnsupportedKey::EncryptedSsh(_) => {
-                        BadKey::Encryption
-                    }
-                });
-            }
-            Ok(key) => key,
-            Err(_) => return Err(BadKey::NotAKey),
+        })?;
+        // An encrypted key's public half isn't, so this needs no passphrase.
+        Recipient::try_from(key.clone())?;
+        let Identity::Encrypted(locked) = key else {
+            return Ok(PrivateKey(key));
         };
-        Ok(PrivateKey(key))
+        let passphrase = passphrase.ok_or(BadKey::Locked)?;
+        locked
+            .decrypt(SecretString::from(passphrase))
+            .map(|key| PrivateKey(key.into()))
+            .map_err(|_| BadKey::WrongPassphrase)
     }
 }
 
@@ -82,10 +76,28 @@ pub enum BadKey {
     Locked,
     /// It is encrypted, and the passphrase doesn't decrypt it.
     WrongPassphrase,
-    /// It is encrypted in an old format, or with a cipher age can't read.
-    Encryption,
-    /// It isn't an SSH key.
+    /// Its file has a format, or a cipher, that age can't read.
+    Format,
+    /// It isn't an SSH key, or it is damaged.
     NotAKey,
+}
+
+impl From<ParseRecipientKeyError> for BadKey {
+    fn from(error: ParseRecipientKeyError) -> BadKey {
+        match error {
+            // age says this of a damaged key of a kind that works too.
+            ParseRecipientKeyError::Unsupported(kind)
+                if !["ssh-ed25519", "ssh-rsa"].contains(&&*kind) =>
+            {
+                BadKey::Kind(kind)
+            }
+            ParseRecipientKeyError::RsaModulusTooSmall => BadKey::Short,
+            ParseRecipientKeyError::RsaModulusTooLarge => BadKey::Long,
+            // Only a private key whose encryption age can't read gives this.
+            ParseRecipientKeyError::Ignore => BadKey::Format,
+            _ => BadKey::NotAKey,
+        }
+    }
 }
 
 impl fmt::Display for BadKey {
@@ -99,8 +111,10 @@ impl fmt::Display for BadKey {
             BadKey::Long => f.write_str("an `ssh-rsa` key can have at most 8192 bits"),
             BadKey::Locked => f.write_str("the key needs its passphrase"),
             BadKey::WrongPassphrase => f.write_str("the passphrase doesn't decrypt the key"),
-            BadKey::Encryption => f.write_str("the key's encryption isn't one that works"),
-            BadKey::NotAKey => f.write_str("it isn't an SSH key"),
+            BadKey::Format => f.write_str(
+                "the key's file has a format that doesn't work, and `ssh-keygen -p` rewrites it",
+            ),
+            BadKey::NotAKey => f.write_str("it isn't a valid SSH key"),
         }
     }
 }

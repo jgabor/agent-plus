@@ -1,7 +1,8 @@
 //! The network process's proxy on a host with URL rules, by **Decryption**
 //! under NETWORK in SPEC.md, on a hidden secret's bound host, by **Hidden**
-//! under SECRET, and on a UDP flow, by **UDP** under NETWORK. The proxy
-//! serves a link, as in a run. A second `smoltcp` interface plays the guest
+//! under SECRET, on a UDP flow, by **UDP** under NETWORK, and on a name with
+//! more than one address, by **Several addresses** there. The proxy serves a
+//! link, as in a run. A second `smoltcp` interface plays the guest
 //! on the other end, and reaches fake destinations on this host's loopback
 //! as `host.ap.internal`. Each fake destination notes the request line of
 //! every request that reaches it. Over HTTP/2, the `h2` crate is the guest's
@@ -12,7 +13,7 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
@@ -88,7 +89,7 @@ struct Guest {
     iface: Interface,
     sockets: SocketSet<'static>,
     link: Link,
-    /// The address the resolver gave `host.ap.internal`.
+    /// The address the resolver gave the destination's name.
     host: Ipv4Addr,
     /// The run's certificate authority.
     authority: CertificateDer<'static>,
@@ -165,6 +166,22 @@ impl Guest {
         harness: Vec<String>,
         configure: impl FnOnce(Proxy) -> Proxy + Send + 'static,
     ) -> Guest {
+        // Your host's name asks for no lookup.
+        let (lookups, _) = UnixDatagram::pair().unwrap();
+        Guest::reaching(NAME, lookups, lines, roots, port, harness, configure)
+    }
+
+    /// A guest as [`Guest::configured`]'s, whose destination is `name`, and
+    /// whose proxy asks for lookups on `lookups`.
+    fn reaching(
+        name: &'static str,
+        lookups: UnixDatagram,
+        lines: &str,
+        roots: Vec<CertificateDer<'static>>,
+        port: u16,
+        harness: Vec<String>,
+        configure: impl FnOnce(Proxy) -> Proxy + Send + 'static,
+    ) -> Guest {
         let (mine, theirs) = link();
         let (sent, got) = mpsc::channel();
         let lines = lines.to_owned();
@@ -175,14 +192,12 @@ impl Guest {
             args.push("--".into());
             args.extend((lines.lines()).map(|line| line.strip_prefix("NETWORK ").unwrap().into()));
             let mut resolver = ap::network::resolver(&args).unwrap();
-            let answer = resolver.answer(&query(NAME)).unwrap();
+            let answer = resolver.answer(&query(name)).unwrap();
             let host: [u8; 4] = answer[answer.len() - 4..].try_into().unwrap();
             let authority = Authority::generate(SystemTime::now()).unwrap();
             sent.send((Ipv4Addr::from(host), authority.certificate().clone()))
                 .unwrap();
             let decryption = Decryption::new(authority, roots).unwrap();
-            // Your host's name asks for no lookup.
-            let (lookups, _) = UnixDatagram::pair().unwrap();
             let mut proxy = configure(Proxy::new(network, harness, lookups).decrypting(decryption));
             let mut stack = ap::network::stack();
             // It ends once the guest's end closes.
@@ -218,8 +233,7 @@ impl Guest {
         self.iface.poll(now, &mut self.link, &mut self.sockets);
     }
 
-    /// Opens a TCP connection to `host.ap.internal` on the destination's
-    /// port.
+    /// Opens a TCP connection to the destination's name on its port.
     fn connect(&mut self) -> SocketHandle {
         let buffer = || tcp::SocketBuffer::new(vec![0; 64 * 1024]);
         let mut socket = tcp::Socket::new(buffer(), buffer());
@@ -459,8 +473,17 @@ fn settled(seen: &Seen) -> Vec<String> {
 /// Polls `guest` until the fake destination has noted `count` things, or
 /// `WAIT` has passed.
 fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
+    until(guest, |_| seen.lock().unwrap().len() >= count);
+}
+
+/// Polls `guest` until `done`, or until `WAIT` has passed, and returns
+/// whether it was.
+fn until(guest: &mut Guest, mut done: impl FnMut(&Guest) -> bool) -> bool {
     let deadline = Instant::now() + WAIT;
-    while seen.lock().unwrap().len() < count && Instant::now() < deadline {
+    while !done(guest) {
+        if Instant::now() >= deadline {
+            return false;
+        }
         guest.poll();
         #[expect(
             clippy::disallowed_methods,
@@ -468,6 +491,7 @@ fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
         )]
         thread::sleep(Duration::from_millis(1));
     }
+    true
 }
 
 /// A certificate authority for fake destinations, and a TLS server for
@@ -1685,6 +1709,144 @@ fn a_udp_flow_closes_after_60_seconds_with_no_datagram() {
     flow.reply(b"late");
     clock.advance(Duration::from_secs(60));
     assert!(!flow.received(&mut guest, b"late", second));
+}
+
+/// The addresses that the lookup of a [`Raced`] finds, in its order, and the
+/// port of the connection.
+const FIRST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const SECOND: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
+const PORT: u16 = 8080;
+
+/// A guest that opens a connection to `example.com`.
+struct Raced {
+    guest: Guest,
+    connection: SocketHandle,
+    clock: Clock,
+    /// `ap run`'s end of the lookups, which ends the proxy if it closes.
+    _ap_run: UnixDatagram,
+}
+
+impl Raced {
+    /// One whose proxy has the answer to its lookup, and has taken a turn
+    /// since.
+    fn new() -> Raced {
+        let (ap_run, lookups) = link();
+        let (ap_run, lookups) = (UnixDatagram::from(ap_run), UnixDatagram::from(lookups));
+        ap_run.set_nonblocking(true).unwrap();
+        let clock = Clock::new();
+        let read = clock.clone();
+        let configure = move |proxy: Proxy| proxy.clocked(move || read.now());
+        let (name, none) = ("example.com", Vec::new());
+        let mut guest = Guest::reaching(
+            name,
+            lookups,
+            "NETWORK +",
+            none,
+            PORT,
+            Vec::new(),
+            configure,
+        );
+        let connection = guest.connect();
+        let mut question = [0; 512];
+        assert!(until(&mut guest, |_| ap_run.recv(&mut question).is_ok()));
+        // A question is a mark, an id, and the name. Its answer is the id,
+        // and each address after its family.
+        let mut answer = question[1..5].to_vec();
+        for address in [FIRST, SECOND] {
+            answer.push(4);
+            answer.extend(address.octets());
+        }
+        ap_run.send(&answer).unwrap();
+        clock.advance(Duration::ZERO);
+        Raced {
+            guest,
+            connection,
+            clock,
+            _ap_run: ap_run,
+        }
+    }
+
+    /// Whether the guest's connection opens before the proxy's clock moves.
+    fn opens(&mut self) -> bool {
+        until(&mut self.guest, |guest| {
+            let socket = guest.sockets.get::<tcp::Socket>(self.connection);
+            socket.state() == tcp::State::Established
+        })
+    }
+}
+
+/// A listener on `address` whose `accept` doesn't wait.
+fn listening(address: Ipv4Addr) -> TcpListener {
+    let listener = TcpListener::bind((address, PORT)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+/// A listener as [`listening`]'s that answers no connection until the one
+/// it holds is accepted, and that one.
+fn silent(address: Ipv4Addr) -> (TcpListener, TcpStream) {
+    let listener = listening(address);
+    // SAFETY: a plain call on a socket that `listener` owns.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let held = TcpStream::connect((address, PORT)).unwrap();
+    let mut full = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `full` is one valid `pollfd` that outlives the call.
+    let ready = unsafe { libc::poll(&raw mut full, 1, WAIT.as_millis() as i32) };
+    assert_eq!(ready, 1, "{}", io::Error::last_os_error());
+    (listener, held)
+}
+
+// spec(NETWORK): **Several addresses.** The proxy opens a TCP connection to a name through the first to answer of the name's addresses that the rules allow.
+// spec(NETWORK): It starts on the next address 250 milliseconds after it started on the last one, or as soon as that one fails, and the earlier ones can still answer.
+#[test]
+fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
+    if !inside("a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer") {
+        return;
+    }
+    // The proxy refuses a name's connection to loopback.
+    for address in [FIRST, SECOND] {
+        let added = Command::new("ip")
+            .args(["addr", "add", &format!("{address}/32"), "dev", "lo"])
+            .status();
+        assert!(
+            added.as_ref().is_ok_and(|added| added.success()),
+            "{added:?}"
+        );
+    }
+
+    // The first address doesn't answer, so the second gets its turn after
+    // 250 milliseconds.
+    let first = silent(FIRST);
+    let second = listening(SECOND);
+    let mut raced = Raced::new();
+    raced.clock.advance(Duration::from_millis(249));
+    let early = second.accept().map(|_| ()).map_err(|error| error.kind());
+    assert_eq!(early, Err(io::ErrorKind::WouldBlock));
+    raced.clock.advance(Duration::from_millis(1));
+    assert!(raced.opens());
+    second.accept().unwrap();
+    drop((raced, first, second));
+
+    // Neither answers at first. The first then does, when the kernel next
+    // asks it, which is a second later.
+    let (first, _held) = silent(FIRST);
+    let second = silent(SECOND);
+    let mut raced = Raced::new();
+    raced.clock.advance(Duration::from_millis(250));
+    first.accept().unwrap();
+    assert!(raced.opens());
+    first.accept().unwrap();
+    drop((raced, first, second));
+
+    // Nothing listens on the first, which refuses, so the second gets its
+    // turn at once.
+    let second = listening(SECOND);
+    assert!(Raced::new().opens());
+    second.accept().unwrap();
 }
 
 /// A plain destination that greets each connection first, as an SMTP

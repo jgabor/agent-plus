@@ -1279,7 +1279,6 @@ fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
         let refused = |error: i32| if vfat { error } else { 0 };
         let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
         let git = guest.walk(".git").unwrap();
-        let hello = guest.walk("hello.txt").unwrap();
         for name in ["co nfig", ".config", "conf\u{131}g", "ho oks", "git dir"] {
             let path = root.join(".git").join(name);
             let name = name.as_bytes();
@@ -1298,6 +1297,7 @@ fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
             let linked = guest.symlink(git, name, b"/x");
             assert_eq!(error(linked), refused(EPERM), "{path:?}");
             gone("symlink");
+            let hello = guest.walk("hello.txt").unwrap();
             let linked = guest.link(hello, git, name);
             assert_eq!(error(linked), refused(EPERM), "{path:?}");
             gone("link");

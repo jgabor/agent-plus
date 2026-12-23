@@ -595,10 +595,7 @@ fn a_locale_that_could_leave_utf8_is_removed() {
             "\x1b]701;?\x1bé.ISO-8859-1\x07".as_bytes(),
             "é.ISO-8859-1\x07".as_bytes(),
         ),
-        (
-            b"\x1b]701;?\x1b\x85.ISO-8859-1\x07",
-            b"\x85.ISO-8859-1\x07",
-        ),
+        (b"\x1b]701;?\x1b\x85.ISO-8859-1\x07", b"\x85.ISO-8859-1\x07"),
         (b"\x1b]701;?\x85.ISO-8859-1\x07", b"\x85.ISO-8859-1\x07"),
         (b"\x1b]701;?\x1b[1m", b"\x1b[1m"),
         (b"\x1b]701;?\x18", b"\x18"),

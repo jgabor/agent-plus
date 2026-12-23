@@ -9,7 +9,8 @@
 //! own commands, such as remote control, and the Linux console's palette
 //! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
-//! `ESC % G`, because some of them select another coding system.
+//! `ESC % G`, because some of them select another coding system, and every OSC
+//! 701 except a query, because mintty and rxvt-unicode take a locale from it.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -48,6 +49,10 @@ enum State {
     Osc,
     /// In an OSC 1337 or its alias 50, reading the key that says what it does.
     OscKey,
+    /// In an OSC 701, until it is a whole query or anything else.
+    Locale,
+    /// Saw ESC after a query for the locale. Only `\` makes the query whole.
+    LocaleEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
     Palette,
     Dcs,
@@ -133,6 +138,9 @@ impl Filter {
     /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
+        if control == C1_ST && self.is_locale_query() {
+            self.pass(out);
+        }
         self.discard();
         match control {
             C1_CSI => self.begin(State::Csi, raw),
@@ -158,9 +166,19 @@ impl Filter {
             }
             self.begin(State::Escape, &[ESC]);
         }
+        if self.state == State::LocaleEscape {
+            if byte == b'\\' {
+                self.pass(out);
+            } else {
+                self.discard();
+            }
+            self.begin(State::Escape, &[ESC]);
+        }
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
+            } else if self.is_locale_query() {
+                self.state = State::LocaleEscape;
             } else {
                 self.discard();
                 self.begin(State::Escape, &[ESC]);
@@ -193,6 +211,7 @@ impl Filter {
             State::Csi => self.csi(byte, out),
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
+            State::Locale => self.locale(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -200,7 +219,7 @@ impl Filter {
                     self.state = State::Ground;
                 }
             }
-            State::RemovingEscape => unreachable!("handled above"),
+            State::LocaleEscape | State::RemovingEscape => unreachable!("handled above"),
         }
     }
 
@@ -278,12 +297,10 @@ impl Filter {
             return;
         }
         if is_clipboard(&self.held) {
-            if byte == BEL {
-                self.close_string(out);
-                self.discard();
-            } else {
-                self.remove(out);
-            }
+            self.remove_from(byte, out);
+        } else if code(&self.held) == 701 {
+            self.state = State::Locale;
+            self.locale(byte, out);
         } else if byte == b';' && matches!(code(&self.held), 1337 | 50) {
             self.held.push(byte);
             self.state = State::OscKey;
@@ -309,6 +326,23 @@ impl Filter {
         } else if !ITERM2_CLIPBOARD_KEYS.iter().any(|k| k.starts_with(&key)) {
             self.pass(out);
         }
+    }
+
+    /// Passes only a query, once it is whole, because more after the `?` would
+    /// make it a locale.
+    fn locale(&mut self, byte: u8, out: &mut Vec<u8>) {
+        match (self.held.last(), byte) {
+            (Some(b'1'), b';') | (Some(b';'), b'?') => self.held.push(byte),
+            (Some(b'?'), BEL) => {
+                self.held.push(byte);
+                self.pass(out);
+            }
+            _ => self.remove_from(byte, out),
+        }
+    }
+
+    fn is_locale_query(&self) -> bool {
+        self.state == State::Locale && self.held.ends_with(b"?")
     }
 
     /// The Linux console ends the sequence at its seventh digit, or at the
@@ -367,8 +401,10 @@ impl Filter {
     fn pass(&mut self, out: &mut Vec<u8>) {
         // Only ST ends a string on every terminal. An extra one does nothing,
         // so BEL, which ends some strings and not others, doesn't count.
-        if matches!(self.state, State::Osc | State::OscKey | State::Dcs)
-            || matches!(self.held[..], [ESC, b'X' | b'^' | b'_'])
+        if matches!(
+            self.state,
+            State::Osc | State::OscKey | State::Locale | State::Dcs
+        ) || matches!(self.held[..], [ESC, b'X' | b'^' | b'_'])
         {
             self.string_open = true;
         } else if self.held == [ESC, b'\\'] {
@@ -395,6 +431,14 @@ impl Filter {
         self.close_string(out);
         self.discard();
         self.state = State::Removing;
+    }
+
+    /// Removes a string from `byte` on, which may be what ends it.
+    fn remove_from(&mut self, byte: u8, out: &mut Vec<u8>) {
+        self.remove(out);
+        if byte == BEL {
+            self.state = State::Ground;
+        }
     }
 }
 

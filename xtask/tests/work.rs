@@ -1151,6 +1151,100 @@ fn a_claim_takes_a_slot_only_on_its_own_host() {
     );
 }
 
+/// An issue whose worker handed its PR over, with a lease that ran out since.
+fn handed_over(number: u64, touches: &str) -> String {
+    let text = status_text("handed over", "b", EXPIRED).replace(
+        "**Thread:**",
+        "**Handed over:** #90 at 2001-01-01T00:00:30Z\n**Thread:**",
+    );
+    let comment = status(number * 10, OWNER, "working", "b", EXPIRED).replace(
+        &quoted(&status_text("working", "b", EXPIRED)),
+        &quoted(&text),
+    );
+    issue(
+        number,
+        "OPEN",
+        &["auto:merge", "in-progress"],
+        &body(touches, ""),
+        &[comment],
+    )
+}
+
+/// `count` issues that are handed over, from issue 100 up, each on a path of
+/// its own.
+fn many_handed_over(count: u64) -> Vec<String> {
+    (100..100 + count)
+        .map(|number| handed_over(number, &format!("`q{number}`")))
+        .collect()
+}
+
+/// Its lease is over and its branch has had no commit since, which would make
+/// any other claim an abandoned one.
+#[test]
+fn a_handed_over_issue_can_not_be_claimed() {
+    let repo = Repo::new("handed-over", &[handed_over(7, T)]);
+    repo.set_branch("b", BEFORE_EXPIRY);
+    assert_eq!(repo.numbers(), Vec::<u64>::new());
+    repo.commit();
+    repo.git(&["checkout", "-q", "-b", "b"]);
+    let output = repo.xtask(&["claim", "7"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let said = stderr(&output);
+    assert!(said.contains("#7 is handed over"), "{said}");
+    let calls = repo.calls();
+    assert!(!calls.contains("issue comment"), "{calls}");
+    assert!(!calls.contains("PATCH"), "{calls}");
+}
+
+#[test]
+fn a_handed_over_issue_holds_its_paths_and_takes_no_slot() {
+    let mut issues = twelve();
+    issues.push(handed_over(2, "`p6`"));
+    let repo = Repo::new("handed-over-slots", &issues);
+    repo.workers(&["2", "--until", LIVE]);
+    assert_eq!(repo.numbers(), vec![5, 7]);
+}
+
+/// The owner takes a handed-over PR back by removing `in-progress`.
+#[test]
+fn a_handed_over_issue_without_in_progress_is_available_on_its_branch() {
+    let back = handed_over(7, T).replace(",{\"id\":\"L\",\"name\":\"in-progress\"}", "");
+    let repo = Repo::new("handed-over-back", &[back]);
+    repo.set_branch("b", BEFORE_EXPIRY);
+    assert_eq!(repo.numbers(), vec![7]);
+    assert!(repo.next().contains("\"branch\":\"b\""));
+}
+
+/// A hand-over that can't be read counts as the claim it was, so no PR waits
+/// for a merge that never comes.
+#[test]
+fn a_hand_over_that_can_not_be_read_counts_as_a_claim() {
+    let odd = handed_over(7, T).replace("#90 at", "soon");
+    let repo = Repo::new("handed-over-odd", &[odd]);
+    repo.set_branch("b", BEFORE_EXPIRY);
+    assert_eq!(repo.numbers(), vec![7]);
+}
+
+#[test]
+fn next_names_no_issue_while_twenty_handed_over_prs_wait() {
+    // The owner armed these, or will, so they don't count.
+    let mut issues: Vec<String> = (300..303)
+        .map(|number| open(number, &["auto:pr", "land-needed"], &format!("`r{number}`")))
+        .collect();
+    issues.extend([open(5, &["auto:merge"], "`a`"), open(6, MAC, "`b`")]);
+    issues.extend(many_handed_over(19));
+    assert_eq!(on_each_host("handed-over-19", &issues), (vec![5], vec![6]));
+    issues.push(handed_over(200, "`q200`"));
+    let repo = Repo::new("handed-over-20", &issues);
+    for host in ["Linux", "Darwin"] {
+        repo.set_host(host);
+        let output = repo.xtask(&["next"]);
+        assert_eq!(stdout(&output), "[]\n", "{host}");
+        let said = stderr(&output);
+        assert!(said.contains("20 handed-over PRs"), "{host}: {said}");
+    }
+}
+
 #[test]
 fn a_claim_on_either_host_holds_its_paths_on_both() {
     let issues = [claimed_on_a_mac(2, T), open(9, &["auto:pr"], T)];

@@ -1,8 +1,8 @@
 # Worker
 
-You take one GitHub issue from claim to merge, unattended. Read AGENTS.md,
-which says how we work, and the Worker section of HARNESS.md. This brief adds
-only what an unattended run needs.
+You take one GitHub issue from claim to a finished PR, unattended. Read
+AGENTS.md, which says how we work, and the Worker section of HARNESS.md. This
+brief adds only what an unattended run needs.
 
 Nobody reads this thread while you run, so never use a question tool. When you
 can't continue alone, park the issue as AGENTS.md says. Use your harness's tool
@@ -21,8 +21,9 @@ search to load any T3 Code tool below that isn't already available.
    `action` set to `settle` and `threadId` set to that thread. If that fails,
    go on.
 3. If the branch or worktree holds earlier work, treat it as context, not
-   proof, except for proof from a Mac, as Proof in AGENTS.md says. Follow the
-   loop in AGENTS.md from there.
+   proof, except for proof from a Mac, as Proof in AGENTS.md says. If it has an
+   open PR, read the PR's comments first, because the refresh says there why it
+   gave the PR back. Follow the loop in AGENTS.md from there.
 
    On Linux, commit and push before you run `cargo xtask gate --sandbox`, or a
    focused test run with `cargo xtask run --sandbox <command>`, because a
@@ -30,7 +31,7 @@ search to load any T3 Code tool below that isn't already available.
    uncommitted changes or an unpushed `HEAD`. Neither takes a place on the
    Linux machine, and both fall back there when no sandbox can run the check.
    A gate in a sandbox is your own check before you open a PR, never proof for
-   `merge` or `prepare`, which still prove the PR on the Linux machine. When
+   its merge, which still proves the PR on the Linux machine. When
    your PR's proof ran in a sandbox, say so in the PR body.
 
    On Linux, if the change (including one handed off from a Mac) touches
@@ -184,24 +185,34 @@ search to load any T3 Code tool below that isn't already available.
    `xtask/gate` is the only check, and no bot reviews this repository, so don't
    wait for either. If `cargo xtask gate --sandbox` said that the spec count
    is level, and neither the journey nor a budget rises, add a
-   `Hill: none, <reason>` line to the PR body before you run `merge` or
+   `Hill: none, <reason>` line to the PR body before you run `hand-over` or
    `prepare`.
 
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the
    PR's body, your status comment, and your last message.
 7. If the issue has `auto:merge` and no `auto:pr` (`auto:pr` takes precedence
-   over `auto:merge`), run `cargo xtask merge <pr> --thread <id>`. If it prints
-   `fail owner`, because the PR waits for the owner, or `fail hills`, `fail
-   journey`, or `fail budgets` because a count fell, or refuses on autonomy
-   labels, run `cargo xtask prepare <pr> --thread <id>` and go on as below. On
-   any other PR, run `cargo xtask prepare <pr> --thread <id>`. If either says
-   the issue is held by another thread, stop and change nothing more. Never
-   squash a PR yourself.
+   over `auto:merge`), push everything, finish your status comment, and run
+   `cargo xtask hand-over <pr> --thread <id>`. It takes seconds, and runs the
+   checks that need no proof. When it exits 0, the PR is the refresh's, which
+   proves it and merges it in its turn, and closes the issue. Go to step 8.
+   Never wait for the merge, never watch the PR, and change nothing more on the
+   branch or the issue.
 
-   Start `merge` and `prepare` as a background command, with the longest
-   timeout the harness allows (or no timeout if it takes none). A wait for the
-   merge slot can take an hour before the proof begins.
+   When it exits 1, nothing was handed over. If it says that the branch
+   conflicts with `main`, rebase the branch, prove it again, push it with
+   `--force-with-lease`, and run the command again. If it prints
+   `fail hill-line`, fix the PR body, and run it again. If it says the issue is
+   held by another thread, stop and change nothing more. If it prints `fail
+   owner`, because the PR waits for the owner, or refuses on autonomy labels, go
+   on as for any other PR, which is with `cargo xtask prepare <pr> --thread
+   <id>`. So do the same when a count fell, which only the owner can accept: the
+   refresh gives such a PR back, with `Failed: hills`, `Failed: journey`, or
+   `Failed: budgets`. Never merge or squash a PR yourself.
+
+   Start `prepare` as a background command, with the longest timeout the harness
+   allows (or no timeout if it takes none). A PR that waits for the owner needs
+   no slot, but any other one can wait an hour for it before the proof begins.
 
    If the command already finished before you wait, read its output immediately
    and go on. Otherwise, if T3 Code's `t3_background_wait` tool is available,
@@ -215,53 +226,53 @@ search to load any T3 Code tool below that isn't already available.
    `sleep` or a polling loop.
 
    If the harness stops the command all the same, start it again, even if
-   the harness says not to. A merge that held the merge slot goes on without
+   the harness says not to. A `prepare` that held the merge slot goes on without
    its command, so the new command waits for it, says what it said, and ends
-   as it ended. A merge that didn't stops with its command, and the new one
-   waits for the slot again.
+   as it ended. One that didn't stops with its command, and the new one waits
+   for the slot again.
 
    When `prepare` exits 0, check its output to distinguish three outcomes:
 
-   - **Already merged** (`merge: PR <pr> is already merged`): do not park the
-     issue or add `land-needed`; go to step 8 to confirm the issue closed and
-     lost `in-progress`, then step 9.
+   - **Already merged** (`merge: PR <pr> is already merged`): don't park the
+     issue or add `land-needed`. Confirm that the issue closed and lost
+     `in-progress`, and if it still has the label, run `gh issue edit <issue>
+     --remove-label in-progress`. Then go to step 8.
    - **Proven and ready** (`prepare: PR <pr> is ready to merge at <commit>`) or
      **awaiting owner arm and proof** (`prepare: PR <pr> isn't proven yet`):
      set your status comment's state to `parked`, stating which of those two
      outcomes applies (ready to merge, or unproven and awaiting the owner
      arming auto-merge for `refresh` to prove it). Then swap `in-progress` for
-     `land-needed` (including after an `auto:merge` fallback):
+     `land-needed` (including on an `auto:merge` issue):
 
      ```sh
      gh issue edit <issue> --remove-label in-progress --add-label land-needed
      ```
 
      Retry until it succeeds, because a parked status never expires, then go to
-     step 9.
-8. After a merge (including when `prepare` reports the PR is already merged),
-   confirm that the issue closed and lost `in-progress`, which the merge
-   removes. If it still has the label, as when the merge said it couldn't
-   remove it, run `gh issue edit <issue> --remove-label in-progress`.
-9. Remove your worktree and its local branch after a merge, and also after
-   you park an open PR's issue with `land-needed` because `prepare` exited 0.
-   Don't keep it until the owner merges, because nothing removes it then. Do
-   this last, because nothing can run in the worktree afterwards:
+     step 8.
+8. Remove your worktree and its local branch after you hand the PR over, and
+   also after you park an open PR's issue with `land-needed` because `prepare`
+   exited 0. Don't keep it until the PR merges, because nothing removes it then.
+   A worker that takes the issue up again gets a worktree of its own. Do this
+   last, because nothing can run in the worktree afterwards:
 
    ```sh
    cargo xtask remove
    ```
 
-   It exits 1 and keeps the worktree and its branch when git refuses, because
-   the worktree holds changes that didn't merge. Leave it, and say so in your
-   status comment. When something writes to the worktree during the removal,
-   git can fail with `Directory not empty`, and `remove` deletes what is left.
-   Any other exit 1 names the path it couldn't delete, so say that instead.
-   When you stop in any other way, such as parking before `prepare` passes,
-   keep the worktree, except as step 2 says.
+   It deletes the local branch, so make sure first that `git status` says it is
+   level with `origin`. It exits 1 and keeps the worktree and its branch when
+   git refuses, because the worktree holds changes that aren't committed. After
+   a hand-over your status comment is the refresh's, so say that in your last
+   message, and otherwise in your status comment. When something writes to the
+   worktree during the removal, git can fail with `Directory not empty`, and
+   `remove` deletes what is left. Any other exit 1 names the path it couldn't
+   delete, so say that instead. When you stop in any other way, such as parking
+   before `prepare` passes, keep the worktree, except as step 2 says.
 
 On a Mac, which runs only issues with `host:macos`, the gate and `cargo xtask
 journey <step>` can't run, because they need Linux, KVM, and systemd. Prove the
-change with the checks that run there. Then, in place of steps 7 to 9:
+change with the checks that run there. Then, in place of steps 7 and 8:
 
 1. Make sure the body of the PR from step 6 has your proof and your review,
    names the commit you proved, and notes any outstanding Linux-only checks
@@ -275,11 +286,11 @@ change with the checks that run there. Then, in place of steps 7 to 9:
    in-progress`, and run it again until it succeeds, because a parked status
    never expires. The issue is then Available on its branch, so the next
    dispatch on Linux starts a worker that takes it over.
-4. Remove your worktree as step 9 says, and stop. Never run `merge` or
+4. Remove your worktree as step 8 says, and stop. Never run `hand-over` or
    `prepare` on a Mac.
 
 Your checkout's `xtask` may be older than this brief. Once you hold the claim,
-if `status`, `merge`, or `prepare` given `--thread` exits 2 with a usage
+if `status`, `hand-over`, or `prepare` given `--thread` exits 2 with a usage
 message, rebase your branch onto `origin/main`, push it with
 `--force-with-lease`, and run the command again. This fallback never applies to
 `claim`: never rebase or force-push an inherited branch before winning the

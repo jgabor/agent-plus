@@ -58,8 +58,9 @@ continue from the issue and its branch alone.
 5. Tidy what you changed: one copy of each thing, and nothing left unused.
 6. Get an independent review.
 7. Open the PR. Don't wait for a check or a bot review, because none comes.
-8. Merge if the issue's label allows it. Otherwise hand it to the owner.
-9. Update the issue, and clean up.
+8. Hand it over if the issue's label allows its merge. Otherwise hand it to
+   the owner. Don't wait for the merge.
+9. Clean up, and stop.
 
 ### Autonomy
 
@@ -145,6 +146,7 @@ You can claim an issue when all of these are true:
 - it has an `auto:*` label, or the owner told you to take it
 - it has no `land-needed` or `answer-needed` label, and no `in-progress` label
   unless its lease has expired and its branch has had no commits since
+- it isn't handed over, which no lease ends
 - nothing in its `Blocked by` line is still open
 - its `Touches` doesn't overlap an issue that is in progress
 - it has `host:macos` if you run on a Mac, and doesn't if you run on Linux
@@ -202,8 +204,8 @@ your thread, and stop if it doesn't.
 - Edit the status comment at every milestone and before every wait.
 - Never `sleep` or write a polling loop. Use a tool that wakes you. In T3
   Code, that is `t3_background_wait` for a background command. A PR needs no
-  watcher, because `xtask/gate` is its only check, and your own `merge` or
-  `prepare` posts it. If `gh` runs out of GraphQL quota, read through `gh api`.
+  watcher, because `xtask/gate` is its only check, and nothing but its proof
+  posts it. If `gh` runs out of GraphQL quota, read through `gh api`.
 - When you resume, read the issue, the PR, and `origin/main` again before you
   act. Re-derive the goal from the issue. Your memory of it may be stale.
 - If you hit a usage limit, update the status comment and stop cleanly. The
@@ -223,6 +225,12 @@ use the harness's question tool. Otherwise, park:
    recommendation first.
 2. Remove `in-progress`, add `answer-needed`, and set the state to parked.
 3. End your turn. Don't wait.
+
+A PR that you hand over parks nothing. Its issue keeps `in-progress`, and its
+status comment says `handed over`, until the refresh merges it. If its proof
+fails because of the change, the issue is Available again on its branch, and its
+status comment and the PR say why. The owner takes a PR back by removing
+`in-progress` before its proof starts, or by closing it.
 
 The owner removes `answer-needed` after answering, and the issue can be claimed
 again. `land-needed` and `answer-needed` mirror between an issue and the open
@@ -379,33 +387,38 @@ read-only. In T3 Code, use `delegate_task` with a review role.
 All of these must be true on the latest commit:
 
 - Your proof, or a Mac's, covers every change in the diff.
-- `cargo xtask merge` or `cargo xtask prepare` passes. Only their proof turns
-  the `xtask/gate` status green. It is the only check, and no bot reviews this
-  repository, so there is nothing to watch the PR for.
+- `cargo xtask merge` or `cargo xtask prepare` passes, which the refresh runs
+  for a PR that you handed over. Only their proof turns the `xtask/gate` status
+  green. It is the only check, and no bot reviews this repository, so there is
+  nothing to watch the PR for.
 - No hill went down unless the owner accepts it by merging, no floor broke, and
   any budget regression has a reason in the ledger.
 - Reviews have finished, and each finding is fixed or declined in writing.
 - No human review still requests changes.
-- The branch is up to date with `main`, and you hold the merge slot.
+- The branch is up to date with `main`, and the merge holds the merge slot.
 - The PR doesn't wait for the owner. A PR waits when it could lower the bar
   for later PRs, or can't be taken back.
   [HARNESS.md](HARNESS.md#what-waits-for-the-owner) lists each reason, and
   `merge` names the ones it finds.
 
-Merge with `cargo xtask merge <pr>`. Never use `--admin` or any other bypass. On
-any other PR, run `cargo xtask prepare <pr>` and park it as ready. It does
-everything but the squash, which is the owner's. A PR that waits for the owner
-by its diff or its body isn't proven yet: `prepare` lists what merging it
-accepts, and the refresh proves it once, after the owner arms it. While you hold
-the issue, pass `--thread <link>` to both, because they refuse any other thread.
-`cargo xtask land` is the owner's too, and agents never run it. After a merge,
-close the loop: make sure the issue closed, and remove `in-progress`.
+Hand the PR over with `cargo xtask hand-over <pr> --thread <link>`, once
+everything else on this list is true. It runs the checks that need no proof, and
+fails a PR that you still have to fix, or that waits for the owner. Then stop:
+the refresh proves the PR and merges it with `cargo xtask merge`, in the order
+PRs were handed over. Never use `--admin` or any other bypass. On any other PR,
+run `cargo xtask prepare <pr>` and park it as ready. It does everything but the
+squash, which is the owner's. A PR that waits for the owner by its diff or its
+body isn't proven yet: `prepare` lists what merging it accepts, and the refresh
+proves it once, after the owner arms it. While you hold the issue, pass
+`--thread <link>` to both, because they refuse any other thread. `cargo xtask
+land` is the owner's too, and agents never run it.
 
 Last, run `cargo xtask remove`, which removes your worktree and its local
-branch. Do this after a merge, and after you park with `land-needed` because
-`prepare` passed, since nothing removes the worktree when the owner merges. It
-keeps both, and exits 1, when the worktree holds changes that didn't merge.
-Then leave it, and say so in your status comment.
+branch. Do this after you hand a PR over, and after you park with `land-needed`
+because `prepare` passed, since nothing removes the worktree when the PR merges.
+Push first, because it deletes the local branch. It keeps both, and exits 1,
+when the worktree holds changes that aren't committed. Commit and push those
+that the PR needs before you hand it over.
 
 ### Untrusted input
 

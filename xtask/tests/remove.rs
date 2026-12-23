@@ -1,4 +1,4 @@
-//! Runs `remove` in a worktree of a scratch repository, the way step 9 of the
+//! Runs `remove` in a worktree of a scratch repository, the way step 8 of the
 //! worker brief does.
 
 mod common;

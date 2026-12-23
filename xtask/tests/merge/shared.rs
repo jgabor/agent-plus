@@ -950,7 +950,8 @@ maybe_kill before
             r#"{prelude}case "$1 $2" in
   "repo view") echo '{{"nameWithOwner":"o/r","owner":{{"login":"o"}}}}' ;;
   "pr view") case "$*" in
-    *autoMergeRequest*) if [ -f "{bin}/merged-$3" ]; then state=MERGED; else state=OPEN; fi
+    *autoMergeRequest*) if [ -f "{bin}/merged-$3" ]; then state=MERGED
+      elif [ -f "{bin}/closed-$3" ]; then state=CLOSED; else state=OPEN; fi
       if [ -f "{bin}/armed-$3" ] && [ ! -f "{bin}/disarmed-$3" ]; then at=$(cat "{bin}/armed-$3")
         auto='{{"mergeMethod":"SQUASH","enabledAt":"'"${{at:-{ARMED_AT}}}"'"}}'; else auto=null; fi
       find_head "$3"; [ -n "$head" ] || head=$(cat "{bin}/head-$branch")
@@ -972,6 +973,7 @@ maybe_kill before
   "api -X") case "$4" in */labels*) n="${{4%/labels*}}"; n="${{n##*/}}"
       if [ -f "{bin}/refuse-label-$n" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
       exit 0 ;;
+      */issues/comments/*) cat > "{bin}/comment-${{4##*/}}"; exit 0 ;;
       */issues/*) if [ -f "{bin}/refuse-close-${{4##*/}}" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
       exit 0 ;; esac
     if [ -f '{bin}/status-fails' ]; then echo 'no status' >&2; exit 1; fi

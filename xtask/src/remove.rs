@@ -1,4 +1,4 @@
-//! `remove`: deletes the worktree it runs in, and its local branch, for step 9
+//! `remove`: deletes the worktree it runs in, and its local branch, for step 8
 //! of the worker brief.
 //!
 //! `git worktree remove` refuses a worktree with modified or untracked files

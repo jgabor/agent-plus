@@ -1,12 +1,15 @@
-//! `cargo xtask refresh`: proves each `land-needed` PR that the owner approved
-//! by arming auto-merge on the newest `main`, and merges it. What the owner's
-//! approval covers is for `accepts.rs` to say.
+//! `cargo xtask refresh`: proves on the newest `main`, and merges, each
+//! `land-needed` PR that the owner approved by arming auto-merge, and each PR
+//! that its worker handed over, in the order they were handed over. What the
+//! owner's approval covers is for `accepts.rs` to say. A handed-over PR merges
+//! as `merge` merges it, and only then.
 
-use crate::forge::{Gh, OpenPr};
+use crate::forge::{Forge, Gh, OpenIssue, OpenPr};
 use crate::lock::Hold;
-use crate::work::{IN_PROGRESS, LAND_NEEDED};
+use crate::merge::Checked;
+use crate::work::{self, HandOver, IN_PROGRESS, LAND_NEEDED, PARKED};
 use crate::{Problem, Verdict, accepts, base, group, limit, lock, merge, workspace};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -27,220 +30,708 @@ pub fn run() -> Result<Verdict, Problem> {
         return Ok(Verdict::Pass);
     };
     let gh = Gh::new(&root);
-    let waiting = land_needed(&gh)?;
+    let mut waiting = list(&gh)?;
+    let mut refresh = Refresh {
+        root: &root,
+        gh: &gh,
+        verdict: Verdict::Pass,
+        rows: Vec::new(),
+        seen: BTreeSet::new(),
+        queued: BTreeMap::new(),
+        done: BTreeSet::new(),
+        proofs: 0,
+        count: 0,
+        kept: false,
+        main_proof: None,
+    };
+    let mut handed_first = false;
+    loop {
+        waiting.retain(|one| refresh.takes(one.number()));
+        let mut order = in_turns(waiting, handed_first);
+        refresh.announce(&mut order);
+        if order.is_empty() {
+            break;
+        }
+        let first = order.remove(0);
+        handed_first = matches!(first, Waiting::Armed(_));
+        refresh.take(&first)?;
+        // Read again, so that a PR which comes during the run waits only for
+        // those ahead of it.
+        waiting = match list(&gh) {
+            Ok(waiting) => {
+                refresh.forget(&waiting);
+                refresh.keep(&waiting);
+                waiting
+            }
+            Err(Problem(message)) => {
+                eprintln!("refresh: the run goes on with the PRs it listed before: {message}");
+                order
+            }
+        };
+    }
+    if let Some(Err(why)) = &refresh.main_proof {
+        eprintln!("refresh: `main` can't be proven on this machine: {why}");
+    }
+    // A timer starts a run every few minutes, and most find no PR.
+    if !refresh.rows.is_empty() {
+        print!("{}", summary(&refresh.rows));
+    }
+    Ok(refresh.verdict)
+}
+
+/// A PR that waits for the refresh.
+enum Waiting {
+    /// The owner armed its auto-merge.
+    Armed(OpenPr),
+    /// Its worker handed it over. It has no `OpenPr` once it isn't open.
+    HandedOver(HandOver, Option<OpenPr>),
+}
+
+impl Waiting {
+    fn number(&self) -> u64 {
+        match self {
+            Waiting::Armed(pr) => pr.number,
+            Waiting::HandedOver(handed, _) => handed.pr,
+        }
+    }
+}
+
+/// The PRs that wait: those that the owner armed, by number, and then those
+/// that workers handed over, in that order.
+fn list(gh: &Gh) -> Result<Vec<Waiting>, Problem> {
+    let issues = gh.open_issues()?;
+    let mut handed = Vec::new();
+    let mut held = issues
+        .iter()
+        .filter(|issue| has(issue, IN_PROGRESS) && !PARKED.iter().any(|label| has(issue, label)))
+        .peekable();
+    if held.peek().is_some() {
+        let (owner, now) = (gh.owner()?, work::now_seconds()?);
+        for issue in held {
+            handed.extend(work::hand_over_of(&gh.issue(issue.number)?, &owner, now));
+        }
+    }
+    handed.sort();
     let mut prs = gh.open_prs()?;
-    prs.retain(|pr| pr.auto_merge && closes_one(pr, &waiting));
+    let handed: Vec<Waiting> = handed
+        .into_iter()
+        .map(|handed| {
+            let at = prs.iter().position(|pr| pr.number == handed.pr);
+            let pr = at.map(|at| prs.remove(at));
+            Waiting::HandedOver(handed, pr)
+        })
+        .collect();
+    let parked = land_needed(&issues);
+    prs.retain(|pr| pr.auto_merge && closes_one(pr, &parked));
     // GitHub numbers PRs in the order they were opened.
     prs.sort_by_key(|pr| pr.number);
+    Ok(prs.into_iter().map(Waiting::Armed).chain(handed).collect())
+}
 
-    let mut verdict = Verdict::Pass;
-    let mut rows = Vec::new();
-    let mut ready = Vec::new();
-    let mut count = 0;
-    // Every PR to prove goes yellow first, because the proofs run one at a time.
-    for pr in prs {
-        let mut row = Row {
-            number: pr.number,
-            verdict: "not proven",
-            said: String::new(),
-            took: None,
-        };
-        match needs_proof(&root, &gh, &pr) {
-            Ok((head, true)) => {
-                merge::post_gate(&gh, &head, "pending", &queued(count));
-                count += 1;
-                ready.push((rows.len(), pr, Some(head)));
-            }
-            Ok((_, false)) => ready.push((rows.len(), pr, None)),
-            Err(Problem(message)) => {
-                eprintln!("refresh: PR {}: {message}", pr.number);
-                row.said = message;
-                verdict = Verdict::Fail;
-            }
+/// The order in which a run takes these PRs: the two kinds take turns, each in
+/// its own order.
+fn in_turns(waiting: Vec<Waiting>, handed_first: bool) -> Vec<Waiting> {
+    let (armed, handed): (Vec<_>, Vec<_>) = waiting
+        .into_iter()
+        .partition(|one| matches!(one, Waiting::Armed(_)));
+    let (first, second) = if handed_first {
+        (handed, armed)
+    } else {
+        (armed, handed)
+    };
+    let (mut first, mut second) = (first.into_iter(), second.into_iter());
+    let mut order = Vec::new();
+    loop {
+        let two = [first.next(), second.next()];
+        if two.iter().all(Option::is_none) {
+            return order;
         }
-        rows.push(row);
+        order.extend(two.into_iter().flatten());
     }
-    let mut proofs = 0;
-    // Found at the first PR that fails, and only then.
-    let mut main_proof: Option<Result<(), String>> = None;
-    for (at, pr, queued) in &ready {
-        let row = &mut rows[*at];
-        // One lock orders this PR's proof and squash with every other merge.
-        // The turn keeps its place while its `prepare` holds the slot. A
-        // batch passes over its ticket.
+}
+
+/// One run of the refresh.
+struct Refresh<'a> {
+    root: &'a Path,
+    gh: &'a Gh,
+    verdict: Verdict,
+    rows: Vec<Row>,
+    /// Each PR that the run has listed, for as long as it stays listed.
+    seen: BTreeSet<u64>,
+    /// The head of each PR that waits for a proof, which shows its place.
+    queued: BTreeMap<u64, String>,
+    /// Each PR that has had its turn, for as long as it stays listed.
+    done: BTreeSet<u64>,
+    proofs: usize,
+    count: usize,
+    /// Whether a PR keeps its place for the next run. This run then takes no
+    /// PR that comes later, so that the next run starts with this one.
+    kept: bool,
+    /// Found at the first PR that fails, and only then. A pass counts until
+    /// the next PR merges.
+    main_proof: Option<Result<(), String>>,
+}
+
+/// How a proof left a PR.
+struct Ended {
+    /// The PR's head before the proof, and after it.
+    seen: String,
+    head: String,
+    /// The `xtask/gate` of that head, and what it says.
+    result: Result<Option<(String, String)>, Problem>,
+    /// Whether GitHub failed to say where the proof left the PR.
+    unread: bool,
+    /// How often a memory ceiling had been reached before the proof.
+    ceilings: u64,
+}
+
+impl Ended {
+    /// Whether the proof was stopped before it said what it found. An error
+    /// in a batch's proof splits the batch, so it isn't one of these.
+    fn stopped(&self) -> bool {
+        match &self.result {
+            Ok(Some((state, said))) if state == "failure" => said == merge::STOPPED_AT_THE_TIMEOUT,
+            Ok(Some((state, _))) => state != "success",
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+}
+
+impl Refresh<'_> {
+    /// Forgets each PR that isn't in a new list. One that comes back, as when
+    /// a worker fixed it and handed it over again, then gets a turn again.
+    fn forget(&mut self, waiting: &[Waiting]) {
+        let listed: BTreeSet<u64> = waiting.iter().map(Waiting::number).collect();
+        self.seen.retain(|number| listed.contains(number));
+        self.done.retain(|number| listed.contains(number));
+        self.queued.retain(|number, _| listed.contains(number));
+    }
+
+    /// A PR that had its turn, and still waits in a new list, keeps its place
+    /// for the next run.
+    fn keep(&mut self, waiting: &[Waiting]) {
+        self.kept |= waiting.iter().any(|one| {
+            let number = one.number();
+            let row = self.rows.iter().rfind(|row| row.number == number);
+            // GitHub can still list a PR that merged. One that is handed over
+            // and isn't open waits for the end of its hand-over.
+            self.done.contains(&number)
+                && row.is_some_and(|row| {
+                    row.verdict != MERGED || matches!(one, Waiting::HandedOver(_, None))
+                })
+        });
+    }
+
+    fn takes(&self, number: u64) -> bool {
+        !self.done.contains(&number) && (!self.kept || self.seen.contains(&number))
+    }
+
+    /// Shows its place on each PR that the run lists for the first time, if it
+    /// needs a proof, because the proofs run one at a time. Drops a PR that
+    /// can't be read.
+    fn announce(&mut self, order: &mut Vec<Waiting>) {
+        let mut ahead = 0;
+        order.retain(|one| {
+            let number = one.number();
+            if !self.seen.insert(number) {
+                ahead += usize::from(self.queued.contains_key(&number));
+                return true;
+            }
+            let head = match one {
+                Waiting::Armed(pr) => match needs_proof(self.root, self.gh, pr) {
+                    Ok((head, true)) => head,
+                    Ok((_, false)) => return true,
+                    Err(Problem(message)) => {
+                        let mut row = Row::new(number);
+                        self.stopped(&mut row, message);
+                        self.rows.push(row);
+                        self.done.insert(number);
+                        return false;
+                    }
+                },
+                Waiting::HandedOver(_, Some(pr)) => pr.head.clone(),
+                Waiting::HandedOver(_, None) => return true,
+            };
+            merge::post_gate(self.gh, &head, "pending", &queued(ahead));
+            ahead += 1;
+            self.count += 1;
+            self.queued.insert(number, head);
+            true
+        });
+    }
+
+    /// Gives a PR its turn.
+    fn take(&mut self, one: &Waiting) -> Result<(), Problem> {
+        let number = one.number();
+        self.done.insert(number);
+        let mut row = Row::new(number);
+        // The rows of those that merge with it come after its own.
+        let at = self.rows.len();
+        let taken = match one {
+            Waiting::Armed(pr) => self.take_armed(pr, &mut row),
+            Waiting::HandedOver(handed, Some(_)) => self.take_handed_over(handed, &mut row),
+            Waiting::HandedOver(handed, None) => self.take_closed(handed, &mut row),
+        };
+        // `main` moved, and the machine can have failed since.
+        if row.verdict == MERGED && matches!(self.main_proof, Some(Ok(()))) {
+            self.main_proof = None;
+        }
+        self.rows.insert(at, row);
+        taken
+    }
+
+    /// The merge slot, and the turn that keeps a PR's place while its proof
+    /// takes that slot. One lock orders the PR's proof and squash with every
+    /// other merge. A batch passes over the ticket.
+    fn turn(&self, number: u64) -> Result<(Hold, Hold), Problem> {
         let waiter = lock::Waiter {
             command: "refresh".to_string(),
-            pr: pr.number,
+            pr: number,
             thread: None,
         };
-        let mut slot = lock::merge_slot(&root, Some(&waiter), || {
-            if let Some(head) = queued {
-                merge::post_gate(&gh, head, "pending", merge::SLOT_WAIT);
+        let slot = lock::merge_slot(self.root, Some(&waiter), || {
+            if let Some(head) = self.queued.get(&number) {
+                merge::post_gate(self.gh, head, "pending", merge::SLOT_WAIT);
             }
-            eprintln!(
-                "refresh: PR {} waits for the merge slot, which another run holds",
-                pr.number
-            );
+            eprintln!("refresh: PR {number} waits for the merge slot, which another run holds");
         })?;
-        let turn = lock::merge_turn(&root)?;
+        Ok((slot, lock::merge_turn(self.root)?))
+    }
+
+    /// Proves the PR, unless it is green on the newest `main`, and merges it if
+    /// the owner's approval stands.
+    fn take_armed(&mut self, pr: &OpenPr, row: &mut Row) -> Result<(), Problem> {
+        let number = pr.number;
+        let (mut slot, turn) = self.turn(number)?;
         // Another run can merge the PR while this one waits for the slot, and
         // the owner can take the approval or the issue back.
-        let armed = match changed(&gh, pr) {
+        let armed = match changed(self.gh, pr) {
             Ok(Ok(armed)) => armed,
             Ok(Err(why)) => {
-                println!("refresh: PR {} is left as it is, because {why}", pr.number);
-                continue;
+                println!("refresh: PR {number} is left as it is, because {why}");
+                return Ok(());
             }
             Err(Problem(message)) => {
-                eprintln!("refresh: PR {}: {message}", pr.number);
-                row.said = message;
-                verdict = Verdict::Fail;
-                continue;
+                self.stopped(row, message);
+                return Ok(());
             }
         };
         // A merge earlier in this run can leave this PR behind.
-        let (seen, stale) = match needs_proof(&root, &gh, pr) {
+        let (seen, stale) = match needs_proof(self.root, self.gh, pr) {
             Ok(seen) => seen,
             Err(Problem(message)) => {
-                eprintln!("refresh: PR {}: {message}", pr.number);
-                row.said = message;
-                verdict = Verdict::Fail;
-                continue;
+                self.stopped(row, message);
+                return Ok(());
             }
         };
         let mut proven = true;
-        let mut head = seen.clone();
-        // Whether GitHub failed to say where the proof left the PR.
-        let mut unread = false;
         let ceilings = limit::ceilings_reached();
-        if stale {
-            proofs += 1;
-            count = count.max(proofs);
-            let place = format!("PR {} ({proofs} of {count})", pr.number);
-            println!("refresh: proving {place}");
-            let started = Instant::now();
-            // It takes the slot ahead, in this turn.
+        let ended = if stale {
+            // It takes the slot ahead, in this turn. It has no thread, so it
+            // proves a PR that waits for the owner. It keeps the budgets of a
+            // record at the tip of the branch. A PR that waits has none,
+            // because the worker's `prepare` didn't prove it, so its bench
+            // runs.
             drop(slot);
-            let prepared = prepare(&root, pr.number, &turn);
-            row.took = Some(started.elapsed());
-            slot = lock::merge_slot(&root, None, || {})?;
+            let args = ["prepare", &number.to_string(), "--keep-budgets"];
+            let prepared = self.prove(&args, number, &turn, row);
+            slot = lock::merge_slot(self.root, None, || {})?;
             proven = prepared?;
-            match current_head(&root, &gh, pr) {
-                Some(now) => head = now,
-                None => unread = true,
-            }
-        }
-        let result = if stale {
-            read_result(&gh, &head)
+            self.ended(pr, seen, ceilings)
         } else {
-            gh.described_status(&head, merge::GATE)
+            let result = self.gh.described_status(&seen, merge::GATE);
+            Ended {
+                head: seen.clone(),
+                seen,
+                unread: result.is_err(),
+                result,
+                ceilings,
+            }
         };
-        unread |= result.is_err();
-        if let Ok(Some((state, said))) = &result {
+        let head = &ended.head;
+        if let Ok(Some((state, said))) = &ended.result {
             row.said.clone_from(said);
             if state == "success" {
-                row.verdict = "proven";
+                row.verdict = PROVEN;
                 if !proven {
-                    verdict = Verdict::Fail;
+                    self.verdict = Verdict::Fail;
                 }
-                let merged = match accepts::proof_unapproved(&gh, pr.number, &head, stale, armed) {
-                    Ok(None) => merge_if_armed(&gh, pr, &head, &slot),
+                let merged = match accepts::proof_unapproved(self.gh, number, head, stale, armed) {
+                    Ok(None) => merge_if_armed(self.gh, pr, head, &slot),
                     Ok(Some(why)) => Ok(Landed::Open(why)),
                     Err(problem) => Err(problem),
                 };
                 match merged {
                     Ok(Landed::Merged(left)) => {
-                        row.verdict = "merged";
+                        row.verdict = MERGED;
                         // The next run lists only open PRs, so it can't retry.
                         for undone in left {
-                            eprintln!("refresh: PR {} merged, but {undone}", pr.number);
-                            verdict = Verdict::Fail;
+                            eprintln!("refresh: PR {number} merged, but {undone}");
+                            self.verdict = Verdict::Fail;
                         }
                     }
                     Ok(Landed::Open(why)) => {
-                        println!("refresh: PR {} stays open, because {why}", pr.number);
+                        println!("refresh: PR {number} stays open, because {why}");
                     }
                     Err(Problem(message)) => {
-                        eprintln!("refresh: PR {} wasn't merged: {message}", pr.number);
-                        verdict = Verdict::Fail;
+                        eprintln!("refresh: PR {number} wasn't merged: {message}");
+                        self.verdict = Verdict::Fail;
                     }
                 }
-                continue;
+                return Ok(());
             }
         }
         // Nothing after this merges, and the proof of `main` can take long.
         drop((slot, turn));
         if proven {
             // Someone pushed after the proof, so its green is on an older head.
-            row.verdict = "proven";
-            continue;
+            row.verdict = PROVEN;
+            return Ok(());
         }
-        eprintln!("refresh: PR {} wasn't proven", pr.number);
-        verdict = Verdict::Fail;
-        // A `prepare` that fails a PR says why on its head. One that was
-        // stopped early, or that refused the PR before the fetch, left no result.
-        let why = match &result {
+        let place = format!("`{LAND_NEEDED}`");
+        if let Some(why) = self.fault(&ended, number, &place, row)
+            && let Err(Problem(message)) = hand_back(self.gh, pr, head, &why)
+        {
+            eprintln!("refresh: PR {number}: {message}");
+        }
+        Ok(())
+    }
+
+    /// Merges the PR with `merge`, which may prove the next handed-over PRs
+    /// with it. A PR that came to wait for the owner is parked, and one that
+    /// fails goes back to a worker.
+    fn take_handed_over(&mut self, handed: &HandOver, row: &mut Row) -> Result<(), Problem> {
+        let number = handed.pr;
+        let (slot, turn) = self.turn(number)?;
+        // The wait for the slot can be long. Since then, the owner can have
+        // taken a PR back, and more can have been handed over.
+        let waiting = match list(self.gh) {
+            Ok(waiting) => waiting,
+            Err(Problem(message)) => {
+                self.stopped(row, message);
+                return Ok(());
+            }
+        };
+        if !waiting
+            .iter()
+            .any(|one| matches!(one, Waiting::HandedOver(now, _) if now == handed))
+        {
+            // If it was handed over again, it has another place.
+            self.done.remove(&number);
+            println!(
+                "refresh: PR {number} is left as it is, because this hand-over of it was taken back"
+            );
+            return Ok(());
+        }
+        self.forget(&waiting);
+        let mut pr = None;
+        let mut batch = Vec::new();
+        for one in &waiting {
+            match one {
+                Waiting::HandedOver(now, open) if now == handed => pr = Some(open.as_ref()),
+                Waiting::HandedOver(now, Some(open))
+                    if self.takes(now.pr) && open.closing_issues.contains(&now.issue) =>
+                {
+                    batch.push(now.pr);
+                }
+                _ => {}
+            }
+        }
+        batch.truncate(merge::JOINING);
+        let Some(pr) = pr.flatten() else {
+            drop((slot, turn));
+            return self.take_closed(handed, row);
+        };
+        let checked = if pr.closing_issues.contains(&handed.issue) {
+            merge::check(self.root, self.gh, number, None)
+        } else {
+            let why = format!("PR {number} doesn't close #{} any more", handed.issue);
+            Ok(Checked::Fails(why))
+        };
+        let seen = match checked {
+            // `merge` rebases it, which can drop what `main` has already.
+            Ok(Checked::Goes(head) | Checked::Conflicts(head)) => head,
+            Ok(Checked::Owner(why)) => {
+                drop(slot);
+                return self.park(handed, pr, &why, &turn, row);
+            }
+            Ok(Checked::Fails(why)) => {
+                drop((slot, turn));
+                eprintln!("refresh: PR {number} can't merge: {why}");
+                self.verdict = Verdict::Fail;
+                row.said.clone_from(&why);
+                let head = current_head(self.root, self.gh, pr).unwrap_or(pr.head.clone());
+                merge::post_gate(self.gh, &head, "failure", &why);
+                self.give_back(handed, &head, &why);
+                return Ok(());
+            }
+            Ok(Checked::Merged) => {
+                row.verdict = MERGED;
+                merge::release(self.gh, "refresh", number, handed.issue);
+                return Ok(());
+            }
+            Err(Problem(message)) => {
+                self.stopped(row, message);
+                return Ok(());
+            }
+        };
+        let ceilings = limit::ceilings_reached();
+        drop(slot);
+        let mut args = vec!["merge".to_string(), number.to_string()];
+        if !batch.is_empty() {
+            let batch: Vec<String> = batch.iter().map(u64::to_string).collect();
+            args.extend(["--batch".to_string(), batch.join(",")]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut passed = self.prove(&args, number, &turn, row)?;
+        let mut ended = self.ended(pr, seen, ceilings);
+        if !passed && !batch.is_empty() && ended.stopped() {
+            // It can have been the batch's proof, which says nothing about
+            // which PR stopped it.
+            println!("refresh: the batch of PR {number} was stopped, so the PR is proven alone");
+            let (alone, ceilings) = (number.to_string(), limit::ceilings_reached());
+            passed = self.prove(&["merge", &alone, "--batch", &alone], number, &turn, row)?;
+            ended = self.ended(pr, ended.head, ceilings);
+        }
+        // Nothing after this merges.
+        drop(turn);
+        let merged = passed || self.gh.armed(number).is_ok_and(|now| now.state == "MERGED");
+        if let Ok(Some((_, said))) = &ended.result {
+            row.said.clone_from(said);
+        }
+        if merged {
+            row.verdict = MERGED;
+            for number in batch {
+                let state = self.gh.armed(number).map(|now| now.state);
+                if state.is_ok_and(|state| state == "MERGED") {
+                    self.done.insert(number);
+                    let mut row = Row::new(number);
+                    row.verdict = MERGED;
+                    self.rows.push(row);
+                }
+            }
+            return Ok(());
+        }
+        if matches!(&ended.result, Ok(Some((state, _))) if state == "success") {
+            row.verdict = PROVEN;
+            self.keeps(
+                number,
+                PLACE,
+                "its proof passed, and GitHub didn't merge it",
+            );
+            return Ok(());
+        }
+        if let Some(why) = self.fault(&ended, number, PLACE, row) {
+            self.give_back(handed, &ended.head, &why);
+        }
+        Ok(())
+    }
+
+    /// Ends the hand-over of a PR that isn't open. A refresh that stopped just
+    /// after a squash leaves such a one.
+    fn take_closed(&mut self, handed: &HandOver, row: &mut Row) -> Result<(), Problem> {
+        let number = handed.pr;
+        match self.gh.armed(number) {
+            Ok(now) if now.state == "MERGED" => match self.gh.pull_request(number) {
+                Ok(pr) if pr.closing_issues.contains(&handed.issue) => {
+                    row.verdict = MERGED;
+                    merge::release(self.gh, "refresh", number, handed.issue);
+                }
+                Ok(_) => {
+                    row.verdict = MERGED;
+                    self.verdict = Verdict::Fail;
+                    let why = format!("it merged, but it doesn't close #{}", handed.issue);
+                    eprintln!("refresh: PR {number}: {why}");
+                    self.end(handed, None, &why);
+                }
+                Err(Problem(message)) => self.stopped(row, message),
+            },
+            Ok(now) if now.state == "CLOSED" => {
+                row.said = "Closed".to_string();
+                self.give_back(handed, &now.head, "it was closed");
+            }
+            Ok(_) => {}
+            Err(Problem(message)) => self.stopped(row, message),
+        }
+        Ok(())
+    }
+
+    /// Hands a PR that only the owner can merge to them, as its worker would:
+    /// `prepare` lists what merging it accepts, or proves it, and its issue
+    /// gets `land-needed`.
+    fn park(
+        &mut self,
+        handed: &HandOver,
+        pr: &OpenPr,
+        why: &str,
+        turn: &Hold,
+        row: &mut Row,
+    ) -> Result<(), Problem> {
+        let number = pr.number;
+        println!("refresh: PR {number} waits for the owner now: {why}");
+        let seen = current_head(self.root, self.gh, pr).unwrap_or(pr.head.clone());
+        let ceilings = limit::ceilings_reached();
+        let args = ["prepare", &number.to_string(), "--thread", &handed.thread];
+        let started = Instant::now();
+        let prepared = in_turn(self.root, &args, turn)?;
+        let took = Some(started.elapsed());
+        if !prepared {
+            row.took = took;
+            let ended = self.ended(pr, seen, ceilings);
+            if let Some(why) = self.fault(&ended, number, PLACE, row) {
+                self.give_back(handed, &ended.head, &why);
+            }
+            return Ok(());
+        }
+        row.verdict = "waits for the owner";
+        let head = current_head(self.root, self.gh, pr).unwrap_or(seen);
+        // One that it didn't prove still shows its place in the queue.
+        match self.gh.status_passed(&head, merge::GATE) {
+            Ok(true) => row.took = took,
+            Ok(false) => merge::post_gate(self.gh, &head, "pending", OWNER_WAIT),
+            Err(_) => {}
+        }
+        let why = format!("it waits for the owner: {why}");
+        self.end(handed, Some(LAND_NEEDED), &why);
+        Ok(())
+    }
+
+    /// Makes the issue available again, and says why on it and on the PR. The
+    /// next claim replaces the status comment, and the PR's comment stays.
+    fn give_back(&mut self, handed: &HandOver, head: &str, why: &str) {
+        self.verdict = Verdict::Fail;
+        let mut text = format!("The refresh couldn't merge this PR: {why}");
+        if self.end(handed, None, why) {
+            text.push_str(
+                "\n\nIts issue isn't handed over any more, so a worker takes it up again on this branch.",
+            );
+        }
+        if let Err(Problem(message)) = say_once(self.gh, handed.pr, head, &text) {
+            eprintln!("refresh: PR {}: {message}", handed.pr);
+        }
+    }
+
+    /// Ends a hand-over, under the lock that claims take. Whether it did.
+    fn end(&mut self, handed: &HandOver, label: Option<&str>, why: &str) -> bool {
+        let ended = lock::claim_slot(self.root)
+            .and_then(|_slot| work::hand_back(self.gh, handed, label, why, work::now_seconds()?));
+        if let Err(Problem(message)) = ended {
+            eprintln!("refresh: PR {}: {message}", handed.pr);
+            self.verdict = Verdict::Fail;
+            return false;
+        }
+        true
+    }
+
+    /// Runs the proof of a PR in its turn, and says which one it is.
+    fn prove(
+        &mut self,
+        args: &[&str],
+        number: u64,
+        turn: &Hold,
+        row: &mut Row,
+    ) -> Result<bool, Problem> {
+        self.proofs += 1;
+        self.count = self.count.max(self.proofs);
+        println!(
+            "refresh: proving PR {number} ({} of {})",
+            self.proofs, self.count
+        );
+        let started = Instant::now();
+        let passed = in_turn(self.root, args, turn);
+        row.took = Some(row.took.unwrap_or_default() + started.elapsed());
+        passed
+    }
+
+    /// What GitHub says of a PR after its proof.
+    fn ended(&self, pr: &OpenPr, seen: String, ceilings: u64) -> Ended {
+        let now = current_head(self.root, self.gh, pr);
+        let head = now.clone().unwrap_or_else(|| seen.clone());
+        let result = read_result(self.gh, &head);
+        Ended {
+            unread: now.is_none() || result.is_err(),
+            seen,
+            head,
+            result,
+            ceilings,
+        }
+    }
+
+    /// Why a PR wasn't proven, when that is the change's fault. Otherwise the
+    /// PR keeps its `place`, and the next run proves it again.
+    fn fault(&mut self, ended: &Ended, number: u64, place: &str, row: &mut Row) -> Option<String> {
+        eprintln!("refresh: PR {number} wasn't proven");
+        self.verdict = Verdict::Fail;
+        // A proof that fails a PR says why on its head. One that was stopped
+        // early, or that refused the PR before the fetch, left no result.
+        let why = match &ended.result {
             Ok(Some((state, said))) if state == "failure" => said.clone(),
             _ => {
-                match &result {
-                    // What `prepare` left may be there, so nothing goes over it.
-                    Err(Problem(message)) => eprintln!("refresh: PR {}: {message}", pr.number),
-                    Ok(_) => merge::post_gate(&gh, &head, "failure", NOT_PROVEN),
+                match &ended.result {
+                    // What the proof left may be there, so nothing goes over it.
+                    Err(Problem(message)) => eprintln!("refresh: PR {number}: {message}"),
+                    Ok(_) => merge::post_gate(self.gh, &ended.head, "failure", NOT_PROVEN),
                 }
-                row.said = NOT_PROVEN.to_string();
                 NOT_PROVEN.to_string()
             }
         };
+        row.said.clone_from(&why);
         if why == merge::MAIN_MOVED {
             println!(
-                "refresh: `main` moved during the proof of PR {}, so the next run proves it again",
-                pr.number
+                "refresh: `main` moved during the proof of PR {number}, so the next run proves it again"
             );
-            continue;
+            return None;
         }
-        // What stops a proof after it passed isn't taken as the change's.
-        // `prepare` pushes only then, or before the proof when it publishes
-        // the compositor's layer, so a head that moved says so even when
-        // GitHub took no status. A head that someone else pushed during the
-        // proof moved too, and nothing proved it. A read that failed may
-        // have hidden either.
-        if why == merge::PROVEN_THEN_STOPPED || head != seen || unread {
-            println!(
-                "refresh: PR {} keeps `{LAND_NEEDED}`, because its proof passed, its head moved, or GitHub didn't say, so the next run proves it again",
-                pr.number
-            );
-            continue;
+        // What stops a proof after it passed isn't taken as the change's. It
+        // pushes only then, or before the proof when it publishes the
+        // compositor's layer, so a head that moved says so even when GitHub
+        // took no status. A head that someone else pushed during the proof
+        // moved too, and nothing proved it. A read that failed may have hidden
+        // either.
+        if why == merge::PROVEN_THEN_STOPPED || ended.head != ended.seen || ended.unread {
+            let because = "its proof passed, its head moved, or GitHub didn't say";
+            return self.keeps(number, place, because);
         }
-        // The kernel picks what to kill from everything under the ceiling,
-        // and `main` can pass once the rest of it has ended.
-        if machine_could_cause(&why) && limit::ceilings_reached() > ceilings {
-            println!(
-                "refresh: PR {} keeps `{LAND_NEEDED}`, because a memory ceiling was reached during its proof, so the next run proves it again",
-                pr.number
-            );
-            continue;
+        // `main` came to say so after this run started, and the next run,
+        // which starts from it, parks the PR.
+        if why == merge::WAITS_FOR_THE_OWNER {
+            return self.keeps(number, place, "it came to wait for the owner");
         }
-        // A machine that can't prove `main` says nothing about the PR.
-        if machine_could_cause(&why) && main_proof.get_or_insert_with(|| prove_main(&root)).is_err()
-        {
-            println!(
-                "refresh: PR {} keeps `{LAND_NEEDED}`, because `main` can't be proven on this machine either",
-                pr.number
-            );
-            continue;
+        if machine_could_cause(&why) {
+            // The kernel picks what to kill from everything under the ceiling,
+            // and `main` can pass once the rest of it has ended.
+            if limit::ceilings_reached() > ended.ceilings {
+                let because = "a memory ceiling was reached during its proof";
+                return self.keeps(number, place, because);
+            }
+            // A machine that can't prove `main` says nothing about the PR.
+            let root = self.root;
+            let main = self.main_proof.get_or_insert_with(|| prove_main(root));
+            if main.is_err() {
+                println!(
+                    "refresh: PR {number} keeps {place}, because `main` can't be proven on this machine either"
+                );
+                return None;
+            }
         }
-        if let Err(Problem(message)) = hand_back(&gh, pr, &head, &why, &waiting) {
-            eprintln!("refresh: PR {}: {message}", pr.number);
-        }
+        Some(why)
     }
-    if let Some(Err(why)) = &main_proof {
-        eprintln!("refresh: `main` can't be proven on this machine: {why}");
+
+    fn keeps(&mut self, number: u64, place: &str, because: &str) -> Option<String> {
+        self.verdict = Verdict::Fail;
+        println!(
+            "refresh: PR {number} keeps {place}, because {because}, so the next run proves it again"
+        );
+        None
     }
-    // A timer starts a run every few minutes, and most find no PR.
-    if !rows.is_empty() {
-        print!("{}", summary(&rows));
+
+    /// An error ended a PR's turn before its proof, so the PR keeps its place.
+    fn stopped(&mut self, row: &mut Row, message: String) {
+        eprintln!("refresh: PR {}: {message}", row.number);
+        row.said = message;
+        self.verdict = Verdict::Fail;
     }
-    Ok(verdict)
 }
 
 /// What `merge_if_armed` did with a proven PR.
@@ -299,14 +790,17 @@ fn merge_if_armed(gh: &Gh, pr: &OpenPr, head: &str, slot: &Hold) -> Result<Lande
     Ok(Landed::Merged(left))
 }
 
-/// The open issues that have `land-needed`.
-fn land_needed(gh: &Gh) -> Result<BTreeSet<u64>, Problem> {
-    Ok(gh
-        .open_issues()?
-        .into_iter()
-        .filter(|issue| issue.labels.iter().any(|label| label == LAND_NEEDED))
+fn has(issue: &OpenIssue, label: &str) -> bool {
+    issue.labels.iter().any(|have| have == label)
+}
+
+/// Those of the open `issues` that have `land-needed`.
+fn land_needed(issues: &[OpenIssue]) -> BTreeSet<u64> {
+    issues
+        .iter()
+        .filter(|issue| has(issue, LAND_NEEDED))
         .map(|issue| issue.number)
-        .collect())
+        .collect()
 }
 
 /// Whether the PR closes one of these issues.
@@ -320,7 +814,7 @@ fn closes_one(pr: &OpenPr, issues: &BTreeSet<u64>) -> bool {
 /// armed it.
 fn changed(gh: &Gh, pr: &OpenPr) -> Result<Result<i64, String>, Problem> {
     let armed = accepts::approval(&gh.armed(pr.number)?);
-    if armed.is_ok() && !closes_one(pr, &land_needed(gh)?) {
+    if armed.is_ok() && !closes_one(pr, &land_needed(&gh.open_issues()?)) {
         return Ok(Err(format!("its issue no longer has `{LAND_NEEDED}`")));
     }
     Ok(armed)
@@ -329,13 +823,7 @@ fn changed(gh: &Gh, pr: &OpenPr) -> Result<Result<i64, String>, Problem> {
 /// Lets the dispatcher restart the PR's issue, and tells the PR why, once for
 /// each head. The comment comes last, so it says only what was done. Its
 /// auto-merge stays armed, so the owner's approval stands for the fix.
-fn hand_back(
-    gh: &Gh,
-    pr: &OpenPr,
-    head: &str,
-    why: &str,
-    waiting: &BTreeSet<u64>,
-) -> Result<(), Problem> {
+fn hand_back(gh: &Gh, pr: &OpenPr, head: &str, why: &str) -> Result<(), Problem> {
     let mut failed = Vec::new();
     let mut unlabel = |number: u64| match gh.remove_label(number, LAND_NEEDED) {
         Ok(()) => true,
@@ -345,35 +833,23 @@ fn hand_back(
         }
     };
     unlabel(pr.number);
-    let issues: Vec<u64> = pr
-        .closing_issues
-        .iter()
-        .copied()
-        .filter(|n| waiting.contains(n))
-        .collect();
     // Every issue gets a try, so this doesn't stop at the first failure.
-    let unlabeled = issues
+    let unlabeled = pr
+        .closing_issues
         .iter()
         .map(|n| unlabel(*n))
         .filter(|done| !done)
         .count()
         == 0;
-    let mark = format!("<!-- refresh {head} -->");
-    let commented = gh.comment_bodies(pr.number).and_then(|bodies| {
-        if bodies.contains(&mark) {
-            return Ok(());
-        }
-        let issue = if unlabeled {
-            format!("Its issue no longer has `{LAND_NEEDED}`, so a worker takes it up again. ")
-        } else {
-            String::new()
-        };
-        let body = format!(
-            "The refresh couldn't prove this PR: {why}\n\n{issue}Auto-merge stays armed, and the refresh merges the PR once its fix is proven.\n\n{mark}\n"
-        );
-        gh.comment_on_pr(pr.number, &body)
-    });
-    if let Err(Problem(message)) = commented {
+    let issue = if unlabeled {
+        format!("Its issue no longer has `{LAND_NEEDED}`, so a worker takes it up again. ")
+    } else {
+        String::new()
+    };
+    let text = format!(
+        "The refresh couldn't prove this PR: {why}\n\n{issue}Auto-merge stays armed, and the refresh merges the PR once its fix is proven."
+    );
+    if let Err(Problem(message)) = say_once(gh, pr.number, head, &text) {
         failed.push(message);
     }
     if failed.is_empty() {
@@ -383,7 +859,20 @@ fn hand_back(
     }
 }
 
+/// Comments on a PR, once for each head.
+fn say_once(gh: &Gh, number: u64, head: &str, text: &str) -> Result<(), Problem> {
+    let mark = format!("<!-- refresh {head} -->");
+    if gh.comment_bodies(number)?.contains(&mark) {
+        return Ok(());
+    }
+    gh.comment_on_pr(number, &format!("{text}\n\n{mark}\n"))
+}
+
 const NOT_PROVEN: &str = "Not proven";
+/// What a PR that a refresh parked for the owner shows until it is proven.
+const OWNER_WAIT: &str = "Waiting: the owner";
+/// What a handed-over PR keeps when the next run proves it again.
+const PLACE: &str = "its place";
 /// How long `refresh` waits before reading a lagging commit status again.
 const STATUS_AGAIN: Duration = Duration::from_secs(2);
 /// How many extra reads `refresh` makes while GitHub's status still lags.
@@ -433,6 +922,10 @@ fn machine_could_cause(why: &str) -> bool {
         || why == NOT_PROVEN
 }
 
+/// The verdict of a PR that merged, and of one that only its proof passed.
+const MERGED: &str = "merged";
+const PROVEN: &str = "proven";
+
 /// What happened to one PR, as a row of the run's summary.
 struct Row {
     number: u64,
@@ -441,6 +934,17 @@ struct Row {
     said: String,
     /// How long its proof took, if it ran one.
     took: Option<Duration>,
+}
+
+impl Row {
+    fn new(number: u64) -> Row {
+        Row {
+            number,
+            verdict: "not proven",
+            said: String::new(),
+            took: None,
+        }
+    }
 }
 
 /// A Markdown table with a row per PR, which ends the run's output.
@@ -627,19 +1131,17 @@ pub fn this_program() -> Result<PathBuf, Problem> {
     env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))
 }
 
-/// Its own process, so that one PR's timeout or crash ends only that PR. It
-/// runs in the refresh's `turn`, with no thread, so it proves a PR that waits
-/// for the owner. It keeps the budgets of a record at the tip of the branch.
-/// A PR that waits has none, because the worker's `prepare` didn't prove it,
-/// so its bench runs.
-fn prepare(root: &Path, number: u64, turn: &Hold) -> Result<bool, Problem> {
+/// Runs a proof in the refresh's `turn`, as `prepare` or `merge` with `args`.
+/// It is a process of its own, so that one PR's timeout or crash ends only
+/// that PR.
+fn in_turn(root: &Path, args: &[&str], turn: &Hold) -> Result<bool, Problem> {
     let mut command = Command::new(this_program()?);
     turn.pass_turn_to(&mut command);
     let status = command
-        .args(["prepare", &number.to_string(), "--keep-budgets"])
+        .args(args)
         .current_dir(root)
         .status()
-        .map_err(|e| Problem(format!("couldn't start `prepare`: {e}")))?;
+        .map_err(|e| Problem(format!("couldn't start `{}`: {e}", args.join(" "))))?;
     Ok(status.success())
 }
 

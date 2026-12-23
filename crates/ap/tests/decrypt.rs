@@ -1445,10 +1445,7 @@ const INSIDE: &str = "AP_DECRYPT_TEST_INSIDE";
 /// pass, and returns false.
 fn inside(test: &str) -> bool {
     if std::env::var_os(INSIDE).is_some() {
-        let up = Command::new("ip")
-            .args(["link", "set", "lo", "up"])
-            .status();
-        assert!(up.as_ref().is_ok_and(|up| up.success()), "{up:?}");
+        ip(&["link", "set", "lo", "up"]);
         return true;
     }
     let output = Command::new("unshare")
@@ -1466,6 +1463,12 @@ fn inside(test: &str) -> bool {
     );
     assert!(output.status.success(), "{:?}", output.status);
     false
+}
+
+/// Runs `ip` with `args`, which must succeed.
+fn ip(args: &[&str]) {
+    let ran = Command::new("ip").args(args).status();
+    assert!(ran.as_ref().is_ok_and(|ran| ran.success()), "{ran:?}");
 }
 
 /// An echo for UDP on this host's loopback, on `port`, or on any port if it
@@ -1823,13 +1826,7 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
     // after `ip` ends, but a route is there at once.
     std::fs::write("/proc/sys/net/ipv6/ip_nonlocal_bind", "1").unwrap();
     for address in V6.into_iter().chain([V4]) {
-        let added = Command::new("ip")
-            .args(["route", "add", "local", &address.to_string(), "dev", "lo"])
-            .status();
-        assert!(
-            added.as_ref().is_ok_and(|added| added.success()),
-            "{added:?}"
-        );
+        ip(&["route", "add", "local", &address.to_string(), "dev", "lo"]);
     }
 
     // The IPv6 addresses don't answer, so IPv4 gets its turn after 250
@@ -1856,10 +1853,13 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
     assert!(queued(&earlier));
     drop((raced, earlier, later));
 
-    // Nothing listens on the first address, which refuses, so the next gets
-    // its turn at once.
+    // The rules refuse loopback, so it gets no turn, although it would
+    // answer. Nothing listens on the next address, which refuses, so the
+    // last gets its turn at once.
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let _refused = listening(loopback);
     let answering = listening(V4);
-    assert!(Raced::new(&[V6[0], V4]).opens());
+    assert!(Raced::new(&[loopback, V6[0], V4]).opens());
     assert!(queued(&answering));
 }
 

@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::linted::{Scratch, lines, printed};
+use common::linted::{Scratch, printed};
 
 const MESSY: &str = "agent  claude   \n\n\n\nshare\t./out rw\n";
 const TIDY: &str = "AGENT claude\n\nSHARE ./out rw\n";
@@ -234,10 +234,13 @@ fn an_error_that_depends_on_another_file_is_not_reported() {
             "Agentfile",
             "agent claude\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n",
         ),
-        ("Agentfile.lock", "not a lockfile\n"),
         ("broken/SKILL.md", "# No front matter\n"),
     ]);
-    assert_eq!(scratch.ap(&["build"]).status.code(), Some(1));
+    let errors = printed(&scratch.ap(&["build"]), 1);
+    assert_eq!(lines_of(&errors), [2, 3, 4], "{errors:?}");
+    scratch.write(&[("Agentfile.lock", "not a lockfile\n")]);
+    let errors = printed(&scratch.ap(&["build"]), 1);
+    assert!(errors[0].contains("Agentfile.lock"), "{errors:?}");
     assert_eq!(printed(&scratch.ap(&["fmt"]), 0), Vec::<String>::new());
     assert_eq!(
         fs::read_to_string(scratch.agent().join("Agentfile")).unwrap(),
@@ -267,7 +270,7 @@ fn the_directory_of_the_agentfile_names_the_destination_of_dot() {
         assert!(errors[0].starts_with(&start), "{args:?}: {errors:?}");
         for command in ["lint", "check"] {
             let args = [&[command], &args[1..]].concat();
-            assert_eq!(lines(&scratch.ap_in(dir, &args)), errors, "{args:?}");
+            assert_eq!(printed(&scratch.ap_in(dir, &args), 1), errors, "{args:?}");
         }
         assert_eq!(
             fs::read_to_string(reserved.join("Agentfile")).unwrap(),

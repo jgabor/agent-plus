@@ -1846,7 +1846,9 @@ impl Lines {
 
 /// Every error in the text of the Agentfile `source`, from the directory
 /// `context`, in line order: those that `ap build` finds without reading
-/// another file. A `SEAL` isn't one, because `ap` is what lacks it.
+/// another file. A `SEAL` isn't one, because `ap` is what lacks it. A
+/// `PERMISSIONS` rule outside every share is left to [`plan`], which knows
+/// whether each share is a directory.
 pub fn text_errors(source: &str, context: &Path) -> Vec<Error> {
     let (instructions, errors) = agentfile::parse_lines(source, ap::adapter::reserved);
     with_line_errors(&instructions, errors, &directory_name(context))

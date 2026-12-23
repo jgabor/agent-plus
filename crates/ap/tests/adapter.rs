@@ -2896,6 +2896,10 @@ fn opencode_gets_the_images_servers_at_every_start() {
 
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
+// spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
+// spec(Run under OpenCode): A new run sends no prompt that is only white space.
+// spec(Run under OpenCode): As in a resumed run, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
+// spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // This is the adapter's share: OpenCode loads the plugin from a directory
@@ -2933,8 +2937,9 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     }
 
     // `prepare_run` installs `first_prompt` only for a new interactive run with
-    // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and
-    // `keep_alive` alone otherwise. Every variant disables `keepAliveTimeout`.
+    // `MODEL` and a prompt that OpenCode's input takes, `session_prompt` for one
+    // that it doesn't and when resuming with a prompt, and `keep_alive`
+    // alone otherwise. Every variant disables `keepAliveTimeout`.
     let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
         let source = format!("AGENT opencode\n{model_line}");
@@ -2989,12 +2994,45 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         fresh_argv.last().map(Vec::as_slice),
         Some(&b"--prompt=hi"[..])
     );
-    for model in [Some("a/b"), None] {
-        let resumed = prepare(model, Taking::Interactive, true, Some(b"hi"));
+    for (given, typed) in [
+        ("one\r\ntwo\rthree\n", "one\ntwo\nthree\n"),
+        ("look at @src", "look at @src "),
+        ("@src\r\n", "@src\n"),
+        ("@src here", "@src here"),
+        ("me@src /own", "me@src /own"),
+    ] {
+        let prepared = prepare(
+            Some("a/b"),
+            Taking::Interactive,
+            false,
+            Some(given.as_bytes()),
+        );
         assert_eq!(
-            plugin_of(&resumed),
-            Some(opencode::resume_prompt(b"hi").as_slice()),
-            "{model:?}"
+            prepared.adapter_prompt.as_deref(),
+            Some(typed.as_bytes()),
+            "{given:?}"
+        );
+        assert_eq!(
+            plugin_of(&prepared),
+            Some(opencode::first_prompt(typed.as_bytes()).as_slice()),
+            "{given:?}"
+        );
+    }
+    for (model, resume, prompt) in [
+        (Some("a/b"), true, "hi"),
+        (None, true, "hi"),
+        (Some("a/b"), false, "/own"),
+        (None, false, "/own a\r\n@b"),
+        (Some("a/b"), false, "exit"),
+        (None, false, " quit\n"),
+        (None, true, " \r\n"),
+        (None, false, ":q"),
+    ] {
+        let prepared = prepare(model, Taking::Interactive, resume, Some(prompt.as_bytes()));
+        assert_eq!(
+            plugin_of(&prepared),
+            Some(opencode::session_prompt(prompt.as_bytes()).as_slice()),
+            "{model:?} {prompt:?}"
         );
         let argv = adapter::finish_argv(
             vec![
@@ -3004,24 +3042,30 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
             &settings_for(model),
             "notes",
             "/home/agent",
-            true,
-            resumed.adapter_prompt.as_deref(),
+            resume,
+            prepared.adapter_prompt.as_deref(),
         );
         assert!(
             argv.iter()
-                .any(|arg| arg == opencode::RESUME_SESSION.as_bytes()),
-            "{model:?}: {argv:?}"
+                .any(|arg| arg == opencode::PROMPT_SESSION.as_bytes()),
+            "{model:?} {prompt:?}: {argv:?}"
         );
         assert!(
             !argv.iter().any(|arg| arg.starts_with(b"--prompt=")),
-            "{model:?}: {argv:?}"
+            "{model:?} {prompt:?}: {argv:?}"
         );
     }
+    let word = prepare(None, Taking::Interactive, false, Some(b"exit\r\n"));
+    assert_eq!(word.adapter_prompt.as_deref(), Some(&b"exit\n"[..]));
+    assert_eq!(
+        plugin_of(&word),
+        Some(opencode::session_prompt(b"exit\n").as_slice())
+    );
     let keep_alive = opencode::keep_alive();
     for (name, script) in [
         ("keep_alive", keep_alive.as_slice()),
         ("first_prompt", opencode::first_prompt(b"hi").as_slice()),
-        ("resume_prompt", opencode::resume_prompt(b"hi").as_slice()),
+        ("session_prompt", opencode::session_prompt(b"hi").as_slice()),
     ] {
         let text = std::str::from_utf8(script).unwrap();
         assert!(text.contains("server.keepAliveTimeout = 0"), "{name}");
@@ -3032,6 +3076,8 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, Taking::Interactive, true, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, None),
+        (Some("a/b"), Taking::Interactive, false, Some(&b" \n"[..])),
+        (None, Taking::Interactive, false, Some(&b"\r\n"[..])),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
         (None, Taking::Headless, true, Some(&b"hi"[..])),
     ] {
@@ -3789,14 +3835,15 @@ fn opencode_start_matches_golden() {
 }
 
 /// A stand-in for `opencode`. It adds the arguments of each `api` to `asked`
-/// beside it, and lists the sessions in `list`, or fails as `api` does when
-/// that is missing. Any other start prints its arguments.
+/// beside it, and answers with `list` where it lists or creates sessions, or
+/// fails as `api` does when that is missing. Any other start prints its
+/// arguments.
 const STAND_IN: &str = r#"#!/bin/sh
 cd "${0%/*}" || exit
 [ "$1" = api ] || { printf '%s\n' "$@"; exit; }
 printf '%s\n' "$@" >> asked
 [ -e list ] || { echo 'opencode: broken' >&2; exit 7; }
-[ "$3" != session.list ] || cat list
+case $3 in session.list | session.create) cat list ;; esac
 "#;
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
@@ -3976,8 +4023,39 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     );
     assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_late\n");
 
+    // A new session gets its agent as OpenCode creates it, and nothing after.
+    let created = r#"{"data":{"id":"ses_new","agent":"plan","title":"\"id\":\"ses_0\""}}"#;
+    let create = |list| {
+        let argv = [program, "--standalone"].map(str::to_owned).to_vec();
+        let mut argv = opencode::create(argv, Mode::Read);
+        let file = argv.iter_mut().find(|one| *one == opencode::PROMPT_SESSION);
+        *file.unwrap() = session_file.to_str().unwrap().to_owned();
+        let ran = run(argv, list, None);
+        let asked = fs::read_to_string(root.join("asked")).unwrap();
+        assert_eq!(
+            asked,
+            "api\n--standalone\nsession.create\n--data\n{\"agent\":\"plan\"}\n"
+        );
+        ran
+    };
+    let started = "--session\nses_new\n--standalone\n".to_owned();
+    assert_eq!(create(Some(created)), (Some(0), started, String::new()));
+    assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_new\n");
+    for (list, status, says) in [
+        (
+            Some("a new kind of answer"),
+            125,
+            "ap: can't read OpenCode's new session\n",
+        ),
+        (None, 7, "opencode: broken\n"),
+    ] {
+        let expected = (Some(status), String::new(), says.to_owned());
+        assert_eq!(create(list), expected);
+        assert!(!session_file.exists());
+    }
+
     let prompt = "/greet \"hi\"\nexit";
-    let plugin = String::from_utf8(opencode::resume_prompt(prompt.as_bytes())).unwrap();
+    let plugin = String::from_utf8(opencode::session_prompt(prompt.as_bytes())).unwrap();
     let mut lines = plugin.lines();
     let given = lines
         .next()
@@ -3991,7 +4069,7 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     let file = lines.next().unwrap().strip_prefix("const file = ").unwrap();
     assert_eq!(
         json::parse(file),
-        Some(json::Value::String(opencode::RESUME_SESSION.to_owned()))
+        Some(json::Value::String(opencode::PROMPT_SESSION.to_owned()))
     );
 }
 

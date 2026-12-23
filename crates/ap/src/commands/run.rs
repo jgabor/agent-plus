@@ -157,6 +157,7 @@ use ap::output;
 use ap::paths::{self, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
+use ap::store::{Image, called};
 use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -1294,16 +1295,17 @@ fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, 
 }
 
 /// What each `ap attach --gui` gets of the run's `screens`: a screen for
-/// its window. With none, it is told why: the agent `agent` has the tier
-/// `os`, which has no desktop.
-fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
+/// its window. With none, it is told why: the image that `name` names has the
+/// tier `os`, which has no desktop.
+fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
     let Some(screens) = screens else {
         let refused = match os {
             // No window opens on macOS yet.
             Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
             Os::Minimal | Os::Standard => format!(
-                "`ap attach --gui` needs `OS {}`, and agent {agent} has `OS {}`",
+                "`ap attach --gui` needs `OS {}`, and {} has `OS {}`",
                 Os::Desktop.name(),
+                called(name),
                 os.name()
             ),
         };
@@ -2285,9 +2287,10 @@ impl KeptHome {
 fn only_one(root: &Path, agent: &str, line: &str) -> Error {
     let runs = ::store::Runs::new(root);
     let active = super::rm::runs_where(&runs, agent, |run| runs.active(run));
+    let agent = called(agent);
     let other = match active.ok().and_then(|active| active.into_iter().next()) {
-        Some(run) => format!("run {run} of agent {agent}"),
-        None => format!("another run of agent {agent}"),
+        Some(run) => format!("run {run} of {agent}"),
+        None => format!("another run of {agent}"),
     };
     Error::Failed(format!(
         "{other} is active, and only one run of an agent with {line} can be active at a time"
@@ -2320,37 +2323,45 @@ fn failed_with_prefix(message: String) -> Error {
     Error::Failed(message.to_owned())
 }
 
-/// Everything the run needs before its VM starts.
+/// Your home, if `HOME` gives one, and the store's root.
+#[derive(Clone)]
+struct Places {
+    home: Option<PathBuf>,
+    root: PathBuf,
+}
+
+impl Places {
+    /// Reads them from this process's environment.
+    fn read() -> Result<Places, Error> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let root = ap::store::default_root(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            home.as_deref().map(Path::as_os_str),
+        )
+        .ok_or_else(|| {
+            Error::Failed(
+                "HOME isn't an absolute path, so there's no place for the store".to_owned(),
+            )
+        })?;
+        Ok(Places { home, root })
+    }
+}
+
+/// Everything the run of the agent that `args` names needs before its VM
+/// starts.
 fn start(args: &Args) -> Result<Prepared, Error> {
+    start_image(args, || {
+        let places = Places::read()?;
+        let image = local(args, &places)?;
+        Ok((places, image))
+    })
+}
+
+/// The image of the agent that `args` names. SPEC.md's Run: a path is built
+/// as `ap build` builds it, then run by the name the build gives it. A session
+/// names its agent.
+fn local(args: &Args, Places { home, root }: &Places) -> Result<Image, Error> {
     let fail = |message: String| Error::Failed(message);
-    if let Some(flag) = args.not_built {
-        return Err(fail(format!("`ap run {flag}` is not built yet")));
-    }
-    // SPEC.md's Run, under **Desktop**: on Linux, the window needs a
-    // Wayland socket.
-    #[cfg(target_os = "linux")]
-    if args.gui && ap::window::find_socket().is_err() {
-        return Err(fail(
-            "`ap run --gui` needs a Wayland socket, and this session has none".to_owned(),
-        ));
-    }
-    let typed = match &args.shares[..] {
-        [] => None,
-        [only] => Some(only),
-        _ => {
-            return Err(fail("`ap run --share` can appear only once".to_owned()));
-        }
-    };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let root = ap::store::default_root(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        home.as_deref().map(Path::as_os_str),
-    )
-    .ok_or_else(|| {
-        fail("HOME isn't an absolute path, so there's no place for the store".to_owned())
-    })?;
-    // SPEC.md's Run: a path is built as `ap build` builds it, then run by
-    // the name the build gives it. A session names its agent.
     let name = match args.agent.as_bytes().strip_prefix(b"~/") {
         _ if args.session || !is_path(&args.agent) => args.agent.to_string_lossy().into_owned(),
         None => rebuild(PathBuf::from(&args.agent), args)?,
@@ -2375,19 +2386,69 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if !::store::valid_name(&name) {
         return Err(missing());
     }
-    let record = ::store::Agents::new(&root)
+    ::store::Agents::new(root)
         .get(&name)
         .map_err(|error| fail(error.to_string()))?
-        .ok_or_else(missing)?;
+        .map(Image::local)
+        .ok_or_else(missing)
+}
 
-    let instructions = ap::store::declared(&record).map_err(fail)?;
+/// Everything a run of the image that `find` finds needs before its VM
+/// starts. It finds the image only once `args` can start a run, because that
+/// can take a build. The store must already hold the image's layers.
+fn start_image(
+    args: &Args,
+    find: impl FnOnce() -> Result<(Places, Image), Error>,
+) -> Result<Prepared, Error> {
+    let fail = |message: String| Error::Failed(message);
+    if let Some(flag) = args.not_built {
+        return Err(fail(format!("`ap run {flag}` is not built yet")));
+    }
+    // SPEC.md's Run, under **Desktop**: on Linux, the window needs a
+    // Wayland socket.
+    #[cfg(target_os = "linux")]
+    if args.gui && ap::window::find_socket().is_err() {
+        return Err(fail(
+            "`ap run --gui` needs a Wayland socket, and this session has none".to_owned(),
+        ));
+    }
+    let typed = match &args.shares[..] {
+        [] => None,
+        [only] => Some(only),
+        _ => {
+            return Err(fail("`ap run --share` can appear only once".to_owned()));
+        }
+    };
+    let (Places { home, root }, image) = &find()?;
+    let record = &image.record;
+    let name = &record.name;
+    let agent = called(name);
+    let instructions = ap::store::declared(record).map_err(fail)?;
     let unreadable = |errors: Vec<agentfile::Error>| {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
-        fail(format!("agent {name} can't run: {}", messages.join("; ")))
+        fail(format!("{agent} can't run: {}", messages.join("; ")))
     };
+    let files = Files::read(&instructions).map_err(unreadable)?;
+    let home_dir = home.clone().unwrap_or_default();
+    let check = || {
+        let approver = approval::Approver::from(args.approve.as_deref());
+        let by = (approver, args.session);
+        check_shares(root, image, &instructions, &files.share, &home_dir, by)
+    };
+    // No build here approved the secrets of an image with no local Agentfile,
+    // so you do before `ap` reads one, which can run its command.
+    let approved = match image.is_elsewhere() {
+        true => Some(check()?),
+        false => None,
+    };
+    // Its session would have to wait for its client here, which no command
+    // needs yet.
+    if let Some((_, Some(pending))) = &approved {
+        return Err(fail(pending.refused()));
+    }
     // SPEC.md's SECRET: each value comes from the host environment variable
     // of the secret's name, or else from its command, once for each name,
-    // and a run without one fails before it asks anything else.
+    // and a built agent's run without one fails before it asks anything.
     let secrets = Secrets::read(&instructions).map_err(unreadable)?;
     let mut given = Vec::new();
     let mut hidden = Vec::new();
@@ -2421,7 +2482,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         Some(auth) => {
             let method = auth.name();
             let sign_in = ap::adapter::sign_in(harness, settings.provider(), auth)
-                .ok_or_else(|| fail(format!("agent {name} can't run: `AUTH {method}`")))?;
+                .ok_or_else(|| fail(format!("{agent} can't run: `AUTH {method}`")))?;
             let variable = sign_in.variable;
             let value =
                 super::secret::value(variable, &format!("`AUTH {method}`")).map_err(fail)?;
@@ -2443,24 +2504,17 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             }
         }
     }
-    let files = Files::read(&instructions).map_err(unreadable)?;
     let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
     let (sessions, keeps_home) = (kept(State::Sessions), kept(State::Home));
     if args.resume && !sessions && !keeps_home {
         return Err(fail(format!(
-            "agent {name} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
+            "{agent} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
         )));
     }
-    let home_dir = home.clone().unwrap_or_default();
-    let approver = approval::Approver::from(args.approve.as_deref());
-    let (checked, pending) = check_shares(
-        &root,
-        &record,
-        &instructions,
-        &files.share,
-        &home_dir,
-        (approver, args.session),
-    )?;
+    let (checked, pending) = match approved {
+        Some(approved) => approved,
+        None => check()?,
+    };
     let mut roots = Vec::new();
     for (share, (host, directory)) in files.share.iter().zip(&checked) {
         let shown = format!("`SHARE {}`", agentfile::print_argument(&share.source));
@@ -2490,11 +2544,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             rules: Vec::new(),
         });
     }
-    let context_name = Path::new(&record.directory)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let placed = GuestPath::read(&instructions, context_name).map_err(unreadable)?;
+    let placed =
+        GuestPath::read(&instructions, ap::store::directory_name(record)).map_err(unreadable)?;
     // Each share's guest path, in share order.
     let mut shares: Vec<String> = (files.share.iter())
         .map(|share| {
@@ -2568,7 +2619,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let calls = policy.allows_any();
     if args.gui && settings.os != Os::Desktop {
         return Err(fail(format!(
-            "`ap run --gui` needs `OS {}`, and agent {name} has `OS {}`",
+            "`ap run --gui` needs `OS {}`, and {agent} has `OS {}`",
             Os::Desktop.name(),
             settings.os.name()
         )));
@@ -2577,7 +2628,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if let Some(path) = &args.record {
         if settings.os != Os::Desktop {
             return Err(fail(format!(
-                "`ap run --record` needs `OS {}`, and agent {name} has `OS {}`",
+                "`ap run --record` needs `OS {}`, and {agent} has `OS {}`",
                 Os::Desktop.name(),
                 settings.os.name()
             )));
@@ -2713,7 +2764,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .find_map(|layer| ap::lock::labeled_version(&layer.instruction, harness))
         .ok_or_else(|| {
             let shown = ap::adapter::name(harness);
-            fail(format!("agent {name} has no {shown} layer"))
+            fail(format!("{agent} has no {shown} layer"))
         })?;
     // The adapter's variables come after `ENV`'s, so they win.
     for (key, value) in ap::adapter::environment(&settings, version) {
@@ -2748,12 +2799,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // so `ap rm` and rebuilds wait, and never remove the state it serves,
     // find the run finished, or free a layer it is about to read.
     let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
-    let held_layers = ::store::Agents::new(&root)
-        .hold_layers(&name, &digests)
+    let held_layers = ::store::Agents::new(root)
+        .hold_layers(name, &digests)
         .map_err(|error| fail(format!("can't read the agent: {error}")))?
         .ok_or_else(|| {
             fail(format!(
-                "agent {name} was removed or rebuilt while the run started"
+                "{agent} was removed or rebuilt while the run started"
             ))
         })?;
     // The sign-in, the history, and the home aren't part of the harness's
@@ -2774,7 +2825,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                     (names.iter()).map(|name| CString::new(*name).map_err(io::Error::other));
                 let names = names.collect::<io::Result<_>>();
                 let mode = names.and_then(|names| share::Names::new(names, ()));
-                let mut host = ap::store::login(&root, &name, named);
+                let mut host = ap::store::login(root, name, named);
                 if sign_in_shares > 1 {
                     let sub = kept
                         .path
@@ -2791,18 +2842,18 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
-                let host = ap::store::sessions(&root, &name, named, started_in.as_deref());
+                let host = ap::store::sessions(root, name, named, started_in.as_deref());
                 ("sessions", host, Ok(share::Mode::State))
             }
             Keeps::Home(left_out) => {
-                let host = ap::store::home(&root, &name);
+                let host = ap::store::home(root, name);
                 if let Ok(host) = &host {
-                    kept_home = Some(KeptHome::hold(&root, &name, host, left_out)?);
+                    kept_home = Some(KeptHome::hold(root, name, host, left_out)?);
                     // Each `REPO` line has one layer, in the lines' order.
                     let digests = (record.layers.iter())
                         .filter(|layer| layer.instruction.starts_with("REPO "))
                         .map(|layer| layer.digest.clone());
-                    ap::pending::settle(&root, &name, repos.iter().cloned().zip(digests).collect())
+                    ap::pending::settle(root, name, repos.iter().cloned().zip(digests).collect())
                         .map_err(|error| fail(format!("can't keep the agent's home: {error}")))?;
                 }
                 let work = CString::new(guest::share::WORK).map_err(io::Error::other);
@@ -2835,7 +2886,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         (record.layers.iter().rev())
             .find(|layer| layer.instruction == super::build::CONFIGURATION)
             .map(|layer| {
-                let mut image = ::store::Layers::new(&root).open(&layer.digest)?;
+                let mut image = ::store::Layers::new(root).open(&layer.digest)?;
                 erofs::read_file(&mut image, path.as_bytes())
             })
             .transpose()
@@ -2858,7 +2909,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         directory: &directory,
         workspace: &directories,
         env: &env,
-        root: &root,
+        root,
         layers: &record.layers,
         prompt_path: super::build::PROMPT,
         configured: &configured,
@@ -2906,12 +2957,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // the guest.
     if let Some(None) = active {
         return Err(match (session_lock, args.resume) {
-            (SessionLock::Agent(line), _) => only_one(&root, &name, line),
+            (SessionLock::Agent(line), _) => only_one(root, name, line),
             (_, true) => fail(format!(
-                "another run of agent {name} is active in {directory}, so its session can't be resumed"
+                "another run of {agent} is active in {directory}, so its session can't be resumed"
             )),
             (SessionLock::Directory(who), false) => fail(format!(
-                "another run of agent {name} is active in {directory}, and only one run of {who} \
+                "another run of {agent} is active in {directory}, and only one run of {who} \
                  can use a session history at a time"
             )),
             (SessionLock::Shared, false) => unreachable!("a shared lock never blocks"),
@@ -2923,11 +2974,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             let latest = ap::adapter::latest_session(harness, &history.join("tree"), &directory);
             let latest = latest
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
-                .ok_or_else(|| {
-                    fail(format!(
-                        "agent {name} has no session in {directory} to resume"
-                    ))
-                })?;
+                .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
             Some(latest)
         }
         (true, SessionResume::Host, None) => unreachable!("a run that resumes keeps sessions"),
@@ -2955,7 +3002,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let argv = ap::adapter::finish_argv(
         argv,
         &settings,
-        &name,
+        name,
         &directory,
         args.resume,
         prepared.adapter_prompt.as_deref(),
@@ -3004,14 +3051,19 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let network = ap::network::arguments(reserved.hosts, &merged);
     let injection = Injection::new(settings.agent.harness, hidden);
     let model_lock = ModelLock {
-        directory: PathBuf::from(&record.directory),
+        // An image with no local Agentfile has no lockfile here, even if its
+        // builder's directory is one here too.
+        directory: match image.is_elsewhere() {
+            true => PathBuf::new(),
+            false => PathBuf::from(&record.directory),
+        },
         harness: settings.agent.harness,
         configured: settings.model.clone(),
     };
     let ports = bind_ports(&files.port, ap::listen_on_loopback).map_err(fail)?;
     Ok((
-        name,
-        root,
+        name.clone(),
+        root.clone(),
         (layers, held_layers),
         roots,
         (start, driver),
@@ -3154,27 +3206,33 @@ fn harness_argv<'a>(
 /// share order.
 type Resolved = Vec<(HostPath, bool)>;
 
+/// The instructions whose grants only a build uses.
+const BUILD_ONLY: [&str; 5] = ["ADD", "REPO", "PLUGIN", "SKILL", "MCP"];
+
 /// Checks each `SHARE` again, as SPEC.md's SHARE and Grants sections say a
 /// run does: a relative source needs the build context to be where it was,
 /// every source must still exist and be the kind it was at build time, and
 /// what it resolves to now must be approved by `approver`, or, for a
-/// `session`, by its client. It returns the shares as [`Resolved`], with
-/// what a session's client must approve before its VM starts.
+/// `session`, by its client. An image with no local Agentfile has no build
+/// context, so each of its shares is a grant, and its other grants must be
+/// approved here too. It returns the shares as [`Resolved`], with what a
+/// session's client must approve before its VM starts.
 fn check_shares(
     root: &Path,
-    record: &::store::Agent,
+    image: &Image,
     instructions: &[Instruction],
     shares: &[Share],
     home: &Path,
     (approver, session): (approval::Approver, bool),
 ) -> Result<(Resolved, Option<approval::Shares>), Error> {
     let fail = |message: String| Error::Failed(message);
-    // With no shares, nothing widens, but a file must still list the run's
-    // grants.
-    if shares.is_empty() && matches!(approver, approval::Approver::Terminal) {
+    // With no shares, nothing widens what a build approved, but a file must
+    // still list the run's grants.
+    let elsewhere = image.is_elsewhere();
+    if shares.is_empty() && !elsewhere && matches!(approver, approval::Approver::Terminal) {
         return Ok((Vec::new(), None));
     }
-    let context = Path::new(&record.directory);
+    let context = image.context.as_path();
     let relative =
         |source: &str| !(source.starts_with('/') || source == "~" || source.starts_with("~/"));
     if shares.iter().any(|share| relative(&share.source)) {
@@ -3207,9 +3265,13 @@ fn check_shares(
         }
         let shown = format!("`SHARE {}`", agentfile::print_argument(&share.source));
         let host = HostPath::resolve_pinned(&share.source, context, home)
+            .map(|host| match elsewhere {
+                true => host.without_context(),
+                false => host,
+            })
             .and_then(|host| Ok((host.is_dir()?, host)));
         let (directory, host) = host.map_err(|error| fail(format!("{shown}: {error}")))?;
-        let built = (record.kinds.iter())
+        let built = (image.record.kinds.iter())
             .find(|kind| kind.source == share.source)
             .ok_or_else(|| {
                 fail(format!(
@@ -3226,14 +3288,13 @@ fn check_shares(
         resolved.insert(share.source.as_str(), (directory, host.clone()));
         checked.push((host, directory));
     }
-    // The smallest Agentfile that holds the shares: its `AGENT` line and its
-    // `SHARE` lines. Under a closed `NETWORK` default, `Grants::read` reads
-    // the harness from `AGENT`. Only the paths of its grants are used.
-    let smallest: Vec<Instruction> = (instructions.iter())
-        .filter(|instruction| matches!(instruction.name.as_str(), "AGENT" | "SHARE"))
+    // What a build read isn't this host's to approve, and an `ADD` source may
+    // not even be here.
+    let used: Vec<Instruction> = (instructions.iter())
+        .filter(|instruction| !BUILD_ONLY.contains(&instruction.name.as_str()))
         .cloned()
         .collect();
-    let grants = ap::approval::grants(&smallest, |text| {
+    let grants = ap::approval::grants(&used, |text| {
         resolved
             .get(text)
             .map(|(_, host)| host.clone())
@@ -3244,8 +3305,7 @@ fn check_shares(
         fail(messages.join("; "))
     })?;
     let approvals = ::store::Approvals::new(root);
-    let agentfile = Path::new(&record.agentfile);
-    let now = approval::Shares::check(&approvals, agentfile, &record.agentfile, grants.paths)
+    let now = approval::Shares::check(&approvals, image.approval.clone(), grants)
         .map_err(failed_with_prefix)?;
     // SPEC.md's Questions: a session asks in its first turn.
     if session && !now.approved() {
@@ -3794,6 +3854,298 @@ mod tests {
         let mut done = Command::new("true").spawn().unwrap();
         wait_or_kill(&mut done, Instant::now() + Duration::from_secs(60));
         assert!(done.try_wait().unwrap().unwrap().success());
+    }
+
+    /// A host that images with no local Agentfile start on: a store and a
+    /// home, with nothing of the machines that built the images.
+    struct Host {
+        dir: PathBuf,
+        places: Places,
+    }
+
+    impl Host {
+        fn new(test: &str) -> Host {
+            // `ap` asks on standard input if that is a terminal, and these
+            // tests answer nothing.
+            let null = File::open("/dev/null").unwrap();
+            // SAFETY: both descriptors are open, and no test here reads
+            // standard input.
+            let replaced = unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) };
+            assert_ne!(replaced, -1);
+            let name = format!("ap-run-image-{test}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("home")).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let places = Places {
+                home: Some(dir.join("home")),
+                root: dir.join("store"),
+            };
+            Host { dir, places }
+        }
+
+        /// The record of an agent `notes`, built from a directory that isn't
+        /// here, that declares `lines`. Its one layer is in the store. Each
+        /// of its shares was a directory.
+        fn image(&self, lines: &str) -> ::store::Agent {
+            let instructions = agentfile::parse(lines).unwrap();
+            let digest = ::store::sha256(b"harness");
+            let layer = self.places.root.join("zstd-layers").join(&digest);
+            fs::create_dir_all(layer.parent().unwrap()).unwrap();
+            fs::write(layer, "").unwrap();
+            ::store::Agent {
+                name: "notes".to_owned(),
+                edition: ::store::DEFAULT_EDITION,
+                directory: "/builder/notes".to_owned(),
+                agentfile: "/builder/notes/Agentfile".to_owned(),
+                layers: vec![::store::Layer {
+                    key: "harness".to_owned(),
+                    digest,
+                    instruction: "AGENT claude:2.1.3".to_owned(),
+                }],
+                kinds: (instructions.iter())
+                    .filter(|instruction| instruction.name == "SHARE")
+                    .map(|instruction| ::store::Kind {
+                        source: instruction.arguments[0].clone(),
+                        directory: true,
+                    })
+                    .collect(),
+                declared: (instructions.into_iter())
+                    .map(|instruction| ::store::Declared {
+                        name: instruction.name,
+                        arguments: instruction.arguments,
+                    })
+                    .collect(),
+            }
+        }
+
+        /// A directory here, with a directory `data` in it.
+        fn directory(&self, name: &str) -> PathBuf {
+            let directory = self.dir.join(name);
+            fs::create_dir_all(directory.join("data")).unwrap();
+            directory
+        }
+
+        /// Starts `image` from the directory `from` with no terminal, as far
+        /// as its VM, with `--approve` of a file that lists `approve`.
+        fn start(
+            &self,
+            image: &::store::Agent,
+            from: &Path,
+            approve: Option<&str>,
+        ) -> Result<Prepared, String> {
+            let mut args = vec!["image".into(), "-p".into(), "hi".into()];
+            if let Some(grants) = approve {
+                let file = self.dir.join("grants");
+                fs::write(&file, grants).unwrap();
+                args.push(OsString::from(format!("--approve={}", file.display())));
+            }
+            self.start_with(&parse(&args).unwrap(), image, from)
+        }
+
+        /// Starts `image` from the directory `from` as `args` say.
+        fn start_with(
+            &self,
+            args: &Args,
+            image: &::store::Agent,
+            from: &Path,
+        ) -> Result<Prepared, String> {
+            let find = || {
+                let image = Image::elsewhere(image.clone(), from).map_err(Error::Failed)?;
+                Ok((self.places.clone(), image))
+            };
+            start_image(args, find).map_err(|error| error.to_string())
+        }
+
+        fn approved(&self, subject: ::store::Subject) -> Option<String> {
+            let approvals = ::store::Approvals::new(&self.places.root);
+            (approvals.get(subject).unwrap()).map(|grants| grants.to_string())
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn digest(image: &::store::Agent) -> String {
+        ap::store::image_digest(image).unwrap()
+    }
+
+    /// What a run says after a question that it has no terminal to ask on.
+    const UNASKED: &str = "\nap: approve them on a terminal, or with `--approve=<file>`";
+
+    // spec(Grants): They ask for approval on their first run, and the approval is stored with the image's digest.
+    // spec(Grants): The question about such an image's grants shows its digest.
+    // spec(Grants): Such an image asks only for what its runs use, so its grants leave out what only its build read, such as an `ADD` source and your git credentials.
+    #[test]
+    fn an_image_s_first_run_asks_for_every_grant_and_its_approval_is_by_digest() {
+        let host = Host::new("first");
+        // Nothing that the build read is here.
+        let image = host.image(
+            "AGENT claude\nADD ~/builder/notes.txt /srv/notes.txt\n\
+             REPO ../tools /srv/tools\nPLUGIN ~/builder/plugin\nSKILL ../skill\nMCP ../server\n\
+             ENV EDITOR ${EDITOR:-vi}\nSHARE ./data\nNETWORK -\nPOLICY -\n",
+        );
+        let here = host.directory("here");
+        let grants = format!(
+            "AGENT claude\nPATH {}\nVARIABLE EDITOR\nNETWORK -\nPOLICY -\n",
+            here.join("data").display()
+        );
+        let by_digest = ::store::Subject::Image(digest(&image));
+        let by_path = ::store::Subject::from(&image.agentfile);
+        // The approval of the Agentfile it was built from doesn't count.
+        ::store::Approvals::new(&host.places.root)
+            .put(by_path.clone(), &grants.parse().unwrap())
+            .unwrap();
+
+        let asked = host.start(&image, &here, None).err().unwrap();
+
+        let listed: String = grants.lines().map(|line| format!("\n  {line}")).collect();
+        assert_eq!(
+            asked,
+            format!(
+                "image {} asks for these grants:{listed}{UNASKED}",
+                digest(&image)
+            )
+        );
+        assert_eq!(host.approved(by_digest.clone()), None);
+        assert!(!host.places.root.join("state").exists());
+        // Approved once, it isn't asked about again.
+        assert!(host.start(&image, &here, Some(&grants)).is_ok());
+        assert_eq!(host.approved(by_digest), Some(grants.clone()));
+        assert!(host.start(&image, &here, None).is_ok());
+        // A new version is.
+        let mut newer = image.clone();
+        newer.layers[0].instruction = "AGENT claude:2.1.4".to_owned();
+        let asked = host.start(&newer, &here, None).err().unwrap();
+        assert!(asked.contains(&digest(&newer)), "{asked}");
+        assert_eq!(host.approved(by_path), Some(grants));
+    }
+
+    // spec(Grants): `ap` asks you to approve them before it uses them.
+    #[test]
+    fn an_image_s_first_run_asks_before_it_reads_a_secret() {
+        let host = Host::new("secret");
+        let secret = "AP_TEST_SECRET_WITH_NO_VALUE";
+        let image = host.image(&format!(
+            "AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nNETWORK +example.com\nPOLICY -\n"
+        ));
+        let here = host.directory("here");
+
+        let asked = host.start(&image, &here, None).err().unwrap();
+
+        // Not that the secret has no value.
+        assert!(asked.contains(" asks for these grants:\n"), "{asked}");
+        assert!(asked.contains(&format!("\n  SECRET {secret} ")), "{asked}");
+        // A session doesn't read it either.
+        let mut args = parse(&["image".into(), "-p".into(), "hi".into()]).unwrap();
+        args.session = true;
+        let refused = host.start_with(&args, &image, &here).err().unwrap();
+        assert!(refused.starts_with("you didn't approve "), "{refused}");
+    }
+
+    // spec(Grants): Images that weren't built from a local Agentfile (pulled or exported) have no build context.
+    // spec(Grants): Every `SHARE` in such an image is a grant, approved by the path it resolves to, and a relative `SHARE` resolves against the directory you start them from.
+    #[test]
+    fn an_image_s_shares_are_grants_by_the_path_they_resolve_to_from_where_it_starts() {
+        let host = Host::new("shares");
+        let image = host.image("AGENT claude\nSHARE ./data ro\nSHARE . ~/all ro\nNETWORK -\n");
+        let (here, there) = (host.directory("here"), host.directory("there"));
+        let grants = |directory: &Path| {
+            format!(
+                "AGENT claude\nPATH {0}\nPATH {0}/data\nNETWORK -\nPOLICY +\n",
+                directory.display()
+            )
+        };
+        let shared = |started: Result<Prepared, String>| -> Vec<PathBuf> {
+            let shares = started.map(|prepared| prepared.3).unwrap();
+            shares.into_iter().map(|opened| opened.host).collect()
+        };
+        let more = |paths: &[&Path]| {
+            let paths: String = (paths.iter())
+                .map(|path| format!("\n  PATH {}", path.display()))
+                .collect();
+            format!(
+                "image {} asks for more than you approved:{paths}{UNASKED}",
+                digest(&image)
+            )
+        };
+        let from_here = shared(host.start(&image, &here, Some(&grants(&here))));
+        assert_eq!(from_here, [here.join("data"), here.clone()]);
+
+        // From another directory, they are other grants.
+        let asked = host.start(&image, &there, None).err().unwrap();
+        assert_eq!(asked, more(&[&there, &there.join("data")]));
+        let from_there = shared(host.start(&image, &there, Some(&grants(&there))));
+        assert_eq!(from_there, [there.join("data"), there.clone()]);
+        // What you approved for the first directory stays.
+        assert_eq!(shared(host.start(&image, &here, None)), from_here);
+        assert_eq!(shared(host.start(&image, &there, None)), from_there);
+
+        // A link is approved by where it leads, even inside the directory.
+        fs::remove_dir(here.join("data")).unwrap();
+        fs::create_dir(here.join("private")).unwrap();
+        std::os::unix::fs::symlink("private", here.join("data")).unwrap();
+        let asked = host.start(&image, &here, None).err().unwrap();
+        assert_eq!(asked, more(&[&here.join("private")]));
+    }
+
+    // spec(Grants): Persisted state lives in the local store under the image's digest, never under a local agent's name, so such an image never sees a local agent's sign-in.
+    // spec(Grants): A new version of the image starts with empty state.
+    // spec(PERSIST): An image with no local Agentfile keeps it under its digest instead (see [Grants](#grants)).
+    #[test]
+    fn an_image_s_state_and_runs_are_under_its_digest_and_a_new_version_s_are_empty() {
+        let host = Host::new("state");
+        let lines = "AGENT claude\nAUTH login\nPERSIST sessions\nNETWORK -\nPOLICY -\n";
+        let grants = "AGENT claude\nNETWORK -\nPOLICY -\n";
+        let image = host.image(lines);
+        let newer = host.image(&lines.replace("AUTH", "MODEL opus\nAUTH"));
+        let here = host.directory("here");
+        let root = &host.places.root;
+        // The agent that the image was exported from is here too, signed in.
+        ::store::Agents::new(root).record(&image, false).unwrap();
+        let signed_in = |name: &str| {
+            let login = ap::store::login(root, name, "claude").unwrap();
+            login.join(".credentials.json")
+        };
+        fs::write(signed_in("notes"), "the agent's").unwrap();
+        let runs = ::store::Runs::new(root);
+        let runs_of = |name: &str| super::super::rm::runs_where(&runs, name, |_| Ok(true)).unwrap();
+
+        for image in [&image, &newer] {
+            let digest = digest(image);
+            let state = root.join("state").join(&digest);
+            assert!(!state.exists());
+            // Its second run finds what its first one kept.
+            for kept in [None, Some("the image's")] {
+                let prepared = host.start(image, &here, Some(grants)).unwrap();
+                let (name, shares) = (prepared.0, prepared.3);
+                assert_eq!(name, digest);
+                // A session doesn't write the lockfile where it was built.
+                assert_eq!(prepared.10.directory, Path::new(""));
+                let hosts: Vec<&Path> = shares.iter().map(|opened| opened.host.as_path()).collect();
+                assert_eq!(
+                    hosts,
+                    [
+                        state.join("login/claude"),
+                        state.join("sessions/claude/agent")
+                    ]
+                );
+                let credentials = hosts[0].join(".credentials.json");
+                assert_eq!(fs::read_to_string(&credentials).ok().as_deref(), kept);
+                fs::write(&credentials, "the image's").unwrap();
+                // As `run_agent` records it and keeps its files.
+                let run = runs.create(&name, 1).unwrap().name;
+                let (_, run_states) = keep_pending(root, &name, &runs, &run, shares).unwrap();
+                assert_eq!(run_states.0, [state.join("runs").join(&run)]);
+            }
+            assert_eq!(runs_of(&digest).len(), 2);
+        }
+        assert!(runs_of("notes").is_empty());
+        let agent_s = fs::read_to_string(signed_in("notes")).unwrap();
+        assert_eq!(agent_s, "the agent's");
     }
 
     /// A log that a terminal can look at.

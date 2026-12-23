@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use store::{
-    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, state, valid_name,
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, sha256, state,
+    valid_name,
 };
 
 /// A fresh directory for one test, with `HOME` and the store root inside it.
@@ -477,6 +478,10 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
     drop(held);
     lock().try_lock().unwrap();
     assert!(agents.hold_layers("a", &["../../etc"]).unwrap().is_none());
+    // An image with no local Agentfile has no record, only layers.
+    let image = sha256(b"image");
+    assert!(agents.hold_layers(&image, &digests).unwrap().is_some());
+    assert!(agents.hold_layers(&image, &[&image]).unwrap().is_none());
     // A removal holds the lock until what it calls after has returned.
     let (removed, ()) = agents
         .remove_then("a", || {
@@ -515,6 +520,10 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     lock().try_lock().unwrap();
     assert_eq!(agents.get("a").unwrap(), Some(a.clone()));
     assert!(has_layer(&root, &a.layers[0].digest));
+    // No record names an image with no local Agentfile, so `then` finds out
+    // what the store has of it.
+    let image = agents.keep_then(&sha256(b"image"), || Ok(7)).unwrap();
+    assert_eq!(image, Some(7));
     // With no such agent, it calls nothing.
     let none = agents.keep_then("b", || -> std::io::Result<()> { panic!("called") });
     assert_eq!(none.unwrap(), None);

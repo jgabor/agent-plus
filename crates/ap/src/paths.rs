@@ -63,6 +63,15 @@ impl HostPath {
         })
     }
 
+    /// The same path for an image with no build context, so it counts as
+    /// outside one.
+    pub fn without_context(self) -> HostPath {
+        HostPath {
+            outside: true,
+            ..self
+        }
+    }
+
     /// The canonical path.
     pub fn path(&self) -> &Path {
         &self.path

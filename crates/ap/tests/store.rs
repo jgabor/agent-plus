@@ -45,6 +45,103 @@ fn files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// An agent built in `directory`, which declares `lines`.
+fn agent(directory: &str, lines: &str) -> ::store::Agent {
+    let instructions = agentfile::parse(lines).unwrap();
+    let kinds = (instructions.iter())
+        .filter(|instruction| instruction.name == "SHARE")
+        .map(|instruction| ::store::Kind {
+            source: instruction.arguments[0].clone(),
+            directory: true,
+        });
+    let layer = |content: &str, instruction: &str| ::store::Layer {
+        key: format!("key of {content}"),
+        digest: ::store::sha256(content.as_bytes()),
+        instruction: instruction.to_owned(),
+    };
+    ::store::Agent {
+        name: "notes".to_owned(),
+        edition: ::store::DEFAULT_EDITION,
+        directory: directory.to_owned(),
+        agentfile: format!("{directory}/Agentfile"),
+        layers: vec![
+            layer("os", "OS minimal"),
+            layer("harness", "AGENT claude:2.1.3"),
+        ],
+        kinds: kinds.collect(),
+        declared: (instructions.into_iter())
+            .map(|instruction| ::store::Declared {
+                name: instruction.name,
+                arguments: instruction.arguments,
+            })
+            .collect(),
+    }
+}
+
+// spec(Grants): An image's digest covers its layers, the instructions its Agentfile declared, whether each `SHARE` was a file or a directory, and the guest path of each `ADD`, `SHARE`, and `REPO`.
+// spec(Grants): So a change to any of them, such as to a `SHARE` or `MODEL` line, makes a new version.
+#[test]
+fn a_change_to_what_an_image_is_changes_its_digest() {
+    let lines = "AGENT claude\nMODEL opus\nSHARE ./data\nSHARE ./notes\n";
+    let built = agent("/home/me/notes", lines);
+    let digest = store::image_digest(&built).unwrap();
+    assert!(::store::is_digest(&digest), "{digest}");
+
+    let declares = |lines| agent("/home/me/notes", lines);
+    let mut changed = vec![
+        declares("AGENT claude\nMODEL sonnet\nSHARE ./data\nSHARE ./notes\n"),
+        declares("AGENT claude\nMODEL opus\nSHARE ./data rw\nSHARE ./notes\n"),
+        declares("AGENT claude\nMODEL opus\nSHARE ./data\n"),
+        declares("AGENT claude\nMODEL opus\nSHARE ./notes\nSHARE ./data\n"),
+    ];
+    let mut change = |change: fn(&mut ::store::Agent)| {
+        let mut agent = built.clone();
+        change(&mut agent);
+        changed.push(agent);
+    };
+    change(|agent| agent.kinds[0].directory = false);
+    change(|agent| agent.layers[0].digest = ::store::sha256(b"another"));
+    change(|agent| agent.layers[1].instruction = "AGENT claude:2.1.4".to_owned());
+    change(|agent| agent.layers.swap(0, 1));
+    change(|agent| drop(agent.layers.pop()));
+    let mut digests = vec![digest];
+    for agent in &changed {
+        let digest = store::image_digest(agent).unwrap();
+        assert!(!digests.contains(&digest), "{agent:?}");
+        digests.push(digest);
+    }
+}
+
+// spec(Grants): The agent's name, and the directory it was built from, change nothing in the digest, unless a guest path has that directory's name (see [Paths](#paths)).
+#[test]
+fn where_an_image_was_built_changes_its_digest_only_in_a_guest_path() {
+    let digest = |agent: &::store::Agent| store::image_digest(agent).unwrap();
+    let lines = "AGENT claude\nSHARE ./data\nSHARE . ~/work\n";
+    let here = agent("/home/me/notes", lines);
+    let mut there = agent("/srv/other", lines);
+    there.name = "other".to_owned();
+    for layer in &mut there.layers {
+        layer.key.push_str(" on another machine");
+    }
+    assert_eq!(digest(&here), digest(&there));
+
+    // Without a destination, `.` has the name of the directory.
+    for line in ["SHARE .", "ADD .", "REPO ."] {
+        let lines = format!("AGENT claude\n{line}\n");
+        let here = agent("/home/me/notes", &lines);
+        assert_eq!(
+            digest(&here),
+            digest(&agent("/srv/notes", &lines)),
+            "{line}"
+        );
+        assert_ne!(
+            digest(&here),
+            digest(&agent("/srv/other", &lines)),
+            "{line}"
+        );
+    }
+}
+
 #[test]
 fn the_kernel_is_fetched_once_and_a_second_call_makes_no_request() {
     let server = Server::start(|_| vec![("/vmlinux", ok(BODY))]);

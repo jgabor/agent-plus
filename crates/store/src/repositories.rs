@@ -25,8 +25,9 @@ use crate::layers::{create_partial, is_digest, sync_up_from};
 
 const FILE: &str = "repositories";
 
-/// Where the store at `root` keeps the persisted state of the agent named
-/// `name`, which the caller has checked.
+/// Where the store at `root` keeps the persisted state of the image that
+/// `name` names, as [`names_image`](crate::names_image) says, which the
+/// caller has checked.
 pub fn state(root: impl AsRef<Path>, name: &str) -> PathBuf {
     root.as_ref().join("state").join(name)
 }

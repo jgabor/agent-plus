@@ -85,7 +85,8 @@ Such an image is one that `ap build --exe` exported, or, once `ap pull`
 exists, one pulled from a registry.
 
 - It asks for approval on its first run, and `ap` keeps the approval with
-  the image's digest.
+  the image's digest, which the question shows. It asks only for what a run
+  uses, so what only its build read isn't listed.
 - Every `SHARE` in it is a grant, approved by the path it leads to. A
   relative `SHARE` resolves against the directory you start it from.
 - Its persisted state is kept under its digest, never under a local

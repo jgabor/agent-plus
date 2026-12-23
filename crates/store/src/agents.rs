@@ -134,6 +134,30 @@ pub fn valid_name(name: &str) -> bool {
         && bytes.last().is_some_and(letter_or_digit)
 }
 
+/// Whether `name` names an image that the store keeps runs and persisted
+/// state for: an agent's by the agent's name, and one with no local Agentfile
+/// by its digest. A digest has 64 characters, and an agent's name at most 63,
+/// so nothing is both.
+pub fn names_image(name: &str) -> bool {
+    valid_name(name) || is_digest(name)
+}
+
+impl Agent {
+    /// The agent's record as text, without what only its builder's machine
+    /// gave it: its name, its directory, its Agentfile's path, and what each
+    /// layer was built from. Two agents with the same text have the same
+    /// layers and declare the same instructions.
+    pub fn image_text(&self) -> io::Result<String> {
+        let mut text = Text::default();
+        text.line("EDITION", &[&self.edition.to_string()]);
+        for layer in &self.layers {
+            text.line("LAYER", &[&layer.digest, &layer.instruction]);
+        }
+        text.declared(self)?;
+        Ok(text.0)
+    }
+}
+
 /// The agents in a store. Creating one touches nothing.
 pub struct Agents {
     root: PathBuf,
@@ -315,10 +339,10 @@ impl Agents {
         done
     }
 
-    /// Frees each layer that the home of the agent with this name no longer
-    /// needs, unless something else does.
+    /// Frees each layer that the home of the image that `name` names, as
+    /// [`names_image`] says, no longer needs, unless something else does.
     pub fn free_left(&self, name: &str) -> io::Result<()> {
-        check_name(name)?;
+        check_image(name)?;
         let state = crate::state(&self.root, name);
         if Repositories::read(&state)?.left.is_empty() {
             return Ok(());
@@ -339,29 +363,32 @@ impl Agents {
     /// Calls `then` with the lock on the store's agents held, as
     /// [`Agents::remove_then`] does, but keeps the agent. It returns `None`,
     /// and doesn't call `then`, if the store has no agent with this name.
-    /// It frees the layers that only the agent's home needed as that does.
+    /// `name` can be an image's digest too, which no record names, so then it
+    /// always calls `then`. It frees the layers that only the home needed as
+    /// that does.
     pub fn keep_then<T>(
         &self,
         name: &str,
         then: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<Option<T>> {
-        check_name(name)?;
+        check_image(name)?;
         let _lock = self.lock()?;
-        match self.dir.join(name).try_exists()? {
+        match is_digest(name) || self.has(name)? {
             true => (self.freeing_kept(name, std::iter::empty(), then)).map(Some),
             false => Ok(None),
         }
     }
 
-    /// Takes the lock on the store's agents shared, for a run of the agent
-    /// with this name that reads these layers, and returns it if the store
-    /// still has the agent and each layer. No writer frees a layer until the
-    /// returned file closes, so the run can open its layers first.
+    /// Takes the lock on the store's agents shared, for a run of the image
+    /// that `name` names, as [`names_image`] says, that reads these layers,
+    /// and returns it if the store still has the agent, if it is one, and
+    /// each layer. No writer frees a layer until the returned file closes, so
+    /// the run can open its layers first.
     pub fn hold_layers(&self, name: &str, digests: &[&str]) -> io::Result<Option<File>> {
-        check_name(name)?;
+        check_image(name)?;
         let file = self.lock_file()?;
         file.lock_shared()?;
-        if !self.dir.join(name).try_exists()? {
+        if !is_digest(name) && !self.has(name)? {
             return Ok(None);
         }
         for digest in digests {
@@ -486,6 +513,14 @@ fn check_name(name: &str) -> io::Result<()> {
     ))
 }
 
+/// Fails unless `name` names an image, as [`names_image`] says.
+fn check_image(name: &str) -> io::Result<()> {
+    match is_digest(name) {
+        true => Ok(()),
+        false => check_name(name),
+    }
+}
+
 /// Whether a record can hold this instruction: one that takes arguments, or
 /// `PROMPT` without its text, which says only that the agent has one.
 fn declarable(name: &str, arguments: &[String]) -> bool {
@@ -515,19 +550,10 @@ fn record_text(agent: &Agent) -> io::Result<String> {
             agent.agentfile
         ));
     }
-    let mut text = String::new();
-    let mut line = |name: &str, arguments: &[&str]| {
-        text.push_str(name);
-        for argument in arguments {
-            text.push(' ');
-            text.push_str(&print_argument(argument));
-        }
-        text.push('\n');
-    };
-    let edition = agent.edition.to_string();
-    line("EDITION", &[&edition]);
-    line("DIRECTORY", &[&agent.directory]);
-    line("AGENTFILE", &[&agent.agentfile]);
+    let mut text = Text::default();
+    text.line("EDITION", &[&agent.edition.to_string()]);
+    text.line("DIRECTORY", &[&agent.directory]);
+    text.line("AGENTFILE", &[&agent.agentfile]);
     for layer in &agent.layers {
         if layer.key.is_empty() || layer.instruction.is_empty() {
             return invalid("a layer's key and instruction can't be empty".to_string());
@@ -535,19 +561,44 @@ fn record_text(agent: &Agent) -> io::Result<String> {
         if !is_digest(&layer.digest) {
             return invalid(format!("{:?} isn't a SHA-256 digest", layer.digest));
         }
-        line("LAYER", &[&layer.key, &layer.digest, &layer.instruction]);
+        text.line("LAYER", &[&layer.key, &layer.digest, &layer.instruction]);
     }
-    for kind in &agent.kinds {
-        line("KIND", &[&kind.source, kind_word(kind.directory)]);
-    }
-    for declared in &agent.declared {
-        if !declarable(&declared.name, &declared.arguments) {
-            return invalid(format!("a record can't declare `{}`", declared.name));
+    text.declared(agent)?;
+    Ok(text.0)
+}
+
+/// The text of a record, as it is written.
+#[derive(Default)]
+struct Text(String);
+
+impl Text {
+    fn line(&mut self, name: &str, arguments: &[&str]) {
+        self.0.push_str(name);
+        for argument in arguments {
+            self.0.push(' ');
+            self.0.push_str(&print_argument(argument));
         }
-        let arguments: Vec<&str> = declared.arguments.iter().map(String::as_str).collect();
-        line(&declared.name, &arguments);
+        self.0.push('\n');
     }
-    Ok(text)
+
+    /// Adds the kind of each of `agent`'s shares and the instructions it
+    /// declared, after checking that a record can hold them.
+    fn declared(&mut self, agent: &Agent) -> io::Result<()> {
+        for kind in &agent.kinds {
+            self.line("KIND", &[&kind.source, kind_word(kind.directory)]);
+        }
+        for declared in &agent.declared {
+            if !declarable(&declared.name, &declared.arguments) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("a record can't declare `{}`", declared.name),
+                ));
+            }
+            let arguments: Vec<&str> = declared.arguments.iter().map(String::as_str).collect();
+            self.line(&declared.name, &arguments);
+        }
+        Ok(())
+    }
 }
 
 /// Reads the text of the record named `name`.

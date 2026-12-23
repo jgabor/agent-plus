@@ -2,6 +2,9 @@
 //! agent's persisted state, its sign-in, and its finished runs' logs, and
 //! keeps the agent.
 //!
+//! `ap reset <digest>` does the same for an image with no local Agentfile, as
+//! the Grants section says.
+//!
 //! It refuses while a run of the agent is active, even with `--force`, and
 //! while a run of the agent has pending changes, unless it gets `--force`,
 //! as the SHARE section says.
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use common::{wait_until, waits_for_a_lock};
-use store::{Agents, Runs};
+use store::{Agents, Approvals, Runs, Subject, sha256};
 
 /// A test's own directory, with a home directory in it.
 struct Scratch {
@@ -458,9 +461,106 @@ fn reset_takes_one_agent() {
         let output = scratch.ap(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(
-            stderr(&output).contains("ap reset [--force] agent\n"),
+            stderr(&output).contains("ap reset [--force] agent|digest\n"),
             "{}",
             stderr(&output)
         );
     }
+}
+
+// spec(Grants): `ap reset` also takes a digest, so you can delete an old version's state.
+// spec(ap reset): `ap reset <digest>` does the same for an image with no local Agentfile, with the same exit statuses, and keeps the image's approval.
+#[test]
+fn reset_takes_a_digest_and_keeps_the_image_s_approval() {
+    let scratch = Scratch::new("digest");
+    scratch.build("notes");
+    let (old, new) = (sha256(b"old"), sha256(b"new"));
+    let approvals = Approvals::new(scratch.store());
+    let runs = Runs::new(scratch.store());
+    for name in ["notes", &old, &new] {
+        scratch.keep_state(name);
+    }
+    for digest in [&old, &new] {
+        let grants = "NETWORK -\nPOLICY -\n".parse().unwrap();
+        let image = Subject::Image(digest.clone());
+        approvals.put(image, &grants).unwrap();
+    }
+    let finished = scratch.finished_run(&old, 1);
+    let kept = [
+        scratch.finished_run("notes", 2),
+        scratch.finished_run(&new, 3),
+    ];
+    // It refuses while a run is active, even with `--force`, and while
+    // changes are pending.
+    let active = runs.create(&old, 4).unwrap().name;
+    let held = runs.hold(&active).unwrap();
+    for args in [&["reset", &old][..], &["reset", "--force", &old]] {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "ap: image {old} has active runs, so nothing is reset. Stop them first:\n{active}\n"
+            )
+        );
+    }
+    drop(held);
+    let pending = scratch.pending_run(&old, 5);
+    let output = scratch.ap(&["reset", &old]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: image {old} has pending changes, so nothing is reset. Apply or discard them first:\n{pending}\n"
+        )
+    );
+    assert!(scratch.has_state(&old));
+    assert!(runs.get(&finished).unwrap().is_some());
+
+    let output = scratch.ap(&["reset", "--force", &old]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "");
+    assert!(!scratch.has_state(&old));
+    for run in [&finished, &active, &pending] {
+        assert_eq!(runs.get(run).unwrap(), None);
+    }
+    assert!(runs.list_pending().unwrap().is_empty());
+    // An agent, and another version, keep theirs.
+    assert!(scratch.has_state("notes"));
+    assert!(scratch.has_state(&new));
+    for run in &kept {
+        assert!(runs.get(run).unwrap().is_some());
+    }
+    // The approval stays, so the store knows the image, and it resets again.
+    let image = Subject::Image(old.clone());
+    assert!(approvals.get(image).unwrap().is_some());
+    assert_eq!(scratch.ok(&["reset", &old]), "");
+}
+
+// spec(ap reset): If the store has no approval, state, or run under the digest, it says so on standard error and exits 1.
+#[test]
+fn reset_of_a_digest_the_store_has_nothing_under_fails() {
+    let scratch = Scratch::new("digest-unknown");
+    let digest = sha256(b"image");
+    let refused = |name: &str, message: String| {
+        let output = scratch.ap(&["reset", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert_eq!(stdout(&output), "");
+        assert_eq!(stderr(&output), message);
+    };
+    let nothing = || format!("ap: the store has nothing under {digest}\n");
+    refused(&digest, nothing());
+    // Not a digest, so an agent's name.
+    let upper = digest.to_uppercase();
+    refused(&upper, format!("ap: no agent named {upper}\n"));
+
+    // Any one of them is enough, and once it is gone, nothing is there.
+    scratch.keep_state(&digest);
+    scratch.ok(&["reset", &digest]);
+    refused(&digest, nothing());
+    scratch.finished_run(&digest, 1);
+    scratch.ok(&["reset", &digest]);
+    refused(&digest, nothing());
 }

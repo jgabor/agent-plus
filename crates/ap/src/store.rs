@@ -35,8 +35,8 @@ pub fn warning(message: impl std::fmt::Display) -> String {
 pub fn declared(agent: &::store::Agent) -> Result<Vec<agentfile::Instruction>, String> {
     if agent.edition != SUPPORTED_EDITION {
         return Err(format!(
-            "agent {} was built with Agentfile edition {}, which {} doesn't support. Rebuild it with `ap build` or use a compatible `ap`",
-            agent.name,
+            "{} was built with Agentfile edition {}, which {} doesn't support. Rebuild it with `ap build` or use a compatible `ap`",
+            called(&agent.name),
             agent.edition,
             crate::VERSION
         ));
@@ -50,6 +50,88 @@ pub fn declared(agent: &::store::Agent) -> Result<Vec<agentfile::Instruction>, S
             text: None,
         })
         .collect())
+}
+
+/// What a message calls the image that `name` names, as
+/// [`names_image`](::store::names_image) says: `agent` and its name, or
+/// `image` and its digest.
+pub fn called(name: &str) -> String {
+    match ::store::is_digest(name) {
+        true => format!("image {name}"),
+        false => format!("agent {name}"),
+    }
+}
+
+/// The digest of `agent`'s image, by SPEC.md's Grants section: the SHA-256,
+/// in lowercase hex, of its layers, the instructions it declares, and where
+/// each `ADD`, `SHARE`, and `REPO` lands in the guest, which the name of the
+/// directory it was built from can decide.
+pub fn image_digest(agent: &::store::Agent) -> Result<String, String> {
+    let mut text = agent.image_text().map_err(|error| error.to_string())?;
+    let placed =
+        agentfile::GuestPath::read(&declared(agent)?, directory_name(agent)).map_err(|errors| {
+            let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
+            messages.join("; ")
+        })?;
+    for placed in placed {
+        text.push_str(&format!(
+            "GUEST {}\n",
+            agentfile::print_argument(&placed.path)
+        ));
+    }
+    Ok(::store::sha256(text.as_bytes()))
+}
+
+/// The name of the directory that `agent` was built from, which the mirror
+/// rule uses for `.`.
+pub fn directory_name(agent: &::store::Agent) -> &str {
+    (Path::new(&agent.directory).file_name())
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+}
+
+/// What a run starts: a built agent, or an image with no local Agentfile,
+/// such as one that `ap build --exe` exported. Both are kept as an agent's
+/// record is.
+pub struct Image {
+    /// The image, whose name is an agent's, or the image's digest. The store
+    /// keeps its runs and its persisted state under that name.
+    pub record: ::store::Agent,
+    /// What its approval is for.
+    pub approval: ::store::Subject,
+    /// The canonical directory that a relative `SHARE` resolves against.
+    pub context: PathBuf,
+}
+
+impl Image {
+    /// The image of an agent that was built here.
+    pub fn local(record: ::store::Agent) -> Image {
+        Image {
+            approval: ::store::Subject::from(&record.agentfile),
+            context: PathBuf::from(&record.directory),
+            record,
+        }
+    }
+
+    /// An image with no local Agentfile, started from the directory
+    /// `started_in`. The name in `record` is replaced with its digest, and
+    /// its directory gives only the name that `.` has in the guest.
+    pub fn elsewhere(mut record: ::store::Agent, started_in: &Path) -> Result<Image, String> {
+        let digest = image_digest(&record)?;
+        record.name.clone_from(&digest);
+        Ok(Image {
+            record,
+            approval: ::store::Subject::Image(digest),
+            context: started_in.canonicalize().map_err(|error| {
+                format!("can't find the directory {}: {error}", started_in.display())
+            })?,
+        })
+    }
+
+    /// Whether it has no local Agentfile, and so no build context.
+    pub fn is_elsewhere(&self) -> bool {
+        matches!(self.approval, ::store::Subject::Image(_))
+    }
 }
 
 /// A readable, supported agent record with its interpreted Agentfile
@@ -98,14 +180,15 @@ pub fn list_agents(root: &Path) -> io::Result<ListedAgents> {
     Ok(ListedAgents { agents, warnings })
 }
 
-/// Where the store at `root` keeps `agent`'s persisted state, from SPEC.md's
-/// `PERSIST` section. It refuses what isn't an agent's name, such as `..`.
+/// Where the store at `root` keeps the persisted state of `agent`, an agent
+/// or an image's digest, from SPEC.md's `PERSIST` section. It refuses what is
+/// neither, such as `..`.
 fn state(root: &Path, agent: &str) -> io::Result<PathBuf> {
-    match ::store::valid_name(agent) {
+    match ::store::names_image(agent) {
         true => Ok(::store::state(root, agent)),
         false => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{agent:?} isn't an agent's name"),
+            format!("{agent:?} isn't an agent's name or an image's digest"),
         )),
     }
 }

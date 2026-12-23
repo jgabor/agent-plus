@@ -1,12 +1,13 @@
 //! The store keeps the grants you approved with the canonical path of the
-//! Agentfile you approved them for, not with the agent's name.
+//! Agentfile you approved them for, not with the agent's name, and with the
+//! digest of an image that has no local Agentfile.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use agentfile::Grants;
-use store::Approvals;
+use store::{Approvals, Subject, sha256};
 
 /// A fresh store root for one test.
 fn store_root(test: &str) -> PathBuf {
@@ -79,6 +80,48 @@ fn a_relative_path_can_not_key_an_approval() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
     assert!(!root.join("approvals").exists());
+}
+
+// spec(Grants): They ask for approval on their first run, and the approval is stored with the image's digest.
+#[test]
+fn an_approval_by_digest_and_one_by_path_never_count_as_each_other_s() {
+    let root = store_root("digest");
+    let approvals = Approvals::new(&root);
+    let path = Path::new("/home/me/notes/Agentfile");
+    // Of the same path, so that a digest which named the path's file would
+    // read its approval.
+    let by_path = sha256(path.to_str().unwrap().as_bytes());
+    let [image, other] = [by_path.clone(), sha256(b"other")].map(Subject::Image);
+    let (closed, open) = (
+        grants("NETWORK -\nPOLICY -\n"),
+        grants("PATH /home/me/shared\nNETWORK +\nPOLICY -\n"),
+    );
+
+    approvals.put(path, &closed).unwrap();
+    assert_eq!(approvals.get(image.clone()).unwrap(), None);
+    approvals.put(image.clone(), &open).unwrap();
+    assert_eq!(approvals.get(path).unwrap(), Some(closed));
+    assert_eq!(approvals.get(image.clone()).unwrap(), Some(open.clone()));
+    assert_eq!(approvals.get(other.clone()).unwrap(), None);
+
+    // Both have one format, and only the first line says which it is. A file
+    // in another's place isn't read as that one's.
+    let file = |key: &str| root.join("approvals").join(sha256(key.as_bytes()));
+    let text = fs::read_to_string(file(&by_path)).unwrap();
+    assert_eq!(text, format!("IMAGE {by_path}\n{open}"));
+    let Subject::Image(digest) = &other else {
+        unreachable!()
+    };
+    for named in [&by_path, path.to_str().unwrap()] {
+        fs::copy(file(named), file(digest)).unwrap();
+        let error = approvals.get(other.clone()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{named}");
+    }
+    for digest in ["", "notes", &by_path[1..], &by_path.to_uppercase()] {
+        let image = Subject::Image(digest.to_owned());
+        let error = approvals.put(image, &open).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{digest:?}");
+    }
 }
 
 #[test]

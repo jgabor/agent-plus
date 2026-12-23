@@ -4,6 +4,11 @@
 //! and, given `--force`, their pending changes. It keeps the agent's record
 //! and its layers.
 //!
+//! `ap reset <digest>`, from its Grants section, does the same for an image
+//! with no local Agentfile, and keeps its approval. No record says that the
+//! store knows such an image, so it fails if it finds nothing to delete and
+//! no approval.
+//!
 //! It refuses while a run of the agent is active, even with `--force`,
 //! because the run reads and writes the state. It holds the lock on the
 //! store's agents from before it looks at the runs until it has deleted
@@ -17,15 +22,15 @@
 
 use super::rm;
 
-/// Resets the agent, and returns the exit status. With `force`, it deletes
-/// the pending changes of the agent's runs too.
+/// Resets the agent, or the image with this digest, and returns the exit
+/// status. With `force`, it deletes the pending changes of its runs too.
 pub fn run(name: &str, force: bool) -> u8 {
     rm::status(reset(name, force))
 }
 
 fn reset(name: &str, force: bool) -> Result<(), String> {
     let root = rm::root()?;
-    if !::store::valid_name(name) {
+    if !::store::names_image(name) {
         return Err(rm::unknown(name));
     }
     let runs = ::store::Runs::new(&root);
@@ -41,8 +46,9 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
             let active = rm::runs_where(&runs, name, |run| runs.active(run)).map_err(read)?;
             if !active.is_empty() {
                 return Ok(Err(format!(
-                    "ap: agent {name} has active runs, so nothing is reset. \
+                    "ap: {} has active runs, so nothing is reset. \
                      Stop them first:\n{}",
+                    ap::store::called(name),
                     active.join("\n")
                 )));
             }
@@ -53,7 +59,13 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
                     return Ok(Err(rm::pending(name, "reset", &pending)));
                 }
             }
-            rm::remove_runs_and_state(&root, &runs, name, force)?;
+            let removed = rm::remove_runs_and_state(&root, &runs, name, force)?;
+            if !removed && ::store::is_digest(name) {
+                let image = ::store::Subject::Image(name.to_owned());
+                if ::store::Approvals::new(&root).get(image)?.is_none() {
+                    return Ok(Err(format!("ap: the store has nothing under {name}")));
+                }
+            }
             Ok(Ok(()))
         })
         .map_err(|error| format!("ap: {error}"))?;

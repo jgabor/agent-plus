@@ -19,10 +19,11 @@ mod repositories;
 mod runs;
 
 pub use agents::{
-    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Unreadable, valid_name,
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Unreadable, names_image,
+    valid_name,
 };
-pub use approvals::Approvals;
-pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, sha256};
+pub use approvals::{Approvals, Subject};
+pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, is_digest, sha256};
 pub use repositories::{Repositories, state};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, TranscriptMark, moved,

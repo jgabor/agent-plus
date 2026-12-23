@@ -111,15 +111,23 @@ impl Guest {
         }
     }
 
-    /// The digests of the files that the pin, which holds `text`, names: the
-    /// kernel's, or the `OS minimal` layer's, then each layer's above it. A
-    /// pin with no digest names none.
+    /// The digests of the files that the pin, which holds `text`, names for a
+    /// guest of this machine's architecture: the kernel's, or the `OS minimal`
+    /// layer's, then each layer's above it. A pin with no digest names none.
     fn digests(self, text: &str) -> Vec<String> {
-        let digests = os_layers(text).into_iter().map(|(_, digest)| digest);
+        let files = os_layers(text).into_iter();
+        let digest = |(_, digest)| digest;
         match self {
-            Guest::Os => digests.collect(),
-            // The kernel's pin names one file, at its top level.
-            Guest::Kernel => digests.take(1).collect(),
+            Guest::Os => files.map(digest).collect(),
+            // The kernel's pin names x86_64's at its top level, where the OS
+            // image's names `minimal`, and arm64's in a table of its name.
+            Guest::Kernel => {
+                let own = match cfg!(target_arch = "aarch64") {
+                    true => "arm64",
+                    false => "minimal",
+                };
+                files.filter(|(name, _)| name == own).map(digest).collect()
+            }
         }
     }
 
@@ -1461,7 +1469,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
+        Copies, Guest, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
         interleaved, interval, median, parse_budgets,
     };
     use crate::Problem;
@@ -1486,6 +1494,19 @@ mod tests {
     }
 
     #[test]
+    fn a_guests_kernel_is_the_one_for_this_architecture() {
+        let pin = "sha256 = \"0a86\"\n\n[arm64]\nsha256 = \"0a64\"\n";
+        let own = match cfg!(target_arch = "aarch64") {
+            true => "0a64",
+            false => "0a86",
+        };
+        assert_eq!(Guest::Kernel.digests(pin), [own]);
+        // A pin from before arm64 had a kernel.
+        let old = Guest::Kernel.digests("sha256 = \"0a86\"\n");
+        assert_eq!(old.is_empty(), cfg!(target_arch = "aarch64"));
+    }
+
+    #[test]
     fn a_store_fetched_only_the_pinned_files_it_gained_after_its_copies() {
         // The digest of `OS`, and one for a kernel the tree holds no copy of.
         const OS: &str = "an OS layer\n";
@@ -1499,10 +1520,11 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        for (guest, digest) in [("os", OS_SHA256), ("kernel", KERNEL_SHA256)] {
-            let pin = format!("url = \"https://example.com\"\nsha256 = \"{digest}\"\n");
-            write(root.join(format!("guest/{guest}/pin.toml")), &pin);
-        }
+        // Each architecture's kernel, so that the test is the same on both.
+        let kernel_pin =
+            |digest: &str| format!("sha256 = \"{digest}\"\n\n[arm64]\nsha256 = \"{digest}\"\n");
+        let os_pin = format!("url = \"https://example.com\"\nsha256 = \"{OS_SHA256}\"\n");
+        write(root.join("guest/os/pin.toml"), &os_pin);
         for kind in ["plain-layers", "zstd-layers"] {
             let copy = format!("target/guest/os-{OS_SHA256}/{kind}/{OS_SHA256}");
             write(root.join(copy), OS);
@@ -1519,13 +1541,14 @@ mod tests {
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
         };
-        let base_pin = "url = \"https://example.com\"\nsha256 = \"0b0b\"\n";
-        write(root.join("guest/kernel/pin.toml"), base_pin);
+        write(root.join("guest/kernel/pin.toml"), &kernel_pin("0b0b"));
         git(&["init", "-q"]);
         git(&["add", "guest"]);
         git(&["commit", "-q", "-m", "base"]);
-        let pin = format!("url = \"https://example.com\"\nsha256 = \"{KERNEL_SHA256}\"\n");
-        write(root.join("guest/kernel/pin.toml"), &pin);
+        write(
+            root.join("guest/kernel/pin.toml"),
+            &kernel_pin(KERNEL_SHA256),
+        );
 
         let mut copies = Copies::find(&root).unwrap();
         copies.count_pins_of(&root, "HEAD");

@@ -279,13 +279,26 @@ fn a_malformed_digest_never_becomes_a_path() {
 }
 
 #[test]
-fn the_pin_names_the_kernel_in_pin_toml() {
+fn the_pin_names_this_architectures_kernel_in_pin_toml() {
     let toml = include_str!("../../../guest/kernel/pin.toml");
+    let (x86_64, arm64) = toml.split_once("\n[arm64]\n").unwrap();
+    let (own, other) = match cfg!(target_arch = "aarch64") {
+        true => (arm64, x86_64),
+        false => (x86_64, arm64),
+    };
     let pin = fetch::kernel();
-    assert!(toml.contains(&format!("url = \"{}\"", pin.url)));
-    assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
-    assert!(pin.url.starts_with("https://"));
-    assert_eq!(pin.sha256.len(), 64);
+    for line in [
+        format!("url = \"{}\"", pin.url),
+        format!("sha256 = \"{}\"", pin.sha256),
+    ] {
+        assert!(own.contains(&line), "{line}");
+        assert!(!other.contains(&line), "{line}");
+    }
+    for part in [x86_64, arm64] {
+        assert!(part.contains("url = \"https://"), "{part}");
+        let (_, digest) = part.split_once("sha256 = \"").unwrap();
+        assert_eq!(digest.find('"'), Some(64), "{part}");
+    }
 }
 
 #[test]

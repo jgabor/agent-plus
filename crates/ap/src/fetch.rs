@@ -34,9 +34,14 @@ pub struct Pin<'a> {
     pub sha256: &'a str,
 }
 
-/// The guest kernel named in `guest/kernel/pin.toml`.
+/// The guest kernel named in `guest/kernel/pin.toml`, for a guest of this
+/// host's architecture: at the top level for x86_64, and in a table for arm64.
 pub fn kernel() -> Pin<'static> {
-    pin(KERNEL_PIN)
+    let table = cfg!(target_arch = "aarch64").then_some("arm64");
+    Pin {
+        url: value_in(KERNEL_PIN, table, "url"),
+        sha256: value_in(KERNEL_PIN, table, "sha256"),
+    }
 }
 
 /// The OS layer named `name` in `guest/os/pin.toml`.
@@ -57,13 +62,6 @@ pub fn os_version(name: &str) -> &'static str {
 fn os_value(name: &str, key: &str) -> &'static str {
     let table = (name != "minimal").then_some(name);
     value_in(OS_PIN, table, key)
-}
-
-fn pin(toml: &'static str) -> Pin<'static> {
-    Pin {
-        url: value_in(toml, None, "url"),
-        sha256: value_in(toml, None, "sha256"),
-    }
 }
 
 /// The value of `key` in a `pin.toml`, at its top level for no `table`, or

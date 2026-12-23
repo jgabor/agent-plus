@@ -6,8 +6,11 @@ use std::process::Command;
 
 const PIN: &str = include_str!("../../../guest/kernel/pin.toml");
 
+/// The value of `key` for the kernel of this host's architecture, which is
+/// the guest's too: at the top level for x86_64, and in a table for arm64.
 fn pinned(key: &str) -> &'static str {
-    crate::pinned(PIN, key)
+    let table = cfg!(target_arch = "aarch64").then_some("arm64");
+    crate::pinned_in(PIN, table, key)
 }
 
 fn digest_matches(path: &Path) -> bool {
@@ -19,12 +22,14 @@ pub fn release() -> &'static str {
     pinned("version")
 }
 
-/// Returns the path of the pinned `vmlinux`, downloading it if it's missing.
+/// Returns the path of the pinned kernel, downloading it if it's missing. It
+/// is named `vmlinux` on arm64 too, where it is a flat image and not an ELF
+/// file.
 pub fn vmlinux() -> PathBuf {
     vmlinux_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest"))
 }
 
-/// Returns the path of the pinned `vmlinux` in `directory`, downloading it if
+/// Returns the path of the pinned kernel in `directory`, downloading it if
 /// it's missing. Callers check and download it under a lock, so concurrent
 /// ones, in one process or many, fetch it once and never share a part file.
 pub fn vmlinux_in(directory: &Path) -> PathBuf {

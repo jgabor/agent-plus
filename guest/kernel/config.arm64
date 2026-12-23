@@ -1,0 +1,41 @@
+# What only the arm64 guest kernel needs, over `config`.
+
+CONFIG_LOCALVERSION="-ap.1"
+
+# A device tree declares the memory and every device, PSCI turns the VM off,
+# and the interrupts come from a GICv3 and the CPU's own timer. arm64 always has
+# these, so the lines only have build.sh check them. The device tree also has to
+# carry an `rng-seed`, because the CPU may have no instruction for random
+# numbers, and without either the first read of them waits.
+CONFIG_OF=y
+CONFIG_ARM_PSCI_FW=y
+CONFIG_ARM_GIC_V3=y
+CONFIG_ARM_ARCH_TIMER=y
+
+# 4 KiB pages, as x86_64 has, and the 48-bit addresses that go with them.
+CONFIG_ARM64_4K_PAGES=y
+CONFIG_ARM64_VA_BITS_48=y
+
+# A run's VM has one CPU. arm64 has no single-CPU build, and 2 is the fewest
+# that Kconfig takes.
+CONFIG_NR_CPUS=2
+
+# Finds the serial port in the device tree. It is the 8250 that x86_64 has, at
+# a memory address instead of an I/O port.
+CONFIG_SERIAL_OF_PLATFORM=y
+
+# The time of day, which KVM's clock gives the x86_64 guest. The kernel sets its
+# clock from this one at boot.
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_HCTOSYS=y
+CONFIG_RTC_DRV_PL031=y
+
+# Performance events, which x86_64 always has.
+CONFIG_PERF_EVENTS=y
+
+# arm64 has no probe interface for memory, so a virtio-mem device adds it. The
+# driver needs the options before it.
+CONFIG_COMPACTION=y
+CONFIG_MIGRATION=y
+CONFIG_MEMORY_HOTREMOVE=y
+CONFIG_VIRTIO_MEM=y

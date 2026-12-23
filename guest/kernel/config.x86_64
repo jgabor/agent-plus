@@ -1,0 +1,20 @@
+# What only the x86_64 guest kernel needs, over `config`.
+
+CONFIG_LOCALVERSION="-ap.10"
+
+# Nothing gives the guest ACPI tables. arm64 has no such option without EFI,
+# which its kernel leaves out.
+# CONFIG_ACPI is not set
+
+# PVH entry on KVM. KVM's clock also gives the guest the time of day.
+CONFIG_HYPERVISOR_GUEST=y
+CONFIG_PARAVIRT=y
+CONFIG_KVM_GUEST=y
+CONFIG_PVH=y
+
+# Virtio devices declared on the command line.
+CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
+
+# The init gives the kernel each memory block's address through the probe
+# interface. The host maps the memory from the start.
+CONFIG_ARCH_MEMORY_PROBE=y

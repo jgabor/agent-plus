@@ -5499,6 +5499,10 @@ one, has the `com.apple.security.hypervisor` entitlement. Without it, a command
 that starts a VM fails, and the error names the entitlement, and `codesign` as
 the program that adds it.
 
+On Linux, a run with a share or persisted state needs Linux 5.19 or newer
+with Landlock on. Without it, the run fails before the harness starts, and the
+error says what it needs.
+
 On Linux, `ap run --gui` and `ap attach --gui` need a Wayland session (see
 [Run](#run)).
 

@@ -1203,8 +1203,8 @@ fn copy_tree(
     if path.is_empty() {
         LISTED.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
     }
-    // The names listed decide, so the copy and the check agree on what is
-    // live even while git makes the directory.
+    // The names listed decide, not a lookup, so the check sees a name that
+    // git adds since, and the copy is made again.
     let lists = |entry: &CStr| listed.iter().any(|(name, _, _)| name == entry.to_bytes());
     let within = match within {
         Within::Holder if bare(lists) => Within::Git,

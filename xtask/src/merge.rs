@@ -2629,6 +2629,9 @@ impl<'a> Early<'a> {
             "--no-tags",
             "--no-auto-maintenance",
             "--no-write-fetch-head",
+            // Without this, git also moves the refs that `remote.origin.fetch`
+            // configures.
+            "--refmap=",
             "origin",
             &main,
             &branch,

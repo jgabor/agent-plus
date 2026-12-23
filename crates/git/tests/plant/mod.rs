@@ -3,10 +3,38 @@
 
 pub mod reftable;
 
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
-use git::Id;
+use git::{Id, Repository};
+
+/// Reads a git directory by its path. The tests plant no symlink in one.
+struct Plain;
+
+impl git::Reader for Plain {
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        fs::File::open(path)
+    }
+
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(path)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    }
+
+    fn link(&self, _: &Path) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+
+/// The repository at `git_dir`, which holds the objects it read last.
+#[allow(dead_code, reason = "only the tests of `git` hold objects")]
+pub fn holding(git_dir: impl AsRef<Path>) -> Repository {
+    Repository::at(git_dir.as_ref()).read_by(Arc::new(Plain))
+}
 
 /// An entry's header: its type and size, as a pack writes them.
 pub fn entry_header(kind: u8, size: usize) -> Vec<u8> {

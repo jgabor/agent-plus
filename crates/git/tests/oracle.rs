@@ -24,7 +24,7 @@ mod plant;
 
 use plant::reftable::{plant_reftable, reftable};
 use plant::{
-    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
+    delta_header, entry_header, holding, plant_pack, ref_delta, ref_record, symbolic_record, whole,
 };
 
 /// A new, empty directory that only the test that names it uses. Tests run
@@ -2142,12 +2142,15 @@ fn a_planted_reftable_reads_as_git_reads_it() {
 
 /// The pack of the objects that `revs` reaches, which `root` has, in a new
 /// bare repository beside `root`, whose `main` is `head`. `git index-pack`
-/// must write the same index of it.
+/// must write the same index of it. The pack is the same whether or not the
+/// repository holds the objects it read last.
 fn assert_packs(root: &Path, name: &str, revs: &str) -> (PathBuf, BTreeSet<Id>) {
     let list = text(root, &["rev-list", "--objects", "--no-object-names", revs]);
     let ids: BTreeSet<Id> = list.lines().map(id).collect();
-    let repo = Repository::at(root.join(".git"));
+    let repo = holding(root.join(".git"));
     let packed = repo.pack(&ids, u64::MAX).unwrap().unwrap();
+    let unheld = Repository::at(root.join(".git")).pack(&ids, u64::MAX);
+    assert!(packed.pack == unheld.unwrap().unwrap().pack);
 
     let to = scratch(name);
     run(&to, &["init", "-q", "-b", "main"]);

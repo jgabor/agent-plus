@@ -14,7 +14,7 @@ mod plant;
 
 use plant::reftable::{plant_reftable, reftable};
 use plant::{
-    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
+    delta_header, entry_header, holding, plant_pack, ref_delta, ref_record, symbolic_record, whole,
 };
 
 #[global_allocator]
@@ -226,6 +226,128 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
             }
         }
     }
+}
+
+/// A pack of `count` blobs of `size` bytes, which end in 0, 1, and so on, and
+/// are zeros otherwise. Each but the first is a delta against the one before.
+/// Returns their names.
+fn plant_chain(root: &Path, count: u8, size: usize) -> Vec<Id> {
+    let mut data = vec![0; size];
+    let mut ids: Vec<Id> = Vec::new();
+    let mut entries = Vec::new();
+    for n in 0..count {
+        data[size - 1] = n;
+        let entry = match ids.last() {
+            None => whole(3, &data),
+            Some(base) => {
+                // It copies all but the last byte, 64 KiB at a time, and then
+                // inserts that.
+                let mut delta = delta_header(size, size);
+                for at in (0..size - 1).step_by(0x10000) {
+                    let len = (size - 1 - at).min(0x10000) as u32;
+                    delta.push(0xff);
+                    delta.extend((at as u32).to_le_bytes());
+                    delta.extend(&len.to_le_bytes()[..3]);
+                }
+                delta.extend([1, n]);
+                ref_delta(base, &delta)
+            }
+        };
+        let kind = Kind::Blob;
+        let data = data.clone();
+        ids.push(Object { kind, data }.id());
+        entries.push((ids[ids.len() - 1], entry));
+    }
+    plant_pack(root, &entries);
+    ids
+}
+
+/// What the reads of `ids` take of a total, in order, by a repository that
+/// `open` gives: the least total that they fit in.
+fn taken(open: impl Fn() -> Repository, ids: &[Id]) -> u64 {
+    let fits = |total: &u64| {
+        let repo = open().with_total(*total);
+        ids.iter().all(|id| repo.object(id).is_ok())
+    };
+    let (mut low, mut high) = (0, 1 << 40);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match fits(&mid) {
+            true => high = mid,
+            false => low = mid + 1,
+        }
+    }
+    low
+}
+
+/// A repository that holds the objects it read last applies a delta to the
+/// first of its chain that it holds, which counts for its size alone.
+// spec(REPO): An object that `ap build` still holds in memory from an earlier read counts without the objects and deltas beneath it.
+#[test]
+fn an_object_that_is_held_counts_without_the_chain_beneath_it() {
+    const LEAST: u64 = 16 << 10;
+    const SIZE: usize = 20_000;
+    let root = scratch("held-total");
+    let ids = plant_chain(&root, 4, SIZE);
+    let git = root.join(".git");
+    let size = SIZE as u64;
+    // Each delta is shorter than 32 bytes, and counts with what it makes.
+    let delta = taken(|| Repository::at(&git), &ids[1..2]) - size;
+    assert!((size..size + 32).contains(&delta) && size > LEAST);
+    for (reads, held, unheld) in [
+        (&[3][..], size + 3 * delta, size + 3 * delta),
+        // The object itself is held, and so is each one beneath it.
+        (&[3, 3], 2 * size + 3 * delta, 2 * size + 6 * delta),
+        (&[3, 1], 2 * size + 3 * delta, 2 * size + 4 * delta),
+        // Its base is held.
+        (&[0, 1, 2, 3], 4 * size + 3 * delta, 4 * size + 6 * delta),
+    ] {
+        let reads: Vec<Id> = reads.iter().map(|&n: &usize| ids[n]).collect();
+        assert_eq!(taken(|| holding(&git), &reads), held);
+        assert_eq!(taken(|| Repository::at(&git), &reads), unheld);
+    }
+}
+
+/// The objects are 128 MiB in all, and the repository holds the last of them,
+/// at most 96 MiB. Once the pack holds nothing, only those can be read.
+#[test]
+fn the_objects_that_are_held_take_a_bounded_amount_of_memory() {
+    const HELD: usize = 96 << 20;
+    const SIZE: usize = 8 << 20;
+    let root = scratch("held");
+    let ids = plant_chain(&root, 16, SIZE);
+    let git = root.join(".git");
+    let (repo, most) = peak(|| {
+        let repo = holding(&git);
+        for id in &ids {
+            assert_eq!(repo.object(id).unwrap().unwrap().data.len(), SIZE);
+        }
+        repo
+    });
+    // An object is read beside those that are held, and is made twice, once
+    // to hold and once to give.
+    assert!(most > HELD - SIZE, "held {most} bytes");
+    assert!(most < HELD + 3 * SIZE, "held {most} bytes");
+    let pack = git.join("objects/pack/pack-planted.pack");
+    let mut bytes = fs::read(&pack).unwrap();
+    let end = bytes.len() - 20;
+    bytes[12..end].fill(0);
+    fs::write(&pack, bytes).unwrap();
+    // Each takes a little more than its contents, so 11 fit.
+    for (n, id) in ids.iter().enumerate() {
+        match n < 5 {
+            true => assert_corrupt(repo.object(id)),
+            false => assert_eq!(repo.object(id).unwrap().unwrap().id(), *id),
+        }
+    }
+    // An object larger than all that may be held isn't.
+    let root = scratch("held-large");
+    let ids = plant_chain(&root, 1, HELD + 1);
+    let git = root.join(".git");
+    let repo = holding(&git);
+    let (read, most) = peak(|| repo.object(&ids[0]).unwrap().unwrap().data.len());
+    assert_eq!(read, HELD + 1);
+    assert!(most < 2 * HELD, "held {most} bytes");
 }
 
 /// A zlib stream of a stored block for each of `blocks`, and then `end`.

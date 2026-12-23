@@ -411,14 +411,16 @@ impl Agents {
             .map(|layer| layer.digest))
     }
 
-    /// Removes each of these layers that no record names, and that no
-    /// repository in a persisted home depends on. The caller holds
+    /// Removes what killed writers left in the store, and each of these layers
+    /// that no record names, and that no repository in a persisted home
+    /// depends on. The caller holds
     /// the lock. When any valid-named agent record in the store is
     /// unreadable, or what a home depends on is, freeing is skipped so no
     /// layer it may still use is removed, and this returns `false`; stray
     /// files with invalid names can't be agent records and don't block
     /// freeing.
     fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
+        self.layers.remove_leftovers()?;
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
             return Ok(false);

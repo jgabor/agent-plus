@@ -8,7 +8,7 @@
 //! the blocks its guest reads, in its page cache, rather than the whole layer
 //! in the run's memory.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ impl Layers {
     /// dropping it first leaves the store as it was.
     pub fn writer(&self, level: i8) -> io::Result<LayerWriter> {
         fs::create_dir_all(&self.dir)?;
-        let (partial, file) = create_partial(&self.dir, "layer")?;
+        let (partial, file) = create_locked(&self.dir, UNNAMED)?;
         Ok(LayerWriter {
             dir: self.dir.clone(),
             level,
@@ -95,13 +95,8 @@ impl Layers {
             file.lock()?;
             // A holder removes the file before it lets go, so a lock on a
             // file that has lost its name keeps no one out.
-            let held = file.metadata()?;
-            match fs::metadata(&path) {
-                Ok(named) if (named.dev(), named.ino()) == (held.dev(), held.ino()) => {
-                    return Ok(LayerLock { path, _file: file });
-                }
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
+            if names(&path, &file)? {
+                return Ok(LayerLock { path, _file: file });
             }
         }
     }
@@ -141,7 +136,7 @@ impl Layers {
         }
         let frame = BufReader::new(File::open(self.dir.join(digest))?);
         fs::create_dir_all(&self.plain)?;
-        let (partial, mut file) = create_partial(&self.plain, digest)?;
+        let (partial, mut file) = create_locked(&self.plain, digest)?;
         let mut hash = Sha256Context::new();
         let mut writing_failed = false;
         let decoded = crate::decompress_to(frame, |piece| {
@@ -185,10 +180,27 @@ impl Layers {
     /// Removes the uncompressed copy of the layer with this digest, if there
     /// is one. A run that has it open keeps reading it.
     pub(crate) fn remove_copy(&self, digest: &str) -> io::Result<()> {
-        match fs::remove_file(self.plain.join(digest)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        remove_if_there(&self.plain.join(digest))
+    }
+
+    /// Removes what killed writers left: each unfinished file and lock that no
+    /// live writer holds, and each copy whose layer is gone, which a kill
+    /// between the two removals of a free leaves. The caller holds the lock on
+    /// the store's agents.
+    pub(crate) fn remove_leftovers(&self) -> io::Result<()> {
+        for dir in [&self.dir, &self.plain] {
+            for name in entries(dir)? {
+                if is_unfinished(&name) {
+                    remove_unheld(&dir.join(name))?;
+                }
+            }
         }
+        for name in entries(&self.plain)? {
+            if is_digest(&name) && !self.path(&name).try_exists()? {
+                self.remove_copy(&name)?;
+            }
+        }
+        Ok(())
     }
 
     /// Syncs the directory that holds the layers, and every directory above
@@ -230,7 +242,6 @@ impl LayerWriter {
         let mut file = encoder.finish()?;
         file.write_all(&level_frame(level))?;
         file.sync_all()?;
-        drop(file);
         let digest = hex(hash.finish());
         // The encoder and the decoder are different crates. A frame that
         // doesn't read back never reaches the store. Its bytes are hashed as
@@ -249,6 +260,7 @@ impl LayerWriter {
             dir,
             level,
             partial,
+            _file: file,
             digest,
         })
     }
@@ -275,6 +287,8 @@ pub struct WrittenLayer {
     dir: PathBuf,
     level: i8,
     partial: Partial,
+    /// Holds the lock on the file until the layer has its name.
+    _file: File,
     digest: String,
 }
 
@@ -349,6 +363,78 @@ pub(crate) fn create_partial(dir: &Path, stem: &str) -> io::Result<(Partial, Fil
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The stem of a layer's file until its digest is known.
+const UNNAMED: &str = "layer";
+
+/// Creates a file as [`create_partial`] does, with a lock that lasts until it
+/// closes, so that [`Layers::remove_leftovers`] keeps it that long.
+fn create_locked(dir: &Path, stem: &str) -> io::Result<(Partial, File)> {
+    loop {
+        let (partial, file) = create_partial(dir, stem)?;
+        file.lock()?;
+        // It may have been taken for a killed writer's before it was locked.
+        if names(&partial.0, &file)? {
+            return Ok((partial, file));
+        }
+    }
+}
+
+/// Whether `name` is one that [`create_locked`] or [`Layers::lock`] gives.
+fn is_unfinished(name: &str) -> bool {
+    (name.strip_prefix('.'))
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(stem, _)| stem == UNNAMED || is_digest(stem))
+}
+
+/// Removes the file at `path` unless its writer still holds its lock.
+fn remove_unheld(path: &Path) -> io::Result<()> {
+    let file = match OpenOptions::new().write(true).open(path) {
+        // Its writer finished.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        file => file?,
+    };
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(error)) => return Err(error),
+        Ok(()) => {}
+    }
+    match names(path, &file)? {
+        true => remove_if_there(path),
+        false => Ok(()),
+    }
+}
+
+/// Removes the file at `path`, unless it is gone already.
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `path` still names the open file `file`.
+fn names(path: &Path, file: &File) -> io::Result<bool> {
+    let held = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (held.dev(), held.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The name of each entry in `dir`, which may not exist.
+fn entries(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.extend(entry?.file_name().into_string());
+    }
+    Ok(names)
 }
 
 /// The magic number of the skippable frame that records a layer's level.

@@ -244,14 +244,16 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
     Ok((fd, stat))
 }
 
+/// Whether `directory` is on a filesystem of the type `magic`.
+fn is_on(directory: BorrowedFd, magic: u32) -> bool {
+    sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
+}
+
 /// The name whose protection an entry made at `name` in `directory` gets. On
 /// vfat, that is the short name the entry can get. Mounted with `nonumtail`,
 /// vfat gives `co nfig` the short name `CONFIG` while no entry has it.
 fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
-    let on_vfat = || {
-        let vfat = |stat: libc::statfs| stat.f_type as u32 == MSDOS_SUPER_MAGIC;
-        AS_VFAT.get() || sys::fstatfs(directory).is_ok_and(vfat)
-    };
+    let on_vfat = || AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC);
     let name = name.to_bytes();
     match vfat_short_name(name) {
         Some(short) if on_vfat() => short.as_bytes(),
@@ -1019,9 +1021,9 @@ impl Share {
 
     /// Lists a directory as `struct fuse_dirent`s, from the offset the last
     /// listing ended at, as many as fit in the size the guest asks for.
-    /// Each one's inode number is what `GETATTR` gives, but for a file that
-    /// another is mounted on, whose own number it is, as on the host, and
-    /// for an entry the server can't read the attributes of.
+    /// Each one's inode number is what `GETATTR` gives, but where the host's
+    /// own listing gives a file another number, as for one that another is
+    /// mounted on, and for an entry the server can't read the attributes of.
     fn readdir(&self, body: &[u8]) -> Answer {
         let handle = self.handle(body)?;
         self.served(&self.node(handle.node)?.fd)?;
@@ -1030,8 +1032,7 @@ impl Share {
         let size = (u32_at(body, 16).ok_or(libc::EINVAL)? as usize).min(MAX_READ);
         let directory = sys::fstat(fd).map_err(errno)?;
         // A file in an overlayfs can be on the filesystem of its layer.
-        let overlay = |stat: libc::statfs| stat.f_type as u32 == OVERLAYFS_SUPER_MAGIC;
-        let layered = sys::fstatfs(fd).is_ok_and(overlay);
+        let layered = is_on(fd, OVERLAYFS_SUPER_MAGIC);
         let mut raw = vec![0; size];
         let len = sys::read_directory(fd, &mut raw, offset).map_err(errno)?;
         let mut out = Vec::new();

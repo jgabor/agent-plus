@@ -209,7 +209,7 @@ fn another_name_with_no_link_of_its_own_is_protected() {
 }
 
 // spec(SHARE): In an `ro` or `rw` share, files on different filesystems or btrfs subvolumes of your host never have the same inode number.
-// spec(SHARE): In an `ro` or `rw` share, a file on the same filesystem as the share's root keeps the inode number it has on your host, if that is below 2^40.
+// spec(SHARE): In an `ro` or `rw` share, a file with the same device number on your host as the share's root keeps its inode number, if that is below 2^40.
 #[test]
 fn files_on_different_filesystems_have_different_inode_numbers() {
     let tree = Tree::new("bind-inodes");

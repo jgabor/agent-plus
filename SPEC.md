@@ -4708,6 +4708,12 @@ the Codex version it locks again.
   such as `/home/agent`, because the adapter passes
   `codex exec --skip-git-repo-check`.
 
+#### AUTH under Codex
+
+With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`,
+because an interactive Codex and `codex app-server` don't read
+`CODEX_API_KEY`.
+
 #### PERSIST under Codex
 
 <!-- waived: vendor -->

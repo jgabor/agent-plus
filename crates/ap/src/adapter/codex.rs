@@ -5,7 +5,8 @@
 //! screen reader probe as done, as Codex does after its first start. Its
 //! command line sets the model, the effort, and the mode every time it starts
 //! the harness, with flags and `-c` overrides, so neither a project's
-//! configuration nor an earlier session can pick others.
+//! configuration nor an earlier session can pick others. With `AUTH key`,
+//! each run also gets a sign-in that holds the placeholder.
 //!
 //! What each version accepts was read from the published releases, by giving
 //! each an option or a value it refuses:
@@ -84,6 +85,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agentfile::{Auth, Effort, Mode, Settings};
+use extensions::json;
 use extensions::mcp::{Server, Transport};
 
 use super::{
@@ -97,6 +99,9 @@ pub const BINARY: &str = "codex";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
+/// Where Codex keeps its sign-in. With `AUTH key`, a run writes it, with
+/// what [`signed_in`] gives.
+pub const SIGNED_IN: &str = "/home/agent/.codex/auth.json";
 /// Where Codex reads your user skills, each in a directory named after it,
 /// as <https://learn.chatgpt.com/docs/build-skills> says. Codex 0.137.0 and
 /// 0.171.0 read it in `$HOME/.agents/skills`, and the deprecated
@@ -187,9 +192,9 @@ const HOME: &str = "CODEX_HOME";
 
 /// The variables the adapter keeps, besides the certificate variables.
 /// Every run sets [`HOME`]. The adapter writes [`CONFIGURATION`] and
-/// [`INSTRUCTIONS`] there, `AUTH login` keeps `~/.codex/auth.json`, and
-/// `PERSIST sessions` mounts [`SESSIONS`], so an Agentfile that moved it
-/// would lose them all. A run with `PERSIST sessions` sets [`SQLITE_HOME`].
+/// [`INSTRUCTIONS`] there, `AUTH key` writes [`SIGNED_IN`], where `AUTH login`
+/// keeps its sign-in, and `PERSIST sessions` mounts [`SESSIONS`], so an
+/// Agentfile that moved it would lose them all. A run with `PERSIST sessions` sets [`SQLITE_HOME`].
 pub const SET: &[&str] = &[HOME, SQLITE_HOME];
 
 /// The variables every run of Codex gets: [`HOME`].
@@ -203,6 +208,8 @@ pub const SIGN_IN: &[&str] = &["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_AP
 
 /// The variable that `AUTH key` reads on your host and sets in the guest.
 /// `codex exec` 0.169.0 sends it in `Authorization` to `api.openai.com`.
+/// An interactive Codex and `codex app-server` don't read it, in 0.137.0 and
+/// 0.171.0, so [`SIGNED_IN`] holds it for them.
 pub const KEY: &str = "CODEX_API_KEY";
 /// The hosts the proxy swaps the key's value in on.
 pub const KEY_HOSTS: &[&str] = &["api.openai.com"];
@@ -275,6 +282,15 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
     }
     files.push((CONFIGURATION, CONFIGURATION_TEXT.as_bytes().to_vec()));
     files
+}
+
+/// What [`SIGNED_IN`] holds to sign Codex in with the API key `key`. Codex
+/// 0.137.0 and 0.172.0 take a file with an `OPENAI_API_KEY` and no
+/// `auth_mode` as an API key's sign-in, as `resolved_mode` in
+/// `codex-rs/login/src/auth/manager.rs` says.
+pub fn signed_in(key: &[u8]) -> Vec<u8> {
+    let key = json::string(&String::from_utf8_lossy(key));
+    format!("{{\"OPENAI_API_KEY\":{key}}}\n").into_bytes()
 }
 
 /// What [`MCP_CONFIG`] holds for the plugins named `names`, in their
@@ -716,7 +732,8 @@ pub(super) fn resume_arguments(id: &str) -> Vec<String> {
     vec!["resume".to_owned(), id.to_owned()]
 }
 
-/// Codex needs no extra per-run files, and leaves its prompt to the guest.
+/// Codex needs no extra per-run files beyond [`super::run_files`], and leaves
+/// its prompt to the guest.
 pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
     Ok(PreparedRun::with_prompt(prompt))
 }

@@ -15,7 +15,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use share::records::{self, Words, mode, number, valid_path};
@@ -92,9 +92,10 @@ pub struct Records {
     /// Each path the agent deleted, even one it made again since, or
     /// deleted with a directory above it.
     pub deleted: BTreeSet<Vec<u8>>,
-    /// In an `ap apply`'s journal, each path beside your file where it
-    /// made the agent's file before it renamed it into place.
-    pub temps: Vec<Vec<u8>>,
+    /// In an `ap apply`'s journal, each path it was about to write, and
+    /// each one beside it where it makes the agent's file before it renames
+    /// it into place.
+    pub temps: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
     /// How many paths `view_under` has looked up.
     #[cfg(test)]
     looked_up: std::cell::Cell<usize>,
@@ -167,8 +168,9 @@ impl Records {
                 return Some(());
             }
             b"TEMP" => {
+                let temp = words.quoted().filter(|temp| valid_path(temp))?;
                 words.end()?;
-                self.temps.push(path);
+                self.temps.entry(path).or_default().push(temp);
                 return Some(());
             }
             b"FILE" => Entry::File {
@@ -729,30 +731,55 @@ impl Host {
         }
     }
 
+    /// Whether your file at `path` is the same as the agent's, which is
+    /// `entry`, with the contents of `from`. One of yours too large to read
+    /// isn't, because `verdict` skips one of the agent's that large.
+    fn same(&self, path: &[u8], entry: &Entry, from: &Path) -> io::Result<bool> {
+        Ok(match (self.yours(path)?, entry) {
+            (
+                Yours::File {
+                    mode: yours,
+                    data: Some(data),
+                },
+                Entry::File { mode },
+            ) => yours & 0o7777 == *mode && fs::read(from)? == data,
+            (Yours::Symlink(yours), Entry::Symlink { target }) => yours == *target,
+            _ => false,
+        })
+    }
+
+    /// Puts the agent's file or symlink at `path`, made at `temp` first,
+    /// from the share's pending directory, `dir`, unless yours is the same
+    /// already, and says whether it did.
+    fn write(&self, records: &Records, path: &[u8], temp: &[u8], dir: &Path) -> io::Result<bool> {
+        let from = tree_file(dir, path);
+        match records.view(path) {
+            View::Agent(entry) if self.same(path, entry, &from)? => return Ok(false),
+            View::Agent(Entry::File { mode }) => {
+                self.write_file(records, path, temp, *mode, &from)?;
+            }
+            View::Agent(Entry::Symlink { target }) => {
+                self.write_symlink(records, path, temp, target)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Puts the agent's file at `path`, with this mode and the contents of
-    /// `from`, unless yours is the same already, and says whether it did.
-    /// Its data is on disk before it takes your file's place, so a crash
-    /// never leaves an empty file there, and its pending copy can go.
+    /// `from`, made at `temp` first. Its data is on disk before it takes
+    /// your file's place, so a crash never leaves an empty file there, and
+    /// its pending copy can go.
     fn write_file(
         &self,
         records: &Records,
         path: &[u8],
+        temp: &[u8],
         mode: u32,
         from: &Path,
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
         let mut source = File::open(from)?;
-        // One of yours too large to read isn't the same, because `verdict`
-        // skips one of the agent's that large.
-        if let Yours::File {
-            mode: yours,
-            data: Some(data),
-        } = self.yours(path)?
-            && yours & 0o7777 == mode
-            && fs::read(from)? == data
-        {
-            return Ok(false);
-        }
-        self.replace(records, path, |dir, temp| {
+        self.replace(records, path, temp, |dir, temp| {
             let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
             // SAFETY: `temp` is NUL-terminated, and outlives the call,
             // which returns a new descriptor or -1.
@@ -773,43 +800,40 @@ impl Host {
             file.set_permissions(fs::Permissions::from_mode(mode))?;
             file.sync_all()
         })
-        .map(|()| true)
     }
 
-    /// Puts the agent's symlink at `path`, unless yours is the same, and
-    /// says whether it did.
-    fn write_symlink(&self, records: &Records, path: &[u8], target: &[u8]) -> io::Result<bool> {
-        if matches!(self.yours(path)?, Yours::Symlink(yours) if yours == target) {
-            return Ok(false);
-        }
+    /// Puts the agent's symlink at `path`, made at `temp` first.
+    fn write_symlink(
+        &self,
+        records: &Records,
+        path: &[u8],
+        temp: &[u8],
+        target: &[u8],
+    ) -> io::Result<()> {
         let target = CString::new(target).map_err(io::Error::other)?;
-        self.replace(records, path, |dir, temp| {
+        self.replace(records, path, temp, |dir, temp| {
             // SAFETY: both names are NUL-terminated, and outlive the call.
             match unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), temp.as_ptr()) } {
                 0 => Ok(()),
                 _ => Err(io::Error::last_os_error()),
             }
         })
-        .map(|()| true)
     }
 
-    /// Puts what `make` makes at a new name beside `path` in its place, in
+    /// Puts what `make` makes at `temp`, beside `path`, in its place, in
     /// one rename, so whatever happens, your file at `path` is either as it
     /// was or the agent's. An empty directory of yours there makes way.
-    /// The journal names the new name first, so that the next `ap apply`,
-    /// or [`discard`], removes what one stopped before the rename left
-    /// there.
     fn replace(
         &self,
         records: &Records,
         path: &[u8],
+        temp: &[u8],
         make: impl FnOnce(&OwnedFd, &CStr) -> io::Result<()>,
     ) -> io::Result<()> {
         let (parent, name) = split(path);
         let dir = self.make_dir(records, parent)?;
         let name = CString::new(name).map_err(io::Error::other)?;
-        let temp =
-            CString::new(format!(".ap-{}", store::random_name()?)).map_err(io::Error::other)?;
+        let temp = CString::new(split(temp).1).map_err(io::Error::other)?;
         let rename = || {
             // SAFETY: both names are NUL-terminated, and outlive the call.
             match unsafe {
@@ -824,11 +848,6 @@ impl Host {
                 _ => Err(io::Error::last_os_error()),
             }
         };
-        if let Some(journal) = &self.journal {
-            let mut at = parent.to_vec();
-            join(&mut at, temp.to_bytes());
-            journal.borrow_mut().temp(&at)?;
-        }
         self.touch(parent);
         let made = make(&dir, &temp).and_then(|()| match rename() {
             Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
@@ -959,16 +978,36 @@ impl Journal {
         let _ = self.append(&out);
     }
 
-    /// Adds a record that `ap apply` makes the agent's file at `path`,
-    /// beside yours, which it does only once the record is written.
-    fn temp(&mut self, path: &[u8]) -> io::Result<()> {
-        let mut out = b"TEMP".to_vec();
-        records::quote(&mut out, path);
-        out.push(b'\n');
-        self.append(&out)
+    /// Adds a record of each of `paths`, where `ap apply` is about to write
+    /// the agent's file, with a new name beside it to make that file at,
+    /// and returns the names, in order. The records are on disk before
+    /// anything changes, so that after a crash the next `ap apply` knows
+    /// what this one landed, and it or [`discard`] removes what is left at
+    /// a new name.
+    fn temps<'a>(
+        &mut self,
+        paths: impl Iterator<Item = &'a Vec<u8>>,
+    ) -> io::Result<BTreeMap<&'a [u8], Vec<u8>>> {
+        let mut temps = BTreeMap::new();
+        let mut out = Vec::new();
+        for path in paths {
+            let mut temp = split(path).0.to_vec();
+            let name = format!(".ap-{}", store::random_name()?);
+            join(&mut temp, name.as_bytes());
+            out.extend(b"TEMP");
+            records::quote(&mut out, path);
+            records::quote(&mut out, &temp);
+            out.push(b'\n');
+            temps.insert(path.as_slice(), temp);
+        }
+        if !temps.is_empty() {
+            self.append(&out)?;
+            self.file.sync_all()?;
+        }
+        Ok(temps)
     }
 
-    /// Adds `out`, one whole record, or nothing.
+    /// Adds `out`, whole records, or nothing.
     fn append(&mut self, out: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         match self.file.write_all_at(out, self.len) {
@@ -1011,6 +1050,11 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+/// The agent's file at `path` in a share's pending directory, `dir`.
+fn tree_file(dir: &Path, path: &[u8]) -> PathBuf {
+    dir.join("tree").join(bytes_path(path))
+}
+
 fn bytes_path(path: &[u8]) -> &Path {
     Path::new(std::ffi::OsStr::from_bytes(path))
 }
@@ -1047,10 +1091,12 @@ fn git_mode(mode: u32) -> u32 {
 
 /// In a share's pending directory, the share server's record of changes,
 /// and the journal of what an `ap apply` changed, until it rewrites the
-/// records: a `BASE` record of each of your files once it landed it, and
-/// of what it left of your directory each time it emptied it, or removed
-/// it, to make way for the agent's file, and a `TEMP` record of each path
-/// beside your file where it makes the agent's before it renames it.
+/// records: a `TEMP` record of each file it is about to land, and of the
+/// path beside it where it makes the agent's before it renames it, then a
+/// `BASE` record of each of your files once it landed it, and of what it
+/// left of your directory each time it emptied it, or removed it, to make
+/// way for the agent's file. Only the `TEMP` records are sure to be on disk
+/// after a crash.
 const RECORDS: &str = "records";
 const LANDED: &str = "landed";
 /// An empty file there, which says that the share is of one file.
@@ -1114,13 +1160,16 @@ impl Share<'_> {
         Records::read(&text[..counted]).map_err(io::Error::other)
     }
 
-    /// The share's journal: what an `ap apply` left at each path it
-    /// changed, by the path's last record.
-    fn landed(&self) -> io::Result<BTreeMap<Vec<u8>, Option<Base>>> {
-        let mut landed = BTreeMap::new();
+    /// The share's journal, whose bases are what an `ap apply` left at each
+    /// path it changed, by the path's last record.
+    fn landed(&self) -> io::Result<Records> {
+        let mut landed = Records::default();
         for line in self.text(LANDED)?.split_inclusive(|&byte| byte == b'\n') {
             let mut record = Records::read(line).map_err(io::Error::other)?;
-            landed.append(&mut record.bases);
+            landed.bases.append(&mut record.bases);
+            for (path, temps) in record.temps {
+                landed.temps.entry(path).or_default().extend(temps);
+            }
         }
         Ok(landed)
     }
@@ -1181,8 +1230,8 @@ impl Share<'_> {
         }
         // What a stopped `ap apply` left beside your files, which the next
         // one removes.
-        for temp in self.read(LANDED)?.temps {
-            paths.remove(&temp);
+        for temp in landed.temps.values().flatten() {
+            paths.remove(temp);
         }
         for path in paths {
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
@@ -1199,7 +1248,7 @@ impl Share<'_> {
             }
             let theirs = match records.view(&path) {
                 View::Agent(Entry::File { mode }) => {
-                    let file = File::open(self.dir.join("tree").join(bytes_path(&path)));
+                    let file = File::open(tree_file(self.dir, &path));
                     match file.and_then(branch::read_at_most) {
                         Ok(data) => Theirs::File { mode: *mode, data },
                         // The agent moved, replaced, or grew it since.
@@ -1248,8 +1297,7 @@ impl Share<'_> {
         // What one stopped before it renamed the agent's file into place
         // left beside yours, which goes before anything looks at yours.
         let stopped = self.dir.join(LANDED).try_exists()?;
-        let temps = self.read(LANDED)?.temps;
-        for temp in &temps {
+        for temp in landed.temps.values().flatten() {
             let _ = host.remove(temp);
         }
         let ignore = match one_file {
@@ -1280,7 +1328,7 @@ impl Share<'_> {
                         // was before the agent first changed it. One you put
                         // there since has no record, so you had no file
                         // there before.
-                        let base = last_base(&records, &landed, &path).copied().flatten();
+                        let base = last_base(&records, &landed.bases, &path).copied().flatten();
                         kept.insert(path.clone(), base);
                     }
                     report.insert(path, out);
@@ -1293,7 +1341,12 @@ impl Share<'_> {
         // make way for the agent's file, so that one stopped before it
         // rewrites the records doesn't find them changed on your side.
         let mut host = host;
-        host.journal = Some(Journal::open(&self.dir.join(LANDED))?.into());
+        let mut journal = Journal::open(&self.dir.join(LANDED))?;
+        let temps = journal.temps(changes.iter().filter(|path| records.written(path)))?;
+        if !temps.is_empty() {
+            File::open(self.dir)?.sync_all()?;
+        }
+        host.journal = Some(journal.into());
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.
         let mut failed = BTreeMap::new();
@@ -1313,27 +1366,14 @@ impl Share<'_> {
         for path in records.entries.keys().rev() {
             host.prune(&records, &bare, &kept, path);
         }
-        for path in &changes {
-            if failed.contains_key(path) {
-                continue;
-            }
-            let written = match records.view(path) {
-                View::Agent(Entry::File { mode }) => {
-                    let from = self.dir.join("tree").join(bytes_path(path));
-                    host.write_file(&records, path, *mode, &from)
-                }
-                View::Agent(Entry::Symlink { target }) => {
-                    host.write_symlink(&records, path, target)
-                }
-                // Nothing else is written here. A directory of the agent's
-                // is made only to hold what lands in it, as that lands.
-                _ => Ok(false),
-            };
-            match written {
+        // Nothing else is written here. A directory of the agent's is made
+        // only to hold what lands in it, as that lands.
+        for (path, temp) in temps {
+            match host.write(&records, path, &temp, self.dir) {
                 Ok(true) => host.note(path),
                 Ok(false) => {}
                 Err(error) => {
-                    failed.insert(path.clone(), error);
+                    failed.insert(path.to_vec(), error);
                 }
             }
         }
@@ -1355,28 +1395,29 @@ impl Share<'_> {
         // One that was stopped may have synced nothing that it changed, and
         // its journal doesn't say what it deleted.
         if stopped {
-            let changed = landed.keys().chain(&records.deleted).chain(&temps);
+            let written = landed.bases.keys().chain(landed.temps.keys());
+            let changed = written.chain(&records.deleted);
             dirs.extend(changed.map(|path| split(path).0.to_vec()));
         }
         host.sync(&dirs)?;
-        host.seal(&records, &landed, &kept);
+        host.seal(&records, &landed.bases, &kept);
         applied.text = report.into_values().flatten().collect();
         applied.pending = kept.len();
-        self.keep(&records, &landed, &kept)?;
+        self.keep(&records, &landed.bases, &kept)?;
         Ok(applied)
     }
 
     /// Removes what an `ap apply` stopped before it renamed the agent's file
     /// into place left beside yours, and syncs that, because nothing names
-    /// it once the journal is gone. The journal names each file that landed
-    /// too, where nothing is left. It reads each record on its own, so one
-    /// that a crash garbled hides no other, and looks at your files only if
-    /// one names such a copy.
+    /// it once the journal is gone. The journal names one for each file that
+    /// landed too, where nothing is left. It reads each record on its own, so
+    /// one that a crash garbled hides no other, and looks at your files only
+    /// if one names such a copy.
     fn remove_temps(&self) -> io::Result<()> {
         let temps: Vec<Vec<u8>> = (self.text(LANDED)?)
             .split_inclusive(|&byte| byte == b'\n')
             .filter_map(|line| Records::read(line).ok())
-            .flat_map(|record| record.temps)
+            .flat_map(|record| record.temps.into_values().flatten())
             .collect();
         if temps.is_empty() {
             return Ok(());
@@ -1571,7 +1612,7 @@ enum Landing<'a> {
 /// says, from the share's pending directory, `dir`.
 fn verdict(
     records: &Records,
-    landed: &BTreeMap<Vec<u8>, Option<Base>>,
+    landed: &Records,
     host: &Host,
     ignore: &Gitignore,
     landing: Landing,
@@ -1632,8 +1673,7 @@ fn verdict(
     // `left_at` goes by before it asks. One that can't be measured is left
     // for its read to report.
     if let View::Agent(Entry::File { .. }) = records.view(path)
-        && fs::metadata(dir.join("tree").join(bytes_path(path)))
-            .is_ok_and(|m| m.len() > branch::MAX_OBJECT as u64)
+        && fs::metadata(tree_file(dir, path)).is_ok_and(|m| m.len() > branch::MAX_OBJECT as u64)
     {
         return skipped(&format!(
             "it is larger than {} MiB",
@@ -1644,11 +1684,11 @@ fn verdict(
     // changed too isn't skipped there. Your directory the agent wrote over
     // changed with any file in it.
     if branch.is_none() {
-        if landed_by_apply(landed, host, path)? {
+        if landed_by_apply(records, landed, host, dir, path)? {
             return Ok(Verdict::Landed);
         }
-        if changed_on_your_side(records, landed, host, path)?
-            || written && changed_beneath(records, landed, host, path)?
+        if changed_on_your_side(records, &landed.bases, host, path)?
+            || written && changed_beneath(records, &landed.bases, host, path)?
         {
             return Ok(Verdict::Skipped {
                 why: "it changed on your side after the agent first changed it".to_owned(),
@@ -1706,16 +1746,41 @@ fn kept_beneath(
 /// Whether your file at `path` is one an earlier `ap apply` landed, with
 /// nothing changed since, by the journal it left when it was stopped before
 /// it rewrote the records. A directory or nothing there is only what it
-/// left as it made way for the agent's file.
+/// left as it made way for the agent's file. A power loss can take the
+/// record that it landed a file, and not the one that it was about to, so a
+/// file with that one counts if it is the same as the agent's in the
+/// share's pending directory, `dir`.
 fn landed_by_apply(
-    landed: &BTreeMap<Vec<u8>, Option<Base>>,
+    records: &Records,
+    landed: &Records,
     host: &Host,
+    dir: &Path,
     path: &[u8],
 ) -> io::Result<bool> {
-    let Some(Some(base)) = landed.get(path) else {
+    let Some(now) = host.stat(path)?.filter(|now| !now.is_dir()) else {
         return Ok(false);
     };
-    Ok((host.stat(path)?).is_some_and(|now| !now.is_dir() && Base::of(&now) == *base))
+    if landed.bases.get(path) == Some(&Some(Base::of(&now))) {
+        return Ok(true);
+    }
+    let View::Agent(entry) = records.view(path) else {
+        return Ok(false);
+    };
+    if !landed.temps.contains_key(path) {
+        return Ok(false);
+    }
+    let from = tree_file(dir, path);
+    match (host.same(path, entry, &from), entry) {
+        // The agent can leave a file so that you can't read it. Its mode and
+        // size have to do then, if no record says how it landed.
+        (Err(error), Entry::File { mode })
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && !landed.bases.contains_key(path) =>
+        {
+            Ok(now.mode() & 0o7777 == *mode && now.size() == fs::metadata(from)?.size())
+        }
+        (same, _) => same,
+    }
 }
 
 /// Prints a line of the report for `path`: what happened to it, and why.

@@ -13,6 +13,7 @@ mod plant;
 
 use common::repo;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
@@ -100,13 +101,12 @@ impl Scratch {
         assert!(!output.status.success(), "no kill at call {nth}");
     }
 
-    /// Runs `ap` with `args` until the `nth` of its calls that change or sync
-    /// a file, where the host loses power. What it did to your files stays,
+    /// Runs `ap` with `args` until the `nth` time it makes the system call
+    /// `call`, where the host loses power. What it did to your files stays,
     /// and of `journal`, only what it had synced. Says whether it got there.
-    fn loses_power(&self, args: &[&str], nth: usize, journal: &Path) -> bool {
-        let calls = "?rename,?renameat,renameat2,?unlink,unlinkat,?rmdir,?mkdir,mkdirat,fsync";
-        let trace = format!("trace={calls},pwrite64");
-        let inject = format!("inject={calls}:signal=KILL:when={nth}");
+    fn loses_power(&self, args: &[&str], call: &str, nth: usize, journal: &Path) -> bool {
+        let trace = format!("trace=pwrite64,fsync,{call}");
+        let inject = format!("inject={call}:signal=KILL:when={nth}");
         let options = ["-y", "-s", "0", "-e", &trace, "-e", &inject];
         if self.strace(&options, args).status.success() {
             return false;
@@ -2474,6 +2474,9 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     let text = scratch.traced(&["apply", &run]);
 
     let expected = [
+        // What it is about to land, before it changes anything.
+        "sync pending landed",
+        "sync pending",
         "remove yours/gone",
         "remove old/gone",
         "remove old",
@@ -2510,7 +2513,10 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     fs::create_dir(share.join("made")).unwrap();
     fs::write(share.join("made/a"), "a\n").unwrap();
     fs::write(share.join("partial/.ap-1"), "").unwrap();
-    let journal = format!("{}\nTEMP \"partial/.ap-1\"\n", base(share, "made/a"));
+    let journal = format!(
+        "{}\nTEMP \"partial/file\" \"partial/.ap-1\"\n",
+        base(share, "made/a")
+    );
     fs::write(pending.join("landed"), journal).unwrap();
 
     let text = scratch.traced(&["apply", &run]);
@@ -2618,7 +2624,7 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
             "pending".to_owned()
         } else if path.starts_with(pending.join("tree")) {
             "the pending tree".to_owned()
-        } else if path.parent() == Some(pending) && verb == "rename" {
+        } else if path.parent() == Some(pending) && (verb == "rename" || path.ends_with("landed")) {
             format!("pending {}", path.file_name()?.display())
         } else if path == share {
             "the share".to_owned()
@@ -2854,55 +2860,53 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
         ("locked", 0o000, "locked\n"),
         ("made/new", 0o755, "new\n"),
     ];
-    let mut landed = Vec::new();
-    for nth in 1.. {
-        let scratch = Scratch::new("power-loss");
-        let share = &scratch.share;
-        for name in ["a", "gone", "link", "locked"] {
-            fs::write(share.join(name), "yours\n").unwrap();
-        }
-        let (run, pending) = scratch.run("notes", 1);
-        delete(share, &pending, "gone");
-        record(&pending, &base(share, "link"));
-        link(&pending, "link", "a");
-        for (path, mode, data) in files {
-            change(share, &pending, path, mode, data.as_bytes());
-        }
-        if !scratch.loses_power(&["apply", &run], nth, &pending.join("landed")) {
-            break;
-        }
-        landed.push(
-            (files.iter())
-                .filter(|(path, bits, _)| {
-                    scratch.exists(path) && mode(&share.join(path)) == *bits
-                })
-                .count(),
-        );
+    let mut landed = BTreeSet::new();
+    let calls = "?mkdir mkdirat ?rename ?renameat renameat2 ?unlink unlinkat ?rmdir fsync";
+    for call in calls.split(' ') {
+        for nth in 1.. {
+            let scratch = Scratch::new("power-loss");
+            let share = &scratch.share;
+            for name in ["a", "gone", "link", "locked"] {
+                fs::write(share.join(name), "yours\n").unwrap();
+            }
+            let (run, pending) = scratch.run("notes", 1);
+            delete(share, &pending, "gone");
+            record(&pending, &base(share, "link"));
+            link(&pending, "link", "a");
+            for (path, mode, data) in files {
+                change(share, &pending, path, mode, data.as_bytes());
+            }
+            if !scratch.loses_power(&["apply", &run], call, nth, &pending.join("landed")) {
+                break;
+            }
+            let there = |(path, bits, _): &&(&str, u32, &str)| {
+                scratch.exists(path) && mode(&share.join(path)) == *bits
+            };
+            // Mode bits tell yours from the agent's, but for `a`.
+            landed.insert(files[1..].iter().filter(there).count());
 
-        // With no records left, nothing is pending.
-        let left = fs::read(pending.join("records")).is_ok_and(|records| !records.is_empty());
-        let shown = left.then(|| stdout(&scratch.ap(&["diff", &run])));
-        let output = left.then(|| scratch.ap(&["apply", &run]));
-
-        let shown = shown.unwrap_or_default();
-        assert!(!shown.contains("skipped"), "step {nth}: {shown}");
-        assert!(!shown.contains(".ap-"), "step {nth}: {shown}");
-        if let Some(output) = output {
-            assert_eq!(stdout(&output), "", "step {nth}");
-            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        }
-        assert_eq!(scratch.names(""), ["a", "link", "locked", "made"]);
-        assert_eq!(scratch.names("made"), ["new"], "step {nth}");
-        assert_eq!(fs::read_link(share.join("link")).unwrap(), Path::new("a"));
-        for (path, bits, data) in files {
-            assert_eq!(mode(&share.join(path)), bits, "step {nth}: {path}");
-            fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(scratch.read(path), data, "step {nth}: {path}");
+            // With no records left, nothing is pending.
+            let step = format!("{call} {nth}");
+            if fs::read(pending.join("records")).is_ok_and(|records| !records.is_empty()) {
+                let shown = stdout(&scratch.ap(&["diff", &run]));
+                assert!(!shown.contains("skipped"), "{step}: {shown}");
+                assert!(!shown.contains(".ap-"), "{step}: {shown}");
+                let output = scratch.ap(&["apply", &run]);
+                assert_eq!(stdout(&output), "", "{step}");
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            }
+            assert_eq!(scratch.names(""), ["a", "link", "locked", "made"], "{step}");
+            assert_eq!(scratch.names("made"), ["new"], "{step}");
+            assert_eq!(fs::read_link(share.join("link")).unwrap(), Path::new("a"));
+            for (path, bits, data) in files {
+                assert_eq!(mode(&share.join(path)), bits, "{step}: {path}");
+                fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(scratch.read(path), data, "{step}: {path}");
+            }
         }
     }
     // It lost power before, between, and after the files landed.
-    landed.dedup();
-    assert_eq!(landed, [0, 1, 2, 3]);
+    assert_eq!(landed, BTreeSet::from([0, 1, 2]));
 }
 
 /// Only a file that a stopped `ap apply` was about to land is taken as one
@@ -2951,7 +2955,11 @@ fn partial_copy(share: &Path, pending: &Path) {
     write(pending, "partial/file", 0o644, b"the agent's\n");
     fs::create_dir(share.join("partial")).unwrap();
     fs::write(share.join("partial/.ap-1"), "").unwrap();
-    fs::write(pending.join("landed"), "bad\nTEMP \"partial/.ap-1\"\n").unwrap();
+    fs::write(
+        pending.join("landed"),
+        "bad\nTEMP \"partial/file\" \"partial/.ap-1\"\n",
+    )
+    .unwrap();
 }
 
 // spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.

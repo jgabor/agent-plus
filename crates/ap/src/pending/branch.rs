@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::ops::Bound;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -435,7 +434,7 @@ impl<'a> Agent<'a> {
                 View::Absent if ignore.is_ignored_below(path, false) => return Ok(head),
                 View::Absent => true,
                 _ => {
-                    let landed = BTreeMap::new();
+                    let landed = Records::default();
                     match verdict(
                         self.records,
                         &landed,
@@ -861,7 +860,7 @@ impl Share<'_> {
             ignored: 0,
             pending: 0,
         };
-        let landed = BTreeMap::new();
+        let landed = Records::default();
         // What the agent left differs from its `HEAD` only where it wrote,
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless a git-ignored
@@ -1009,7 +1008,8 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
         let share = import.share;
         import.sync_ref().map_err(|error| (at, error))?;
         let landed = share.landed().map_err(|error| (at, error))?;
-        (share.keep(&import.records, &landed, &BTreeMap::new())).map_err(|error| (at, error))?;
+        (share.keep(&import.records, &landed.bases, &BTreeMap::new()))
+            .map_err(|error| (at, error))?;
         applied.push(import.applied);
     }
     Ok(applied)

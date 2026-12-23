@@ -19,7 +19,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
 use std::time::SystemTime;
 
 use git::{IndexEntry, Repository};

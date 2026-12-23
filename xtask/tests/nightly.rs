@@ -177,7 +177,7 @@ fn check_state(comment: &str, name: &str) -> &'static str {
         .filter(|w| ["passed", "failed", "skipped"].contains(&w[1].trim_end_matches(',')))
         .filter_map(|w| w[0].parse::<usize>().ok())
         .sum();
-    assert_eq!(counted, 12, "{comment}");
+    assert_eq!(counted, 13, "{comment}");
     let name = format!("`{name}`");
     for (word, state) in [("failed", "fail"), ("skipped", "skip")] {
         let names = line

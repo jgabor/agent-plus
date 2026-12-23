@@ -1550,13 +1550,52 @@ over, runs any outstanding journey checks and the gate, and merges or prepares
 the PR. That worker keeps the Mac's proof, as AGENTS.md says. Only the gate on
 Linux decides a merge, so no merge slot spans machines.
 
-A worker runs its gate, and its focused test runs, in a disposable sandbox on
-boat.dev, so that it waits for a place on the Linux machine only when no
-sandbox can run its check. The sandbox belongs to the account that `boat`, the
-service's CLI, is signed in to on the Linux machine. `cargo xtask gate
---sandbox` runs the gate there, and `cargo xtask run --sandbox <command>` runs
-`cargo xtask run <command>` there. Neither takes a place, a lock, or a target
-directory on the Linux machine.
+A worker runs its gate, and its focused test runs, in a disposable sandbox, so
+that it waits for a place on the Linux machine only when no sandbox can run its
+check. `cargo xtask gate --sandbox` runs the gate there, and `cargo xtask run
+--sandbox <command>` runs `cargo xtask run <command>` there. Neither takes a
+place, a lock, or a target directory on the Linux machine. The sandbox is a VM
+on the owner's second Linux machine, if there is one, and otherwise one on
+boat.dev, whose starts each day are limited.
+
+The second machine is somebody's desktop, so a check there must never be
+noticeable:
+
+- Its SSH name is in the file `sandbox-host` in the shared `xtask` directory.
+  Without that file, there is no second machine. The name goes in no commit,
+  issue, or PR, so no message of `xtask` holds it.
+- `xtask` sends `harness/sandbox/vm.sh` over SSH, which runs the VM under QEMU
+  and KVM as a normal user. Nothing is installed there. Everything it writes is
+  in one directory, `~/agent-plus-checks`: the warm disk, the cloud image that
+  the warm disk is made from, the key that opens the VM, and `pasta`. It
+  downloads the image and `pasta` once, and checks each against a pinned hash.
+- One VM runs at a time, with 6 virtual CPUs and 8 GiB of memory. QEMU runs in
+  a systemd user scope with a limit of 9 GiB of memory, a time limit, an idle
+  CPU weight, and the lowest disk weight, beside the slices that hold the
+  desktop. A disk with no I/O scheduler, as NVMe usually has, ignores the
+  weight, so the scope also gets at most 400 MB and 20,000 operations a second
+  each way. When memory runs out, the kernel kills the VM first.
+- No VM starts with less than 10 GiB of memory available, or less than 100 GiB
+  of disk free. The VM's disk holds at most 48 GiB, and the directory has at
+  most two of them, so all its files stay under 100 GiB.
+- A check gets an overlay of the warm disk. QEMU deletes the overlay's name as
+  it opens it, so the overlay goes when QEMU ends, however it ends. When the
+  command is stopped, or the connection is lost, the script hears no more from
+  `xtask`, and stops the VM within a minute.
+- The VM gets no directory, secret, SSH agent, or token of either machine. QEMU
+  runs in a network namespace that `pasta` connects to the internet, where
+  every private range and every network of the second machine is unreachable.
+  Nothing in the guest can change that.
+- `~/agent-plus-checks/checks off` on the second machine turns this off, and
+  stops a running check. `~/agent-plus-checks/checks on` turns it on again.
+- When the second machine is busy, off, full, or unreachable, has no warm disk
+  that the setup script at `HEAD` set up, or loses the VM before the command
+  ends, `xtask` says why on stderr, and goes on to boat.dev. The next command
+  tries the second machine again, because the try takes seconds.
+
+On boat.dev, the sandbox belongs to the account that `boat`, the service's CLI,
+is signed in to on the Linux machine. What follows holds for both places,
+except where it names boat.dev, a fork, or `boat`:
 
 - The sandbox tests the commit at `HEAD`. The command refuses a worktree with
   changes, or a `HEAD` that GitHub doesn't have, with exit 2, so the worker
@@ -1603,13 +1642,15 @@ directory on the Linux machine.
   `boat history` even when the command's output is buffered. It removes the
   file when the command exits, and the guard removes it if `xtask` is killed.
 - When each `--sandbox` command finishes, `xtask` appends one JSON line to
-  `sandbox.log` in the shared `xtask` directory. Each record holds `fork`
-  (the last fork id made, or `null` if none), `command` (the `xtask`
+  `sandbox.log` in the shared `xtask` directory. Each record holds `on`
+  (where the command ran: `vm`, `boat.dev`, or `here`), `fork` (the last
+  fork id made, or `null` if none), `command` (the `xtask`
   arguments as an array), `commit` (`HEAD`), and `started` (UTC timestamp,
   `YYYY-MM-DDTHH:MM:SSZ`). It also holds `duration_ms` (elapsed
-  milliseconds), `exit` (`xtask`'s exit status), `fallback` (boolean), and
-  `reason` (why it fell back, or `null` when it ran in a fork). Commands
-  refused before trying boat.dev, or killed before they finish, write no
+  milliseconds), `exit` (`xtask`'s exit status), `fallback` (whether it ran
+  here), and `reason` (why it ran in none of the places before that one, or
+  `null` when it ran in the first that there is). Commands
+  refused before trying a sandbox, or killed before they finish, write no
   record. Lines aren't trimmed. A write that fails says so on stderr, and
   the command still exits with its status.
 - When no sandbox gives an exit status, the command says why on stderr, and
@@ -1622,9 +1663,9 @@ directory on the Linux machine.
   check out `HEAD`, or when the sandbox is lost before its command ends. The
   nightly job labels the warm sandbox with the blob id of the script that set
   it up, and a warm sandbox with no label counts as set up with another. After
-  a fallback, each `--sandbox` command in the repository runs locally at once
-  for the next 30 minutes, and says on stderr why and since when. The first
-  command after that tries boat.dev again. A fallback for the setup script
+  a fallback, each `--sandbox` command in the repository skips boat.dev for
+  the next 30 minutes, and says on stderr why and since when. The first
+  command after that tries it again. A fallback for the setup script
   starts no such wait, because only commands at a `HEAD` with another script
   would skip boat.dev for it.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
@@ -1649,10 +1690,16 @@ costs only a colder target, unless the setup script changed. The warm
 sandbox is a cache, as a target directory is, so losing it costs time and
 nothing else.
 
-`cargo xtask warm` makes the warm sandbox again in the same way, at any
-time, at `origin/main` once it fetches `main`, with the setup script there,
-so that a change to the script needn't wait for the nightly job. It runs only
-the build, and takes no place, lock, or target directory here.
+The job makes the second machine's warm disk again at the same time, with the
+same script, from a fresh copy of the cloud image. The new disk replaces the one
+before only once the gate has passed on it. The script's blob id is in the
+disk's name.
+
+`cargo xtask warm` makes the warm sandbox and the warm disk again in the same
+way, at any time, at `origin/main` once it fetches `main`, with the setup
+script there, so that a change to the script needn't wait for the nightly job.
+It runs only these two builds, and takes no place, lock, or target directory
+here.
 
 A gate in a sandbox is the worker's own check before it opens a PR. It is
 never proof for `merge`, `prepare`, or `land`, which run their own gate on
@@ -1660,8 +1707,8 @@ the Linux machine as before, so the merge gate doesn't change. The sandbox
 holds no GitHub token, so nothing in it can push, post a status, or merge, and
 nothing it prints reaches the ledger. A bench never runs there, because the
 budgets are measured on the Linux machine. A PR whose proof ran in a sandbox
-says so, because that is another host: Ubuntu 24.04, on ext4, under nested
-KVM.
+says so, and which one, as `sandbox.log` does, because that is another host:
+Ubuntu 24.04, on ext4, under nested KVM.
 
 Model selection escalates in a fixed order: improve the brief, raise the
 effort, then change the model. Reviewers use a different provider from the
@@ -2261,7 +2308,10 @@ does the following on `main`:
    before stays. A build that fails then deletes the sandbox it made. One
    that is killed leaves it, named `agent-plus-build`, and a later build
    that passes deletes it once it has stopped or failed. A tree without the
-   setup script skips the check.
+   setup script skips the check. The build of the second machine's warm disk
+   is the `vm` check, whose lines start with `vm: `. It is skipped when there
+   is no second machine, or when that machine is busy, off, full, or
+   unreachable, and the log says which.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the README's `cargo install` command, the check of each harness's
    channel, T3, the journey, fuzzing, and mutation testing. The

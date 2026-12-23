@@ -1336,9 +1336,12 @@ Runs every dispatch period.
    worktree on its `branch`, or from `origin/main` if it has none (reading the
    issue title through REST). When `worktree` is set, the dispatcher never
    removes it: it skips the entry if an active T3 Code thread already holds
-   that worktree or branch, and re-runs `cargo xtask next --exclude <issue>`
-   for skipped entries so they don't starve other eligible issues when slots
-   are limited. Before reusing a returning local branch, it fetches
+   that worktree or branch. Whenever it skips an entry, whatever the reason,
+   it re-runs `cargo xtask next` with `--exclude <issue>` for each one
+   skipped so far, so that a skipped entry doesn't take a slot from an issue
+   that can start. It launches nothing until it skips no entry of the newest
+   list, because `next` would name a launched issue again until its worker
+   claims it. Before reusing a returning local branch, it fetches
    `origin/<branch>` and compares tips: fast-forwarding a strictly behind
    local branch, preserving unpublished local commits, and reporting
    divergence rather than silently choosing either tip. When creating a

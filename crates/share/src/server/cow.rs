@@ -68,9 +68,10 @@
 //! also holds `git`, a copy of everything in it but `objects`, made when the
 //! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
 //! The guest sees that copy in place of your `.git`, but for `objects`,
-//! which it reads live. The copy holds each entry as itself, with your
-//! mode, and each directory and regular file with your times.
-//! The agent's changes there are recorded as anywhere else.
+//! which it reads live. The `objects` of each git directory in it, such as
+//! a submodule's, is left out and read live too. The copy holds each entry
+//! as itself, with your mode, and each directory and regular file with your
+//! times. The agent's changes there are recorded as anywhere else.
 //!
 //! A file share shows one file of yours in the root, by its name. Nothing
 //! else beside it is served, a `.git` directory included, and the file can't
@@ -356,7 +357,7 @@ pub(super) struct Cow {
     only: Option<Only>,
     owner: Owner,
     /// The copy of your `.git`, if the root held one when the run started.
-    git: Option<OwnedFd>,
+    git: Option<Git>,
     /// Where the agent's changes go.
     store: Store,
     /// In a share of kept state that keeps only the names it lists at its
@@ -947,9 +948,55 @@ fn sync(fd: BorrowedFd, data_only: bool) -> Result<(), i32> {
 /// How many times a capture copies a `.git` that changes while it copies.
 const CAPTURES: usize = 5;
 
+/// The copy of your `.git`.
+struct Git {
+    copy: OwnedFd,
+    /// The path in it of each directory of objects, which the copy has
+    /// empty, because the guest reads your own live.
+    live: BTreeSet<Vec<u8>>,
+}
+
+/// Where a directory of your `.git` sits, for whether its `objects` is a
+/// directory of objects. A branch can have that name too.
+#[derive(Clone, Copy, PartialEq)]
+enum Within {
+    /// It is a git directory: `.git`, or one that a holder holds.
+    Git,
+    /// It is `modules` or `worktrees` in a git directory, or beneath one,
+    /// and above the git directories there, because a submodule's name can
+    /// hold `/`.
+    Holder,
+    Other,
+}
+
+impl Within {
+    /// Where the directory `entry` sits, which is `name` in one that sits
+    /// here.
+    fn of(self, name: &CStr, entry: BorrowedFd) -> Self {
+        match self {
+            Within::Git if name.to_str().is_ok_and(|name| HOLDERS.contains(&name)) => {
+                Within::Holder
+            }
+            Within::Holder if bare(|name| holds(entry, name)) => Within::Git,
+            Within::Holder => Within::Holder,
+            Within::Git | Within::Other => Within::Other,
+        }
+    }
+}
+
+/// What a capture copied of a git directory.
+struct Copied {
+    seen: Seen,
+    /// As in [`Git`].
+    live: BTreeSet<Vec<u8>>,
+    /// Whether what [`keeps_refs`] is a symlink, or that or `HEAD` is a
+    /// special file.
+    linked: bool,
+}
+
 /// What a capture saw of each entry beneath a git directory, but for what
-/// `objects` holds, by path. Git can't change an entry without changing
-/// what [`seen`] gives for it, or which entries there are.
+/// its directories of objects hold, by path. Git can't change an entry
+/// without changing what [`seen`] gives for it, or which entries there are.
 type Seen = BTreeMap<Vec<u8>, (u32, u64, i64, [i64; 4])>;
 
 /// The mode and inode of an entry, and if it isn't a directory, its size
@@ -973,11 +1020,11 @@ fn seen(stat: &libc::stat) -> (u32, u64, i64, [i64; 4]) {
 }
 
 /// Copies the `.git` directory at `root`, if it has one, to `git` in
-/// `pending`, but for what is in its `objects`, and writes `head`. Returns
-/// the copy. Git can change `.git` while it is copied, as when it packs
-/// refs, so the copy is checked against what `.git` holds afterwards, and
-/// made again if they differ.
-fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<OwnedFd>> {
+/// `pending`, but for the objects, and writes `head`. Returns the copy. Git
+/// can change `.git` while it is copied, as when it packs refs, so the copy
+/// is checked against what `.git` holds afterwards, and made again if they
+/// differ.
+fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<Git>> {
     let git = match sys::open_beneath(root, c".git", PATH_FLAGS) {
         Ok(git) => git,
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
@@ -991,15 +1038,19 @@ fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<OwnedFd>>
     for _ in 0..CAPTURES {
         sys::mkdirat(pending, GIT, DIR_MODE)?;
         let copy = sys::open_beneath(pending, GIT, libc::O_PATH | libc::O_DIRECTORY)?;
-        let mut linked = false;
-        let mut copied = Seen::new();
-        copy_tree(git.as_fd(), copy.as_fd(), b"", &mut linked, &mut copied)?;
+        let mut copied = Copied {
+            seen: Seen::new(),
+            live: BTreeSet::from([b"objects".to_vec()]),
+            linked: false,
+        };
+        copy_tree(git.as_fd(), copy.as_fd(), b"", Within::Git, &mut copied)?;
+        let Copied { seen, live, linked } = copied;
         let mut now = Seen::new();
-        walk(git.as_fd(), b"", &mut now)?;
-        if copied == now {
+        walk(git.as_fd(), b"", &live, &mut now)?;
+        if seen == now {
             finish(copy.as_fd(), &stat)?;
             write_head(pending, copy.as_fd(), linked)?;
-            return Ok(Some(copy));
+            return Ok(Some(Git { copy, live }));
         }
         remove_tree(pending, GIT)?;
     }
@@ -1036,8 +1087,8 @@ fn write_head(pending: BorrowedFd, copy: BorrowedFd, linked: bool) -> io::Result
 }
 
 /// Records what each entry beneath the directory `from`, at `path` in a
-/// git directory, is now, but for what `objects` holds.
-fn walk(from: BorrowedFd, path: &[u8], out: &mut Seen) -> io::Result<()> {
+/// git directory, is now, but for what the directories in `live` hold.
+fn walk(from: BorrowedFd, path: &[u8], live: &BTreeSet<Vec<u8>>, out: &mut Seen) -> io::Result<()> {
     for (name, _, _) in names(from).map_err(io::Error::from_raw_os_error)? {
         let inner = join(path, &name);
         let entry = match sys::open_beneath(from, &c(&name), PATH_FLAGS) {
@@ -1046,8 +1097,8 @@ fn walk(from: BorrowedFd, path: &[u8], out: &mut Seen) -> io::Result<()> {
             Err(error) => return Err(error),
         };
         let stat = sys::fstat(entry.as_fd())?;
-        if is(stat.st_mode, libc::S_IFDIR) && inner != b"objects" {
-            walk(entry.as_fd(), &inner, out)?;
+        if is(stat.st_mode, libc::S_IFDIR) && !live.contains(&inner) {
+            walk(entry.as_fd(), &inner, live, out)?;
         }
         out.insert(inner, seen(&stat));
     }
@@ -1139,16 +1190,15 @@ fn keeps_refs(path: &[u8]) -> bool {
     matches!(top, Some(b"packed-refs" | b"refs" | b"reftable"))
 }
 
-/// Copies the directory `from`, at `path` in a git directory, into the
-/// directory `to`, but for what `objects` holds. `linked` is set if what
-/// [`keeps_refs`] is a symlink, or if that or `HEAD` is a special file.
-/// What it copied goes in `copied`.
+/// Copies the directory `from`, at `path` in a git directory, where it sits
+/// `within`, into the directory `to`, but for the objects. What it copied
+/// goes in `copied`.
 fn copy_tree(
     from: BorrowedFd,
     to: BorrowedFd,
     path: &[u8],
-    linked: &mut bool,
-    copied: &mut Seen,
+    within: Within,
+    copied: &mut Copied,
 ) -> io::Result<()> {
     let listed = names(from).map_err(io::Error::from_raw_os_error)?;
     if path.is_empty() {
@@ -1168,12 +1218,15 @@ fn copy_tree(
             libc::S_IFDIR => {
                 sys::mkdirat(to, &name, DIR_MODE)?;
                 let made = sys::open_beneath(to, &name, libc::O_PATH | libc::O_DIRECTORY)?;
-                // The guest reads `objects` live, so it is left empty here.
-                if inner != b"objects" {
-                    copy_tree(entry.as_fd(), made.as_fd(), &inner, linked, copied)?;
+                // The guest reads objects live, so they are left out here.
+                if within == Within::Git && name.to_bytes() == b"objects" {
+                    copied.live.insert(inner.clone());
+                } else {
+                    let within = within.of(&name, entry.as_fd());
+                    copy_tree(entry.as_fd(), made.as_fd(), &inner, within, copied)?;
                 }
                 finish(made.as_fd(), &stat)?;
-                copied.insert(inner, seen(&stat));
+                copied.seen.insert(inner, seen(&stat));
             }
             libc::S_IFREG => {
                 // Git can replace the file since, even with a symlink or a
@@ -1195,18 +1248,18 @@ fn copy_tree(
                 let made = sys::create_beneath(to, &name, flags, FILE_MODE)?;
                 copy_contents(source.as_fd(), made.as_fd())?;
                 finish(made.as_fd(), &stat)?;
-                copied.insert(inner, seen(&stat));
+                copied.seen.insert(inner, seen(&stat));
             }
             libc::S_IFLNK => {
                 let target = sys::readlink(entry.as_fd(), c"")?;
                 let target =
                     CString::new(target).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
                 sys::symlinkat(&target, to, &name)?;
-                *linked |= keeps_refs(&inner);
-                copied.insert(inner, seen(&stat));
+                copied.linked |= keeps_refs(&inner);
+                copied.seen.insert(inner, seen(&stat));
             }
             _ => {
-                *linked |= inner == b"HEAD" || keeps_refs(&inner);
+                copied.linked |= inner == b"HEAD" || keeps_refs(&inner);
                 sys::mknodat(
                     to,
                     &name,
@@ -1222,7 +1275,7 @@ fn copy_tree(
                 if unsafe { libc::chmod(path.as_ptr(), stat.st_mode & PERMISSIONS) } != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                copied.insert(inner, seen(&stat));
+                copied.seen.insert(inner, seen(&stat));
             }
         }
     }
@@ -1325,7 +1378,7 @@ impl Cow {
     fn serving(
         root: Option<OwnedFd>,
         owner: Owner,
-        git: Option<OwnedFd>,
+        git: Option<Git>,
         store: Store,
         listed: Option<(BTreeSet<Vec<u8>>, Store)>,
         kept: Kept,
@@ -1504,7 +1557,8 @@ impl Cow {
     }
 
     /// Where your file at `path` is, as the guest sees it: the copy of your
-    /// `.git` for what it holds, and the root for everything else.
+    /// `.git` for what it holds, and the root for everything else, objects
+    /// included.
     fn lower<'a>(&self, path: &'a [u8]) -> Option<(BorrowedFd<'_>, &'a [u8])> {
         let root = self.root.as_ref()?;
         if let Some(git) = &self.git {
@@ -1513,10 +1567,9 @@ impl Cow {
                 _ => path.strip_prefix(b".git/"),
             };
             if let Some(rest) = rest
-                && rest != b"objects"
-                && !rest.starts_with(b"objects/")
+                && !parents(rest).chain([rest]).any(|at| git.live.contains(at))
             {
-                return Some((git.as_fd(), rest));
+                return Some((git.copy.as_fd(), rest));
             }
         }
         Some((root.as_fd(), path))

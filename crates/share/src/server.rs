@@ -31,7 +31,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git, vfat_short_name};
+use crate::root::{HOLDERS, Place, bare, bare_entry, fold_bytes, is_dot_git, vfat_short_name};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;

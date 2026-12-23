@@ -188,7 +188,7 @@ const BARE: [&str; 4] = ["HEAD", "objects", "refs", "commondir"];
 /// configured commands.
 const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
 /// The entries of a git directory that hold other git directories.
-const HOLDERS: [&str; 2] = ["modules", "worktrees"];
+pub(crate) const HOLDERS: [&str; 2] = ["modules", "worktrees"];
 const AGENTFILES: [&str; 2] = ["Agentfile", "Agentfile.lock"];
 
 /// Which of `names` the name that folds to `folded` is.

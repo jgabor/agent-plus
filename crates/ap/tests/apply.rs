@@ -2917,7 +2917,8 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
 /// A file you can't read, with the agent's mode and size, counts as one a
 /// stopped `ap apply` landed only if it isn't the one you had before, and
 /// you didn't change it since it landed. None of them stops the rest of
-/// the share.
+/// the share, and neither does one of yours in place of the agent's symlink,
+/// or a pending copy that is gone.
 // spec(SHARE): So does one you can't read that took the place of what you had, with the agent's permission bits and size.
 #[test]
 fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
@@ -2931,18 +2932,24 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
         file
     };
     lock("before", "yours\n");
+    lock("link", "yours\n");
+    fs::write(share.join("lost"), "yours\n").unwrap();
     fs::create_dir(share.join("landed")).unwrap();
     let (run, pending) = scratch.run("notes", 1);
     for name in ["before", "landed", "since"] {
         change(share, &pending, name, 0o000, b"agent\n");
     }
+    record(&pending, &base(share, "link"));
+    link(&pending, "link", "z");
+    change(share, &pending, "lost", 0o644, b"agent\n");
+    fs::remove_file(pending.join("tree/lost")).unwrap();
     write(&pending, "z", 0o644, b"z\n");
     // The stopped `ap apply` landed two of them, one in place of your
     // directory, and you changed the other since.
     fs::remove_dir(share.join("landed")).unwrap();
     lock("landed", "agent\n");
     let since = lock("since", "agent\n");
-    let mut journal: String = ["before", "landed", "since", "z"]
+    let mut journal: String = ["before", "landed", "link", "lost", "since", "z"]
         .map(|name| format!("TEMP \"{name}\" \".ap-{name}\"\n"))
         .concat();
     journal += &format!("BASE \"landed\" none\n{}\n", base(share, "since"));
@@ -2955,6 +2962,8 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
         stdout(&output),
         concat!(
             "failed before: Permission denied (os error 13)\n",
+            "failed link: Permission denied (os error 13)\n",
+            "failed lost: No such file or directory (os error 2)\n",
             "skipped since: it changed on your side after the agent first changed it\n",
         ),
         "{}",

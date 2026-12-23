@@ -458,8 +458,7 @@ impl<'a> Agent<'a> {
             return Ok(match view {
                 View::Yours => head.filter(|_| there),
                 View::Agent(Entry::File { mode }) => {
-                    let data = File::open(self.dir.join("tree").join(bytes_path(path)))
-                        .and_then(read_at_most)?;
+                    let data = File::open(tree_file(self.dir, path)).and_then(read_at_most)?;
                     Some((git_mode(*mode), blob(data)))
                 }
                 View::Agent(Entry::Symlink { target }) => Some((SYMLINK, blob(target.clone()))),

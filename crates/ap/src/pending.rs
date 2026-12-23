@@ -1773,19 +1773,21 @@ fn landed_by_apply(
         return Ok(false);
     }
     let from = tree_file(dir, path);
-    match (host.same(path, entry, &from), entry) {
+    Ok(match (host.same(path, entry, &from), entry) {
         // The agent can leave a file so that you can't read it. Its mode and
         // size decide then, unless it is the one you had before, or the
         // journal says that it changed since it landed.
         (Err(error), Entry::File { mode }) if error.kind() == io::ErrorKind::PermissionDenied => {
             let old = records.bases.get(path).copied().flatten();
-            Ok(noted.is_none()
+            noted.is_none()
                 && old.is_none_or(|old| old.ino != now.ino())
                 && now.mode() & 0o7777 == *mode
-                && now.size() == fs::metadata(from)?.size())
+                && fs::metadata(from).is_ok_and(|from| from.size() == now.size())
         }
-        (same, _) => same,
-    }
+        // One that can't be compared didn't land, as far as this can tell.
+        // [`Host::write`] compares it again, and only that file fails.
+        (same, _) => same.unwrap_or(false),
+    })
 }
 
 /// Prints a line of the report for `path`: what happened to it, and why.

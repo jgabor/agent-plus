@@ -20,12 +20,10 @@
 //! With `--force`, it first waits for any `ap apply` or `ap discard`, as
 //! `ap rm --force` does.
 
-use std::io;
-
 use super::rm;
 
-/// Resets the agent, or the image with this digest, and returns the exit status. With `force`, it deletes
-/// the pending changes of the agent's runs too.
+/// Resets the agent, or the image with this digest, and returns the exit
+/// status. With `force`, it deletes the pending changes of its runs too.
 pub fn run(name: &str, force: bool) -> u8 {
     rm::status(reset(name, force))
 }
@@ -35,11 +33,10 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
     if !::store::names_image(name) {
         return Err(rm::unknown(name));
     }
-    let digest = ::store::is_digest(name);
     let runs = ::store::Runs::new(&root);
     let _held = rm::hold_forced(&runs, force)?;
-    let read = |error: io::Error| {
-        io::Error::new(
+    let read = |error: std::io::Error| {
+        std::io::Error::new(
             error.kind(),
             format!("can't read the runs of {name}: {error}"),
         )
@@ -63,15 +60,13 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
                 }
             }
             let removed = rm::remove_runs_and_state(&root, &runs, name, force)?;
-            let known = || {
-                let approved =
-                    ::store::Approvals::new(&root).get(::store::Subject::Image(name.to_owned()))?;
-                io::Result::Ok(approved.is_some())
-            };
-            match removed || !digest || known()? {
-                true => Ok(Ok(())),
-                false => Ok(Err(format!("ap: the store has nothing under {name}"))),
+            if !removed && ::store::is_digest(name) {
+                let image = ::store::Subject::Image(name.to_owned());
+                if ::store::Approvals::new(&root).get(image)?.is_none() {
+                    return Ok(Err(format!("ap: the store has nothing under {name}")));
+                }
             }
+            Ok(Ok(()))
         })
         .map_err(|error| format!("ap: {error}"))?;
     reset.unwrap_or_else(|| Err(rm::unknown(name)))

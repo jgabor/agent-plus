@@ -14,7 +14,7 @@ fresh.
 
 ```
 ap reset [--force] <agent>
-ap reset <digest>
+ap reset [--force] <digest>
 ```
 
 ## Arguments
@@ -22,7 +22,7 @@ ap reset <digest>
 | Argument | Meaning |
 |---|---|
 | `<agent>` | The agent's name, as [`ap ls`](ls.md) lists it |
-| `<digest>` | The digest of an image that wasn't built from a local Agentfile, such as an older version of a pulled one |
+| `<digest>` | The digest of an image that wasn't built from a local Agentfile, such as an older version of one that [`ap build --exe`](build.md) exported |
 
 ## Options
 
@@ -47,9 +47,10 @@ throw them away.
 While a run of the agent is active, `ap reset` refuses, even with
 `--force`. Stop the run, or let it end, first.
 
-An image that wasn't built from a local Agentfile, such as a pulled one,
+An image that wasn't built from a local Agentfile, such as an exported one,
 keeps its state under its digest, and a new version of it starts with
-empty state. `ap reset <digest>` deletes the state of one version.
+empty state. `ap reset <digest>` deletes the same things for one version,
+under the same rules. Its approval stays, so its next run doesn't ask again.
 
 ## Output
 
@@ -63,7 +64,7 @@ each active run, or lists the runs with pending changes, newest first.
 | Status | When |
 |---|---|
 | 0 | It deleted the state |
-| 1 | The store has no such agent, a run of the agent is active, or, without `--force`, the agent has pending changes |
+| 1 | The store has no such agent or nothing under the digest, a run of it is active, or, without `--force`, it has pending changes |
 
 ## Examples
 

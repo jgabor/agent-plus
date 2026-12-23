@@ -55,13 +55,19 @@ pub struct Repo {
 }
 
 impl Repo {
-    /// The repository's name, without a trailing `.git`. `None` for a local
-    /// path, because the name comes from its canonical path on the host.
+    /// The repository's name, without a trailing `.git`. For a local path, it
+    /// is the last name in it, or `None` when it ends in `..`, or holds no
+    /// name, such as `.`.
     pub fn name(&self) -> Option<&str> {
-        match &self.source {
-            Source::Remote(remote) => Some(remote.name()),
-            Source::Local(_) => None,
-        }
+        let name = match &self.source {
+            Source::Remote(remote) => return Some(remote.name()),
+            Source::Local(path) => {
+                let path = path.strip_prefix('~').unwrap_or(path);
+                let mut names = path.split('/').filter(|name| !matches!(*name, "" | "."));
+                names.next_back()?
+            }
+        };
+        Some(bare_name(name)).filter(|name| !matches!(*name, "" | ".."))
     }
 }
 
@@ -69,8 +75,13 @@ impl Remote {
     /// The repository's name, without a trailing `.git`.
     pub fn name(&self) -> &str {
         let last = self.repository.rsplit('/').next().unwrap_or_default();
-        last.strip_suffix(".git").unwrap_or(last)
+        bare_name(last)
     }
+}
+
+/// `name` without a trailing `.git`.
+pub(crate) fn bare_name(name: &str) -> &str {
+    name.strip_suffix(".git").unwrap_or(name)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

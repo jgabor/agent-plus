@@ -267,7 +267,7 @@ mod tests {
         let index = pack_index(&entries, &Id([0x5a; 20]));
 
         let mut git = Command::new("git")
-            .arg("show-index")
+            .args(["show-index", "--object-format=sha1"])
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -1412,22 +1412,13 @@ fn instructions_that_are_not_built_yet_fail() {
     let dir = scratch.project(
         "notes",
         "AGENT claude\nOS minimal\n\
-         REPO ./local\n\
          SEAL GITHUB_TOKEN @api.github.com\n\
          NETWORK +\n",
     );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
-    let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
-    let names = ["REPO", "SEAL"];
-    for ((line, name), number) in lines.iter().zip(names).zip(3..) {
-        assert!(line.starts_with(&format!("Agentfile:{number}: ")), "{line}");
-        assert!(line.contains(&format!("`{name}`")), "{line}");
-        assert!(line.contains("not built yet"), "{line}");
-    }
-    assert!(lines[0].contains("`./local`"), "{message}");
+    assert_eq!(message, "Agentfile:3: `SEAL` is not built yet\n");
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
@@ -3750,6 +3741,33 @@ const POINTER: &str = "version https://git-lfs.github.com/spec/v1\n\
      oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n\
      size 12345\n";
 
+/// Adds a file, a script, a symlink, a Git LFS pointer, and a submodule to
+/// the index of the repository `work`.
+fn fill_tools(work: &Path) {
+    fs::create_dir_all(work.join("bin")).unwrap();
+    fs::write(work.join("bin/run.sh"), "#!/bin/sh\necho run\n").unwrap();
+    fs::set_permissions(
+        work.join("bin/run.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    symlink("bin/run.sh", work.join("run")).unwrap();
+    fs::write(work.join("big.bin"), POINTER).unwrap();
+    fs::write(
+        work.join(".gitattributes"),
+        "big.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join(".gitmodules"),
+        "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = https://localhost/lib\n",
+    )
+    .unwrap();
+    common::repo::run(work, &["add", "."]);
+    let gitlink = "160000,0123456789012345678901234567890123456789,vendor/lib";
+    common::repo::run(work, &["update-index", "--add", "--cacheinfo", gitlink]);
+}
+
 impl Remote {
     fn new(scratch: &Scratch, name: &str) -> Remote {
         Remote::serve(scratch, name, Access::Public)
@@ -3757,30 +3775,7 @@ impl Remote {
 
     /// A remote whose server lets `access` fetch.
     fn serve(scratch: &Scratch, name: &str, access: Access) -> Remote {
-        Remote::serve_at(scratch, &format!("{name}.git"), access, |work| {
-            fs::create_dir_all(work.join("bin")).unwrap();
-            fs::write(work.join("bin/run.sh"), "#!/bin/sh\necho run\n").unwrap();
-            fs::set_permissions(
-                work.join("bin/run.sh"),
-                std::os::unix::fs::PermissionsExt::from_mode(0o755),
-            )
-            .unwrap();
-            symlink("bin/run.sh", work.join("run")).unwrap();
-            fs::write(work.join("big.bin"), POINTER).unwrap();
-            fs::write(
-                work.join(".gitattributes"),
-                "big.bin filter=lfs diff=lfs merge=lfs -text\n",
-            )
-            .unwrap();
-            fs::write(
-                work.join(".gitmodules"),
-                "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = https://localhost/lib\n",
-            )
-            .unwrap();
-            common::repo::run(work, &["add", "."]);
-            let gitlink = "160000,0123456789012345678901234567890123456789,vendor/lib";
-            common::repo::run(work, &["update-index", "--add", "--cacheinfo", gitlink]);
-        })
+        Remote::serve_at(scratch, &format!("{name}.git"), access, fill_tools)
     }
 
     /// A remote that its server serves at `path`, to those `access` lets
@@ -5240,6 +5235,375 @@ fn a_repo_source_with_a_subdirectory_fails() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("subdirectory"), "{message}");
+}
+
+/// Makes a git repository at `work` whose first commit holds what
+/// [`fill_tools`] adds, and `README.md`, and whose second changes
+/// `README.md`. Returns the commits, oldest first.
+fn local_repo(work: &Path) -> [String; 2] {
+    fs::create_dir_all(work).unwrap();
+    common::repo::run(work, &["init", "-q"]);
+    fill_tools(work);
+    let first = common::repo::commit(work, "README.md", "one\n", "one");
+    [
+        first,
+        common::repo::commit(work, "README.md", "two\n", "two"),
+    ]
+}
+
+/// The repository that the line `line` of the agent `notes` put at `at`.
+fn cloned(scratch: &Scratch, line: &str, at: &str) -> PathBuf {
+    let image = layer_image(scratch, "notes", line);
+    unpacked(scratch, &image, at)
+}
+
+/// Whether `git` finds a ref or setting that `args` ask for in `repo`.
+fn finds(repo: &Path, args: &[&str]) -> bool {
+    let output = common::repo::git(repo).args(args).output().unwrap();
+    output.status.success()
+}
+
+/// The clone of a local repository is its commit, whole, with none of what
+/// the working tree and the index hold beside it. No `git` makes it.
+// spec(Sources): In a `REPO`, a local path is a git repository, and `ap build` clones a commit of it instead (see [REPO](#repo)).
+// spec(REPO): `REPO` clones the commit that a local repository's `HEAD` names when `ap build` runs.
+// spec(REPO): What you haven't committed stays behind.
+// spec(REPO): The clone of a local repository is on the branch that `HEAD` names there.
+// spec(REPO): When `HEAD` names no branch, the clone's `HEAD` is detached at the commit.
+// spec(REPO): The clone has no `origin`, because the agent can't reach a path on your host.
+// spec(REPO): In the guest, the repository belongs to the user `agent`.
+// spec(REPO): By default, `REPO` stores only the pinned commit (depth 1), leaves Git LFS pointers unresolved, and does not fetch submodules.
+// spec(Build): An Agentfile with no remote source needs nothing beyond the `ap` binary to build (see [Host requirements](#host-requirements)).
+#[test]
+fn a_local_repo_is_the_commit_its_head_names() {
+    let scratch = Scratch::new("local-repo");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools\n"));
+    let work = dir.join("tools");
+    let [_, head] = local_repo(&work);
+    fs::write(work.join("README.md"), "changed\n").unwrap();
+    fs::write(work.join("staged"), "staged\n").unwrap();
+    common::repo::run(&work, &["add", "staged"]);
+    fs::write(work.join("untracked"), "untracked\n").unwrap();
+    let empty = scratch.root.join("no-programs");
+    fs::create_dir_all(&empty).unwrap();
+    let build = || {
+        let output = scratch.ap_with(&dir, &["build"], &[("PATH", &empty)]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    };
+
+    build();
+    let image = layer_image(&scratch, "notes", "REPO ./tools");
+    let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+    for (path, owner) in common::erofs::read_image(&image).1 {
+        let ours = path.starts_with("/home/agent");
+        assert_eq!(owner, if ours { agent } else { (0, 0) }, "{path}");
+    }
+    let repo = cloned(&scratch, "REPO ./tools", "/home/agent/git/tools");
+    check_clone(&repo, &work, &head);
+    let git = |args: &[&str]| common::repo::run(&repo, args);
+    assert_eq!(git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+    assert_eq!(git(&["remote"]), "");
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "two\n");
+    assert_eq!(fs::read_to_string(repo.join("big.bin")).unwrap(), POINTER);
+    assert_eq!(fs::read_dir(repo.join("vendor/lib")).unwrap().count(), 0);
+
+    common::repo::run(&work, &["checkout", "-q", "--detach"]);
+    build();
+    let repo = cloned(&scratch, "REPO ./tools", "/home/agent/git/tools");
+    check_clone(&repo, &work, &head);
+    assert!(!finds(&repo, &["symbolic-ref", "-q", "HEAD"]));
+}
+
+/// With `history`, the clone has every commit, whether the repository's
+/// objects are loose or packed, and nothing that `HEAD` doesn't reach.
+// spec(REPO): `history` stores the full history.
+// spec(REPO): With `history`, the clone of a shallow local repository has the history that the repository has.
+#[test]
+fn a_local_repo_with_history_has_the_history_its_repository_has() {
+    let scratch = Scratch::new("local-history");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools history\n"));
+    let work = dir.join("tools");
+    let [first, _] = local_repo(&work);
+    let git = |args: &[&str]| common::repo::run(&work, args);
+    git(&["checkout", "-q", "-b", "other", &first]);
+    let other = common::repo::commit(&work, "other", "other\n", "other");
+    git(&["checkout", "-q", "main"]);
+    let text = |n: usize| (0..n).map(|n| format!("line {n}\n")).collect::<String>();
+    let mut head = String::new();
+    for n in 40..60 {
+        head = common::repo::commit(&work, "README.md", &text(n), "more");
+    }
+    let clone = |commits: &str| {
+        scratch.build(&dir, &[]);
+        let repo = cloned(&scratch, "REPO ./tools history", "/home/agent/git/tools");
+        check_clone(&repo, &work, &head);
+        let count = common::repo::run(&repo, &["rev-list", "--count", "HEAD"]);
+        assert_eq!(count, commits);
+        assert!(!finds(&repo, &["cat-file", "-e", &other]));
+        repo
+    };
+    let repo = clone("22");
+    assert!(!repo.join(".git/shallow").exists());
+
+    git(&["repack", "-q", "-a", "-d", "-f"]);
+    scratch.write_agentfile(&dir, &with_repo("REPO ./tools history\nMODEL opus\n"));
+    // The same commit is a hit, so another branch makes the layer again.
+    git(&["checkout", "-q", "-b", "packed"]);
+    clone("22");
+
+    let deep = scratch.root.join("deep");
+    fs::rename(&work, &deep).unwrap();
+    let url = format!("file://{}", deep.display());
+    common::repo::run(
+        &dir,
+        &["clone", "-q", "--depth=5", "--no-local", &url, "tools"],
+    );
+    let repo = clone("5");
+    assert_eq!(
+        fs::read_to_string(repo.join(".git/shallow")).unwrap(),
+        fs::read_to_string(work.join(".git/shallow")).unwrap()
+    );
+}
+
+// spec(REPO): The lockfile records nothing for a local repository.
+// spec(REPO): Each build reads its `HEAD` again, and makes a new layer only when `HEAD` names another commit or another branch.
+#[test]
+fn only_what_head_names_makes_a_local_repo_s_layer_again() {
+    let scratch = Scratch::new("local-rebuild");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools\nADD ./data\n"));
+    fs::write(dir.join("data"), "data\n").unwrap();
+    let work = dir.join("tools");
+    let [first, _] = local_repo(&work);
+    let git = |args: &[&str]| common::repo::run(&work, args);
+    let status = || {
+        let lines = layer_lines(&scratch.build(&dir, &[]));
+        let others = (lines.iter()).filter(|(_, label)| label != "REPO ./tools");
+        let others: Vec<String> = others.map(|(status, _)| status.clone()).collect();
+        let repo = lines.iter().find(|(_, label)| label == "REPO ./tools");
+        (repo.unwrap().0.clone(), others)
+    };
+    assert_eq!(status().0, "built");
+    assert!(source_lines(&dir).is_empty());
+    let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+
+    fs::write(work.join("README.md"), "changed\n").unwrap();
+    fs::write(work.join("new"), "new\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["branch", "other", &first]);
+    git(&["tag", "v1"]);
+    git(&["config", "user.name", "Someone"]);
+    git(&["gc", "-q"]);
+    let (repo, others) = status();
+    assert_eq!(repo, "hit");
+    assert!(others.iter().all(|status| status == "hit"), "{others:?}");
+
+    let commit = common::repo::commit(&work, "README.md", "three\n", "three");
+    let (repo, others) = status();
+    assert_eq!(repo, "built");
+    assert!(others.iter().all(|status| status == "hit"), "{others:?}");
+    let repo = cloned(&scratch, "REPO ./tools", "/home/agent/git/tools");
+    check_clone(&repo, &work, &commit);
+
+    git(&["checkout", "-q", "-b", "next"]);
+    assert_eq!(status().0, "built");
+    let repo = cloned(&scratch, "REPO ./tools", "/home/agent/git/tools");
+    let branch = common::repo::run(&repo, &["symbolic-ref", "HEAD"]);
+    assert_eq!(branch, "refs/heads/next");
+    let kept = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    assert_eq!(kept, lock);
+}
+
+/// A repository that names a program wherever its configuration, its
+/// hooks, and its attributes can, and that git would run as it reads it.
+// spec(REPO): `ap build` reads a local repository the way it reads any repository an agent wrote (see [SHARE](#share)), so it runs none of its hooks.
+#[test]
+fn a_local_repo_runs_nothing_that_its_repository_names() {
+    let scratch = Scratch::new("local-hooks");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools history\n"));
+    let work = dir.join("tools");
+    let [_, head] = local_repo(&work);
+    let marker = scratch.root.join("ran");
+    let program = scratch.root.join("program");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\ntouch {}\ncat\n", marker.display()),
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&program, mode).unwrap();
+    fs::create_dir_all(work.join(".git/hooks")).unwrap();
+    for hook in [
+        "post-index-change",
+        "reference-transaction",
+        "post-checkout",
+    ] {
+        symlink(&program, work.join(".git/hooks").join(hook)).unwrap();
+    }
+    let program = program.to_str().unwrap();
+    for name in [
+        "core.fsmonitor",
+        "core.sshCommand",
+        "core.alternateRefsCommand",
+        "uploadpack.packObjectsHook",
+        "filter.lfs.smudge",
+        "filter.lfs.clean",
+        "filter.lfs.process",
+    ] {
+        common::repo::run(&work, &["config", name, program]);
+    }
+
+    scratch.build(&dir, &[]);
+    assert!(!marker.exists(), "the build ran a program");
+    let repo = cloned(&scratch, "REPO ./tools history", "/home/agent/git/tools");
+    assert!(!finds(&repo, &["config", "core.fsmonitor"]));
+    assert!(!repo.join(".git/hooks").exists());
+    // The oracle's own `git` would run what the repository names.
+    fs::remove_file(work.join(".git/config")).unwrap();
+    check_clone(&repo, &work, &head);
+}
+
+/// A bare repository, and one that keeps its refs in reftable, clone as any
+/// other does.
+// spec(REPO): A local path is the top directory of a git repository on your host, or a bare repository.
+#[test]
+fn a_local_repo_can_be_bare_or_keep_its_refs_in_reftable() {
+    let scratch = Scratch::new("local-bare");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools.git\nREPO ./tables\n"));
+    let work = scratch.root.join("work");
+    let [_, head] = local_repo(&work);
+    let from = work.to_str().unwrap();
+    common::repo::run(&dir, &["clone", "-q", "--bare", from, "tools.git"]);
+    let tables = ["clone", "-q", "--ref-format=reftable", from, "tables"];
+    common::repo::run(&dir, &tables);
+    scratch.build(&dir, &[]);
+    for (line, name) in [("REPO ./tools.git", "tools"), ("REPO ./tables", "tables")] {
+        let repo = cloned(&scratch, line, &format!("/home/agent/git/{name}"));
+        check_clone(&repo, &work, &head);
+        let branch = common::repo::run(&repo, &["symbolic-ref", "HEAD"]);
+        assert_eq!(branch, "refs/heads/main");
+    }
+}
+
+/// Each of these fails the build on its line, with an error that names the
+/// path. A repository that a file or a symlink leads to is outside the path
+/// you approved.
+// spec(REPO): Any other local path is an error that names it.
+// spec(REPO): In its git directory, `ap build` follows no symlink.
+// spec(REPO): A local repository that keeps its git directory elsewhere, as a linked worktree and a submodule do, is an error.
+// spec(REPO): So is one without an object that the clone needs, such as one that borrows objects from another repository.
+#[test]
+fn a_local_repo_that_is_not_whole_in_its_directory_fails() {
+    let scratch = Scratch::new("local-not-whole");
+    let dir = scratch.project("notes", "");
+    let work = scratch.root.join("work");
+    let [_, head] = local_repo(&work);
+    let from = work.to_str().unwrap();
+    let git = |args: &[&str]| common::repo::run(&dir, args);
+    let copy = |name: &str| {
+        git(&["clone", "-q", "--no-hardlinks", from, name]);
+        dir.join(name).join(".git")
+    };
+
+    fs::create_dir_all(dir.join("plain")).unwrap();
+    fs::write(dir.join("file"), "file\n").unwrap();
+    copy("inside");
+    git(&["init", "-q", "unborn"]);
+    let path = dir.join("linked");
+    common::repo::run(&work, &["worktree", "add", "-q", path.to_str().unwrap()]);
+    fs::create_dir_all(dir.join("symlink")).unwrap();
+    symlink(work.join(".git"), dir.join("symlink/.git")).unwrap();
+    let objects = copy("objects").join("objects");
+    fs::remove_dir_all(&objects).unwrap();
+    symlink(work.join(".git/objects"), &objects).unwrap();
+    let object = Path::new("objects").join(&head[..2]).join(&head[2..]);
+    let loose = copy("loose").join(&object);
+    assert!(work.join(".git").join(&object).exists());
+    fs::remove_file(&loose).unwrap();
+    symlink(work.join(".git").join(&object), &loose).unwrap();
+    git(&["clone", "-q", "--shared", from, "shared"]);
+
+    for (name, why) in [
+        ("absent", "No such file"),
+        ("plain", "isn't a git repository"),
+        ("file", "isn't a git repository"),
+        ("inside/bin", "isn't a git repository"),
+        ("unborn", "`HEAD` names no commit"),
+        ("linked", "`.git` is a file"),
+        ("symlink", "is a symlink"),
+        ("objects", "is a symlink"),
+        ("loose", "is a symlink"),
+        ("shared", "has no object"),
+    ] {
+        scratch.write_agentfile(&dir, &with_repo(&format!("REPO ./{name}\n")));
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{name}: {message}");
+        let path = dir.join(name);
+        let start = format!("Agentfile:3: {}: ", path.display());
+        assert!(message.starts_with(&start), "{name}: {message}");
+        assert!(message.contains(why), "{name}: {message}");
+        assert_eq!(message.lines().count(), 1, "{name}: {message}");
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+// spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
+#[test]
+fn a_local_repo_outside_the_context_is_a_grant() {
+    let scratch = Scratch::new("local-outside");
+    let dir = scratch.project("notes", &with_repo("REPO ../tools\n"));
+    let work = scratch.root.join("tools");
+    let [_, head] = local_repo(&work);
+    let grants = fs::read_to_string(scratch.approval(&dir, &[], "").unwrap()).unwrap();
+    let grant = format!("PATH {}\n", work.display());
+    assert!(grants.contains(&grant), "{grants}");
+
+    // Without that grant, nothing is built.
+    let narrower = scratch.root.join("narrower-grants");
+    fs::write(&narrower, grants.replace(&grant, "")).unwrap();
+    let approve = format!("--approve={}", narrower.display());
+    let output = scratch.ap_command(&dir).args(["build", &approve]).output();
+    let output = output.unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+
+    scratch.build(&dir, &[]);
+    let repo = cloned(&scratch, "REPO ../tools", "/home/agent/git/tools");
+    check_clone(&repo, &work, &head);
+}
+
+/// A local repository has the limits of a remote one, and fails before it
+/// reads an object or a pack index past them, within a fixed memory.
+// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
+// spec(REPO): At a larger one, it fails with an error that names the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_local_repo_with_an_object_or_a_pack_index_larger_than_512_mib_fails() {
+    let scratch = Scratch::new("local-large");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools\n"));
+    let work = dir.join("tools");
+    local_repo(&work);
+    let fails = || {
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_memory(&mut command, 1 << 30);
+        let output = command.output().unwrap();
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        let start = format!("Agentfile:3: {}: ", work.display());
+        assert!(message.starts_with(&start), "{message}");
+        assert!(message.contains("larger than the limit"), "{message}");
+    };
+    common::repo::commit_zeros(&work, "big", (512 << 20) + 1, true);
+    fails();
+    common::repo::run(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+    common::repo::run(&work, &["repack", "-q", "-a", "-d"]);
+    grow_pack_indexes(&work.join(".git/objects/pack"), (512 << 20) + 1);
+    fails();
 }
 
 /// From #1057: the remote's tree names one tree from 62 entries, which

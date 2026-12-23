@@ -3,7 +3,8 @@
 //! Nothing on the host is read, so the host side of that section is left to
 //! the build and the run.
 
-use crate::{Error, Files, Instruction, Sources};
+use crate::sources::bare_name;
+use crate::{Error, Files, Instruction, Source, Sources};
 
 /// The agent's home directory, where `~/` and relative guest paths resolve.
 const HOME: &str = "/home/agent";
@@ -44,11 +45,9 @@ pub struct GuestPath {
 impl GuestPath {
     /// Gives each `ADD`, `SHARE`, and `REPO` its guest path, in line order.
     /// `directory` is the name of the directory that holds the Agentfile,
-    /// which the mirror rule uses for `.`.
+    /// which the mirror rule and a local `REPO` use for `.`.
     ///
-    /// A `REPO` with a local source and no destination is left out, because
-    /// its name comes from its canonical path on the host. Every error is
-    /// returned, in line order.
+    /// Every error is returned, in line order.
     pub fn read(
         instructions: &[Instruction],
         directory: &str,
@@ -76,12 +75,18 @@ impl GuestPath {
             ));
         }
         for repo in &sources.repo {
-            let parts = match (&repo.destination, repo.name()) {
-                (Some(destination), _) => resolve(destination),
-                (None, Some(name)) => resolve(&format!("~/git/{name}")),
-                (None, None) => continue,
+            let parts = match (&repo.destination, repo.name(), &repo.source) {
+                (Some(destination), ..) => Ok(resolve(destination)),
+                (None, Some(name), _) => Ok(resolve(&format!("~/git/{name}"))),
+                (None, None, Source::Local(path)) if is_context(path) => {
+                    Ok(resolve(&format!("~/git/{}", bare_name(directory))))
+                }
+                (None, None, Source::Local(path)) => Err(format!(
+                    "`{path}` doesn't name the repository. Give an explicit destination"
+                )),
+                (None, None, Source::Remote(_)) => unreachable!("a remote source has a name"),
             };
-            found.push((repo.line, Ok(parts)));
+            found.push((repo.line, parts));
         }
         found.sort_by_key(|(line, _)| *line);
 
@@ -176,6 +181,11 @@ fn place(source: &str, destination: Option<&str>, directory: &str) -> Result<Vec
         parts.push(directory);
     }
     Ok(resolve(&format!("~/{}", parts.join("/"))))
+}
+
+/// Whether the host path `source` is `.`, however it is written.
+fn is_context(source: &str) -> bool {
+    !source.starts_with('/') && source.split('/').all(|part| matches!(part, "" | "."))
 }
 
 /// Resolves a guest path to its normalized parts, from the root.

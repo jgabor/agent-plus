@@ -42,11 +42,12 @@ impl PrivateKey {
     pub fn parse(file: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
         let key = Identity::from_buffer(file.as_bytes(), None).map_err(|_| {
             match file.lines().next() {
-                Some(
-                    "-----BEGIN PRIVATE KEY-----"
-                    | "-----BEGIN ENCRYPTED PRIVATE KEY-----"
-                    | "-----BEGIN EC PRIVATE KEY-----",
-                ) => BadKey::Format,
+                Some("-----BEGIN EC PRIVATE KEY-----") => BadKey::Kind("ecdsa".to_string()),
+                Some("-----BEGIN DSA PRIVATE KEY-----") => BadKey::Kind("ssh-dss".to_string()),
+                // PKCS#8, which can hold any kind.
+                Some("-----BEGIN PRIVATE KEY-----" | "-----BEGIN ENCRYPTED PRIVATE KEY-----") => {
+                    BadKey::Format
+                }
                 _ => BadKey::NotAKey,
             }
         })?;

@@ -20,7 +20,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 
-const SETXATTR: u32 = 21;
 const GETXATTR: u32 = 22;
 const LISTXATTR: u32 = 23;
 const REMOVEXATTR: u32 = 24;
@@ -41,14 +40,6 @@ fn serve(dir: &Path) -> Guest {
 fn serve_stopping(dir: &Path, stop: Stop) -> Guest {
     let root = OwnedFd::from(File::open(dir).unwrap());
     Guest::stopping(Root::new(root, Mode::State), stop)
-}
-
-fn setxattr(guest: &mut Guest, node: u64, name: &[u8], value: &[u8], flags: u32) -> i32 {
-    let mut body = (value.len() as u32).to_le_bytes().to_vec();
-    body.extend(flags.to_le_bytes());
-    body.extend(named(name));
-    body.extend(value);
-    guest.call(SETXATTR, node, &body).0
 }
 
 fn getxattr(guest: &mut Guest, node: u64, name: &[u8], size: u32) -> Reply {
@@ -107,8 +98,8 @@ fn the_next_server_shows_what_the_guest_wrote() {
     assert_eq!(guest.write(handle, 0, b"kept"), Ok(4));
     guest.release(handle);
     let made = guest.mkdir(1, b"made").unwrap();
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"y", 0), 0);
-    assert_eq!(setxattr(&mut guest, made, b"user.gone", b"soon", 0), 0);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"y", 0), 0);
+    assert_eq!(guest.setxattr(made, b"user.gone", b"soon", 0), 0);
     assert_eq!(guest.call(REMOVEXATTR, made, &named(b"user.gone")).0, 0);
     guest.symlink(made, b"link", b"../notes.txt").unwrap();
     assert_eq!(guest.mknod(made, b"whiteout", S_IFCHR, 0).map(drop), Ok(()));
@@ -235,24 +226,24 @@ fn an_extended_attribute_keeps_to_its_limits_and_flags() {
     let dir = state("xattr-flags");
     let mut guest = serve(&dir);
     let made = guest.mkdir(1, b"made").unwrap();
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"y", 2), ENODATA);
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"y", 1), 0);
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"n", 1), EEXIST);
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"n", 2), 0);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"y", 2), ENODATA);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"y", 1), 0);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"n", 1), EEXIST);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"n", 2), 0);
     assert_eq!(getxattr(&mut guest, made, OPAQUE, 0).1[..4], [1, 0, 0, 0]);
     assert_eq!(getxattr(&mut guest, made, OPAQUE, 1), (0, b"n".to_vec()));
     let long = vec![b'a'; 256];
-    assert_eq!(setxattr(&mut guest, made, &long, b"y", 0), ERANGE);
+    assert_eq!(guest.setxattr(made, &long, b"y", 0), ERANGE);
     assert_eq!(listxattr(&mut guest, made, 1).0, ERANGE);
-    assert_eq!(setxattr(&mut guest, made, OPAQUE, b"y", 4), EINVAL);
+    assert_eq!(guest.setxattr(made, OPAQUE, b"y", 4), EINVAL);
     // The names of one file's attributes fit in 64 KiB.
     let name = |at: usize| format!("user.{at:0250}").into_bytes();
     let fit = (1 << 16) / 256 - 1;
     for at in 0..fit {
-        assert_eq!(setxattr(&mut guest, made, &name(at), b"", 0), 0, "{at}");
+        assert_eq!(guest.setxattr(made, &name(at), b"", 0), 0, "{at}");
     }
-    assert_eq!(setxattr(&mut guest, made, &name(fit), b"", 0), ENOSPC);
-    assert_eq!(setxattr(&mut guest, made, &name(0), b"again", 0), 0);
+    assert_eq!(guest.setxattr(made, &name(fit), b"", 0), ENOSPC);
+    assert_eq!(guest.setxattr(made, &name(0), b"again", 0), 0);
     assert_eq!(
         guest.call(REMOVEXATTR, made, &named(b"user.none")).0,
         ENODATA
@@ -270,7 +261,7 @@ fn a_whiteout_rename_leaves_a_whiteout_and_an_exchange_trades_places() {
     );
     let left = guest.mkdir(1, b"left").unwrap();
     guest.create(left, b"from-left", 0).unwrap();
-    assert_eq!(setxattr(&mut guest, left, OPAQUE, b"y", 0), 0);
+    assert_eq!(guest.setxattr(left, OPAQUE, b"y", 0), 0);
     let right = guest.mkdir(1, b"right").unwrap();
     guest.create(right, b"from-right", 0).unwrap();
     assert_eq!(guest.rename(1, b"left", 1, b"right", RENAME_EXCHANGE), 0);
@@ -364,7 +355,7 @@ fn a_copy_on_write_share_takes_none_of_what_overlayfs_needs() {
     let tree = Tree::new("cow-overlay");
     let mut guest = Guest::cow(&tree.root, &tree.base.join("pending"));
     let dir = guest.walk("dir").unwrap();
-    assert_eq!(setxattr(&mut guest, dir, OPAQUE, b"y", 0), ENOSYS);
+    assert_eq!(guest.setxattr(dir, OPAQUE, b"y", 0), ENOSYS);
     assert_eq!(getxattr(&mut guest, dir, OPAQUE, 0).0, ENOSYS);
     let flags = [RENAME_WHITEOUT, RENAME_EXCHANGE];
     for flag in flags {

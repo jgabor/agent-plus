@@ -1325,29 +1325,33 @@ fn a_permissions_rule_outside_every_share_fails_the_build() {
     assert_eq!(stderr(&output), expected);
 }
 
-/// A rule in persisted state can't hold until the share server's rules do
-/// there, so a build refuses it.
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
 #[test]
-fn a_permissions_rule_in_persisted_state_is_not_built_yet() {
+fn a_build_takes_a_permissions_rule_in_persisted_state() {
     let scratch = Scratch::new("permissions-persisted");
+    let build = |persist: &str, rule: &str| {
+        let agentfile = format!("AGENT claude\nOS minimal\n{persist}PERMISSIONS {rule}\n");
+        let dir = scratch.project("rules", &agentfile);
+        scratch.ap(&dir, &["build"])
+    };
     for (persist, rule, path) in [
         (
-            "PERSIST sessions",
+            "PERSIST sessions\n",
             "-read:~/.claude/projects",
             "/home/agent/.claude/projects",
         ),
-        ("PERSIST home", "-write:~/.bashrc", "/home/agent/.bashrc"),
-        ("PERSIST home", "-write:/", "/"),
-        ("AUTH login", "-read:~/.claude", "/home/agent/.claude"),
+        ("PERSIST home\n", "-write:~/.bashrc", "/home/agent/.bashrc"),
+        ("AUTH login\n", "-read:~/.claude", "/home/agent/.claude"),
     ] {
-        let agentfile = format!("AGENT claude\nOS minimal\n{persist}\nPERMISSIONS {rule}\n");
-        let dir = scratch.project("rules", &agentfile);
-        let output = scratch.ap(&dir, &["build"]);
-        assert_eq!(output.status.code(), Some(1), "{agentfile}");
+        let output = build(persist, rule);
+        assert_eq!(output.status.code(), Some(0), "{persist}{rule}: {output:?}");
+        // Without the persisted state, no share holds the path.
+        let output = build("", rule);
+        assert_eq!(output.status.code(), Some(1), "{rule}: {output:?}");
         assert_eq!(
             stderr(&output),
             format!(
-                "Agentfile:4: `PERMISSIONS {rule}`: a rule for `{path}`, in persisted state, is not built yet\n"
+                "Agentfile:3: `PERMISSIONS {rule}`: `{path}` is outside every share and persisted state\n"
             ),
         );
     }

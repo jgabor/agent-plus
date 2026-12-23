@@ -192,6 +192,21 @@ impl Entry {
     }
 }
 
+/// What a share that holds the upper layer of an overlay has at a path, as
+/// overlayfs reads the layer.
+#[derive(Clone, Copy)]
+pub(super) enum Layer {
+    /// Nothing, so what the layer below has there shows.
+    Nothing,
+    /// A whiteout, which hides what the layer below has there.
+    Whiteout,
+    /// A directory with nothing in it but whiteouts.
+    EmptyDirectory,
+    Directory,
+    Symlink,
+    File,
+}
+
 /// A path as the guest sees it now: the agent's entry, its copy in the
 /// tree, and your file, each opened with `O_PATH` where it shows.
 struct View {
@@ -1351,9 +1366,30 @@ impl Cow {
         self.listed.is_none() || self.is_listed(path)
     }
 
+    /// What the share, one of kept state, has at `path` as an overlay's
+    /// layer.
+    pub(super) fn layer(&self, path: &[u8]) -> Layer {
+        let shows = |entry: &Entry| !matches!(entry, Entry::Deleted) && *entry != WHITEOUT;
+        match self.entries.get(path) {
+            None | Some(Entry::Deleted) => Layer::Nothing,
+            Some(entry) if *entry == WHITEOUT => Layer::Whiteout,
+            Some(Entry::Symlink { .. }) => Layer::Symlink,
+            Some(Entry::File { .. } | Entry::Special { .. }) => Layer::File,
+            Some(Entry::Dir { .. }) => {
+                let start = [path, b"/"].concat();
+                let mut within = (self.entries.range(start.clone()..))
+                    .take_while(|(path, _)| path.starts_with(&start));
+                match within.any(|(_, entry)| shows(entry)) {
+                    true => Layer::Directory,
+                    false => Layer::EmptyDirectory,
+                }
+            }
+        }
+    }
+
     /// Whether this is a share of kept state, which shows none of your
     /// files.
-    fn kept(&self) -> bool {
+    pub(super) fn kept(&self) -> bool {
         self.root.is_none()
     }
 

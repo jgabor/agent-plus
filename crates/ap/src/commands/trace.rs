@@ -83,7 +83,7 @@ fn print(args: &Args) -> Result<(), String> {
     if left_out {
         let _ = writeln!(
             stderr,
-            "ap: transcript of run {} leaves out something that the harness kept, because ap doesn't know what it is",
+            "ap: transcript of run {} leaves out something that the harness kept, because ap doesn't know what it is or can't read it",
             args.name
         );
     }

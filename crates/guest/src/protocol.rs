@@ -651,7 +651,7 @@ pub enum ToHost {
     /// every byte.
     Acp(Vec<u8>),
     /// The guest left out something of the harness's session file, because
-    /// it doesn't know what it is.
+    /// it doesn't know what it is or can't read it.
     LeftOut,
     /// Asks the host to call another agent. The guest chose every byte, so
     /// the host checks each value before it acts.

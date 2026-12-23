@@ -19,7 +19,15 @@
 //! file renamed or linked, or the path made. So a file can't leave its rule
 //! behind, and no other file can take its place. Whatever a rename moves,
 //! then, the rules allow everything at its old path and at its new one, so
-//! a node can keep the path it was given.
+//! a node can keep the path it was given. The guest looks each name up
+//! again before it uses it, so one that its init moved while no rule bound
+//! it gets its new path then.
+//!
+//! In a [`Mode::Overlay`](crate::Mode::Overlay) share, the guest's overlayfs
+//! makes what it adds to its upper layer in a directory of its own, and
+//! renames it into place. No rule covers that directory, so such a rename is
+//! judged by what it changes at its new path alone, as
+//! [`Rules::refuse_placed`] says, and a node takes the path it moved to.
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -27,6 +35,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
+use super::cow::{Cow, Layer};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
@@ -50,6 +59,12 @@ const CASE_INSENSITIVE_FS: [u32; 6] = [
     0xfe53_4d42, // SMB2_SUPER_MAGIC
     0x4244,      // HFS_SUPER_MAGIC
 ];
+
+/// The attribute overlayfs sets on a directory of its upper layer before it
+/// puts a copy of a lower file in it, as its name is in a request. The copy
+/// fails without it. The guest sees nothing of it, and a rule can allow
+/// changing a file in a directory that it doesn't let the agent change.
+const IMPURE: &[u8] = b"trusted.overlay.impure\0";
 
 /// One component of a path as a share with case-insensitive directories
 /// compares it.
@@ -109,6 +124,9 @@ pub(super) struct Rules {
     /// The share's root, opened with `O_PATH` only when `casefold` is
     /// non-empty, so existing paths resolve through the host filesystem.
     root: Option<OwnedFd>,
+    /// The directory that the guest's overlayfs works in, in a share that
+    /// holds an overlay's upper layer.
+    work: Option<Vec<u8>>,
 }
 
 /// The new name a request makes or removes in the directory it names, and
@@ -120,6 +138,12 @@ fn named_at(opcode: u32) -> Option<usize> {
         CREATE | MKNOD => Some(16),
         _ => None,
     }
+}
+
+/// Whether a rename trades its two names.
+fn exchanges(request: &Request) -> bool {
+    let flags = u32_at(request.body, 8).filter(|_| request.opcode == RENAME2);
+    flags.is_some_and(|flags| flags & libc::RENAME_EXCHANGE != 0)
 }
 
 /// Whether `path` is `dir` or beneath it.
@@ -278,11 +302,13 @@ fn find_casefold(root: BorrowedFd, only: Option<&CStr>, rules: &[Rule]) -> Vec<V
 
 impl Rules {
     /// The rules for a share, or `None` when it has none, so that it pays
-    /// for nothing.
+    /// for nothing. `work` is the directory overlayfs works in, in a share
+    /// that holds an overlay's upper layer.
     pub(super) fn new(
         rules: Vec<Rule>,
         root: BorrowedFd,
         only: Option<&CStr>,
+        work: Option<Vec<u8>>,
     ) -> io::Result<Option<Self>> {
         if rules.is_empty() {
             return Ok(None);
@@ -301,6 +327,7 @@ impl Rules {
             paths: BTreeMap::from([(ROOT, (Vec::new(), 1))]),
             casefold,
             root,
+            work,
         }))
     }
 
@@ -417,8 +444,37 @@ impl Rules {
         }
     }
 
-    /// Refuses a request the rules deny, before the share answers it.
-    pub(super) fn refuse(&self, request: &Request) -> Result<(), i32> {
+    /// Refuses a rename by overlayfs, from the directory it works in to
+    /// `new` in its upper layer, that does what the rules deny there. The
+    /// guest asked for one change to one path:
+    ///
+    /// - An empty directory where the layer has nothing is the copy of a
+    ///   lower one. The guest sees no change, so it is always allowed, even
+    ///   above a path the rules deny.
+    /// - A file, or a whiteout, creates, changes, or removes the file there.
+    /// - Directories with nothing in them trade places with one another, or
+    ///   with a whiteout, when one is made or removed.
+    ///
+    /// Anything else could put a file where a rule denies it, as a rename by
+    /// the agent could, and so could a symlink.
+    fn refuse_placed(&self, old: &[u8], new: &[u8], trade: bool, share: &Cow) -> Result<(), i32> {
+        let bare = |layer| {
+            matches!(
+                layer,
+                Layer::Nothing | Layer::Whiteout | Layer::EmptyDirectory
+            )
+        };
+        match (share.layer(old), share.layer(new)) {
+            (Layer::EmptyDirectory, Layer::Nothing) if !trade => Ok(()),
+            (Layer::File | Layer::Whiteout, _) if !trade => self.check(new, false, true),
+            (from, to) if trade && bare(from) && bare(to) => self.check(new, false, true),
+            _ => self.check_tree(new),
+        }
+    }
+
+    /// Refuses a request the rules deny, before `share`, for a share that
+    /// keeps the agent's changes, answers it.
+    pub(super) fn refuse(&self, request: &Request, share: Option<&Cow>) -> Result<(), i32> {
         let Request {
             opcode, node, body, ..
         } = *request;
@@ -429,6 +485,12 @@ impl Rules {
                 self.check(self.path(node)?, read, writes(flags))
             }
             OPENDIR | READLINK => self.check(self.path(node)?, true, false),
+            SETXATTR
+                if self.work.is_some()
+                    && body.get(8..).is_some_and(|name| name.starts_with(IMPURE)) =>
+            {
+                Ok(())
+            }
             SETATTR | SETXATTR | REMOVEXATTR => self.check(self.path(node)?, false, true),
             CREATE => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
@@ -444,8 +506,15 @@ impl Rules {
             }
             RENAME | RENAME2 => {
                 let (old, new) = self.renamed(request)?;
-                self.check_tree(&old)?;
-                self.check_tree(&new)
+                match (&self.work, share) {
+                    (Some(work), Some(share)) if beneath(&old, work) => {
+                        self.refuse_placed(&old, &new, exchanges(request), share)
+                    }
+                    _ => {
+                        self.check_tree(&old)?;
+                        self.check_tree(&new)
+                    }
+                }
             }
             _ => Ok(()),
         }
@@ -472,8 +541,8 @@ impl Rules {
     }
 
     /// Learns from the share's answer to `request`, or from the lack of
-    /// one: the path of each node the guest is given, and the nodes it
-    /// forgets.
+    /// one: the path of each node the guest is given, where overlayfs moves
+    /// it, and the nodes it forgets.
     pub(super) fn learn(&mut self, request: &Request, answer: Option<&Answer>) {
         let Request {
             opcode, node, body, ..
@@ -483,6 +552,11 @@ impl Rules {
             (BATCH_FORGET, _) => {
                 for (node, lookups) in forgets(body) {
                     self.forget(node, lookups);
+                }
+            }
+            (RENAME | RENAME2, Some(Ok(_))) if self.work.is_some() => {
+                if let Ok((old, new)) = self.renamed(request) {
+                    self.moved(&old, &new, exchanges(request));
                 }
             }
             (opcode, Some(Ok(entry))) => {
@@ -502,6 +576,19 @@ impl Rules {
                 known.1 = known.1.saturating_add(1);
             }
             _ => {}
+        }
+    }
+
+    /// Gives each node at `old`, and beneath it, the same place at `new`,
+    /// and with `trade`, the other way too.
+    fn moved(&mut self, old: &[u8], new: &[u8], trade: bool) {
+        for (path, _) in self.paths.values_mut() {
+            let (from, to) = match (covers(old, path), covers(new, path)) {
+                (true, _) => (old, new),
+                (false, true) if trade => (new, old),
+                _ => continue,
+            };
+            *path = [to, &path[from.len()..]].concat();
         }
     }
 

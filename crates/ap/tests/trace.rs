@@ -839,7 +839,7 @@ fn trace_says_on_stderr_that_something_was_left_out() {
         let output = scratch.ap(&[options, &[&run]].concat());
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let said = format!(
-            "ap: transcript of run {run} leaves out something that the harness kept, because ap doesn't know what it is\n"
+            "ap: transcript of run {run} leaves out something that the harness kept, because ap doesn't know what it is or can't read it\n"
         );
         assert!(stderr(&output).contains(&said), "{}", stderr(&output));
     }

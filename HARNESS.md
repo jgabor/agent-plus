@@ -2189,9 +2189,8 @@ It merges the handed-over PRs in the order they were handed over:
   `--batch`, so that queued merges can join. So the rules of a
   [batch](#merge-sequence) hold, and a handed-over PR merges only when `merge`
   would have merged it.
-- If the proof of a batch is stopped, as at the timeout, before it can split the
-  batch, the refresh proves the first PR alone in the same turn, because any of
-  them can be at fault.
+- If the merge of a batch is stopped, as at the timeout, the refresh proves the
+  first PR alone, once, in the same turn, because any of them can be at fault.
 - A PR whose proof fails because of the change, as steps 5 and 6 below decide
   it, goes back to a worker. So does one that those checks refuse, that no
   longer closes the issue that handed it over, or that someone closed. The

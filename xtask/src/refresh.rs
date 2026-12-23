@@ -45,7 +45,6 @@ pub fn run() -> Result<Verdict, Problem> {
         main_proof: None,
     };
     let mut handed_first = false;
-    refresh.relisted(&waiting);
     loop {
         waiting.retain(|one| refresh.takes(one.number()));
         let mut order = in_turns(waiting, handed_first);
@@ -60,7 +59,8 @@ pub fn run() -> Result<Verdict, Problem> {
         // those ahead of it.
         waiting = match list(&gh) {
             Ok(waiting) => {
-                refresh.relisted(&waiting);
+                refresh.forget(&waiting);
+                refresh.keep(&waiting);
                 waiting
             }
             Err(Problem(message)) => {
@@ -186,12 +186,11 @@ struct Ended {
 }
 
 impl Ended {
-    /// Whether the proof was stopped before it said what it found.
+    /// Whether the proof was stopped before it said what it found. An error
+    /// in a batch's proof splits the batch, so it isn't one of these.
     fn stopped(&self) -> bool {
         match &self.result {
-            Ok(Some((state, said))) if state == "failure" => {
-                [merge::STOPPED_AT_THE_TIMEOUT, STOPPED_BY_AN_ERROR].contains(&said.as_str())
-            }
+            Ok(Some((state, said))) if state == "failure" => said == merge::STOPPED_AT_THE_TIMEOUT,
             Ok(Some((state, _))) => state != "success",
             Ok(None) => true,
             Err(_) => false,
@@ -201,13 +200,17 @@ impl Ended {
 
 impl Refresh<'_> {
     /// Forgets each PR that isn't in a new list. One that comes back, as when
-    /// a worker fixed it and handed it over again, then gets a turn again. One
-    /// that had its turn and still waits keeps its place for the next run.
-    fn relisted(&mut self, waiting: &[Waiting]) {
+    /// a worker fixed it and handed it over again, then gets a turn again.
+    fn forget(&mut self, waiting: &[Waiting]) {
         let listed: BTreeSet<u64> = waiting.iter().map(Waiting::number).collect();
         self.seen.retain(|number| listed.contains(number));
         self.done.retain(|number| listed.contains(number));
         self.queued.retain(|number, _| listed.contains(number));
+    }
+
+    /// A PR that had its turn, and still waits in a new list, keeps its place
+    /// for the next run.
+    fn keep(&mut self, waiting: &[Waiting]) {
         self.kept |= waiting.iter().any(|one| {
             let number = one.number();
             let row = self.rows.iter().rfind(|row| row.number == number);
@@ -421,7 +424,7 @@ impl Refresh<'_> {
             );
             return Ok(());
         }
-        self.relisted(&waiting);
+        self.forget(&waiting);
         let mut pr = None;
         let mut batch = Vec::new();
         for one in &waiting {
@@ -484,8 +487,8 @@ impl Refresh<'_> {
         let mut passed = self.prove(&args, number, &turn, row)?;
         let mut ended = self.ended(pr, seen, ceilings);
         if !passed && !batch.is_empty() && ended.stopped() {
-            // Only a proof that ends splits its batch, so this one says
-            // nothing about which PR stopped it.
+            // It can have been the batch's proof, which says nothing about
+            // which PR stopped it.
             println!("refresh: the batch of PR {number} was stopped, so the PR is proven alone");
             let (alone, ceilings) = (number.to_string(), limit::ceilings_reached());
             passed = self.prove(&["merge", &alone, "--batch", &alone], number, &turn, row)?;
@@ -536,8 +539,11 @@ impl Refresh<'_> {
                     merge::release(self.gh, "refresh", number, handed.issue);
                 }
                 Ok(_) => {
+                    row.verdict = MERGED;
+                    self.verdict = Verdict::Fail;
                     let why = format!("it merged, but it doesn't close #{}", handed.issue);
-                    self.give_back(handed, &now.head, &why);
+                    eprintln!("refresh: PR {number}: {why}");
+                    self.end(handed, None, &why);
                 }
                 Err(Problem(message)) => self.stopped(row, message),
             },
@@ -863,7 +869,6 @@ fn say_once(gh: &Gh, number: u64, head: &str, text: &str) -> Result<(), Problem>
 }
 
 const NOT_PROVEN: &str = "Not proven";
-const STOPPED_BY_AN_ERROR: &str = "Stopped by an error";
 /// What a PR that a refresh parked for the owner shows until it is proven.
 const OWNER_WAIT: &str = "Waiting: the owner";
 /// What a handed-over PR keeps when the next run proves it again.
@@ -912,7 +917,7 @@ fn read_result_with(
 fn machine_could_cause(why: &str) -> bool {
     why.starts_with("Failed: ")
         || why.starts_with("Failed in its own xtask: ")
-        || why == STOPPED_BY_AN_ERROR
+        || why == "Stopped by an error"
         || why == merge::STOPPED_AT_THE_TIMEOUT
         || why == NOT_PROVEN
 }

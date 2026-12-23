@@ -375,12 +375,15 @@ fn a_pr_handed_over_before_the_slot_is_free_joins_the_batch() {
 }
 
 /// PR 9 goes back, and is fixed and handed over again while PR 10 is proven.
-/// It waits only for those ahead of it, and so goes before PR 11.
+/// It waits only for those ahead of it, and so goes before PR 11. Its second
+/// turn ends well, so the run also takes PR 12, which comes during it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pr_handed_over_again_during_a_run_gets_its_turn() {
     let repo = Repo::new("handed-again");
     let (ten, eleven) = (repo.passing(10, "8-y", 8), repo.passing(11, "6-w", 6));
+    let twelve = repo.passing(12, "5-v", 5);
+    repo.waits_in("-last", &[ten, NINE, eleven, twelve], &[]);
     repo.waits_in("-later", &[ten, NINE, eleven], &[]);
     let bin = repo.bin.display();
     fs::copy(repo.bin.join("pr.json"), repo.bin.join("pr-fixed.json")).unwrap();
@@ -395,9 +398,11 @@ fn a_pr_handed_over_again_during_a_run_gets_its_turn() {
         reviews: &[("a", "CHANGES_REQUESTED")],
         ..Pr::default()
     });
-    // PR 9's issue loses its label first, and then PR 10's, once it merged.
+    // PR 9's issue loses its label first, then PR 10's, once it merged, and
+    // then PR 9's again.
     let changes = format!(
-        "if [ -f '{bin}/once' ]; then {}; mv '{bin}/pr-fixed.json' '{bin}/pr.json'; mv '{bin}/issue-7-later.json' '{bin}/issue-7.json'; else : > '{bin}/once'; rm '{bin}/ran'; {}; fi",
+        "if [ -f '{bin}/twice' ]; then {}; elif [ -f '{bin}/once' ]; then : > '{bin}/twice'; rm '{bin}/ran'; {}; mv '{bin}/pr-fixed.json' '{bin}/pr.json'; mv '{bin}/issue-7-later.json' '{bin}/issue-7.json'; else : > '{bin}/once'; rm '{bin}/ran'; {}; fi",
+        repo.lists("-last"),
         repo.lists("-later"),
         repo.lists("-between")
     );
@@ -407,7 +412,7 @@ fn a_pr_handed_over_again_during_a_run_gets_its_turn() {
     let comments = repo.pr_comments();
     let back = "The refresh couldn't merge this PR: a review of PR 9 requested changes";
     assert!(comments.contains(back), "{comments}");
-    assert_eq!(repo.squashed(&before), [10, 9, 11]);
+    assert_eq!(repo.squashed(&before), [10, 9, 11, 12]);
 }
 
 /// A merge that a worker waits in when no other handed-over PR waits joins the
@@ -700,6 +705,24 @@ fn a_handed_over_pr_that_merged_ends_its_hand_over() {
     assert!(calls.contains(&unlabels(7, "in-progress")), "{calls}");
     assert!(calls.contains(&closes(7)), "{calls}");
     assert_eq!(repo.proofs(&output), 0);
+}
+
+/// Someone merged it by hand once it closed another issue, so its own issue
+/// isn't done.
+#[test]
+fn a_merged_pr_that_closed_another_issue_gives_its_own_back() {
+    let repo = Repo::new("handed-merged-other");
+    repo.waits(&[NINE], &[]);
+    repo.set_pr(&Pr {
+        closes: &[8],
+        ..Pr::default()
+    });
+    fs::write(repo.bin.join("prs.json"), "[]\n").unwrap();
+    fs::write(repo.bin.join("merged-9"), "").unwrap();
+    let output = repo.refreshed_once();
+    assert_code(&output, 1);
+    assert_handed_back(&repo, NINE, "it merged, but it doesn't close #7");
+    assert_eq!(repo.pr_comments(), "");
 }
 
 /// The owner takes PR 10 back while the run waits for the slot with PR 9, so

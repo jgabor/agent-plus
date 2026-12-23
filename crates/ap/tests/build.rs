@@ -14388,6 +14388,7 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
 #[test]
 fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     let scratch = Scratch::new("mcp-unbound-vars");
+    common::seed_os_layers(&scratch.store());
 
     // 1. Breaking tree: unbound `${VAR}` in stdio (`command`, `args`, `env`, `cwd`),
     // remote (`url`, `headers`), inline remote `MCP`, and `PLUGIN` servers; plus
@@ -15187,6 +15188,7 @@ fn allowed_mcp_tools_warn_on_unregistered_servers_across_skills_commands_and_sub
 #[test]
 fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() {
     let scratch = Scratch::new("mcp-tool-ap-offered");
+    common::seed_os_layers(&scratch.store());
     let dir = scratch.project(
         "agent",
         "AGENT claude:2.1.323\n\

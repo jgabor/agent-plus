@@ -231,6 +231,35 @@ fn no_on_a_terminal_builds_nothing() {
     assert_eq!(scratch.approved(&dir), None);
 }
 
+// spec(Example): The first `ap build` of this Agentfile asks you to approve its grants.
+// spec(Example): `GITHUB_PERSONAL_ACCESS_TOKEN`, hidden, bound to `api.githubcopilot.com`
+// spec(Example): write access to `/var/log/output.log`, which is also outside the build context
+// spec(Example): the network policy: deny by default; allow `kagi.com`, `github.com`, `mcp.context7.com`, `api.githubcopilot.com`, one Codeberg repository, and the hosts Claude Code needs for its model and sign-in
+// spec(Example): the agents it may call: none
+#[test]
+fn the_first_build_of_the_example_asks_for_the_grants_that_the_spec_lists() {
+    let scratch = Scratch::new("example");
+    let agentfile = common::example(&scratch.root.join("notes"));
+    let dir = scratch.project("notes", &agentfile);
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+    assert_eq!(run.code, Some(1), "{}", run.screen);
+    // A secret without `visible` is hidden, and `AGENT claude` stands for
+    // the hosts that Claude Code needs.
+    let expected = format!(
+        "asks for these grants:\n  AGENT claude\n  PATH {} rw\n  \
+         SECRET GITHUB_PERSONAL_ACCESS_TOKEN @api.githubcopilot.com\n  \
+         NETWORK -\n  NETWORK +api.githubcopilot.com\n  \
+         NETWORK +github.com\n  \
+         NETWORK +https://codeberg.org/forgejo/forgejo\n  \
+         NETWORK +kagi.com\n  NETWORK +mcp.context7.com\n  POLICY -\n\
+         Approve them? [y/N] ",
+        scratch.root.join("output.log").display()
+    );
+    assert!(run.screen.contains(&expected), "{}", run.screen);
+    assert!(run.screen.contains("nothing was built"), "{}", run.screen);
+    assert!(!scratch.built("notes"));
+}
+
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
 fn a_later_build_with_the_same_grants_does_not_ask() {

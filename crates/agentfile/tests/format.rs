@@ -93,6 +93,7 @@ fn a_trailing_backslash_does_not_continue_the_line() {
 }
 
 // spec(Format): `AGENT` must be the first instruction, and it appears exactly once.
+// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
 #[test]
 fn agent_comes_first_and_appears_once() {
     assert_eq!(names("# setup\n\nAGENT claude\n")[0].1, "AGENT");
@@ -241,6 +242,27 @@ fn overview_table() -> Vec<(String, String, String)> {
         .collect()
 }
 
+// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
+// spec(Overview): | [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
+// spec(Overview): | [`PROMPT`](#prompt) | build | no | Embed the prompt for repeated or scheduled runs. Makes runs headless. |
+// spec(Overview): | [`MODEL`](#model) | build | no | Set the model. |
+// spec(Overview): | [`EFFORT`](#effort) | build | no | Set the reasoning effort. |
+// spec(Overview): | [`MODE`](#mode) | build | no | Set how much the harness does without asking. |
+// spec(Overview): | [`ADD`](#add) | build | yes | Copy host files into the image. |
+// spec(Overview): | [`REPO`](#repo) | build | yes | Clone a git repository into the image. |
+// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
+// spec(Overview): | [`SKILL`](#skill) | build | yes | Install Agent Skills. |
+// spec(Overview): | [`MCP`](#mcp) | build | yes | Register MCP servers. |
+// spec(Overview): | [`COMPRESSION`](#compression) | build | no | Set the zstd level for this Agentfile's layers. |
+// spec(Overview): | [`ENV`](#env) | run | yes | Set environment variables the agent can read. |
+// spec(Overview): | [`SECRET`](#secret) | run | yes | Provide a credential the agent can use without reading it. |
+// spec(Overview): | [`AUTH`](#auth) | run | no | Choose how the harness signs in. |
+// spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
+// spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
+// spec(Overview): | [`PERSIST`](#persist) | run | yes | Name the state that survives between runs. |
+// spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
+// spec(Overview): | [`PORT`](#port) | run | yes | Forward a guest port to the host. |
+// spec(Overview): | [`NETWORK`](#network) | run | yes | Allow or deny network destinations. |
 #[test]
 fn the_instruction_table_matches_the_spec_overview() {
     let ours: Vec<(String, String, String)> = agentfile::INSTRUCTIONS
@@ -261,6 +283,54 @@ fn the_instruction_table_matches_the_spec_overview() {
     let spec = overview_table();
     assert_eq!(spec.len(), 24);
     assert_eq!(ours, spec);
+
+    // The parser takes a second line of what the table says is repeatable,
+    // and of nothing else.
+    let samples = [
+        ("AGENT", "claude", "codex"),
+        ("OS", "minimal", "standard"),
+        ("SYSTEM", "Be brief.", "Be kind."),
+        ("PROMPT", "Go.", "Stop."),
+        ("MODEL", "opus", "sonnet"),
+        ("EFFORT", "high", "low"),
+        ("MODE", "full", "read"),
+        ("ADD", "./one", "./two"),
+        ("REPO", "./one", "./two"),
+        ("PLUGIN", "./one", "./two"),
+        ("SKILL", "./one", "./two"),
+        ("MCP", "./one", "./two"),
+        ("COMPRESSION", "3", "4"),
+        ("ENV", "ONE 1", "TWO 2"),
+        ("SECRET", "ONE visible", "TWO visible"),
+        ("SEAL", "ONE visible", "TWO visible"),
+        ("AUTH", "login", "key"),
+        ("SHARE", "./one", "./two"),
+        ("WORKDIR", "~/one", "~/two"),
+        ("PERSIST", "sessions", "home"),
+        ("PERMISSIONS", "-read:one", "-read:two"),
+        ("PORT", "8001", "8002"),
+        ("NETWORK", "-", "+one.example.com"),
+        ("POLICY", "-", "+one"),
+    ];
+    for ((name, _, repeatable), (sample, first, second)) in spec.iter().zip(samples) {
+        assert_eq!(name, sample);
+        let agent = if name == "AGENT" {
+            ""
+        } else {
+            "AGENT claude\n"
+        };
+        let once = format!("{agent}{name} {first}\n");
+        assert!(parse(&once).is_ok(), "{once}");
+        let twice = parse(&format!("{once}{name} {second}\n"));
+        match repeatable.as_str() {
+            "yes" => assert!(twice.is_ok(), "{name}: {twice:?}"),
+            _ => assert!(
+                (twice.unwrap_err()[0].message)
+                    .starts_with(&format!("`{name}` can appear only once")),
+                "{name}"
+            ),
+        }
+    }
 }
 
 #[test]

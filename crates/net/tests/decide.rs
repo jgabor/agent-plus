@@ -547,6 +547,7 @@ fn a_raw_hash_under_a_host_with_url_rules_is_denied() {
 }
 
 // spec(NETWORK): **Evaluation.** The most specific matching rule wins, so line order never matters.
+// spec(Format): Apart from `AGENT`, which comes first, instruction order matters only for text: repeated `SYSTEM` values concatenate in file order.
 #[test]
 fn line_order_never_matters() {
     let lines = [

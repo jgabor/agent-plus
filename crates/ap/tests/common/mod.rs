@@ -56,6 +56,26 @@ pub fn seed_layer(root: &Path, sha256: &str) {
     fs::write(layers.join(sha256), level_frame).unwrap();
 }
 
+/// The Agentfile in SPEC.md's Example section, whose build context `dir`
+/// gets the files that it names there. A host may lack
+/// `/var/log/output.log`, so it shares `output.log`, beside `dir`, in its
+/// place.
+pub fn example(dir: &Path) -> String {
+    let output = dir.with_file_name("output.log");
+    fs::write(&output, "").unwrap();
+    for path in ["references", "fixtures"] {
+        fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    fs::write(dir.join("fixtures/database.sqlite"), "rows").unwrap();
+    let spec = include_str!("../../../../SPEC.md");
+    let section = spec.split("\n## Example\n").nth(1).unwrap();
+    let agentfile = section.split("\n````\n").nth(1).unwrap();
+    let shared = "SHARE /var/log/output.log rw\n";
+    assert_eq!(agentfile.matches(shared).count(), 1, "{agentfile}");
+    let ours = format!("SHARE {} rw\n", output.display());
+    format!("{}\n", agentfile.replace(shared, &ours))
+}
+
 /// The lockfile's line for the `OS minimal` layer in `guest/os/pin.toml`.
 pub fn os_line() -> String {
     os_lines(Os::Minimal)

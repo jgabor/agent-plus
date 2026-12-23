@@ -1,6 +1,6 @@
 //! The argument rules of an Agentfile line.
 
-use agentfile::{Error, Instruction, Text, parse};
+use agentfile::{Error, Instruction, Part, Secrets, Text, parse};
 
 /// Parses `line` after an `AGENT` line, and returns its arguments.
 fn arguments_of(line: &str) -> Vec<String> {
@@ -71,6 +71,63 @@ fn one_dash_is_a_value() {
     assert_eq!(arguments_of("NETWORK -github.com\n"), ["-github.com"]);
 }
 
+// spec(Arguments): An Agentfile has no flags.
+#[test]
+fn no_instruction_takes_a_flag() {
+    for definition in agentfile::INSTRUCTIONS {
+        let name = definition.name;
+        // These take text, which has no arguments.
+        if ["SYSTEM", "PROMPT"].contains(&name) {
+            continue;
+        }
+        for flag in ["--force", "--help", "--"] {
+            let line = format!("{name} {flag}\n");
+            let agent = if name == "AGENT" {
+                ""
+            } else {
+                "AGENT claude\n"
+            };
+            let errors = parse(&format!("{agent}{line}")).unwrap_err();
+            assert_eq!(
+                errors[0].kind,
+                agentfile::ErrorKind::ReservedFlag,
+                "{line}: {errors:?}"
+            );
+        }
+    }
+}
+
+// spec(Arguments): Arguments are separated by whitespace.
+#[test]
+fn whitespace_separates_arguments() {
+    for line in [
+        "SHARE ./out ~/out rw\n",
+        "SHARE   ./out  ~/out    rw  \n",
+        "SHARE\t./out\t~/out \t rw\n",
+    ] {
+        assert_eq!(arguments_of(line), ["./out", "~/out", "rw"], "{line:?}");
+    }
+}
+
+// spec(Arguments): The values of `SYSTEM`, `PROMPT`, and `ENV` follow their own rule (see [Text values](#text-values)).
+#[test]
+fn text_instructions_keep_what_arguments_would_split() {
+    // As arguments, the quotes would group a word, and go.
+    let typed = "Say \"hello  there\"  twice";
+    let literal = Some(Text::Literal(typed.to_string()));
+    for name in ["SYSTEM", "PROMPT"] {
+        let source = format!("AGENT claude\n{name} {typed}\n");
+        let instruction = parse(&source).unwrap().remove(1);
+        assert_eq!(instruction.text, literal, "{name}");
+        assert_eq!(instruction.arguments, Vec::<String>::new(), "{name}");
+    }
+    let line = format!("ENV GREETING {typed}\n");
+    let source = format!("AGENT claude\n{line}");
+    let env = Secrets::read(&parse(&source).unwrap()).unwrap().env;
+    assert_eq!(env[0].value, [Part::Literal(typed.to_string())]);
+    assert_eq!(arguments_of("SHARE \"./hello  there\"  rw\n").len(), 2);
+}
+
 #[test]
 fn text_instructions_keep_double_dashes() {
     assert_eq!(
@@ -108,6 +165,7 @@ fn the_instruction_name_is_uppercased() {
     );
 }
 
+// spec(Arguments): Double quotes group characters into one argument.
 #[test]
 fn quotes_group_characters_into_one_argument() {
     assert_eq!(
@@ -116,6 +174,7 @@ fn quotes_group_characters_into_one_argument() {
     );
 }
 
+// spec(Arguments): Inside quotes, `\"` is a quote and `\\` is a backslash.
 #[test]
 fn inside_quotes_a_backslash_escapes_a_quote_or_a_backslash() {
     assert_eq!(arguments_of(r#"SHARE "a\"b\\c\d""#), [r#"a"b\c\d"#]);

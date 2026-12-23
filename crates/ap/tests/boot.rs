@@ -3,6 +3,8 @@
 
 use ap::boot;
 use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -117,6 +119,26 @@ fn a_kvm_device_that_cannot_be_opened_is_refused_with_status_125() {
     let error = boot::check_kvm(&missing).unwrap_err();
     assert_eq!(error.exit_code(), 125);
     assert!(error.to_string().contains("/dev/kvm"), "{error}");
+}
+
+// spec(Host requirements): | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
+#[test]
+fn a_kvm_device_needs_read_and_write_access() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kvm-access");
+    fs::create_dir_all(&root).unwrap();
+    // A directory opens for reading, whoever the user is, and never for
+    // writing.
+    fs::File::open(&root).unwrap();
+    let error = boot::check_kvm(&root).unwrap_err();
+    assert_eq!(error.exit_code(), 125);
+    let device = root.join("device");
+    let _ = fs::remove_file(&device);
+    fs::write(&device, "").unwrap();
+    boot::check_kvm(&device).unwrap();
+    // Root can read a file that lets no one read it.
+    fs::set_permissions(&device, fs::Permissions::from_mode(0o200)).unwrap();
+    let readable = fs::File::open(&device).is_ok();
+    assert_eq!(boot::check_kvm(&device).is_ok(), readable);
 }
 
 #[test]

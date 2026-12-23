@@ -1,31 +1,36 @@
 //! Reads a git repository the way `git` does: loose and packed objects,
-//! refs with `packed-refs`, and the index. It writes loose objects. It reads
-//! and writes only SHA-1 repositories.
+//! refs with `packed-refs`, and the index. It writes loose objects, packs, and
+//! the index of a tree. It reads and writes only SHA-1 repositories.
 
 #![forbid(unsafe_code)]
 
+mod crc;
 mod index;
 mod pack;
 mod reftable;
 mod stream;
+mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use miniz_oxide::deflate;
 
+pub use crc::crc32;
 pub use index::{IndexEntry, index};
 use pack::{Opened, Pack};
 use reftable::Reftable;
 pub use stream::LEAST;
 use stream::{CHUNK, Stream, Total, Why};
+pub use write::Packed;
 
 /// An object's SHA-1 name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -102,6 +107,16 @@ impl Object {
         hash.update(&self.header());
         hash.update(&self.data);
         Id(hash.digest().bytes())
+    }
+
+    /// Fails unless its name is `id`.
+    fn check(&self, id: &Id) -> Result<(), Error> {
+        match self.id() == *id {
+            true => Ok(()),
+            false => Err(corrupt(format!(
+                "object {id} doesn't hold what its name says"
+            ))),
+        }
     }
 
     /// `<type> <size>\0`, which comes before the contents.
@@ -257,9 +272,45 @@ impl From<io::Error> for Error {
     }
 }
 
+/// How a repository's git directory is read. Each path is beneath it.
+pub trait Reader: Send + Sync {
+    /// Opens what is at `path`.
+    fn open(&self, path: &Path) -> io::Result<fs::File>;
+    /// The names in the directory at `path`.
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>>;
+    /// The target of what is at `path`, or `None` if it isn't a symlink.
+    fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+}
+
+/// Reads a git directory by its path, and follows each symlink on the way,
+/// as git does.
+struct ByPath;
+
+impl Reader for ByPath {
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        fs::File::open(path)
+    }
+
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(path)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    }
+
+    fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match fs::symlink_metadata(path)?.is_symlink() {
+            true => Ok(Some(fs::read_link(path)?.into_os_string().into_vec())),
+            false => Ok(None),
+        }
+    }
+}
+
 /// A repository, by its git directory.
 pub struct Repository {
     git_dir: PathBuf,
+    reader: Arc<dyn Reader>,
+    /// Whether an object must hold what its name says.
+    checked: bool,
     /// The packs, found when an object is first looked for in one.
     packs: OnceLock<Vec<Pack>>,
     /// The packs, found again when one of those was first gone.
@@ -289,10 +340,10 @@ fn is_missing(error: &io::Error) -> bool {
 }
 
 /// The file at `path` and its length, or `None` if there is none.
-fn open(path: &Path) -> Result<Option<(fs::File, u64)>, Error> {
+fn open(reader: &dyn Reader, path: &Path) -> Result<Option<(fs::File, u64)>, Error> {
     // A directory where a ref would be, such as `refs/heads/a` beside
     // `refs/heads/a/b`, or a file above one, means there is no such ref.
-    let file = match fs::File::open(path) {
+    let file = match reader.open(path) {
         Ok(file) => file,
         Err(e) if is_missing(&e) => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -307,8 +358,8 @@ fn open(path: &Path) -> Result<Option<(fs::File, u64)>, Error> {
 /// The file at `path`, or `None` if there is none. A file longer than
 /// `limit` is refused before it is read, since a sparse file can say it is
 /// any length.
-fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
-    let Some((file, len)) = open(path)? else {
+fn read(reader: &dyn Reader, path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
+    let Some((file, len)) = open(reader, path)? else {
         return Ok(None);
     };
     if len > limit as u64 {
@@ -434,10 +485,24 @@ impl Repository {
     pub fn at(git_dir: impl Into<PathBuf>) -> Repository {
         Repository {
             git_dir: git_dir.into(),
+            reader: Arc::new(ByPath),
+            checked: false,
             packs: OnceLock::new(),
             again: OnceLock::new(),
             limit: usize::MAX,
             total: Total::new(u64::MAX),
+        }
+    }
+
+    /// The same repository, whose objects and packs `reader` reads, and each
+    /// ref found by its name. Listing its refs still reads them by their
+    /// paths. An object whose contents don't have its name is refused as
+    /// corrupt.
+    pub fn read_by(self, reader: Arc<dyn Reader>) -> Repository {
+        Repository {
+            reader,
+            checked: true,
+            ..self
         }
     }
 
@@ -473,10 +538,14 @@ impl Repository {
 
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
-        match self.loose_object(id)? {
-            Some(object) => Ok(Some(object)),
-            None => self.packed_object(id),
+        let object = match self.loose_object(id)? {
+            Some(object) => Some(object),
+            None => self.packed_object(id)?,
+        };
+        if let Some(object) = object.as_ref().filter(|_| self.checked) {
+            object.check(id)?;
         }
+        Ok(object)
     }
 
     /// The object named `id` from the first pack that holds it, or `None`
@@ -526,7 +595,7 @@ impl Repository {
     pub fn kind(&self, id: &Id) -> Result<Option<Kind>, Error> {
         let hex = id.to_string();
         let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-        if let Some((file, len)) = open(&path)? {
+        if let Some((file, len)) = open(&*self.reader, &path)? {
             return Loose::header(&file, len, &hex, &self.total).map(|loose| Some(loose.kind));
         }
         self.packed(id, |pack, offset| pack.kind(offset))
@@ -536,7 +605,7 @@ impl Repository {
     /// leads to it. It reads what [`Repository::kind`] reads of each object.
     pub fn commits(&self) -> Result<BTreeSet<Id>, Error> {
         let mut commits = BTreeSet::new();
-        for pack in self.packs_in(&self.packs)? {
+        for pack in self.packs()? {
             let opened = pack.opened()?;
             let opened =
                 opened.ok_or_else(|| corrupt(format!("{} is gone", pack.path.display())))?;
@@ -572,12 +641,17 @@ impl Repository {
 
     /// Whether a pack holds the object named `id`.
     fn is_packed(&self, id: &Id) -> Result<bool, Error> {
-        for pack in self.packs_in(&self.packs)? {
+        for pack in self.packs()? {
             if pack.find(id)?.is_some() {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The packs, by the order of their names.
+    fn packs(&self) -> Result<&[Pack], Error> {
+        self.packs_in(&self.packs)
     }
 
     /// The packs in `found`, which are found now if they weren't before.
@@ -593,14 +667,14 @@ impl Repository {
     /// names. An index with no pack is left out, as git leaves it out.
     fn find_packs(&self) -> Result<Vec<Pack>, Error> {
         let dir = self.git_dir.join("objects").join("pack");
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
+        let names = match self.reader.names(&dir) {
+            Ok(names) => names,
             Err(e) if is_missing(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
         let mut indexes = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
+        for name in names {
+            let path = dir.join(name);
             if path.extension().is_some_and(|e| e == "idx") {
                 indexes.push(path);
             }
@@ -611,8 +685,8 @@ impl Repository {
         let mut all: u64 = 0;
         let mut measured = Vec::new();
         for index in indexes {
-            if open(&index.with_extension("pack"))?.is_some()
-                && let Some((_, len)) = open(&index)?
+            if open(&*self.reader, &index.with_extension("pack"))?.is_some()
+                && let Some((_, len)) = open(&*self.reader, &index)?
             {
                 if len > self.limit as u64 {
                     return Err(larger(&index));
@@ -633,7 +707,7 @@ impl Repository {
         let mut left = self.limit;
         let mut packs = Vec::new();
         for index in measured {
-            if let Some(pack) = Pack::open(&index, left)? {
+            if let Some(pack) = Pack::open(&index, left, &self.reader)? {
                 left -= pack.index.len();
                 packs.push(pack);
             }
@@ -645,7 +719,7 @@ impl Repository {
     pub fn loose_object(&self, id: &Id) -> Result<Option<Object>, Error> {
         let hex = id.to_string();
         let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-        let Some((file, len)) = open(&path)? else {
+        let Some((file, len)) = open(&*self.reader, &path)? else {
             return Ok(None);
         };
         let loose = Loose::header(&file, len, &hex, &self.total)?;
@@ -772,17 +846,14 @@ impl Repository {
     fn file(&self, path: &str) -> Result<Option<Content>, Error> {
         let at = self.git_dir.join(path);
         if check_name(path).is_ok() {
-            match fs::symlink_metadata(&at) {
-                Ok(metadata) if metadata.is_symlink() => {
-                    let target = fs::read_link(&at)?.into_os_string().into_vec();
-                    return Ok(Some(Content::Link(target)));
-                }
-                Ok(_) => {}
+            match self.reader.link(&at) {
+                Ok(Some(target)) => return Ok(Some(Content::Link(target))),
+                Ok(None) => {}
                 Err(e) if is_missing(&e) => return Ok(None),
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(read(&at, self.limit)?.map(Content::File))
+        Ok(read(&*self.reader, &at, self.limit)?.map(Content::File))
     }
 
     /// The name of every loose ref under `dir`. A file whose name git

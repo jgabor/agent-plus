@@ -133,6 +133,11 @@ impl<'a> Stream<'a> {
         Ok((written, self.ended && self.ready == 0))
     }
 
+    /// Where in the file what was inflated so far ends.
+    pub(crate) fn end(&self) -> u64 {
+        self.at - (self.len - self.start) as u64
+    }
+
     /// Inflates up to the end of the window, a block, or the input.
     fn inflate(&mut self) -> Result<(), Why> {
         if self.start == self.len && self.at < self.end {

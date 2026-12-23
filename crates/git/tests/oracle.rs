@@ -2139,3 +2139,150 @@ fn a_planted_reftable_reads_as_git_reads_it() {
         assert_eq!(found, verdict, "{name}");
     }
 }
+
+/// The pack of the objects that `revs` reaches, which `root` has, in a new
+/// bare repository beside `root`, whose `main` is `head`. `git index-pack`
+/// must write the same index of it.
+fn assert_packs(root: &Path, name: &str, revs: &str) -> (PathBuf, BTreeSet<Id>) {
+    let list = text(root, &["rev-list", "--objects", "--no-object-names", revs]);
+    let ids: BTreeSet<Id> = list.lines().map(id).collect();
+    let repo = Repository::at(root.join(".git"));
+    let packed = repo.pack(&ids, u64::MAX).unwrap().unwrap();
+
+    let to = scratch(name);
+    run(&to, &["init", "-q", "-b", "main"]);
+    let packs = to.join(".git/objects/pack");
+    let path = packs.join(format!("pack-{}.pack", packed.checksum));
+    fs::write(&path, &packed.pack).unwrap();
+    run(
+        &to,
+        &["index-pack", "-o", "theirs.idx", path.to_str().unwrap()],
+    );
+    assert!(packed.index == fs::read(to.join("theirs.idx")).unwrap());
+    fs::write(path.with_extension("idx"), &packed.index).unwrap();
+    let held = listed_ids(&to);
+    assert_eq!(held.into_iter().collect::<BTreeSet<_>>(), ids);
+
+    let most = packed.pack.len() as u64;
+    assert!(repo.pack(&ids, most - 20).unwrap().is_some());
+    assert!(repo.pack(&ids, most - 21).unwrap().is_none());
+    (to, ids)
+}
+
+/// A pack holds the objects it is asked for and no other, whether they are
+/// loose, packed, or deltas against one that stays behind, and keeps the
+/// deltas it can. `git index-pack` and `git fsck` are the oracles.
+#[test]
+fn a_pack_of_part_of_a_repository_is_one_that_git_takes() {
+    let root = history("packed-part");
+    let (loose, all) = assert_packs(&root, "packed-loose", "HEAD");
+    assert_eq!(longest_chain(&loose), 0);
+
+    run(&root, &["repack", "-q", "-a", "-d", "-f", "--depth=20"]);
+    assert_all_packed(&root);
+    commit(&root, "loose", b"a loose file\n");
+    let (packed, again) = assert_packs(&root, "packed-deltas", "HEAD");
+    assert!(again.len() > all.len());
+    assert!(longest_chain(&packed) > 1);
+    // Git deltas the older of two versions against the newer, so the base of
+    // some of these stays behind.
+    let (older, part) = assert_packs(&root, "packed-older", "HEAD~20");
+    assert!(part.len() < all.len());
+
+    for (repo, rev) in [(&packed, "HEAD"), (&older, "HEAD~20")] {
+        let head = text(&root, &["rev-parse", rev]);
+        run(repo, &["update-ref", "refs/heads/main", head.trim()]);
+        run(repo, &["fsck", "--strict", "--no-dangling"]);
+        assert_objects_match(repo);
+    }
+}
+
+/// An object that the repository doesn't have is an error, and so is one
+/// that doesn't hold what its name says, loose or packed.
+#[test]
+fn a_pack_of_an_object_that_is_missing_or_not_what_it_says_is_refused() {
+    let root = init("packed-wrong");
+    let repo = || Repository::at(root.join(".git"));
+    let pack = |id: Id| repo().pack(&BTreeSet::from([id]), u64::MAX).map(|_| ());
+    let refused = |id: Id, why: &str| match pack(id) {
+        Err(Error::Corrupt(message)) => assert!(message.contains(why), "{message}"),
+        other => panic!("{other:?}"),
+    };
+    let [absent, loose, packed] = [[1; 20], [2; 20], [3; 20]].map(Id);
+    refused(absent, "has no object");
+    plant(&root, &loose.to_string(), b"blob 1\0a");
+    refused(loose, "doesn't hold what its name says");
+    plant_pack(&root, &[(packed, whole(3, b"a"))]);
+    refused(packed, "doesn't hold what its name says");
+}
+
+/// The index of a tree is the one `git read-tree` writes, byte for byte.
+#[test]
+fn the_index_of_a_tree_is_the_one_git_writes() {
+    let root = init("tree-index");
+    let long = "n".repeat(200);
+    for path in [
+        "a",
+        "a-",
+        "a.b",
+        "a0",
+        "dir/one",
+        "dir/two/three",
+        "dir-x/y",
+        "dir.d/z",
+        "zz/a/b/c",
+        // Git keeps the trees of these in the order of their lengths.
+        "bbb/x",
+        "cc/x",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), path).unwrap();
+    }
+    // A path longer than the 12 bits an entry has for its length.
+    let deep = [long.as_str(); 21].join("/");
+    let blob = output(&root, &["hash-object", "-w", "--stdin"], b"deep\n").stdout;
+    let blob = String::from_utf8(blob).unwrap();
+    fs::set_permissions(root.join("a0"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+    run(&root, &["add", "-A"]);
+    for (mode, id, path) in [
+        ("100644", blob.trim(), deep.as_str()),
+        ("160000", &"1".repeat(40), "vendor/lib"),
+    ] {
+        let info = format!("{mode},{id},{path}");
+        run(&root, &["update-index", "--add", "--cacheinfo", &info]);
+    }
+    let tree = text(&root, &["write-tree"]);
+    let empty = output(&root, &["mktree"], b"").stdout;
+    for tree in [tree, String::from_utf8(empty).unwrap()] {
+        run(&root, &["read-tree", "--index-output=theirs", tree.trim()]);
+        let ours = Repository::at(root.join(".git")).tree_index(&id(&tree));
+        assert!(
+            ours.unwrap() == fs::read(root.join("theirs")).unwrap(),
+            "{tree}"
+        );
+    }
+}
+
+/// A tree with a name twice, or out of order, has no index.
+#[test]
+fn the_index_of_a_tree_out_of_order_is_refused() {
+    let root = init("tree-disorder");
+    let repo = Repository::at(root.join(".git"));
+    let blob = Object {
+        kind: Kind::Blob,
+        data: Vec::new(),
+    };
+    let blob = repo.write(&blob).unwrap();
+    for names in [["b", "a"], ["a", "a"]] {
+        let mut data = Vec::new();
+        for name in names {
+            data.extend(format!("100644 {name}\0").bytes());
+            data.extend(blob.0);
+        }
+        let kind = Kind::Tree;
+        let tree = repo.write(&Object { kind, data }).unwrap();
+        let index = repo.tree_index(&tree);
+        assert!(matches!(index, Err(Error::Corrupt(_))), "{names:?}");
+    }
+}

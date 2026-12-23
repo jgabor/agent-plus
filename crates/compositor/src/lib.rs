@@ -38,7 +38,9 @@
 //! A Wayland window's subsurfaces and popups are part of it. The compositor
 //! draws them with it, and tells them when to draw their next frame, as it
 //! tells the window. A popup goes where its positioner puts it, even off the
-//! screen, and a grab it asks for isn't given.
+//! screen. One that asks for a grab, as a menu does, has the keyboard until
+//! it closes, through Smithay's grabs. The compositor dismisses it once a
+//! click is outside its window, or another window gets the keyboard.
 //!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
@@ -105,14 +107,14 @@ use smithay::backend::renderer::utils::{
 };
 use smithay::desktop::space::RenderZindex;
 use smithay::desktop::{
-    PopupKind, PopupManager, Space, Window, WindowSurface, WindowSurfaceType,
-    find_popup_root_surface,
+    PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
+    Space, Window, WindowSurface, WindowSurfaceType, find_popup_root_surface,
 };
 use smithay::input::keyboard::{
     FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, Layout, ModifiersState,
     XkbConfig, xkb,
 };
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
+use smithay::input::pointer::{self, AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{self, Channel};
@@ -137,7 +139,7 @@ use smithay::wayland::compositor::{
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    PopupSurface, PositionerState, ToplevelSurface, XDG_POPUP_ROLE, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{self, ShmHandler, ShmState};
@@ -1197,6 +1199,9 @@ struct State {
     space: Space<Window>,
     /// The windows' popups.
     popups: PopupManager,
+    /// The open menus that have the keyboard, each a popup that asked for a
+    /// grab, and the window that they are all part of.
+    menus: Option<(Window, PopupGrab<Self>)>,
     /// Whether the compositor's caller has gone, so it stops serving.
     stopped: bool,
     /// Where nothing draws when the compositor runs headless.
@@ -1290,6 +1295,7 @@ impl State {
             output,
             space,
             popups: PopupManager::default(),
+            menus: None,
             stopped: false,
             screen,
             damage: Vec::new(),
@@ -1311,7 +1317,7 @@ impl State {
     /// The mapped windows, each with a buffer, by their IDs: where each is,
     /// its [`size`], and whether it has the keyboard.
     fn windows(&self) -> Vec<Listed> {
-        let focus = self.keyboard.current_focus();
+        let focused = self.focused();
         let mut windows: Vec<Listed> = (self.mapped())
             .filter_map(|(id, window)| {
                 let at = self.space.element_location(window)?;
@@ -1325,7 +1331,7 @@ impl State {
                     y: at.y,
                     width: width.unsigned_abs(),
                     height: height.unsigned_abs(),
-                    focused: focus.as_ref().is_some_and(|Focus(focus)| focus == window),
+                    focused: focused.as_ref() == Some(window),
                 })
             })
             .collect();
@@ -1513,13 +1519,10 @@ impl State {
         }
         (keyboard.set_keymap_from_string(self, part.keymap.clone()))
             .map_err(|error| format!("can't type the text: {error}"))?;
-        // As evdev has it, whose clock is the system's.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let time = now.unwrap_or_default().as_millis() as u32;
+        let time = event_time();
         let focus = keyboard.current_focus();
-        let text_surface = focus
-            .as_ref()
-            .and_then(|Focus(window)| surface_of(window))
+        let text_surface = (focus.as_ref())
+            .and_then(surface_of)
             .filter(|surface| self.text_inputs.takes(surface));
         for action in part.actions(text_surface.is_some()) {
             match action {
@@ -1531,7 +1534,7 @@ impl State {
                 }
             }
         }
-        Ok(focus.is_some_and(|Focus(window)| window.is_x11()))
+        Ok(focus.is_some_and(|focus| focus.target().is_err()))
     }
 
     /// Gives the keyboard back the keymap it had before
@@ -1886,13 +1889,15 @@ impl State {
     /// heard, or a window opened, closed, or moved under it. While a button
     /// is held, the surface the press started on keeps the pointer, and
     /// hears only of a move. Once the button is released, the pointer goes
-    /// to the surface under it.
+    /// to the surface under it. While a menu is open, the pointer always
+    /// goes to its app's surface under it, and to no other app's.
     fn move_pointer(&mut self, time: u32) {
         let under = self.surface_under(self.cursor);
         let focus = self.pointer.current_focus();
         let stale =
             under != self.under || focus.as_ref() != under.as_ref().map(|(surface, _)| surface);
-        if self.cursor == self.pointer.current_location() && (self.pointer.is_grabbed() || !stale) {
+        let held = self.pointer.is_grabbed() && self.menus.is_none();
+        if self.cursor == self.pointer.current_location() && (held || !stale) {
             return;
         }
         let event = MotionEvent {
@@ -1906,15 +1911,18 @@ impl State {
     }
 
     /// Raises the window under the pointer, and gives it the keyboard. An
-    /// X11 app's menu or tooltip takes neither.
+    /// X11 app's menu or tooltip takes neither. The menus of any other window
+    /// are dismissed.
     fn focus_under_pointer(&mut self) {
-        let Some((window, _)) = self.space.element_under(self.cursor) else {
+        let under = self.space.element_under(self.cursor);
+        let window = under.map(|(window, _)| window.clone());
+        self.dismiss_menus(window.as_ref());
+        let Some(window) = window else {
             return;
         };
         if (window.x11_surface()).is_some_and(X11Surface::is_override_redirect) {
             return;
         }
-        let window = window.clone();
         self.focus_window(&window);
     }
 
@@ -1933,11 +1941,47 @@ impl State {
         self.give_keyboard(window);
     }
 
-    /// Gives `window` the keyboard, once it has a surface.
+    /// Gives `window` the keyboard, once it has a surface, and dismisses the
+    /// menus of any other. An open menu of its own keeps the keyboard.
     fn give_keyboard(&mut self, window: &Window) {
         if surface_of(window).is_some() {
-            let focus = Some(Focus(window.clone()));
+            self.dismiss_menus(Some(window));
+            let focus = Some(Focus::Window(window.clone()));
             (self.keyboard.clone()).set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// The mapped window that has the keyboard, itself or through a menu.
+    fn focused(&self) -> Option<Window> {
+        self.window_with(&surface_of(&self.keyboard.current_focus()?)?)
+    }
+
+    /// Dismisses the open menus, unless they are `keep`'s.
+    fn dismiss_menus(&mut self, keep: Option<&Window>) {
+        if let Some((window, menus)) = &mut self.menus
+            && Some(&*window) != keep
+        {
+            menus.ungrab(PopupUngrabStrategy::All);
+            self.menus_closed();
+        }
+    }
+
+    /// Gives the keyboard to the topmost menu that is still open, or else
+    /// back to the menus' window, and ends their grabs.
+    fn menus_closed(&mut self) {
+        let Some((_, menus)) = &self.menus else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        match menus.current_grab() {
+            topmost @ Some(Focus::Menu(_)) => {
+                self.keyboard.clone().set_focus(self, topmost, serial);
+            }
+            // The pointer's grab ends the keyboard's with it.
+            _ => {
+                self.menus = None;
+                self.pointer.clone().unset_grab(self, serial, event_time());
+            }
         }
     }
 
@@ -2060,10 +2104,11 @@ impl State {
     }
 }
 
-/// The surface that `window` draws on, which an X11 window has once
-/// XWayland has associated one with it, and until XWayland ends.
-fn surface_of(window: &Window) -> Option<WlSurface> {
-    let surface = window.wl_surface()?.into_owned();
+/// The surface that `target`, a window or what has the keyboard, draws on,
+/// which an X11 window has once XWayland has associated one with it, and
+/// until XWayland ends.
+fn surface_of(target: &impl WaylandFocus) -> Option<WlSurface> {
+    let surface = target.wl_surface()?.into_owned();
     surface.is_alive().then_some(surface)
 }
 
@@ -2577,6 +2622,13 @@ fn bounded(text: Option<String>) -> String {
     text
 }
 
+/// The time now, in milliseconds, as evdev has it, whose clock is the
+/// system's.
+fn event_time() -> u32 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_millis() as u32
+}
+
 /// The size of the surface's buffer, or `None` while it has none.
 fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
     let size = with_renderer_surface_state(surface, |state| buffer_dimensions(state.buffer()?))??;
@@ -2719,8 +2771,39 @@ impl XdgShellHandler for State {
         let _ = self.popups.track_popup(PopupKind::Xdg(popup));
     }
 
-    /// The pointer and the keyboard go on as if the popup hadn't asked.
-    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+    /// The popup gets the keyboard, and its app keeps the pointer, until it
+    /// closes. One whose window doesn't have the keyboard is dismissed, and
+    /// so is one of a menu that was dismissed before its app heard.
+    fn grab(&mut self, popup: PopupSurface, _: WlSeat, serial: Serial) {
+        let orphan = popup.get_parent_surface().is_none_or(|parent| {
+            compositor::get_role(&parent) == Some(XDG_POPUP_ROLE)
+                && self.popups.find_popup(&parent).is_none()
+        });
+        let window = (self.window_with(popup.wl_surface()))
+            .filter(|window| !orphan && self.focused().as_ref() == Some(window));
+        let popup = PopupKind::Xdg(popup);
+        let Some(window) = window else {
+            // An error means that its window has gone, and it shows nowhere.
+            let _ = find_popup_root_surface(&popup)
+                .and_then(|root| PopupManager::dismiss_popup(&root, &popup));
+            return;
+        };
+        let root = Focus::Window(window.clone());
+        // Smithay has told the app of an error.
+        let Ok(menus) = (self.popups).grab_popup(root, popup, &self.seat, serial) else {
+            return;
+        };
+        let topmost = menus.current_grab();
+        let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
+        // The grabs of the first menu hold for each that opens from it.
+        if self.menus.is_none() {
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&menus), serial);
+            let grab = PopupPointerGrab::new(&menus);
+            pointer.set_grab(self, grab, serial, pointer::Focus::Keep);
+            self.menus = Some((window, menus));
+        }
+        keyboard.set_focus(self, topmost, serial);
+    }
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
         popup.with_pending_state(|state| {
@@ -2733,24 +2816,64 @@ impl XdgShellHandler for State {
     /// The next draw sees where the popup was.
     fn popup_destroyed(&mut self, _: PopupSurface) {
         self.popups.cleanup();
+        self.menus_closed();
     }
 }
 
-/// The window that has the keyboard, Wayland or X11. Smithay gives an X11
-/// window X's input focus as its surface takes the keyboard, as the
-/// window's hints allow, so X sends it the keys wherever the pointer is.
+/// What has the keyboard: a window, Wayland or X11, or an open menu of a
+/// Wayland window. Smithay gives an X11 window X's input focus as its
+/// surface takes the keyboard, as the window's hints allow, so X sends it
+/// the keys wherever the pointer is.
 #[derive(Clone, Debug, PartialEq)]
-struct Focus(Window);
+enum Focus {
+    Window(Window),
+    Menu(PopupKind),
+}
+
+impl Focus {
+    /// The surface of a Wayland window or a menu, or else the X11 window.
+    fn target(&self) -> Result<&WlSurface, &X11Surface> {
+        match self {
+            Self::Window(window) => match window.underlying_surface() {
+                WindowSurface::Wayland(toplevel) => Ok(toplevel.wl_surface()),
+                WindowSurface::X11(x11) => Err(x11),
+            },
+            Self::Menu(popup) => Ok(popup.wl_surface()),
+        }
+    }
+}
 
 impl IsAlive for Focus {
     fn alive(&self) -> bool {
-        self.0.alive()
+        match self {
+            Self::Window(window) => window.alive(),
+            Self::Menu(popup) => popup.alive(),
+        }
     }
 }
 
 impl WaylandFocus for Focus {
     fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
-        self.0.wl_surface()
+        match self {
+            Self::Window(window) => window.wl_surface(),
+            Self::Menu(popup) => Some(Cow::Borrowed(popup.wl_surface())),
+        }
+    }
+}
+
+impl From<PopupKind> for Focus {
+    fn from(popup: PopupKind) -> Self {
+        Self::Menu(popup)
+    }
+}
+
+/// Smithay turns the window of a menu into what the pointer is on.
+impl From<Focus> for WlSurface {
+    fn from(focus: Focus) -> Self {
+        match focus.target() {
+            Ok(surface) => surface.clone(),
+            Err(_) => unreachable!("only a Wayland window has menus that grab"),
+        }
     }
 }
 
@@ -2762,22 +2885,22 @@ impl KeyboardTarget<State> for Focus {
         keys: Vec<KeysymHandle<'_>>,
         serial: Serial,
     ) {
-        match self.0.underlying_surface() {
-            WindowSurface::Wayland(toplevel) => {
-                KeyboardTarget::enter(toplevel.wl_surface(), seat, state, keys, serial);
-                state.text_inputs.enter(toplevel.wl_surface());
+        match self.target() {
+            Ok(surface) => {
+                KeyboardTarget::enter(surface, seat, state, keys, serial);
+                state.text_inputs.enter(surface);
             }
-            WindowSurface::X11(x11) => KeyboardTarget::enter(x11, seat, state, keys, serial),
+            Err(x11) => KeyboardTarget::enter(x11, seat, state, keys, serial),
         }
     }
 
     fn leave(&self, seat: &Seat<State>, state: &mut State, serial: Serial) {
-        match self.0.underlying_surface() {
-            WindowSurface::Wayland(toplevel) => {
-                KeyboardTarget::leave(toplevel.wl_surface(), seat, state, serial);
-                state.text_inputs.leave(toplevel.wl_surface());
+        match self.target() {
+            Ok(surface) => {
+                KeyboardTarget::leave(surface, seat, state, serial);
+                state.text_inputs.leave(surface);
             }
-            WindowSurface::X11(x11) => KeyboardTarget::leave(x11, seat, state, serial),
+            Err(x11) => KeyboardTarget::leave(x11, seat, state, serial),
         }
     }
 
@@ -2790,12 +2913,11 @@ impl KeyboardTarget<State> for Focus {
         serial: Serial,
         time: u32,
     ) {
-        match self.0.underlying_surface() {
-            WindowSurface::Wayland(toplevel) => {
-                let surface = toplevel.wl_surface();
+        match self.target() {
+            Ok(surface) => {
                 KeyboardTarget::key(surface, seat, state, key, pressed, serial, time);
             }
-            WindowSurface::X11(x11) => {
+            Err(x11) => {
                 KeyboardTarget::key(x11, seat, state, key, pressed, serial, time);
             }
         }
@@ -2808,13 +2930,11 @@ impl KeyboardTarget<State> for Focus {
         modifiers: ModifiersState,
         serial: Serial,
     ) {
-        match self.0.underlying_surface() {
-            WindowSurface::Wayland(toplevel) => {
-                KeyboardTarget::modifiers(toplevel.wl_surface(), seat, state, modifiers, serial);
+        match self.target() {
+            Ok(surface) => {
+                KeyboardTarget::modifiers(surface, seat, state, modifiers, serial);
             }
-            WindowSurface::X11(x11) => {
-                KeyboardTarget::modifiers(x11, seat, state, modifiers, serial)
-            }
+            Err(x11) => KeyboardTarget::modifiers(x11, seat, state, modifiers, serial),
         }
     }
 }

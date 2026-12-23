@@ -6,7 +6,7 @@
 //! Chromium needs it only before version 160, which takes a character past
 //! U+FFFF from a key too.
 
-use crate::{Focus, State, surface_of};
+use crate::{State, surface_of};
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::{
     zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
     zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -82,8 +82,8 @@ impl TextInputs {
 impl State {
     /// The surface that has the keyboard, if it is one of `input`'s app.
     fn entered(&self, input: &ZwpTextInputV3) -> Option<WlSurface> {
-        let Focus(window) = self.keyboard.current_focus()?;
-        surface_of(&window).filter(|surface| surface.id().same_client_as(&input.id()))
+        let focus = self.keyboard.current_focus()?;
+        surface_of(&focus).filter(|surface| surface.id().same_client_as(&input.id()))
     }
 }
 

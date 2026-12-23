@@ -264,6 +264,7 @@ impl Opened {
     /// Shows `buffer` in `popup`, which the compositor just configured.
     /// Returns once the compositor has handled it.
     fn show_popup(&mut self, popup: &Popup, buffer: &WlBuffer) {
+        self.client.popup = None;
         let serial = self.client.configured.take().unwrap();
         popup.xdg_surface.ack_configure(serial);
         popup.surface.attach(Some(buffer), 0, 0);
@@ -1023,6 +1024,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     // dismissed.
     let denied = window.popup(&parent, (10, 10, 50, 40), true);
     assert_eq!(window.dismissed(&compositor), [denied.popup.clone()]);
+    assert_eq!(window.client.popup, None);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
     window.close_popup(&denied);
 

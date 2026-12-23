@@ -4852,8 +4852,8 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
 /// You can neither list nor search `pgdata`. You can search `data`, so the
 /// agent can change a file beneath it by name, and your `.gitignore` there
 /// still counts, whether the changes land in your files or as a branch.
-// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
-// spec(SHARE): `ap apply` skips a symlink whose target goes through a directory you can't search, and says why.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+// spec(SHARE): `ap apply` skips a symlink whose target names something in a directory you can't search, and says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {

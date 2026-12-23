@@ -2105,7 +2105,7 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
 /// You can neither list nor search `pgdata`. You can search `data`, so the
 /// agent can change a file beneath it by name, and your `.gitignore` there
 /// still counts.
-// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[cfg(target_os = "linux")]

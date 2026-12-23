@@ -1396,6 +1396,7 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - A replay has no network but a loopback of its own, so neither the harness's
   ACP server nor an MCP server that it starts reaches the internet, your
   network, or a port on your host.
+- A replay under Antigravity starts none of the agent's MCP servers.
 - When a replay fails or runs out of time, `ap trace` says on standard error
   that the transcript leaves something out, and the run still exits with the
   harness's status.

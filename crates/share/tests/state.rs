@@ -790,12 +790,12 @@ fn an_fsync_syncs_the_records_that_keep_what_it_syncs() {
     let root = Root::new(OwnedFd::from(File::open(&*kept).unwrap()), Mode::State);
     let (mut guest, synced) = Guest::syncing(root);
     guest.mkdir(1, b"made").unwrap();
-    check_syncs(&mut guest, &synced, "made", &kept);
+    check_syncs(&mut guest, &synced, "made", &kept, &[]);
     drop(guest);
 
     let (kept, run) = (state("fsync-names"), state("fsync-names-run"));
     let (mut guest, synced) = Guest::syncing(names_root(&kept, &run, &["x", "y"]));
-    check_syncs(&mut guest, &synced, "", &kept);
+    check_syncs(&mut guest, &synced, "", &kept, &[]);
 }
 
 // Linux answers an fsync of a directory that is gone, so a directory that

@@ -871,8 +871,10 @@ impl Guest {
 /// directory that keeps what the agent makes there. A copy in its tree
 /// counts only if its records name it, so each fsync syncs the records too,
 /// unless nothing was recorded since they were last synced. The first sync
-/// of the records syncs `store` too, which holds their name and the tree's.
-pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path) {
+/// of the records syncs `store` too, which holds their name and the tree's,
+/// and each of `named`, the directories in the tree that hold a name the
+/// server syncs for the records.
+pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path, named: &[&str]) {
     let parent = guest.walk(dir).unwrap();
     let (file, handle) = guest.create(parent, b"x", 0).unwrap();
     assert_eq!(guest.write(handle, 0, b"synced"), Ok(6));
@@ -887,10 +889,12 @@ pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path) 
 
     let tree = store.join("tree").join(dir);
     let (records, copy) = (file_id(&store.join("records")), file_id(&tree.join("x")));
+    let mut covered = BTreeSet::from([copy, records, file_id(store)]);
+    covered.extend(named.iter().map(|name| file_id(&store.join(name))));
     assert_eq!(
         [first, second, third],
         [
-            BTreeSet::from([copy, records, file_id(store)]),
+            covered,
             BTreeSet::from([file_id(&tree), records]),
             BTreeSet::from([copy]),
         ]

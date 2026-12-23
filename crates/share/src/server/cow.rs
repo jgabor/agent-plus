@@ -970,15 +970,13 @@ enum Within {
 }
 
 impl Within {
-    /// Where the directory `entry` sits, which is `name` in one that sits
-    /// here.
-    fn of(self, name: &CStr, entry: BorrowedFd) -> Self {
+    /// Where the directory `name` sits, in one that sits here. What it lists
+    /// then says if it is a git directory in a holder.
+    fn of(self, name: &CStr) -> Self {
+        let holder = || name.to_str().is_ok_and(|name| HOLDERS.contains(&name));
         match self {
-            Within::Git if name.to_str().is_ok_and(|name| HOLDERS.contains(&name)) => {
-                Within::Holder
-            }
-            Within::Holder if bare(|name| holds(entry, name)) => Within::Git,
             Within::Holder => Within::Holder,
+            Within::Git if holder() => Within::Holder,
             Within::Git | Within::Other => Within::Other,
         }
     }
@@ -1040,6 +1038,7 @@ fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<Git>> {
         let copy = sys::open_beneath(pending, GIT, libc::O_PATH | libc::O_DIRECTORY)?;
         let mut copied = Copied {
             seen: Seen::new(),
+            // Your own is live even when it is a symlink, or isn't there.
             live: BTreeSet::from([b"objects".to_vec()]),
             linked: false,
         };
@@ -1204,6 +1203,13 @@ fn copy_tree(
     if path.is_empty() {
         LISTED.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
     }
+    // The names listed decide, so the copy and the check agree on what is
+    // live even while git makes the directory.
+    let lists = |entry: &CStr| listed.iter().any(|(name, _, _)| name == entry.to_bytes());
+    let within = match within {
+        Within::Holder if bare(lists) => Within::Git,
+        within => within,
+    };
     for (name, _, _) in listed {
         let inner = join(path, &name);
         let name = c(&name);
@@ -1222,7 +1228,7 @@ fn copy_tree(
                 if within == Within::Git && name.to_bytes() == b"objects" {
                     copied.live.insert(inner.clone());
                 } else {
-                    let within = within.of(&name, entry.as_fd());
+                    let within = within.of(&name);
                     copy_tree(entry.as_fd(), made.as_fd(), &inner, within, copied)?;
                 }
                 finish(made.as_fd(), &stat)?;

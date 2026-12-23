@@ -626,18 +626,15 @@ pub fn read(
         let lines = Lines::read(&instructions, dir_name);
         let split =
             |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
-        let with = |more: Vec<Error>| {
-            let more =
-                (more.into_iter()).filter(|error| split(error.line) && !errors.contains(error));
-            let mut all: Vec<Error> = errors.iter().cloned().chain(more).collect();
-            all.sort_by_key(|error| error.line);
-            found(Level::Error, all).collect()
-        };
+        let more =
+            (lines.errors.into_iter()).filter(|error| split(error.line) && !errors.contains(error));
+        let mut all: Vec<Error> = errors.iter().cloned().chain(more).collect();
+        all.sort_by_key(|error| error.line);
         return Ok(Reading {
-            findings: with(lines.errors),
+            findings: found(Level::Error, all).collect(),
             unread: Vec::new(),
             texts: Texts {
-                errors: with(lines.stopping),
+                errors: found(Level::Error, errors).collect(),
                 ..Texts::default()
             },
             checked: None,

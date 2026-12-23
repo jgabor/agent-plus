@@ -128,18 +128,23 @@ impl Holder {
 
 /// Releases what `child` waits for once it waits, and checks that it then
 /// passes. `queue` is the lock in `root` that a run keeps while it waits, and
-/// that one which doesn't wait lets go at once.
+/// that one which doesn't wait lets go at once. At `TURNSTILE`, this process
+/// holds the activity lock, and Linux shows that the child waits for it.
 fn assert_blocked_until_released(
     root: &Path,
     mut child: Child,
     queue: &str,
     release: impl FnOnce(),
 ) {
-    let queue = lock_path(root, queue);
+    let path = lock_path(root, queue);
     common::wait_until("it never got to the lock", || {
-        common::locked(&queue) || child.try_wait().unwrap().is_some()
+        common::locked(&path) || child.try_wait().unwrap().is_some()
     });
     assert!(child.try_wait().unwrap().is_none(), "it didn't wait");
+    #[cfg(target_os = "linux")]
+    if queue == TURNSTILE {
+        common::wait_for_a_waiter(&lock_path(root, "activity.lock"));
+    }
     release();
     assert!(child.wait().unwrap().success());
 }
@@ -439,7 +444,8 @@ fn takes_within(file: &File, limit: Duration) -> bool {
 }
 
 /// One waiting for a place holds nothing a bench needs, so the bench goes
-/// first once the holders are done, and the waiter goes after the bench.
+/// first once the holders are done, and the waiter goes after the bench. Only
+/// Linux shows that the waiter waits for the bench. Elsewhere, it says so.
 #[test]
 fn a_bench_does_not_wait_for_a_run_waiting_for_a_place() {
     let root = workspace("place-bench");
@@ -499,6 +505,7 @@ fn a_running_bench_blocks_a_new_holder() {
     assert_blocked_until_released(&root, child, TURNSTILE, || bench.unlock().unwrap());
 }
 
+/// Only Linux shows that the run waits. Elsewhere, this takes its word.
 #[test]
 fn a_pending_bench_blocks_a_new_holder() {
     let root = workspace("bench-pending");
@@ -1078,8 +1085,8 @@ fn waits_to_end(package: &str) -> String {
 
 const LAST: &str = "// spec(A): One.\n#[test]\nfn last() {\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"last\"), \"\").unwrap();\n}\n";
 
-/// Three packages run side by side, and a bench comes while they run. As the
-/// first two end, the run still keeps the activity lock while the third runs.
+/// Three packages run side by side, and a bench comes while they run. After the
+/// first ends, the run still keeps the activity lock while the third runs.
 /// The bench has it once all three have ended, and before the last package
 /// runs.
 ///

@@ -79,10 +79,11 @@ fn computer_use_presses_the_keys_of_your_keyboard_layout() {
 
 #[test]
 fn a_run_with_no_window_keeps_the_desktop_s_default_layout() {
+    let machine = Machine::new();
     let input = Input::new([-1, -1]);
     let (said, lines) = mpsc::channel();
     let (status, stderr) = thread::scope(|scope| {
-        let machine = scope.spawn(|| Machine::new().boot("layout", &input, None, &said));
+        let machine = scope.spawn(|| machine.boot("layout", &input, None, &said));
         let next = || {
             lines
                 .recv_timeout(TIMEOUT)

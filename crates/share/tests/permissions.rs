@@ -819,6 +819,14 @@ fn a_node_that_overlayfs_moves_has_the_rules_of_its_new_path() {
     assert_eq!(in_work(new, b"b"), Ok(()));
     assert_eq!(overlay.guest.remove(UNLINK, old, b"a"), 0);
     assert_eq!(overlay.guest.walk("work/#3").unwrap(), old);
+
+    // However few names the rules' own paths have.
+    let dir = state("permissions-overlay-moved-shallow");
+    let mut overlay = Overlay::new(&dir, &[("-read:2", "upper")]);
+    let key = overlay.file(b"#1");
+    assert!(overlay.guest.open(key, 0).is_ok());
+    assert_eq!(overlay.place(b"#1", overlay.upper, b"key", 0), 0);
+    assert_eq!(overlay.guest.open(key, 0), Err(EACCES));
 }
 
 // spec(PERMISSIONS): In persisted state, the rules don't bind how `ap` sets the run up before the harness starts, so a rule that stops the harness from writing its own state doesn't stop the run from starting.

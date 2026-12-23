@@ -2666,21 +2666,18 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     for (key, value) in [("HOME", HOME), ("USER", "agent"), ("LOGNAME", "agent")] {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
-    // SPEC.md's Run section: the share from `--share`, then `WORKDIR`, then
-    // the only directory share, then the agent's home.
-    let directory_shares: Vec<&String> = (shares.iter().zip(&checked))
-        .filter(|(_, (_, directory))| *directory)
-        .map(|(path, _)| path)
-        .collect();
-    let directory = working_directory(
-        inside.as_deref().or(typed.as_deref()),
-        files.workdir.as_ref(),
-        &directory_shares,
-    );
     // Where the Agentfile alone starts the harness. A relative
     // `PERMISSIONS` rule holds there too when `--share`, or a session's
     // `cwd`, moves the working directory.
-    let own_directory = working_directory(None, files.workdir.as_ref(), &directory_shares);
+    let own_directory = working_directory(
+        files.workdir.as_ref(),
+        (shares.iter().zip(&checked))
+            .map(|(path, (_, directory))| (path.as_str(), *directory))
+            .chain(repos.iter().map(|repo| (repo.as_str(), true))),
+    );
+    let directory = (inside.as_deref().or(typed.as_deref()))
+        .unwrap_or(&own_directory)
+        .to_owned();
     // SPEC.md's PERSIST: one history for each host directory, which is the
     // directory share the harness starts in, or one it starts beneath, or
     // else one for the agent.
@@ -3287,19 +3284,22 @@ fn expand(value: &[Part]) -> Result<Vec<u8>, String> {
     Ok(expanded)
 }
 
-/// The guest's working directory, by SPEC.md's Run section: the share from
-/// `ap run --share`, then `WORKDIR`, then the Agentfile's only directory
-/// share, then the agent's home.
-pub(super) fn working_directory(
-    typed: Option<&str>,
+/// Where the Agentfile starts the harness in the guest, by SPEC.md's Run
+/// section: its `WORKDIR`, then its only directory `SHARE` or `REPO`, then
+/// the agent's home. `placed` is each `SHARE` and `REPO`, as its guest path
+/// and whether it is a directory. The share from `ap run --share` comes
+/// before all of these.
+pub(super) fn working_directory<'a>(
     workdir: Option<&Workdir>,
-    directory_shares: &[&String],
+    placed: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> String {
-    match (typed, workdir, directory_shares) {
-        (Some(typed), _, _) => typed.to_owned(),
-        (None, Some(workdir), _) => GuestPath::absolute(&workdir.path),
-        (None, None, [only]) => (*only).clone(),
-        (None, None, _) => HOME.to_owned(),
+    if let Some(workdir) = workdir {
+        return GuestPath::absolute(&workdir.path);
+    }
+    let mut directories = (placed.into_iter()).filter(|(_, directory)| *directory);
+    match (directories.next(), directories.next()) {
+        (Some((only, _)), None) => only.to_owned(),
+        _ => HOME.to_owned(),
     }
 }
 
@@ -3947,6 +3947,36 @@ mod tests {
             assert!(argv[1..].starts_with(structured), "{agent}: {argv:?}");
             assert_eq!(argv.last(), Some(&"--"), "{agent}: {argv:?}");
         }
+    }
+
+    // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
+    #[test]
+    fn an_only_directory_share_or_repo_is_the_working_directory() {
+        let project = ("/home/agent/project", true);
+        let tools = ("/home/agent/git/tools", true);
+        let file = ("/home/agent/notes.txt", false);
+        for (placed, directory) in [
+            (&[][..], HOME),
+            (&[file], HOME),
+            (&[project], project.0),
+            (&[tools], tools.0),
+            (&[file, tools], tools.0),
+            (&[project, tools], HOME),
+        ] {
+            assert_eq!(
+                working_directory(None, placed.iter().copied()),
+                directory,
+                "{placed:?}"
+            );
+        }
+        let workdir = Workdir {
+            line: 1,
+            path: "~/src".to_owned(),
+        };
+        assert_eq!(
+            working_directory(Some(&workdir), [project]),
+            "/home/agent/src"
+        );
     }
 
     // spec(Sessions): A `cwd` inside a directory that the Agentfile shares is shared already, and the harness starts at its place in the innermost such share.

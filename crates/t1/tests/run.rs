@@ -4258,10 +4258,11 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     assert!(!files.iter().any(|file| file == "scratch.txt"), "{second}");
 
     // In a run, the guest's `git` finds the repository clean at its commit.
+    // The fake harness writes where it starts, so it starts in the home.
     scratch.build_locked(
         "repo-held",
         &fake(&format!(
-            "REPO {url}\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+            "REPO {url}\nWORKDIR ~\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
         )),
         &source,
     );
@@ -4316,8 +4317,9 @@ fn persist_home_keeps_a_repo_whole_across_rebuilds() {
     ] {
         fs::write(work.join(path), text).unwrap();
     }
+    // The fake harness writes where it starts, which would be work here.
     let agentfile = fake(&format!(
-        "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+        "REPO {url}\nWORKDIR ~\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
     ));
     // One run of the agent, in which a shell in its repository prints this.
     let run = |script: &str, prints: &str| {

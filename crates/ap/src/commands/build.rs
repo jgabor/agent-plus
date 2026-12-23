@@ -621,12 +621,14 @@ pub fn read(
         .unwrap_or("");
     let (instructions, errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
     if !errors.is_empty() {
-        // The checks of the other lines go on without the host. A line that
-        // has an error already would only get it again.
+        // The other checks go on without the host. They find the errors of
+        // one line again, and take a line that wasn't split for an empty one.
         let lines = Lines::read(&instructions, dir_name);
+        let split =
+            |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
         let with = |more: Vec<Error>| {
-            let more = (more.into_iter())
-                .filter(|error| errors.iter().all(|known| known.line != error.line));
+            let more =
+                (more.into_iter()).filter(|error| split(error.line) && !errors.contains(error));
             let mut all: Vec<Error> = errors.iter().cloned().chain(more).collect();
             all.sort_by_key(|error| error.line);
             found(Level::Error, all).collect()
@@ -1348,8 +1350,7 @@ impl Resolved {
     }
 
     /// Keeps the errors `found`, which stopped the reading of what an `ap
-    /// lint` rule reads, each once, as two readers of one line can find the
-    /// same error. Reading as `ap build` does keeps none.
+    /// lint` rule reads. Reading as `ap build` does keeps none.
     fn stopped(&mut self, found: &[Error]) {
         if !matches!(self.reach, Reach::All) {
             push_errors(&mut self.texts.errors, found);
@@ -1416,16 +1417,11 @@ impl Resolved {
 }
 
 fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
-    for error in found {
-        let finding = Finding {
-            line: error.line,
-            level: Level::Error,
-            message: error.message.clone(),
-        };
-        if !target.contains(&finding) {
-            target.push(finding);
-        }
-    }
+    target.extend(found.iter().map(|error| Finding {
+        line: error.line,
+        level: Level::Error,
+        message: error.message.clone(),
+    }));
 }
 
 /// Extracts `description` from Claude-compatible YAML front matter in `trimmed`

@@ -2,6 +2,7 @@
 //! `COMPRESSION`, and reads them into typed [`Settings`].
 
 use crate::{Error, Instruction};
+use std::collections::HashSet;
 
 /// What `AGENT` names: the harness and its version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,26 +122,29 @@ impl Settings {
 
     /// Reads the settings from the instructions that [`crate::parse`]
     /// returned. It skips the other instructions, and returns every error it
-    /// finds, in line order. Of an instruction that [`crate::parse_lines`]
-    /// found twice, it takes the first that can be read.
+    /// finds, in line order. Only the first of a repeated instruction
+    /// counts, because the others have an error from [`crate::parse_lines`].
     pub fn read(instructions: &[Instruction]) -> Result<Settings, Vec<Error>> {
         let mut errors = Vec::new();
         let mut agent = None;
-        let mut os = None;
+        let mut os = Os::default();
         let mut model = None;
         let mut effort = None;
-        let mut mode = None;
-        let mut compression = None;
+        let mut mode = Mode::default();
+        let mut compression = Compression::default();
+        let mut seen = HashSet::new();
         for instruction in instructions {
+            let first = seen.insert(&instruction.name);
             match setting(instruction) {
                 None => {}
                 Some(Err(message)) => errors.push(Error::new(instruction.line, message)),
-                Some(Ok(Setting::Agent(value))) => agent = agent.or(Some(value)),
-                Some(Ok(Setting::Os(value))) => os = os.or(Some(value)),
-                Some(Ok(Setting::Model(value))) => model = model.or(Some(value)),
-                Some(Ok(Setting::Effort(value))) => effort = effort.or(Some(value)),
-                Some(Ok(Setting::Mode(value))) => mode = mode.or(Some(value)),
-                Some(Ok(Setting::Compression(value))) => compression = compression.or(Some(value)),
+                Some(Ok(_)) if !first => {}
+                Some(Ok(Setting::Agent(value))) => agent = Some(value),
+                Some(Ok(Setting::Os(value))) => os = value,
+                Some(Ok(Setting::Model(value))) => model = Some(value),
+                Some(Ok(Setting::Effort(value))) => effort = Some(value),
+                Some(Ok(Setting::Mode(value))) => mode = value,
+                Some(Ok(Setting::Compression(value))) => compression = value,
             }
         }
         if (agent.as_ref()).is_some_and(|agent| agent.harness == Harness::OpenCode) {
@@ -159,11 +163,11 @@ impl Settings {
         match agent {
             Some(agent) if errors.is_empty() => Ok(Settings {
                 agent,
-                os: os.unwrap_or_default(),
+                os,
                 model,
                 effort,
-                mode: mode.unwrap_or_default(),
-                compression: compression.unwrap_or_default(),
+                mode,
+                compression,
             }),
             _ => {
                 errors.sort_by_key(|error| error.line);
@@ -208,7 +212,10 @@ fn check_opencode(
 fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
     let login = instructions.iter().any(|it| {
         it.name == "AUTH"
-            && (it.arguments == [crate::Auth::Login.name()] || crate::secrets::check(it).is_err())
+            && matches!(
+                crate::secrets::auth(&it.arguments),
+                Ok(crate::Auth::Login) | Err(_)
+            )
     });
     (instructions.iter())
         .filter(|it| it.name == "PERSIST" && !login)

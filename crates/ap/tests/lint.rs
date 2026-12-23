@@ -334,8 +334,8 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     assert!(stderr(&fmt).starts_with("Agentfile:2: "), "{fmt:?}");
     assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&fmt));
 
-    // Two readers of the instructions find that two `REPO`s clone into one
-    // directory, and it prints that once, as `ap build` does.
+    // Two `REPO`s that clone into one directory have one error, as in `ap
+    // build`.
     scratch.write(&[(
         "Agentfile",
         "AGENT claude\nREPO https://localhost:1/a/tools\nREPO https://localhost:1/b/tools\n",
@@ -344,6 +344,18 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     assert_eq!(build.status.code(), Some(1), "{build:?}");
     assert_eq!(lines(&build).len(), 1, "{build:?}");
     assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&build));
+
+    // Beside an error that only the harness's names give, it still leaves
+    // out one that stops no rule, here the name of `ap`'s own server.
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\nENV ANTHROPIC_API_KEY x\nADD ./a /etc\nMCP ap https://localhost:1/mcp\n",
+    )]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let built = lines(&build);
+    assert_eq!(built.len(), 3, "{built:?}");
+    assert_eq!(printed(&scratch.ap(&["lint"]), 1), built[..2]);
 }
 
 // spec(ap lint): `ap lint` prints none of `ap build`'s warnings, and no rule flags what `ap build` reports, such as a name used twice, or a component that the harness doesn't take.

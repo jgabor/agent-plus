@@ -1777,6 +1777,7 @@ fn a_destination_error_does_not_hide_other_errors() {
 }
 
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+// spec(Overview): An error that depends on what another line says waits while that line can't be read.
 #[test]
 fn no_error_in_the_agentfile_hides_another() {
     let scratch = Scratch::new("every-error-together");
@@ -1815,7 +1816,20 @@ fn no_error_in_the_agentfile_hides_another() {
             "AGENT opencode\nOS minimal\nNOPE x\nMODEL opus\nPERSIST home\n",
             &[3, 4, 5],
         ),
+        // A rule for a harness host is an error whatever the other rules say.
+        (
+            "AGENT claude\nNETWORK \"+github.com\nNETWORK +https://api.anthropic.com/v1\n",
+            &[2, 3],
+        ),
+        // The first line has the error of a missing `AGENT` and its own.
+        ("ADD ./data /etc/data\nOS minimal\n", &[1, 1]),
+        ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
         // No line gets an error only because another can't be read.
+        ("AGENT \"claude\nAGENT opencode\nPERSIST home\n", &[1, 2]),
+        (
+            "AGENT claude\nNETWORK \"+*.com\nNETWORK +anthropic.com\nNETWORK -console.anthropic.com\n",
+            &[2],
+        ),
         (
             "AGENT opencode\nOS minimal\nMODEL \"a/b\nEFFORT high\nAUTH \"login\nPERSIST home\n",
             &[3, 5],
@@ -1824,8 +1838,6 @@ fn no_error_in_the_agentfile_hides_another() {
             "AGENT claude\nNETWORK \"+api.example.com\nSECRET TOKEN @api.example.com\n",
             &[2],
         ),
-        // The first line has two.
-        ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
     ] {
         let dir = scratch.project("notes", agentfile);
         fs::write(dir.join("data"), "one").unwrap();

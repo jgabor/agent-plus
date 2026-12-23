@@ -1,5 +1,5 @@
 //! `cargo xtask dist`: a release's archive for a host, which is the same
-//! bytes each time one commit is built.
+//! bytes each time one commit is built, and the script that installs it.
 
 use crate::workspace::{self, no_cargo};
 use crate::{Problem, Verdict, base, bench, floors, journey, lock};
@@ -18,12 +18,14 @@ const OURS: &str = "Apache-2.0";
 /// The musl that Rust's target links. Rust ships its code, but not its
 /// notices, which are in [`LICENSES`].
 const MUSL: &str = "musl-1.2.5";
+/// The script that installs a release, once [`fill`] names the release in it.
+const INSTALLER: &str = "install.sh";
 /// Texts that nothing we build from ships.
 const LICENSES: &str = "harness/licenses";
 
-/// Builds the archive, and prints its digest and where it is. Fails when
-/// `tag` isn't a tag of `ap`'s version, or a crate in `ap` has no license
-/// text.
+/// Builds the archive and its installer, and prints the archive's digest and
+/// where it is. Fails when `tag` isn't a tag of `ap`'s version, or a crate in
+/// `ap` has no license text.
 pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let crates = crates_in_ap(&root, LINUX)?;
@@ -36,6 +38,9 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
         eprintln!("dist: the tag is {tag}, but the version in crates/ap/Cargo.toml is {version}");
         return Ok(Verdict::Fail);
     }
+    // GitHub has a release's files under its tag.
+    let tag = tag.map_or_else(|| format!("v{version}"), str::to_string);
+    let installer = read(&root.join(INSTALLER))?;
     let license = read(&root.join("LICENSE"))?;
     let mut notices = Notices::default();
     let bare = notices.add_crates(&crates, &license)?;
@@ -62,8 +67,12 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     // As `sha256sum --check` reads it, beside the archive.
     let sum = archive.with_file_name(format!("{name}.sha256"));
-    fs::write(&sum, format!("{digest}  {name}\n"))
-        .map_err(|e| Problem(format!("couldn't write {}: {e}", sum.display())))?;
+    write(&sum, &format!("{digest}  {name}\n"))?;
+    let values = [("tag", &*tag), ("version", version), ("linux", &digest)];
+    write(
+        &archive.with_file_name(INSTALLER),
+        &fill(installer, &values)?,
+    )?;
     println!("{digest}  {}", archive.display());
     Ok(Verdict::Pass)
 }
@@ -79,6 +88,21 @@ fn is_tag_of(tag: &str, version: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
         None => false,
     }
+}
+
+/// The installer, with each of `values` on the one line that sets its name to
+/// nothing. No value has a character that a shell reads as more than itself.
+fn fill(mut installer: String, values: &[(&str, &str)]) -> Result<String, Problem> {
+    for (name, value) in values {
+        let empty = format!("\n{name}=\n");
+        if installer.matches(&empty).count() != 1 {
+            return Err(Problem(format!(
+                "{INSTALLER} needs one line that is `{name}=`"
+            )));
+        }
+        installer = installer.replace(&empty, &format!("\n{name}={value}\n"));
+    }
+    Ok(installer)
 }
 
 struct Package {
@@ -347,6 +371,10 @@ fn read(path: &Path) -> Result<String, Problem> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+fn write(path: &Path, text: &str) -> Result<(), Problem> {
+    fs::write(path, text).map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))
+}
+
 /// Writes `<name>.tar.gz` in `dist`, which it empties first, with a directory
 /// `name` that holds the release's files. What could differ from one build to
 /// the next is fixed: the order, the owner, the modes, and the time, which is
@@ -405,7 +433,7 @@ fn pack(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notices, covers_the_crate, is_tag_of, offers_ours, plain};
+    use super::{Notices, covers_the_crate, fill, is_tag_of, offers_ours, plain};
 
     #[test]
     fn a_tag_is_its_versions_or_a_candidates() {
@@ -426,6 +454,17 @@ mod tests {
             assert!(!is_tag_of(tag, "0.1.0"), "{tag}");
         }
         assert!(is_tag_of("v0.1.0-rc.1", "0.1.0-rc.1"));
+    }
+
+    #[test]
+    fn an_installer_has_one_line_for_each_value() {
+        let values = [("tag", "v1"), ("linux", "abc")];
+        let filled = fill("#\ntag=\nlinux=\n$tag\n".to_string(), &values);
+        assert_eq!(filled.unwrap(), "#\ntag=v1\nlinux=abc\n$tag\n");
+        for script in ["#\ntag=\n", "#\ntag=\nlinux=\nlinux=x\n\nlinux=\n"] {
+            let refused = fill(script.to_string(), &values).unwrap_err();
+            assert_eq!(refused.0, "install.sh needs one line that is `linux=`");
+        }
     }
 
     #[test]

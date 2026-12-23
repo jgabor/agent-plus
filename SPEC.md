@@ -3190,6 +3190,10 @@ Every `SEAL` is a [grant](#grants).
 - The SSH keys that work are `ssh-ed25519` ones, and `ssh-rsa` ones of 2048 to
   8192 bits. For any other key, the error names its kind and the kinds that
   work, or the size that an `ssh-rsa` key needs.
+- A private key works in OpenSSH's own format, with no encryption or
+  `aes256-ctr`, and an `ssh-rsa` one also in the `PEM` format of
+  `ssh-keygen -m`, unencrypted. For a format that doesn't work, the error says
+  that `ssh-keygen -p` rewrites it.
 - The layer is keyed by the ciphertext, never by the plaintext.
 - A rebuild reuses the stored ciphertext while the value and the recipients
   are unchanged, checked against a keyed hash that `ap` keeps on the host,

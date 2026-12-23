@@ -37,15 +37,17 @@ fn reference(name: &str) -> Vec<u8> {
     fs::read(data(&format!("reference/{name}"))).unwrap()
 }
 
+// spec(SEAL): A private key works in OpenSSH's own format, with no encryption or `aes256-ctr`, and an `ssh-rsa` one also in the `PEM` format of `ssh-keygen -m`, unencrypted.
 #[test]
 fn a_private_key_opens_what_the_reference_tool_sealed_to_it() {
     for (name, passphrase) in [
         ("ed25519", None),
         ("rsa", None),
         ("ed25519_locked", Some(PASSPHRASE)),
+        ("rsa_pem", None),
     ] {
         let key = private(name, passphrase).unwrap();
-        let sealed = reference(&format!("{name}.age"));
+        let sealed = reference(&format!("{}.age", name.trim_end_matches("_pem")));
         assert_eq!(
             open_with_key(&sealed, &key),
             Ok(reference("value")),
@@ -121,18 +123,43 @@ fn an_ssh_key_that_does_not_work_is_named_by_its_kind() {
             format!("`{kind}` keys don't work, only `ssh-ed25519` and `ssh-rsa` ones")
         );
     }
-    assert_eq!(
-        private("ecdsa", None).err(),
-        Some(BadKey::Kind("ecdsa-sha2-nistp256".to_string()))
-    );
-    let short = public("rsa_1024").err().unwrap();
-    assert_eq!(short, BadKey::Short);
-    assert_eq!(
-        short.to_string(),
-        "an `ssh-rsa` key needs at least 2048 bits"
-    );
-    assert!(public("ed25519").is_ok());
-    assert!(public("rsa").is_ok());
+    // Asking for the passphrase of a key that can't work would be in vain.
+    for name in ["ecdsa", "ecdsa_locked"] {
+        let kind = "ecdsa-sha2-nistp256".to_string();
+        assert_eq!(private(name, None).err(), Some(BadKey::Kind(kind)));
+    }
+    for (name, size) in [
+        ("rsa_1024", "an `ssh-rsa` key needs at least 2048 bits"),
+        ("rsa_8200", "an `ssh-rsa` key can have at most 8192 bits"),
+    ] {
+        assert_eq!(public(name).err().unwrap().to_string(), size);
+    }
+    for name in ["ed25519", "rsa", "rsa_8192"] {
+        assert!(public(name).is_ok(), "{name}");
+    }
+}
+
+/// `age` calls such a line a kind of key that it doesn't support.
+#[test]
+fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
+    let rsa = fs::read_to_string(data("keys/rsa.pub")).unwrap();
+    let ed25519 = fs::read_to_string(data("keys/ed25519.pub")).unwrap();
+    for line in [&rsa[..100], &rsa[..200], &ed25519[..60]] {
+        assert_eq!(PublicKey::parse(line).err(), Some(BadKey::NotAKey));
+    }
+}
+
+// spec(SEAL): For a format that doesn't work, the error says that `ssh-keygen -p` rewrites it.
+#[test]
+fn a_private_key_in_a_format_that_does_not_work_can_be_rewritten() {
+    for name in ["ed25519_chacha", "rsa_pem_locked", "rsa_pkcs8"] {
+        let error = private(name, Some(PASSPHRASE)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "the key's file has a format that doesn't work, and `ssh-keygen -p` rewrites it",
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -157,7 +184,6 @@ fn no_error_shows_the_id_of_a_message() {
     let no_keys = seal_to_keys(b"value", &[]).unwrap_err();
     assert_eq!(no_keys.to_string(), "there is no key to seal to");
     let kind = "`ecdsa-sha2-nistp256` keys don't work, only `ssh-ed25519` and `ssh-rsa` ones";
-    let encryption = "the key's encryption isn't one that works";
     for (error, text) in [
         (private("ecdsa", None).err(), kind),
         (
@@ -169,15 +195,10 @@ fn no_error_shows_the_id_of_a_message() {
             "the passphrase doesn't decrypt the key",
         ),
         (
-            private("ed25519_chacha", Some(PASSPHRASE)).err(),
-            encryption,
+            PrivateKey::parse("", None).err(),
+            "it isn't a valid SSH key",
         ),
-        (
-            private("rsa_pem_locked", Some(PASSPHRASE)).err(),
-            encryption,
-        ),
-        (PrivateKey::parse("", None).err(), "it isn't an SSH key"),
-        (PublicKey::parse("").err(), "it isn't an SSH key"),
+        (PublicKey::parse("").err(), "it isn't a valid SSH key"),
     ] {
         assert_eq!(error.unwrap().to_string(), text);
     }

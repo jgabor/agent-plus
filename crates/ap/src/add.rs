@@ -7,11 +7,11 @@
 //! the same bytes. A directory is walked through the handles it opens, one
 //! name at a time, and a symlink inside it is never followed.
 //!
-//! A `PLUGIN` with a remote source is read the same way from the commit's
-//! tree, which [`crate::source`] reads. A file of it that nothing here looks
-//! at stays the name of its blob, which the key takes in place of its bytes,
-//! and is read only as the image is written. So is a plugin in another
-//! repository, which an entry of a marketplace names.
+//! A `PLUGIN` or an `MCP` with a remote source is read the same way from the
+//! commit's tree, which [`crate::source`] reads. A file of it that nothing
+//! here looks at stays the name of its blob, which the key takes in place of
+//! its bytes, and is read only as the image is written. So is a plugin in
+//! another repository, which an entry of a marketplace names.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -113,7 +113,8 @@ pub struct Layer {
     /// they were found, with as much of its `SKILL.md` as `ap lint` reads.
     pub texts: Vec<(String, Vec<u8>)>,
     root: BTreeMap<Vec<u8>, Entry>,
-    /// What reads the [`Data::Blob`]s of a `PLUGIN`, when it has any.
+    /// What reads the [`Data::Blob`]s of a `PLUGIN` or an `MCP`, when it has
+    /// any.
     blobs: Option<Blobs>,
 }
 
@@ -128,7 +129,8 @@ pub(crate) enum Entry {
 #[derive(Clone)]
 pub(crate) enum Data {
     Read(Vec<u8>),
-    /// The blob that has the bytes, in a repository that a `PLUGIN` reads.
+    /// The blob that has the bytes, in a repository that a `PLUGIN` or an
+    /// `MCP` reads.
     Blob(Rc<Fetched>, git::Id),
 }
 
@@ -344,23 +346,35 @@ impl Layer {
         prefer: extensions::mcp::Format,
         limit: Option<usize>,
     ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
-        let shown = host.path().display().to_string();
         let (walk, mode, entries) = source_dir(host, limit)?;
-        let servers = {
-            let mut files = BTreeMap::new();
-            list_files(&entries, &mut Vec::new(), &mut files);
-            let reader = Reader::new(&files, Origin::Host(&walk));
-            let found = extensions::mcp::find(files.keys().map(String::as_str), prefer, |path| {
-                reader.open(path, false)
-            });
-            let at = |path: &str| host.path().join(path).display().to_string();
-            let (_, servers) = found.map_err(|error| mcp_error(error, at, &shown))?;
-            servers
-        };
+        let servers = read_servers(Origin::Host(&walk), &entries, prefer)?;
         let layer = Layer::new(walk, guest, Some(Entry::Dir(mode, entries)), |hash| {
             field(hash, b"MCP");
             field(hash, source.as_bytes());
         });
+        Ok((layer, servers))
+    }
+
+    /// As [`Layer::mcp_limited`], for an `MCP` whose source is `remote`, which
+    /// the lock pins as `locked`, read from the bare repository `fetched`, as
+    /// [`Layer::remote_plugins`] reads one.
+    pub fn remote_mcp(
+        remote: &agentfile::Remote,
+        locked: &crate::lock::Source,
+        fetched: &Path,
+        guest: &str,
+        prefer: extensions::mcp::Format,
+        limit: Option<usize>,
+    ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
+        let (tree, entries) = remote_tree(remote, locked, fetched, limit, &Budget::new())?;
+        let servers = read_servers(Origin::Commit(&tree), &entries, prefer)?;
+        let content = Some(Entry::Dir(PARENT, entries));
+        let head = |hash: &mut Sha256Context| {
+            field(hash, b"remote MCP");
+            tree_fields(hash, &tree, locked.credentials);
+        };
+        let mut layer = Layer::with_outside(&[], guest, content, BTreeMap::new(), head);
+        layer.blobs = Some(Blobs::new(tree.url()));
         Ok((layer, servers))
     }
 
@@ -607,9 +621,9 @@ impl Layer {
         }
     }
 
-    /// The layer as an uncompressed EROFS image. That of a `PLUGIN` that reads
-    /// a repository fails when the plugins would take more than
-    /// [`source::Blobs`] says, with an error that names the source.
+    /// The layer as an uncompressed EROFS image. One that reads a repository
+    /// fails when it would take more than [`source::Blobs`] says, with an error
+    /// that names the source.
     pub fn image(mut self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let content = self.content;
@@ -626,6 +640,29 @@ impl Layer {
             }
         })?;
         Ok(out)
+    }
+}
+
+/// The MCP servers that the source whose tree is `entries`, from `origin`,
+/// declares, read from the file in `prefer` when it has both. An error names
+/// the repository that it is about, if one.
+fn read_servers(
+    origin: Origin,
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    prefer: extensions::mcp::Format,
+) -> io::Result<Vec<extensions::mcp::Server>> {
+    let mut files = BTreeMap::new();
+    list_files(entries, &mut Vec::new(), &mut files);
+    let reader = Reader::new(&files, origin);
+    let found = extensions::mcp::find(files.keys().map(String::as_str), prefer, |path| {
+        reader.open(path, false)
+    });
+    match found {
+        Ok((_, servers)) => Ok(servers),
+        Err(error) => {
+            let error = mcp_error(error, |path| origin.at(path), &origin.shown());
+            Err(origin.about(error))
+        }
     }
 }
 
@@ -1095,7 +1132,7 @@ fn source_dir(
 enum Origin<'a> {
     /// A directory on the host.
     Host(&'a Walk<'a>),
-    /// A commit that a `PLUGIN` reads.
+    /// A commit that a `PLUGIN` or an `MCP` reads.
     Commit(&'a Tree),
 }
 
@@ -1386,7 +1423,7 @@ fn dir(
 /// The bytes of the blob `id` in `fetched`, once the layer has taken them.
 fn blob(blobs: &mut Option<&mut Blobs>, fetched: &Fetched, id: &git::Id) -> io::Result<Rc<[u8]>> {
     let blobs = blobs.as_deref_mut();
-    let blobs = blobs.expect("only a `PLUGIN` that reads a repository has blobs");
+    let blobs = blobs.expect("only a layer that reads a repository has blobs");
     blobs.blob(fetched, id)
 }
 

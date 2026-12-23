@@ -87,10 +87,10 @@ registers one remote server, named `example`.
 - Keys outside what `ap` models, such as Claude Code's `headersHelper` and
   `oauth`, are dropped, for Claude Code too.
 
-## A local source
+## A source's directory
 
-`ap build` captures the source's directory, and these refer to files in
-it:
+`ap build` captures the source's directory, without the files of a remote
+source's submodules, and these refer to files in it:
 
 - A stdio server's `command` with a `/` that starts with neither `/` nor
   `$` names a file in the directory. A bare name is looked up on `PATH`,
@@ -106,10 +106,12 @@ it:
 - `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
   names the source's directory on every harness.
 
-Each `MCP` line with a local source has a data directory,
+Each `MCP` line with a source has a data directory,
 `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of
-the SHA-256 of the source as written. So moving the line keeps the
-directory, and another source gets another one.
+the SHA-256 of a local source as written. For a remote source, it is of the
+URL of its repository, followed by `/` and its subdirectory if it names
+one. So moving the line, or moving to another commit, tag, or branch, keeps
+the directory, and another source gets another one.
 
 - `ap build` makes it in the image, empty, and the agent owns it.
 - `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names it on
@@ -133,11 +135,24 @@ when it offers a tool, and the servers the harness finds on its own.
   The error names the file and the key.
 - a relative `command` that leaves the source's directory, such as
   `../tools/server`. The error names the server.
+- a subdirectory that the source's commit doesn't have. The error names
+  it.
 - two components that the harness shows by the same name, from any
   `PLUGIN`, `SKILL`, or `MCP` (see [`PLUGIN`](plugin.md#names))
 - with Codex, a server whose name the locked version of Codex won't start.
   From Codex 0.152.0, a name is ASCII letters, digits, and `_-:@/.`.
   Before it, a name is ASCII letters, digits, and `_-`.
+
+A remote source fails the build, with an error that names it, when:
+
+- one of its objects or pack indexes is larger than 512 MiB, or its pack
+  indexes are larger than 512 MiB in all
+- its directory would take more than 4 GiB in its layer. Each file,
+  directory, and symlink counts its size in whole blocks of 4 KiB, and at
+  least one block.
+- listing its files would read more than 1 GiB of the tree below its
+  subdirectory. Each entry read counts its path's length in whole blocks
+  of 4 KiB, and at least one block.
 
 These are warnings, and errors with `ap build --strict`:
 

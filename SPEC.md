@@ -2779,6 +2779,10 @@ Rules:
   bare name is looked up on `PATH`, as the harness does. A relative
   `command` that leaves the directory, such as `../tools/server`, fails the
   build, and the error names the server.
+- A subdirectory that a remote source's commit doesn't have is an error that
+  names it.
+- `ap build` does not fetch a remote source's submodules, so it captures the
+  directory without their files.
 - `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
   names the source's directory on every harness, as it names a plugin's
   directory in Claude Code.
@@ -2793,6 +2797,10 @@ Rules:
   `<id>` is the first 16 hex digits of the SHA-256 of the source as
   written. So moving the line keeps the directory, and another source gets
   another one.
+- Each `MCP` line with a remote source has one too, where `<id>` comes in the
+  same way from the URL of the source's repository, followed by `/` and the
+  subdirectory if it names one. That leaves out the ref, so moving to another
+  commit, tag, or branch keeps the directory.
 - `ap build` makes the directory, empty, in the image, and the agent owns
   it. It is in the agent's home, so `PERSIST home` keeps what the servers
   write there, through a rebuild too.
@@ -2812,6 +2820,16 @@ Rules:
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
   produces a build warning that names it, and isn't registered. `ap build
   --strict` makes that an error.
+
+Past any of these limits on a remote `MCP`, `ap build` fails with an error
+that names the source.
+
+| Limit | Rule |
+|---|---|
+| 512 MiB per object or pack index | `ap build` reads none of a remote `MCP`'s objects or pack indexes larger than 512 MiB |
+| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `MCP`'s pack indexes are larger than 512 MiB in all |
+| 4 GiB in the source's layer | Fails when the source's directory would take more than 4 GiB in its layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+| 1 GiB of tree read while listing files | Fails when listing the source's files would read more than 1 GiB of the tree below its subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 
 ### COMPRESSION
 

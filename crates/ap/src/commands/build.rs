@@ -83,16 +83,17 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 /// build yet.
 const NOT_BUILT: [&str; 1] = ["SEAL"];
 
-/// Where the `n`th `MCP` line with a local source is captured, as
+/// Where the `n`th `MCP` line with a source is captured, as
 /// `<MCP_SOURCES>/<n>`. It is outside the agent's home, so a rebuild's files
 /// reach a persisted home, and `ADD` can't land in it.
 const MCP_SOURCES: &str = "/usr/local/lib/ap/mcp";
 
-/// Where the plugin data directory of an `MCP` line with a local source
-/// is, as `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is the
-/// first 16 hex digits of the SHA-256 of the source as written, so the
-/// directory stays with the source when lines move. It is in the agent's
-/// home, so `PERSIST home` keeps it through a rebuild.
+/// Where the plugin data directory of an `MCP` line with a source is, as
+/// `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is the first 16 hex
+/// digits of the SHA-256 of a local source as written, or of what
+/// [`remote_directory`] gives for a remote one, so the directory stays with
+/// the source when its line or its commit moves. It is in the agent's home,
+/// so `PERSIST home` keeps it through a rebuild.
 const MCP_DATA: &str = "/home/agent/.local/share/ap/mcp";
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
@@ -925,8 +926,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     }
 
     // A changed lock plans the layers again, with the harness it locks, and
-    // so does a plan that left out a remote `SKILL` or `PLUGIN` that only now
-    // is in the download cache.
+    // so does a plan that left out a remote `SKILL`, `PLUGIN`, or `MCP` that
+    // only now is in the download cache.
     let mut planned = (!changed && whole).then_some((first.layers, first.prompted, first.hints));
     let mut use_cache = true;
     // Whether a source's layer only now needed your git credentials.
@@ -993,8 +994,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             }
         }
         marked |= !needed.is_empty();
-        // A `SKILL` or a `PLUGIN` from it was read from a fetch without them,
-        // so it is fetched again with them, and the layers are planned again.
+        // Any but a `REPO` from it was read from a fetch without them, so it
+        // is fetched again with them, and the layers are planned again.
         let read = |line: &RemoteLine| line.read && needed.contains(&line.remote.repository);
         if (remotes(&instructions).iter().chain(&elsewhere)).any(read) {
             lock.sources = settle(&elsewhere, true, &lock, &mut approving)?;
@@ -1564,13 +1565,19 @@ fn agent_body(
     ComponentBody::Bytes(bytes.len().saturating_sub(agent.body))
 }
 
-/// Formats a remote source for a `not checked` row in `ap lint --cost`.
-fn remote_source(remote: &agentfile::Remote) -> String {
-    let mut out = remote.repository.clone();
-    if let Some(sub) = &remote.subdirectory {
-        out.push('/');
-        out.push_str(sub);
+/// The directory that a remote source names, whatever its ref: the URL of its
+/// repository, and then its subdirectory.
+fn remote_directory(remote: &agentfile::Remote) -> String {
+    match &remote.subdirectory {
+        Some(subdirectory) => format!("{}/{subdirectory}", remote.repository),
+        None => remote.repository.clone(),
     }
+}
+
+/// Formats a remote source for messages, and for a `not checked` row in `ap
+/// lint --cost`.
+fn remote_source(remote: &agentfile::Remote) -> String {
+    let mut out = remote_directory(remote);
     if let Some(reference) = &remote.reference {
         out.push('@');
         out.push_str(reference);
@@ -1740,8 +1747,8 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
 
 /// Checks the Agentfile against the host, and plans its layers: the OS
 /// image's first, lowest first, then the locked harness, one for each `ADD`,
-/// `REPO`, `SKILL`, and `PLUGIN`, and each `MCP` with a local source, in line
-/// order, and the harness configuration last.
+/// `REPO`, `SKILL`, `PLUGIN`, and `MCP` with a source, in line order, and the
+/// harness configuration last.
 /// It returns every error it finds, or the plan.
 fn plan(
     instructions: &[Instruction],
@@ -2148,44 +2155,45 @@ fn plan(
                 let name = name.clone();
                 (*line, vec![Server { name, transport }])
             }
-            Mcp::Declared {
-                line,
-                source: Source::Remote(remote),
-            } => {
-                let error = fail(
-                    *line,
-                    format!(
-                        "`MCP` with a remote source, `{}`, is not built yet",
-                        remote.repository
-                    ),
-                );
-                resolved.cost_stopped(std::slice::from_ref(&error));
-                errors.push(error);
-                continue;
-            }
-            Mcp::Declared {
-                line,
-                source: Source::Local(path),
-            } => {
+            Mcp::Declared { line, source } => {
                 let line = *line;
                 captured += 1;
                 let dir = format!("{MCP_SOURCES}/{captured}");
-                let data = format!("{MCP_DATA}/{}", &::store::sha256(path.as_bytes())[..16]);
                 let format = ap::adapter::mcp_format(harness);
-                let Some(host) = resolved.read(path, line) else {
-                    unread_servers = true;
-                    resolved.cost_not_checked(line, "MCP", path);
-                    continue;
+                let limit = resolved.limit();
+                // The source as messages show it, and what its data directory
+                // is named after.
+                let (layer, shown, place) = match source {
+                    Source::Local(path) => {
+                        let Some(host) = resolved.read(path, line) else {
+                            unread_servers = true;
+                            resolved.cost_not_checked(line, "MCP", path);
+                            continue;
+                        };
+                        let layer = host.and_then(|host| {
+                            add::Layer::mcp_limited(path, &host, &dir, format, limit)
+                        });
+                        (layer, path.clone(), path.clone())
+                    }
+                    Source::Remote(remote) => {
+                        let Some((locked, fetched)) =
+                            fetched(resolved, cached, &mut left_out, line, "MCP", remote)
+                        else {
+                            unread_servers = true;
+                            continue;
+                        };
+                        let layer =
+                            add::Layer::remote_mcp(remote, locked, &fetched, &dir, format, limit);
+                        (layer, remote_source(remote), remote_directory(remote))
+                    }
                 };
-                let layer = host.and_then(|host| {
-                    add::Layer::mcp_limited(path, &host, &dir, format, resolved.limit())
-                });
+                let data = format!("{MCP_DATA}/{}", &::store::sha256(place.as_bytes())[..16]);
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
                         if resolved.past_size(line, &error) {
                             unread_servers = true;
-                            resolved.cost_not_checked(line, "MCP", path);
+                            resolved.cost_not_checked(line, "MCP", &shown);
                         } else {
                             let error = fail(line, error.to_string());
                             resolved.cost_stopped(std::slice::from_ref(&error));
@@ -2209,7 +2217,7 @@ fn plan(
                                 line,
                                 format!(
                                     "the MCP server `{name}` in `{}` {problem}",
-                                    agentfile::print_argument(path)
+                                    agentfile::print_argument(&shown)
                                 ),
                             );
                             resolved.cost_stopped(std::slice::from_ref(&error));
@@ -2988,8 +2996,8 @@ struct Plan {
     warnings: Vec<Error>,
     /// Whether the agent has a non-empty prompt.
     prompted: bool,
-    /// The line of the first remote `SKILL` or `PLUGIN` that the plan left
-    /// out, because the lock doesn't pin it or the download cache doesn't
+    /// The line of the first remote `SKILL`, `PLUGIN`, or `MCP` that the plan
+    /// left out, because the lock doesn't pin it or the download cache doesn't
     /// hold its commit, and only a fetch can read it.
     left_out: Option<usize>,
     /// Each other repository that a plugin a `PLUGIN` picks from its
@@ -3000,16 +3008,16 @@ struct Plan {
     hints: Vec<String>,
 }
 
-/// A `REPO`, `SKILL`, or `PLUGIN` line with a remote source, or another
-/// repository that a `PLUGIN` line's marketplace names.
+/// A `REPO`, `SKILL`, `PLUGIN`, or `MCP` line with a remote source, or
+/// another repository that a `PLUGIN` line's marketplace names.
 #[derive(Clone)]
 struct RemoteLine {
     line: usize,
     remote: agentfile::Remote,
     /// Whether it keeps the whole history, which only a `REPO` can.
     history: bool,
-    /// Whether it is a `SKILL` or a `PLUGIN`, which is read from its fetch to
-    /// plan the layers.
+    /// Whether it is any but a `REPO`, and so is read from its fetch to plan
+    /// the layers.
     read: bool,
     /// The plugins that a `PLUGIN` picks from its marketplace.
     names: Vec<String>,
@@ -3028,7 +3036,8 @@ impl RemoteLine {
     }
 }
 
-/// Each `REPO`, `SKILL`, and `PLUGIN` with a remote source, in line order.
+/// Each `REPO`, `SKILL`, `PLUGIN`, and `MCP` with a remote source, in line
+/// order.
 fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
     let sources = Sources::read(instructions).unwrap_or_default();
     let repos = (sources.repo.into_iter())
@@ -3037,7 +3046,11 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
         .map(|skill| (skill.line, skill.source, false, true, Vec::new()));
     let plugins = (sources.plugin.into_iter())
         .map(|plugin| (plugin.line, plugin.source, false, true, plugin.names));
-    let mut remotes: Vec<RemoteLine> = (repos.chain(skills).chain(plugins))
+    let servers = (sources.mcp.into_iter()).filter_map(|mcp| match mcp {
+        Mcp::Declared { line, source } => Some((line, source, false, true, Vec::new())),
+        Mcp::Remote { .. } => None,
+    });
+    let mut remotes: Vec<RemoteLine> = (repos.chain(skills).chain(plugins).chain(servers))
         .filter_map(|(line, source, history, read, names)| match source {
             Source::Remote(remote) => Some(RemoteLine {
                 line,
@@ -3059,8 +3072,8 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
 /// the plan knows, for a marketplace on the host, or for each when the plan
 /// is `whole`. A source the lock doesn't pin resolves, and its commit is
 /// fetched into the download cache `cache`, with your git credentials if
-/// `approving` approves them. So is the commit of each `SKILL` and `PLUGIN`
-/// that the cache doesn't hold, with your credentials when the source needs
+/// `approving` approves them. So is the commit of each `SKILL`, `PLUGIN`, and
+/// `MCP` that the cache doesn't hold, with your credentials when the source needs
 /// them. An error comes with its line, and a refusal of your credentials with
 /// none.
 fn settle_sources(
@@ -3073,7 +3086,7 @@ fn settle_sources(
     approving: &mut Approving,
 ) -> Result<Vec<lock::Source>, (Option<usize>, String)> {
     let mut settled: Vec<lock::Source> = Vec::new();
-    // The line, repository, and commit of each `SKILL` and `PLUGIN`.
+    // The line, repository, and commit of each `SKILL`, `PLUGIN`, and `MCP`.
     let mut reads = Vec::new();
     // A marketplace that the plan may not have read is read here instead.
     let unread = |line: usize| !whole && remotes.iter().any(|remote| remote.line == line);

@@ -36,13 +36,14 @@
 //! tree, at most [`MAX_SKILLS`] are read, and their layer takes at most
 //! [`MAX_BLOCKS`].
 //!
-//! [`Tree`] is the same part of a commit for a `PLUGIN` with a remote
-//! source, whose plugins [`crate::add::Layer::remote_plugins`] finds and
-//! renders as it does a local one's. It holds the name of each blob, and
-//! reads one only when a reader asks for it, or, through [`Blobs`], when
-//! the layer is written. It reads no object larger than [`MAX_OBJECT`], at
-//! most [`MAX_TREE`] of the tree, and [`MAX_COMPONENTS`] of manifests and
-//! components, and the plugins' layer takes at most [`MAX_BLOCKS`]. An entry
+//! [`Tree`] is the same part of a commit for a `PLUGIN` or an `MCP` with a
+//! remote source, which [`crate::add::Layer::remote_plugins`] and
+//! [`crate::add::Layer::remote_mcp`] read as they do a local one. It holds
+//! the name of each blob, and reads one only when a reader asks for it, or,
+//! through [`Blobs`], when the layer is written. It reads no object larger
+//! than [`MAX_OBJECT`], at most [`MAX_TREE`] of the tree, and
+//! [`MAX_COMPONENTS`] of manifests and components, which an `MCP` can't
+//! reach, and the layer takes at most [`MAX_BLOCKS`]. An entry
 //! of a marketplace can name a plugin in another repository, whose tree takes
 //! its part of the same [`Budget`].
 
@@ -71,7 +72,7 @@ pub const DEFAULT: &str = "HEAD";
 /// How deep a tree may nest, as git's default `core.maxTreeDepth`.
 const MAX_DEPTH: usize = 2048;
 
-/// The largest object a `REPO`, a `SKILL`, or a `PLUGIN` reads, 512 MiB.
+/// The largest object that `ap build` reads of a remote source, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
 
 /// A block of a layer, where each file, directory, and symlink takes whole
@@ -87,8 +88,8 @@ const MAX_BLOCKS: u64 = (4 << 30) / BLOCK;
 /// most 64 KiB, which takes up to 1.2 MB once it is read.
 const MAX_SKILLS: usize = 256;
 
-/// The most blocks of its tree that a `PLUGIN` reads, 1 GiB, as the paths
-/// are held in memory.
+/// The most blocks of its tree that a `PLUGIN` or an `MCP` reads, 1 GiB, as
+/// the paths are held in memory.
 const MAX_TREE: u64 = (1 << 30) / BLOCK;
 
 /// The most blocks of manifests and components that a `PLUGIN` reads, 16
@@ -98,14 +99,14 @@ const MAX_COMPONENTS: u64 = (16 << 20) / BLOCK;
 /// The most bytes of a manifest or a component that a reader looks at.
 const MAX_COMPONENT: usize = extensions::mcp::MAX_FILE;
 
-/// What the plugins' layer would do past [`MAX_BLOCKS`].
-const PLUGINS: &str = "the plugins would take";
+/// What the layer of a [`Tree`]'s files would do past [`MAX_BLOCKS`].
+const LAYER: &str = "the layer would take";
 
-/// What finding the plugins would do past [`MAX_TREE`].
-const FINDING: &str = "finding the plugins would read";
+/// What listing a [`Tree`]'s files would do past [`MAX_TREE`].
+const LISTING: &str = "listing the files would read";
 
 /// What a `PLUGIN`'s pack indexes would do past [`MAX_OBJECT`] in all.
-const INDEXES: &str = "the plugins' pack indexes would take";
+const INDEXES: &str = "the pack indexes would take";
 
 /// The file whose directory is a skill.
 const SKILL_MD: &str = "SKILL.md";
@@ -1035,7 +1036,7 @@ impl Skills {
     }
 }
 
-/// The tree below the subdirectory of `remote`, a `SKILL` or `PLUGIN`
+/// The tree below the subdirectory of `remote`, a `SKILL`, `PLUGIN`, or `MCP`
 /// source that resolved to `commit`. A subdirectory that the commit doesn't
 /// have is an error that names it.
 fn source_tree(
@@ -1080,9 +1081,9 @@ fn stand_in(path: &str, root: &str, limit: Option<usize>) -> Vec<u8> {
     text
 }
 
-/// What the trees that one `PLUGIN` line reads may still take.
+/// What the trees that one `PLUGIN` or `MCP` line reads may still take.
 pub(crate) struct Budget {
-    /// What finding the plugins may still read of the trees.
+    /// What listing the files may still read of the trees.
     finding: RefCell<Layer>,
     /// What the manifests and components may still take.
     components: RefCell<Layer>,
@@ -1093,10 +1094,10 @@ pub(crate) struct Budget {
 impl Budget {
     pub(crate) fn new() -> Rc<Budget> {
         Rc::new(Budget {
-            finding: RefCell::new(Layer::new(MAX_TREE, FINDING)),
+            finding: RefCell::new(Layer::new(MAX_TREE, LISTING)),
             components: RefCell::new(Layer::new(
                 MAX_COMPONENTS,
-                "the plugins' manifests and components would take",
+                "the manifests and components would take",
             )),
             indexes: RefCell::new(Layer::new(MAX_OBJECT as u64 / BLOCK, INDEXES)),
         })
@@ -1115,15 +1116,17 @@ impl Budget {
     }
 }
 
-/// A repository that a `PLUGIN` reads, which its blobs are read from.
+/// A repository that a `PLUGIN` or an `MCP` reads, which its blobs are read
+/// from.
 pub(crate) struct Fetched {
     repository: Repository,
-    /// Its URL, as the `PLUGIN` line or a marketplace's entry names it.
+    /// Its URL, as the line or a marketplace's entry names it.
     url: String,
 }
 
-/// The tree of a `PLUGIN` line's remote source below its subdirectory, or of
-/// one that an entry of its marketplace names, as this module says.
+/// The tree of a `PLUGIN` or `MCP` line's remote source below its
+/// subdirectory, or of one that an entry of a `PLUGIN`'s marketplace names, as
+/// this module says.
 pub(crate) struct Tree {
     fetched: Rc<Fetched>,
     commit: Id,
@@ -1252,7 +1255,7 @@ impl Tree {
     /// Fails when a layer of `entries` files, directories, and symlinks
     /// would take more than [`MAX_BLOCKS`], as each takes at least one.
     pub(crate) fn holds(&self, entries: u64) -> io::Result<()> {
-        Layer::new(MAX_BLOCKS, PLUGINS).take_blocks(entries)
+        Layer::new(MAX_BLOCKS, LAYER).take_blocks(entries)
     }
 
     /// Takes the path of an entry, `len` bytes long, before it is listed
@@ -1262,7 +1265,8 @@ impl Tree {
     }
 }
 
-/// The blobs that a `PLUGIN` layer holds, which are read as it is written.
+/// The blobs that a `PLUGIN` or `MCP` layer holds, which are read as it is
+/// written.
 pub(crate) struct Blobs {
     /// The line's source, which an error about the layer names.
     source: String,
@@ -1270,11 +1274,11 @@ pub(crate) struct Blobs {
 }
 
 impl Blobs {
-    /// The blobs in the layer of a `PLUGIN` whose source is shown as `source`.
+    /// The blobs in the layer of a line whose source is shown as `source`.
     pub(crate) fn new(source: &str) -> Blobs {
         Blobs {
             source: source.to_string(),
-            layer: Layer::new(MAX_BLOCKS, PLUGINS),
+            layer: Layer::new(MAX_BLOCKS, LAYER),
         }
     }
 

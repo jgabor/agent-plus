@@ -150,6 +150,9 @@ pub fn start(
         .stdout(asks)
         .stderr(stderr.try_clone_to_owned()?)
         .spawn()?;
+    // The command holds this process's copies of the network process's ends
+    // of both sockets, which must close so that its exit reads as an end.
+    drop(command);
     let authority = receive_authority(answers.as_fd())?;
     injection.send(answers.as_fd())?;
     Ok(Started {

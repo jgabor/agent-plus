@@ -2073,12 +2073,12 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 /// nothing of this until it timed out. Next it saves the cursor and how text
 /// is drawn, and puts them back after. In between, the cursor's position
 /// counts from the top of the screen, and text is drawn in ASCII, in the
-/// primary font, white on black, whatever the guest set. The font is SGR 10,
-/// because the Linux console, when it isn't in UTF-8, sets the high bit of
-/// each letter after SGR 12. It isn't put back, because that console doesn't
-/// save it with the cursor. The colors are exact, because the guest can
-/// redefine your terminal's default colors (OSC 10 and 11) and its palette
-/// (OSC 4), and could make the text one color with what is behind it.
+/// primary font, white on black, whatever the guest set. SGR 10 selects the
+/// font, because after SGR 12 a Linux console that isn't in UTF-8 sets the
+/// high bit of each letter, even after SI. That console doesn't save the font
+/// with the cursor, so it isn't put back. The colors are exact, because the
+/// guest can redefine your terminal's default colors (OSC 10 and 11) and its
+/// palette (OSC 4), and could make the text one color with what is behind it.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
     let shown: String = text
         .chars()
@@ -4132,9 +4132,9 @@ mod tests {
     }
 
     // spec(Run): The question is in your terminal's primary font, whatever font the guest selected, because the Linux console can draw the letters of another font as other characters.
-    // spec(Run): That font stays selected after the question, until the guest selects another.
+    // spec(Run): `ap` doesn't select the guest's font again after the question, so that console keeps its primary font until the guest selects one.
     #[test]
-    fn the_question_is_in_the_primary_font_which_stays_selected() {
+    fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
         let asking = Asking::new(stdout.clone(), stderr, None);
         // The guest selects the second alternate font, in which the Linux

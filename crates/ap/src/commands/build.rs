@@ -1772,7 +1772,8 @@ struct Lines {
 
 impl Lines {
     /// Reads `instructions`, from the Agentfile in the directory named
-    /// `dir_name`. An error on one line hides none on another.
+    /// `dir_name`. An error on one line hides none on another, except one
+    /// that depends on what the line says.
     fn read(instructions: &[Instruction], dir_name: &str) -> Lines {
         let mut errors = Vec::new();
         let settings = take(&mut errors, Settings::read(instructions));

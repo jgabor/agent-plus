@@ -241,7 +241,10 @@ fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
 pub(crate) fn named(instructions: &[Instruction]) -> Option<(Harness, Option<&str>)> {
     let argument = |name: &str| {
         let instruction = instructions.iter().find(|it| it.name == name)?;
-        instruction.arguments.first().map(String::as_str)
+        let [value] = instruction.arguments.as_slice() else {
+            return None;
+        };
+        Some(value.as_str())
     };
     let harness = agent(argument("AGENT")?).ok()?.harness;
     Some((harness, provider(harness, argument("MODEL"))))

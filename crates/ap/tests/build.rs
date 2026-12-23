@@ -1825,6 +1825,8 @@ fn no_error_in_the_agentfile_hides_another() {
         ("ADD ./data /etc/data\nOS minimal\n", &[1, 1]),
         ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
         // No line gets an error only because another can't be read.
+        ("AGENT codex 0.50.0\nAUTH token\n", &[1]),
+        ("AGENT opencode\nMODEL acme/x high\nAUTH key\n", &[2]),
         ("AGENT \"claude\nAGENT opencode\nPERSIST home\n", &[1, 2]),
         (
             "AGENT claude\nNETWORK \"+*.com\nNETWORK +anthropic.com\nNETWORK -console.anthropic.com\n",

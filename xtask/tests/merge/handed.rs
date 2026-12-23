@@ -401,15 +401,17 @@ fn a_pr_handed_over_again_during_a_run_gets_its_turn() {
     let before = repo.main();
     let output = repo.refreshed("labels/in-progress", &changes);
     assert_code(&output, 1);
-    assert_handed_back(&repo, NINE, "a review of PR 9 requested changes");
+    let comments = repo.pr_comments();
+    let back = "The refresh couldn't merge this PR: a review of PR 9 requested changes";
+    assert!(comments.contains(back), "{comments}");
     assert_eq!(repo.squashed(&before), [10, 9, 11]);
 }
 
-/// A merge that a worker waits in keeps its place in the queue for the slot,
-/// and ends as it did before PRs were handed over.
+/// A merge that a worker waits in when no other handed-over PR waits joins the
+/// batch of the one that the refresh merges, as it joined another merge's.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_merge_that_waits_behind_the_refresh_merges_its_own_pr() {
+fn a_merge_that_waits_behind_the_refresh_joins_its_batch() {
     let repo = Repo::new("handed-queued");
     repo.passing(10, "8-y", 8);
     repo.set_issue_of(8, &HELD, Some("b"));
@@ -420,9 +422,10 @@ fn a_merge_that_waits_behind_the_refresh_merges_its_own_pr() {
     let (refresh, then) = during_with(&repo, &|| standing_in(&repo), &["refresh"], &[merge], || {});
     assert_code(&refresh, 0);
     assert_code(&then[0], 0);
-    let merged = "merge: PR 10 merged at ";
+    let merged = "merge: PR 10 is already merged";
     assert!(stdout(&then[0]).contains(merged), "{}", stdout(&then[0]));
     assert_eq!(repo.squashed(&before), [9, 10]);
+    assert_eq!(repo.proofs(&refresh), 1, "{}", repo.calls());
 }
 
 /// The next run starts with a PR that keeps its place, so this one takes no

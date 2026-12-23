@@ -2184,7 +2184,8 @@ It merges the handed-over PRs in the order they were handed over:
 - It runs the checks that `hand-over` ran, because `main`, the PR, or its issue
   can have changed since.
 - Then it runs `cargo xtask merge <pr> --batch <pr>,...`, with the next 3
-  handed-over PRs, in the PR's turn. So the rules of a
+  handed-over PRs, in the PR's turn. When no other one waits, it leaves out
+  `--batch`, so that queued merges can join. So the rules of a
   [batch](#merge-sequence) hold, and a handed-over PR merges only when `merge`
   would have merged it.
 - A PR whose proof fails because of the change, as steps 5 and 6 below decide

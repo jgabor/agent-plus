@@ -362,8 +362,8 @@ pub(super) struct Cow {
     /// Each directory in the tree that the server put a name in, and each
     /// copy it made of your file, unless it was synced since. The records
     /// rely on them, and the guest can't know to sync them all. A share of
-    /// kept state has none, because its records also name what other
-    /// servers made, which this one can't tell was synced.
+    /// kept state has none, because it has no copy of your files, and a
+    /// record there of a file the tree lacks shows nothing.
     unsynced: BTreeSet<Vec<u8>>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
@@ -1637,10 +1637,12 @@ impl Cow {
     /// record says that the tree shows the move. Any later sync of the
     /// records puts that record on disk, whether the move is there or not.
     fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
-        match self.is_shared(path) {
-            true => self.sync_upper(split(path).0),
-            false => Ok(()),
+        if !self.is_shared(path) {
+            return Ok(());
         }
+        // If this sync fails, the next one of the records tries it again.
+        self.named_upper(path);
+        self.sync_upper(split(path).0)
     }
 
     /// Records that the tree shows the move to `path`, so that the group
@@ -2348,23 +2350,16 @@ impl Cow {
         self.is_listed(one) == self.is_listed(other)
     }
 
-    /// Takes the nodes and what isn't synced at `path` and beneath it away
-    /// from their paths, and with `to`, gives each the same place beneath
-    /// `to`.
+    /// Takes the nodes at `path` and beneath it away from their paths, and
+    /// with `to`, gives each the same place beneath `to`.
     fn move_nodes(&mut self, path: &[u8], to: Option<&[u8]>) {
         let at = |key: &&Vec<u8>| *key == path || beneath(key, path);
-        let place = |key: &[u8]| to.map(|to| [to, &key[path.len()..]].concat());
-        let unsynced: Vec<_> = self.unsynced.iter().filter(at).cloned().collect();
-        for key in unsynced {
-            self.unsynced.remove(&key);
-            self.unsynced.extend(place(&key));
-        }
         let found: Vec<_> = self.paths.keys().filter(at).cloned().collect();
         for key in found {
             let Some(node) = self.paths.remove(&key) else {
                 continue;
             };
-            let moved = place(&key);
+            let moved = to.map(|to| [to, &key[path.len()..]].concat());
             if let Some(moved) = &moved {
                 self.paths.insert(moved.clone(), node);
             }
@@ -2923,9 +2918,9 @@ impl Cow {
                     sync(found.as_fd(), false)?;
                 }
             }
-            // The agent made nothing there, or your host put something else
-            // in its place. In a share of kept state, another run may have
-            // removed it, or put a file there.
+            // The agent made nothing there, or removed it, or your host put
+            // something else in its place. In a share of kept state, another
+            // run may have done either.
             Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO) => {}
             Err(error) => return Err(error),
         }

@@ -987,6 +987,12 @@ fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
     );
 }
 
+/// The device and inode of each of `names` in `pending`.
+fn ids_in(pending: &Path, names: &[&str]) -> BTreeSet<(u64, u64)> {
+    let paths = names.iter().map(|name| pending.join(name));
+    paths.map(|path| file_id(&path)).collect()
+}
+
 // To the guest, your file and the directories above it already had their
 // names, so it syncs none of the directories that hold them in the tree.
 #[test]
@@ -998,10 +1004,7 @@ fn an_fsync_syncs_each_directory_the_server_put_a_name_in_for_it() {
     }
     let pending = pending(&host);
     let (mut guest, synced) = Guest::syncing(cow_root(&host.root, &pending));
-    let ids = |names: &[&str]| -> BTreeSet<_> {
-        let paths = names.iter().map(|name| pending.join(name));
-        paths.map(|path| file_id(&path)).collect()
-    };
+    let ids = |names: &[&str]| ids_in(&pending, names);
     let sync = |guest: &mut Guest, path: &str| {
         let node = guest.walk(path).unwrap();
         let handle = guest.open(node, O_RDWR).unwrap();
@@ -1027,7 +1030,8 @@ fn an_fsync_syncs_each_directory_the_server_put_a_name_in_for_it() {
 }
 
 // The agent can rename a directory you removed, with the directories that
-// the server made in it.
+// the server made in it. The rename syncs them, and leaves an fsync only the
+// file and the records.
 #[test]
 fn an_fsync_syncs_the_directories_the_server_made_where_a_rename_moved_them() {
     let host = Tree::new("cow-fsync-moved");
@@ -1039,16 +1043,17 @@ fn an_fsync_syncs_the_directories_the_server_made_where_a_rename_moved_them() {
     fs::remove_dir_all(host.root.join("a")).unwrap();
     assert_eq!(guest.rename(1, b"a", 1, b"moved", 0), 0);
 
+    let ids = |names: &[&str]| ids_in(&pending, names);
+    let made = ids(&["tree", "tree/moved", "tree/moved/b", "tree/moved/b/file"]);
+    let renamed = synced.take();
+    assert!(
+        renamed.is_superset(&made),
+        "{renamed:?} lacks some of {made:?}"
+    );
     let node = guest.walk("moved/b/file").unwrap();
     let handle = guest.open(node, O_RDWR).unwrap();
     assert_eq!(guest.fsync(FSYNC, node, handle), 0);
-    let names = ["tree", "tree/moved", "tree/moved/b"];
-    let made = BTreeSet::from(names.map(|name| file_id(&pending.join(name))));
-    let synced = synced.take();
-    assert!(
-        synced.is_superset(&made),
-        "{synced:?} lacks some of {made:?}"
-    );
+    assert_eq!(synced.take(), ids(&["tree/moved/b/file", "records"]));
 }
 
 // A rename syncs the directories that the server made for either name, or
@@ -1158,6 +1163,25 @@ fn an_fsync_syncs_each_copy_the_records_name_before_them() {
     // The next one syncs no more than the file.
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     assert_eq!(log.take(), ["sync tree/z"]);
+}
+
+// A reader of a file you replaced stays on it, so its fsync isn't one of the
+// copy the agent has since made at that path.
+#[test]
+fn an_fsync_through_a_reader_of_a_file_you_replaced_syncs_the_copy_too() {
+    let host = Tree::new("cow-fsync-replaced");
+    let path = host.root.join("hello.txt");
+    let pending = pending(&host);
+    let (mut guest, synced) = Guest::syncing(cow_root(&host.root, &pending));
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    // You keep the file it opened under another name, and replace it.
+    fs::rename(&path, host.root.join("hello.txt~")).unwrap();
+    fs::write(&path, b"yours, again").unwrap();
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    assert_eq!(guest.fsync(FSYNC, hello, reader), 0);
+    let copy = file_id(&pending.join("tree/hello.txt"));
+    assert!(synced.take().contains(&copy));
 }
 
 /// Each path that the records in `pending` leave as the agent's regular

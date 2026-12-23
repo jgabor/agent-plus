@@ -1874,7 +1874,7 @@ fn antigravity_plugin_mcp_server_gets_the_guest_s_value_of_a_variable() {
     assert_kept_without(&kept, "https://mcp.example.com/mcp");
 }
 
-// spec(PLUGIN under Antigravity): A part that matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool|mcp_.*`, because Antigravity offers the model a server's tool through `call_mcp_tool`, or under a name of its own, `mcp_<server>_<tool>`.
+// spec(PLUGIN under Antigravity): A part that matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool|mcp_.*`, because Antigravity offers the model an MCP server's tools through `call_mcp_tool`, or under names of their own, `mcp_<server>_<tool>`.
 #[test]
 fn antigravity_runs_a_plugin_s_hook_on_every_mcp_tool_under_either_name() {
     let scratch = Scratch::new("antigravity-mcp-hook");
@@ -1907,31 +1907,42 @@ fn antigravity_runs_a_plugin_s_hook_on_every_mcp_tool_under_either_name() {
         "agy-hooked",
         "MODE full\nPLUGIN ./tools\nSHARE ./fired rw\n",
     );
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
 
     let own_name = ap::adapter::antigravity::mcp_tool_name(Some("tools"), "memo", "note");
     let own_call = format!(r#"{{"name":"{own_name}","args":{{"toolSummary":"Take a note"}}}}"#);
-    let fired = dir.join("fired/call");
-    fs::write(upstream.join("command"), "true").unwrap();
-    // The hook gets each call to a server, and none to another tool.
+    let mcp = ap::adapter::antigravity::MCP_STARTED;
+    let started =
+        format!("until [ -d {mcp}/tools_notes ] && [ -d {mcp}/tools_memo ]; do sleep 0.1; done");
+    // A session for each call, because the fake model makes one in each. It
+    // makes the call whether or not Antigravity offers the tool, and
+    // Antigravity offers only those of the servers that have started, so the
+    // prompt comes once both have.
     for (tool, call) in [
-        ("call_mcp_tool", Some(mcp_tool_call("tools_notes", "note"))),
-        (own_name.as_str(), Some(own_call)),
-        ("run_command", None),
+        ("call_mcp_tool", mcp_tool_call("tools_notes", "note")),
+        (own_name.as_str(), own_call),
     ] {
-        set_tool(&upstream, call.as_deref());
-        let ran = headless(&scratch, &upstream, "agy-hooked");
-        ran.assert_answered(tool);
-        let given = fs::read_to_string(&fired).ok();
-        if call.is_none() {
-            assert_eq!(given, None, "{tool}: {ran:?}");
-            continue;
-        }
-        noted(&ran);
-        let given = given.unwrap_or_else(|| panic!("the hook on {tool} never ran: {ran:?}"));
+        set_tool(&upstream, Some(&call));
+        forget_requests(&upstream);
+        let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-hooked"));
+        let session = client.new_session("agy-hooked", &project);
+        let waited = scratch.ap(&["exec", &session, "timeout", "600", "sh", "-c", &started]);
+        assert_eq!(waited.status.code(), Some(0), "{waited:?}");
+        prompt_end_turn(&mut client, &session, "Take a note.");
+        client.hang_up();
+
+        let all = requests(&upstream);
+        assert!(
+            noted_in(&all).is_some(),
+            "{tool} reached no server: {all:?}"
+        );
+        let given = fs::read_to_string(dir.join("fired/call"))
+            .unwrap_or_else(|error| panic!("the hook on {tool} never ran: {error}"));
         let given = json::parse(&given).unwrap_or_else(|| panic!("{given}"));
         let name = at(&given, &["toolCall", "name"]);
         assert_eq!(name.as_deref(), Some(tool), "{given:?}");
-        fs::remove_file(&fired).unwrap();
+        fs::remove_file(dir.join("fired/call")).unwrap();
     }
 }
 

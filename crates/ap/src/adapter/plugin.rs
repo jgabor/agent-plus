@@ -198,8 +198,9 @@ const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 
 /// What matches every MCP server's tool in Antigravity 1.5.30. It offers the
 /// model a tool as `mcp_<server>_<tool>`, and not through
-/// [`ANTIGRAVITY_MCP_TOOL`], when the tool sets `antigravity/alwaysLoad`, or
-/// when it can't write the files that list the server's tools.
+/// [`ANTIGRAVITY_MCP_TOOL`], for example when the tool sets
+/// `antigravity/alwaysLoad`, or when Antigravity can't write the files that
+/// list the server's tools.
 const ANTIGRAVITY_MCP_TOOLS: [&str; 2] = [ANTIGRAVITY_MCP_TOOL, "mcp_.*"];
 
 /// The names of Antigravity 1.5.30's own tools, as

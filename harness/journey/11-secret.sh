@@ -112,8 +112,9 @@ show() {
 # request over TLS to your host whose `Host` names it, and one whose `Host`
 # names another host, each with the placeholder in the query, in
 # `Authorization`, which the adapter allows, and in `X-Other`, which it
-# doesn't. The timeout stops a run that hangs, and with it the VM that its
-# `ap run` holds.
+# doesn't. It waits for each answer's status line, however late it comes,
+# and closes the connection then. The timeout stops a run that hangs, and
+# with it the VM that its `ap run` holds.
 mkfifo hidden.out
 env SSL_CERT_FILE="$PWD/upstream/ca.pem" \
   timeout -k 10 240 ap run hidden -p 'Use the secret.' </dev/null \
@@ -147,14 +148,18 @@ search() {
   echo \"\$1 environ \$environ cmdline \$cmdline files \$files\"
 }
 send() {
-  answer=\$({
-    printf 'GET /%s?key=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Other: %s\r\n\r\n' \
-      \"\$1\" \"\$SECRET\" \"\$2\" \"\$SECRET\" \"\$SECRET\"
-    sleep 3
-  } |
-    timeout 20 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
-      -connect host.ap.internal:$tls 2>/dev/null | head -1 | tr -d '\r')
-  echo \"\$1 \$answer\"
+  answer=
+  coproc tls {
+    timeout 60 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
+      -connect host.ap.internal:$tls 2>/dev/null
+  }
+  pid=\$tls_PID
+  printf 'GET /%s?key=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Other: %s\r\n\r\n' \
+    \"\$1\" \"\$SECRET\" \"\$2\" \"\$SECRET\" \"\$SECRET\" >&\"\${tls[1]}\"
+  IFS= read -r answer <&\"\${tls[0]}\"
+  exec {tls[1]}>&-
+  wait \"\$pid\"
+  echo \"\$1 \${answer%\$'\r'}\"
 }
 echo \"held \$SECRET\"
 printf '%s' \"\$SECRET\" >\"\$(mktemp)\"

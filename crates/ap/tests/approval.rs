@@ -344,7 +344,7 @@ fn a_wider_grant_asks_again_and_shows_only_the_change() {
     );
 }
 
-// spec(Grants): any network change other than removing a `+` rule or adding a `-` rule, including a change in the harness hosts that stay allowed under `NETWORK -`
+// spec(Grants): any network change other than adding a `-` rule or removing a `+` rule outside the next two cases, including a change in the harness hosts that stay allowed under `NETWORK -`
 // spec(NETWORK): The hosts follow from `AGENT`, so the grants you approve name the harness, not its hosts.
 // spec(NETWORK): A build that changes the harness under `NETWORK -` asks again, and names the hosts the new harness adds.
 #[test]

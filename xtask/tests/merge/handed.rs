@@ -103,6 +103,15 @@ impl Repo {
         self.waits_in("", handed, armed);
     }
 
+    /// A hook's command that makes GitHub say what [`Repo::waits_in`] wrote
+    /// for this suffix.
+    fn lists(&self, suffix: &str) -> String {
+        let bin = self.bin.display();
+        format!(
+            "mv '{bin}/prs{suffix}.json' '{bin}/prs.json'; mv '{bin}/issues{suffix}.json' '{bin}/issues.json'"
+        )
+    }
+
     /// A refresh from a checkout of `main`, whose proofs stand in for cargo.
     fn refreshed(&self, on: &str, command: &str) -> Output {
         self.git(&["checkout", "-q", "main"]);
@@ -276,6 +285,36 @@ fn a_handed_over_pr_that_fails_goes_back_to_a_worker() {
     }
 }
 
+/// The machine can have failed since `main` passed, so a pass counts only
+/// until a PR merges.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failure_after_a_merge_proves_main_again() {
+    let repo = changing(
+        "handed-main-again",
+        &[("crates/demo/src/lib.rs", CHECK_ONE)],
+        &[(JOURNEY_READS, "x\n")],
+    );
+    let failing = |pr, branch, issue| {
+        let says = Pr {
+            closes: &[issue],
+            ..Pr::default()
+        };
+        repo.other_pr_with(pr, branch, &says, &[("crates/demo/src/lib.rs", NO_CHECK)]);
+        Handed { pr, branch, issue }
+    };
+    let (ten, twelve) = (failing(10, "8-y", 8), failing(12, "5-v", 5));
+    repo.waits(&[ten, NINE, twelve], &[]);
+    let before = repo.main();
+    let output = repo.refreshed_once();
+    assert_code(&output, 1);
+    assert_eq!(repo.squashed(&before), [9]);
+    assert_eq!(mains(&output), 2, "{}", stdout(&output));
+    for one in [ten, twelve] {
+        assert_handed_back(&repo, one, "Failed: checks-kept");
+    }
+}
+
 /// A batch of handed-over PRs is one turn, and so is one PR that the owner
 /// armed.
 #[cfg(target_os = "linux")]
@@ -310,13 +349,80 @@ fn a_pr_handed_over_during_a_run_waits_only_for_those_ahead() {
     repo.waits_in("-later", &[NINE, ten], &armed);
     repo.waits(&[NINE], &armed);
     let before = repo.main();
-    let bin = repo.bin.display();
-    let come = format!(
-        "mv '{bin}/prs-later.json' '{bin}/prs.json'; mv '{bin}/issues-later.json' '{bin}/issues.json'"
-    );
-    let output = repo.refreshed("cargo fmt --all", &come);
+    let output = repo.refreshed("cargo fmt --all", &repo.lists("-later"));
     assert_code(&output, 0);
     assert_eq!(repo.squashed(&before), [5, 9, 10, 6]);
+}
+
+/// PR 10 is handed over while the run waits for the slot with PR 9, so it
+/// joins PR 9's batch, as a queued merge did.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_handed_over_before_the_slot_is_free_joins_the_batch() {
+    let repo = Repo::new("handed-joins");
+    let ten = repo.passing(10, "8-y", 8);
+    repo.waits(&[NINE], &[]);
+    repo.waits_in("-later", &[NINE, ten], &[]);
+    let before = repo.main();
+    // It posts the PR's place after it lists it, and before its turn.
+    let output = repo.refreshed("state=pending", &repo.lists("-later"));
+    assert_code(&output, 0);
+    assert_eq!(repo.squashed(&before), [9, 10]);
+    assert_eq!(repo.proofs(&output), 1, "{}", repo.calls());
+}
+
+/// PR 9 goes back, and is fixed and handed over again while PR 10 is proven.
+/// It waits only for those ahead of it, and so goes before PR 11.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_handed_over_again_during_a_run_gets_its_turn() {
+    let repo = Repo::new("handed-again");
+    let (ten, eleven) = (repo.passing(10, "8-y", 8), repo.passing(11, "6-w", 6));
+    repo.waits_in("-later", &[ten, NINE, eleven], &[]);
+    let bin = repo.bin.display();
+    fs::copy(repo.bin.join("pr.json"), repo.bin.join("pr-fixed.json")).unwrap();
+    fs::copy(
+        repo.bin.join("issue-7.json"),
+        repo.bin.join("issue-7-later.json"),
+    )
+    .unwrap();
+    repo.waits_in("-between", &[ten], &[]);
+    repo.waits(&[NINE, ten], &[]);
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    // PR 9's issue loses its label first, and then PR 10's, once it merged.
+    let changes = format!(
+        "if [ -f '{bin}/once' ]; then {}; mv '{bin}/pr-fixed.json' '{bin}/pr.json'; mv '{bin}/issue-7-later.json' '{bin}/issue-7.json'; else : > '{bin}/once'; rm '{bin}/ran'; {}; fi",
+        repo.lists("-later"),
+        repo.lists("-between")
+    );
+    let before = repo.main();
+    let output = repo.refreshed("labels/in-progress", &changes);
+    assert_code(&output, 1);
+    assert_handed_back(&repo, NINE, "a review of PR 9 requested changes");
+    assert_eq!(repo.squashed(&before), [10, 9, 11]);
+}
+
+/// A merge that a worker waits in keeps its place in the queue for the slot,
+/// and ends as it did before PRs were handed over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_that_waits_behind_the_refresh_merges_its_own_pr() {
+    let repo = Repo::new("handed-queued");
+    repo.passing(10, "8-y", 8);
+    repo.set_issue_of(8, &HELD, Some("b"));
+    repo.waits(&[NINE], &[]);
+    let before = repo.main();
+    repo.git(&["checkout", "-q", "main"]);
+    let merge: &[&str] = &["merge", "10", "--thread", "b"];
+    let (refresh, then) = during_with(&repo, &|| standing_in(&repo), &["refresh"], &[merge], || {});
+    assert_code(&refresh, 0);
+    assert_code(&then[0], 0);
+    let merged = "merge: PR 10 merged at ";
+    assert!(stdout(&then[0]).contains(merged), "{}", stdout(&then[0]));
+    assert_eq!(repo.squashed(&before), [9, 10]);
 }
 
 /// The next run starts with a PR that keeps its place, so this one takes no
@@ -328,7 +434,6 @@ fn a_handed_over_pr_keeps_its_place_when_main_moves_during_its_proof() {
     let ten = repo.passing(10, "8-y", 8);
     repo.waits(&[NINE], &[]);
     repo.waits_in("-later", &[NINE, ten], &[]);
-    let bin = repo.bin.display();
     let elsewhere = repo.git(&["commit-tree", "-p", "main", "-m", "moved", "main^{tree}"]);
     repo.git(&[
         "push",
@@ -337,8 +442,9 @@ fn a_handed_over_pr_keeps_its_place_when_main_moves_during_its_proof() {
         &format!("{}:refs/heads/spare", elsewhere.trim()),
     ]);
     let moves = format!(
-        "{}; mv '{bin}/prs-later.json' '{bin}/prs.json'; mv '{bin}/issues-later.json' '{bin}/issues.json'",
-        repo.update_ref("refs/heads/main", elsewhere.trim())
+        "{}; {}",
+        repo.update_ref("refs/heads/main", elsewhere.trim()),
+        repo.lists("-later")
     );
     let output = repo.refreshed("cargo fmt --all", &moves);
     assert_code(&output, 1);
@@ -449,10 +555,62 @@ fn a_handed_over_pr_that_merge_would_refuse_goes_back_without_a_proof() {
     }
 }
 
-/// A refresh that was stopped just after a squash leaves the issue handed
-/// over. The next run ends it, and a PR that someone closed goes back.
+/// The PR's comment says only what was done.
 #[test]
-fn a_handed_over_pr_that_is_not_open_ends_its_hand_over() {
+fn a_failed_hand_back_does_not_say_that_the_issue_is_free() {
+    let repo = Repo::new("handed-back-fails");
+    repo.waits(&[NINE], &[]);
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    fs::write(repo.bin.join("refuse-label-7"), "").unwrap();
+    let output = repo.refreshed_once();
+    assert_code(&output, 1);
+    let comments = repo.pr_comments();
+    assert!(comments.contains("couldn't merge this PR"), "{comments}");
+    assert!(!comments.contains("handed over any more"), "{comments}");
+}
+
+/// Its merge would leave the issue that handed it over in progress.
+#[test]
+fn a_handed_over_pr_that_closes_another_issue_now_goes_back() {
+    let repo = Repo::new("handed-closes");
+    repo.waits(&[NINE], &[]);
+    let prs = repo.bin.join("prs.json");
+    let text = fs::read_to_string(&prs).unwrap();
+    let another = text.replace("References\":[{\"number\":7", "References\":[{\"number\":8");
+    assert_ne!(another, text);
+    fs::write(&prs, another).unwrap();
+    let output = repo.refreshed_once();
+    assert_code(&output, 1);
+    assert_eq!(repo.proofs(&output), 0);
+    assert_handed_back(&repo, NINE, "PR 9 doesn't close #7 any more");
+}
+
+/// A PR that someone closed goes back, even while the run waits with it.
+#[test]
+fn a_handed_over_pr_that_was_closed_goes_back() {
+    let repo = Repo::new("handed-closed");
+    let bin = repo.bin.display();
+    let closes = format!(": > '{bin}/closed-9'; echo '[]' > '{bin}/prs.json'");
+    for (on, command) in [("state=pending", closes.as_str()), ("", "")] {
+        repo.waits(&[NINE], &[]);
+        if command.is_empty() {
+            fs::write(repo.bin.join("prs.json"), "[]\n").unwrap();
+        }
+        let _ = fs::remove_file(repo.bin.join("comment-700"));
+        let output = repo.refreshed(on, command);
+        assert_code(&output, 1);
+        assert_eq!(repo.proofs(&output), 0);
+        assert_handed_back(&repo, NINE, "it was closed");
+    }
+}
+
+/// A refresh that was stopped just after a squash leaves the issue handed
+/// over. The next run ends it.
+#[test]
+fn a_handed_over_pr_that_merged_ends_its_hand_over() {
     let repo = Repo::new("handed-merged");
     repo.waits(&[NINE], &[]);
     fs::write(repo.bin.join("prs.json"), "[]\n").unwrap();
@@ -463,6 +621,23 @@ fn a_handed_over_pr_that_is_not_open_ends_its_hand_over() {
     assert!(calls.contains(&unlabels(7, "in-progress")), "{calls}");
     assert!(calls.contains(&closes(7)), "{calls}");
     assert_eq!(repo.proofs(&output), 0);
+}
+
+/// The owner takes PR 10 back while the run waits for the slot with PR 9, so
+/// it doesn't merge in PR 9's batch.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_is_taken_back_before_the_slot_is_free_joins_no_batch() {
+    let repo = Repo::new("handed-taken-from-batch");
+    let ten = repo.passing(10, "8-y", 8);
+    repo.waits(&[NINE, ten], &[]);
+    let issue = repo.bin.join("issue-8.json");
+    let back = format!("sed -i 's/in-progress/x/' '{}'", issue.display());
+    let before = repo.main();
+    let output = repo.refreshed("state=pending", &back);
+    assert_code(&output, 0);
+    assert_eq!(repo.squashed(&before), [9]);
+    assert_keeps_its_place(&repo, ten);
 }
 
 /// The owner can take a handed-over PR back while the run waits for the slot.

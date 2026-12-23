@@ -230,7 +230,7 @@ A PR that you hand over parks nothing. Its issue keeps `in-progress`, and its
 status comment says `handed over`, until the refresh merges it. If its proof
 fails because of the change, the issue is Available again on its branch, and its
 status comment and the PR say why. The owner takes a PR back by removing
-`in-progress`.
+`in-progress` before its proof starts, or by closing it.
 
 The owner removes `answer-needed` after answering, and the issue can be claimed
 again. `land-needed` and `answer-needed` mirror between an issue and the open
@@ -401,17 +401,17 @@ All of these must be true on the latest commit:
   [HARNESS.md](HARNESS.md#what-waits-for-the-owner) lists each reason, and
   `merge` names the ones it finds.
 
-Hand the PR over with `cargo xtask hand-over <pr>`, once everything else on this
-list is true. It runs the checks that need no proof, and fails a PR that you
-still have to fix, or that waits for the owner. Then stop: the refresh proves
-the PR and merges it with `cargo xtask merge`, in the order PRs were handed
-over. Never use `--admin` or any other bypass. On any other PR, run `cargo xtask
-prepare <pr>` and park it as ready. It does everything but the squash, which is
-the owner's. A PR that waits for the owner by its diff or its body isn't proven
-yet: `prepare` lists what merging it accepts, and the refresh proves it once,
-after the owner arms it. While you hold the issue, pass `--thread <link>` to
-both, because they refuse any other thread. `cargo xtask land` is the owner's
-too, and agents never run it.
+Hand the PR over with `cargo xtask hand-over <pr> --thread <link>`, once
+everything else on this list is true. It runs the checks that need no proof, and
+fails a PR that you still have to fix, or that waits for the owner. Then stop:
+the refresh proves the PR and merges it with `cargo xtask merge`, in the order
+PRs were handed over. Never use `--admin` or any other bypass. On any other PR,
+run `cargo xtask prepare <pr>` and park it as ready. It does everything but the
+squash, which is the owner's. A PR that waits for the owner by its diff or its
+body isn't proven yet: `prepare` lists what merging it accepts, and the refresh
+proves it once, after the owner arms it. While you hold the issue, pass
+`--thread <link>` to both, because they refuse any other thread. `cargo xtask
+land` is the owner's too, and agents never run it.
 
 Last, run `cargo xtask remove`, which removes your worktree and its local
 branch. Do this after you hand a PR over, and after you park with `land-needed`

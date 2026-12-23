@@ -191,10 +191,14 @@ fn latest(statuses: &[Status]) -> Option<&Status> {
         .max_by_key(|s| (s.lease.order(), std::cmp::Reverse(s.id)))
 }
 
+fn is_in_progress(issue: &Issue) -> bool {
+    issue.open && !is_parked(issue) && has(issue, IN_PROGRESS)
+}
+
 /// The status comment of the live claim on an issue, if it has one: the
 /// lowest live one, on an open, unparked, `in-progress` issue.
 fn live_claim<'a>(issue: &Issue, statuses: &'a [Status], now: i64) -> Option<&'a Status> {
-    if !issue.open || is_parked(issue) || !has(issue, IN_PROGRESS) {
+    if !is_in_progress(issue) {
         return None;
     }
     statuses.iter().find(|status| status.is_live(now))
@@ -208,10 +212,7 @@ fn thread_of(status: &Status) -> &str {
 /// merge: the last claim's, on an open, unparked, `in-progress` issue with no
 /// live claim. The lease doesn't matter, because no worker holds the issue.
 fn handed_over<'a>(issue: &Issue, statuses: &'a [Status], now: i64) -> Option<&'a Status> {
-    if !issue.open || is_parked(issue) || !has(issue, IN_PROGRESS) {
-        return None;
-    }
-    if live_claim(issue, statuses, now).is_some() {
+    if !is_in_progress(issue) || live_claim(issue, statuses, now).is_some() {
         return None;
     }
     latest(statuses).filter(|status| status.handed_over.is_some())
@@ -1227,15 +1228,15 @@ pub fn hand_over(
     pr: u64,
     thread: &str,
     now: i64,
-) -> Result<Result<HandOver, String>, Problem> {
+) -> Result<Result<(), String>, Problem> {
     let issue = forge.issue(number)?;
     let owner = forge.owner()?;
     if let Some(earlier) = hand_over_of(&issue, &owner, now)
         && (earlier.pr, earlier.thread.as_str()) == (pr, thread)
     {
-        return Ok(Ok(earlier));
+        return Ok(Ok(()));
     }
-    if !issue.open || is_parked(&issue) || !has(&issue, IN_PROGRESS) {
+    if !is_in_progress(&issue) {
         return Ok(Err(format!(
             "#{number} isn't in progress, so no worker can hand its PR over"
         )));
@@ -1255,12 +1256,7 @@ pub fn hand_over(
     let note = format!("**Handed over:** #{pr} at {}", stamp_with_seconds(now));
     let body = restated(&issue, current, HANDED_OVER, &note, now);
     forge.edit_comment(current.id, &body)?;
-    Ok(Ok(HandOver {
-        at: now,
-        pr,
-        issue: number,
-        thread: thread.to_string(),
-    }))
+    Ok(Ok(()))
 }
 
 /// Ends a hand-over whose PR didn't merge: gives the issue `label`, if one,
@@ -2305,7 +2301,8 @@ mod tests {
     }
 
     fn hand_over_at(forge: &Fake, thread: &str, now: i64) -> Result<HandOver, String> {
-        hand_over(forge, 7, 90, thread, now).unwrap()
+        hand_over(forge, 7, 90, thread, now).unwrap()?;
+        Ok(hand_over_of(&forge.issue(7).unwrap(), OWNER, now).unwrap())
     }
 
     #[test]
@@ -2319,8 +2316,6 @@ mod tests {
         assert!(written.contains("**Done:** x\n"), "{written}");
         let lease = format!("**Lease until:** {}\n", stamp(NOW + 61 + 12 * 3600));
         assert!(written.contains(&lease), "{written}");
-        let read = hand_over_of(&forge.issue(7).unwrap(), OWNER, NOW + 61);
-        assert_eq!(read.as_ref(), Some(&first));
 
         // Handed over again, as by a worker that was stopped, it stays first.
         assert_eq!(hand_over_at(&forge, "t", NOW + 900), Ok(first));

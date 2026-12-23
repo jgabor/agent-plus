@@ -2170,24 +2170,29 @@ refresh lets both go before it proves `main`. A [batch](#merge-sequence) passes
 over a refresh in the queue.
 
 The refresh lists the PRs again after each one, so a PR that comes during a run
-waits only for those ahead of it. Once a PR keeps its place, as step 6 says, the
-run takes no PR that it hadn't listed by then, so that it ends, and the next run
-starts with the PR that waited longest. A run tries each PR once.
+waits only for those ahead of it, and a run goes on for as long as PRs come. If
+it can't list them, it goes on with the PRs it knows. Once a PR keeps its place,
+as step 6 says, the run takes no PR that it hadn't listed by then, so that it
+ends, and the next run starts with the PR that waited longest. A run tries each
+PR once, unless the PR went back, or was parked, and came to wait again.
 
 It merges the handed-over PRs in the order they were handed over:
 
-- It first runs the checks that `hand-over` ran, because `main`, the PR, or its
-  issue can have changed since.
+- Once it has the slot, it lists the PRs again. So a PR that the owner took back
+  by then doesn't merge, alone or in a batch, and one that was handed over by
+  then can join the batch. A take-back during the proof doesn't stop the merge.
+- It runs the checks that `hand-over` ran, because `main`, the PR, or its issue
+  can have changed since.
 - Then it runs `cargo xtask merge <pr> --batch <pr>,...`, with the next 3
   handed-over PRs, in the PR's turn. So the rules of a
   [batch](#merge-sequence) hold, and a handed-over PR merges only when `merge`
   would have merged it.
 - A PR whose proof fails because of the change, as steps 5 and 6 below decide
-  it, goes back to a worker. So does one that those checks refuse, or that
-  someone closed. The refresh removes `in-progress`, parks the status comment
-  with why, and says why on the PR once for each head. The issue is then
-  Available on its branch. Any other failure keeps the PR's place, and the next
-  run proves it again.
+  it, goes back to a worker. So does one that those checks refuse, that no
+  longer closes the issue that handed it over, or that someone closed. The
+  refresh removes `in-progress`, parks the status comment with why, and says why
+  on the PR once for each head. The issue is then Available on its branch. Any
+  other failure keeps the PR's place, and the next run proves it again.
 - A PR that has come to wait for the owner, by its diff, its body, or its
   issue's label, is parked as its worker would park it. The refresh runs
   `prepare` with the thread that handed the PR over, posts `Waiting: the owner`
@@ -2250,29 +2255,31 @@ It proves each approved PR alone, as follows:
    each of those as the change's, and proves nothing on `main` for it. After the
    first failure of any other kind, which is a failed check, `Stopped by an
    error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own
-   gate on the newest `main`, in a tree of its own, once per run.
-   That gate gets the merge timeout, which here counts its wait for a place too.
-   It is stopped there, with every command it started, and that counts as a
-   `main` that fails. It is stopped the same way when the refresh itself stops.
-   So a run where every PR is proven pays nothing more. If `main` fails too, the
-   fault is the machine's or `main`'s. Then no PR that failed that way in the
-   run loses `land-needed` or gets a comment, and `refresh` names what failed
-   on stderr, and exits 1. Otherwise the failure is the change's. For a failure
-   that is the change's, `refresh` removes `land-needed` from the PR and its
-   issue, so the dispatcher restarts the issue. It tries each one, even when one
-   fails, and names each failure. Then it comments on the PR with the reason,
-   and says the issue's label is gone only if it is. It comments once for each
-   head, so a later run that fails the same head again posts nothing. Either way
-   auto-merge stays armed, so the PR merges once a refresh proves it, without
-   another approval, unless the worker's new list says more than the owner
-   approved, which turns it off.
+   gate on the newest `main`, in a tree of its own. If `main` passes, that
+   counts for later failures until the next PR merges, and if it fails, for the
+   rest of the run. That gate gets the merge timeout, which here counts its wait
+   for a place too. It is stopped there, with every command it started, and that
+   counts as a `main` that fails. It is stopped the same way when the refresh
+   itself stops. So a run where every PR is proven pays nothing more. If `main`
+   fails too, the fault is the machine's or `main`'s. Then no PR that failed
+   that way in the run loses `land-needed` or gets a comment, and `refresh`
+   names what failed on stderr, and exits 1. Otherwise the failure is the
+   change's. For a failure that is the change's, `refresh` removes `land-needed`
+   from the PR and its issue, so the dispatcher restarts the issue. It tries
+   each one, even when one fails, and names each failure. Then it comments on
+   the PR with the reason, and says the issue's label is gone only if it is. It
+   comments once for each head, so a later run that fails the same head again
+   posts nothing. Either way auto-merge stays armed, so the PR merges once a
+   refresh proves it, without another approval, unless the worker's new list
+   says more than the owner approved, which turns it off.
 
-Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`. A
-proven PR that stays open says why in a line of its own. The owner reads a
-run in `journalctl --user -u agent-plus-refresh`. A run that found a PR ends
-its output with a table, with a row per PR: the PR, the verdict (`merged`,
-`proven`, `waits for the owner`, or `not proven`), the status description, and
-how long the proof took. A run that found none prints nothing.
+Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`, or, for
+one that it parks, that the PR waits for the owner now, and why. A proven PR
+that stays open says why in a line of its own. The owner reads a run in
+`journalctl --user -u agent-plus-refresh`. A run that found a PR ends its output
+with a table, with a row per PR: the PR, the verdict (`merged`, `proven`, `waits
+for the owner`, or `not proven`), the status description, and how long the proof
+took. A run that found none prints nothing.
 
 Each `prepare` and `merge` proves its PRs with the xtask of the `main` it
 fetched, as in the [merge sequence](#merge-sequence), so a PR that changes

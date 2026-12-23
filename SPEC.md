@@ -3323,6 +3323,8 @@ How it works:
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
   once the file has no name left, unless the agent removed its last name in
   that share.
+- In an `ro` or `rw` share, files on different filesystems of your host
+  never have the same inode number.
 - In an `rw` share, the agent can give back a mode it took away from a
   file or a directory, while the agent's kernel still holds the file in its
   cache.

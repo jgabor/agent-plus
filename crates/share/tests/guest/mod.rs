@@ -4,7 +4,7 @@
 #![allow(dead_code, reason = "each test binary uses only some of this module")]
 
 use share::{Mode, Root, Server};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::CStr;
 use std::fs::{self, File};
@@ -367,21 +367,29 @@ impl Guest {
     }
 
     pub fn list(&mut self, node: u64) -> BTreeSet<String> {
+        self.list_inodes(node).into_keys().collect()
+    }
+
+    /// The name of each entry of a directory, and the inode number its
+    /// listing gives it.
+    pub fn list_inodes(&mut self, node: u64) -> BTreeMap<String, u64> {
         let handle = self.opendir(node).unwrap();
-        let mut names = BTreeSet::new();
+        let mut entries = BTreeMap::new();
         let mut offset = 0;
         loop {
             // A small size, so the listing takes several requests.
             let (error, out) = self.read(READDIR, handle, offset, 80);
             assert_eq!(error, 0);
             if out.is_empty() {
-                return names;
+                return entries;
             }
             let mut at = 0;
             while at < out.len() {
+                let inode = u64::from_le_bytes(out[at..at + 8].try_into().unwrap());
                 offset = u64::from_le_bytes(out[at + 8..at + 16].try_into().unwrap());
                 let len = u32::from_le_bytes(out[at + 16..at + 20].try_into().unwrap()) as usize;
-                names.insert(String::from_utf8(out[at + 24..at + 24 + len].to_vec()).unwrap());
+                let name = String::from_utf8(out[at + 24..at + 24 + len].to_vec()).unwrap();
+                entries.insert(name, inode);
                 at += (24 + len).next_multiple_of(8);
             }
         }

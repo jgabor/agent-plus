@@ -53,7 +53,8 @@ conversation history in files of its own:
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and
   `~/.codex/history.jsonl`), and Claude Code's file snapshots for
-  rewinding.
+  rewinding. With OpenCode, `AUTH login` also keeps the permission rules that
+  you saved when you [answered a request](mode.md#how-the-adapter-sets-the-mode).
 
 ## Where the state lives
 
@@ -73,8 +74,7 @@ conversation history in files of its own:
 
 - Only `AUTH login` keeps a sign-in. Without it, `PERSIST home` leaves out
   the harness's login files: they are in the store while the run lasts,
-  and `ap run` removes them when it ends. With OpenCode, `PERSIST home`
-  without `AUTH login` is a build error instead.
+  and `ap run` removes them when it ends.
 - With `PERSIST home`, the sign-in is kept in the home. So after you add
   `PERSIST home`, you sign in again, and after you remove it, a run has
   the sign-in from before. Removing `AUTH login` deletes the sign-in from
@@ -151,7 +151,8 @@ file changed last.
 
 Without `PERSIST`, a run keeps no conversation history and no home. Three
 things outlast every run: the sign-in from `AUTH login`, a share's changes
-that you haven't applied, and the run's log.
+that you haven't applied, and the run's log. With OpenCode, `AUTH login`
+keeps the history too.
 
 ## Errors
 

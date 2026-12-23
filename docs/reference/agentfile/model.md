@@ -44,6 +44,9 @@ MODEL anthropic/claude-haiku-5-5
 - `MODEL` wins over the model that a project's `opencode.json` names, for
   the agent that OpenCode starts with. Any other agent that a project gives a
   model keeps it.
+- In an interactive run, the prompt that `ap run` gives a new session goes to
+  `MODEL`. OpenCode picks the model for a slash command, and for a prompt that
+  you type.
 - With any provider but `opencode` and `opencode-go`, the adapter turns
   OpenCode's own free models off, so no prompt goes to one of them.
 - In a headless run, a model that OpenCode doesn't offer is OpenCode's error.
@@ -118,7 +121,8 @@ Without `MODEL`, the harness uses its default model.
 With OpenCode, no `MODEL`, and no provider signed in, that is a free model of
 OpenCode's own provider, at `opencode.ai`, which needs no sign-in. Under
 `NETWORK -`, OpenCode reaches it only when a rule allows that host. Without
-one, OpenCode retries a turn for up to an hour before the turn fails.
+one, OpenCode retries a turn for up to an hour before the turn fails. A
+headless run then ends with status 1.
 
 ## Errors
 

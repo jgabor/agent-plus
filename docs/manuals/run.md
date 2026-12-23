@@ -91,7 +91,7 @@ Under Antigravity, the hooks in a project's `.agents/hooks.json`, and the MCP
 servers in its `.agents/mcp_config.json`, run without asking you to trust
 them. OpenCode loads the project's configuration, agents, commands, and skills
 from the working directory and every directory above it, and runs the OpenCode
-plugins that they name.
+plugins that its configuration names.
 
 ## Inside the VM
 

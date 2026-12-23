@@ -78,7 +78,7 @@ component where OpenCode reads that kind of file.
 |---|---|---|---|---|
 | Skills | `skills/` | `skills/` | `skills/` | `~/.config/opencode/skills/<plugin>/` |
 | Commands | `commands/` | none | none | `~/.config/opencode/commands/<plugin>/` |
-| Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/` |
+| Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/`, as subagents |
 | Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` | none |
 | MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` | `/etc/opencode/opencode.json`, the adapter's file |
 
@@ -97,8 +97,9 @@ component where OpenCode reads that kind of file.
 - A plugin that `ap` translates keeps its other files, so a script that a
   server or a hook runs is still there. `ap` replaces only the files and
   folders the harness reads components from.
-- `ap` writes each component's own settings as the plugin sets them, such
-  as a command's model and allowed tools, or an MCP server's `env`.
+- Except as this section says for Antigravity and OpenCode, `ap` writes each
+  component's own settings as the plugin sets them, such as a command's model
+  and allowed tools, or an MCP server's `env`.
   `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them.
 - In an MCP server, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}`
   become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex and Antigravity,
@@ -138,7 +139,7 @@ With Antigravity:
 
 Antigravity runs a hook's command in its plugin's folder. So a hook from an
 Antigravity plugin runs there under Claude Code and Codex too. OpenCode runs
-no hook.
+no hooks of this kind.
 
 With OpenCode:
 
@@ -156,8 +157,8 @@ With OpenCode:
   Claude Code acts on and OpenCode ignores, such as its allowed tools, gets a
   warning.
 - A subagent's tools become permission rules, which the adapter writes with
-  those of [`MODE`](mode.md). So a tool that the plugin allows
-  still asks, or is refused, as the mode says.
+  those of [`MODE`](mode.md). So a tool that the plugin allows still asks, or
+  is refused, as the mode says.
 - One permission covers every tool that edits files. So a subagent that may
   use one of them may use each, and one that may not use one of them may use
   none.

@@ -46,11 +46,10 @@ neither a project's settings nor an earlier session can pick another mode.
 - The harness's workspace is its working directory, and every `SHARE` and
   `REPO`. The adapter adds them on the command line, with `--add-dir` or
   a configuration override, or for OpenCode, as rules in the settings file
-  it writes. For a shared file, it adds the file's
-  directory, unless that is the home directory. With `read` and `ask`,
-  the Codex adapter adds no directory with `--add-dir`, because Codex's
-  `read-only` sandbox reads every file, and an interactive Codex refuses
-  `--add-dir` with it.
+  it writes. For a shared file, it adds the file's directory, unless that is
+  the home directory. With `read` and `ask`, the Codex adapter adds no
+  directory with `--add-dir`, because Codex's `read-only` sandbox reads every
+  file, and an interactive Codex refuses `--add-dir` with it.
 - `auto` depends on the harness. Claude Code needs a recent model for it,
   an administrator can turn it off, and its classifier's calls count
   toward token use on the API and Enterprise plans. When `auto` isn't
@@ -126,7 +125,8 @@ With OpenCode:
   workspace without asking. With `auto`, it asks.
 - With `edit`, OpenCode still asks before it edits its own configuration,
   such as an `opencode.json` or a file in `.opencode`, and before it edits
-  `.git` or a file in it.
+  `.git` or a file in it. It doesn't ask before it edits another file in its
+  workspace that its configuration names, such as a formatter's script.
 - In a headless run with any mode but `full`, OpenCode refuses a request that
   asks, tells the model so, and goes on.
 - When you answer a request with `allow_always`, OpenCode saves a rule in its

@@ -40,8 +40,9 @@ means learning a second format.
   agent changed, and bring it back when you choose.
 - **Any harness.** An Agentfile describes intent, and an adapter for each
   harness writes it into that harness's own files. To try the same agent in
-  another harness, you change one line. With OpenCode, `AUTH key` and a
-  closed network also need a `MODEL` line, which names the model's provider.
+  another harness, you change one line. With OpenCode, `AUTH key` also needs
+  a `MODEL` line, which names the model's provider. So does a closed network,
+  unless a rule allows the model's host.
 
 ## An Agentfile
 

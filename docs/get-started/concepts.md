@@ -28,9 +28,9 @@ for Claude Code, `~/.codex/AGENTS.md` for Codex, `~/.gemini/AGENTS.md` for
 Antigravity, and `~/.config/opencode/AGENTS.md` for OpenCode. A plugin
 written for one harness is translated for the others. So you can try an
 Agentfile in another harness by changing its `AGENT` line. With OpenCode,
-`AUTH key` and a closed network also need a `MODEL` line, which names the
-model's provider. When the adapter can't translate something, `ap build`
-warns you.
+`AUTH key` also needs a `MODEL` line, which names the model's provider. So
+does a closed network, unless a rule allows the model's host. When the adapter
+can't translate something, `ap build` warns you.
 
 ## The host and the guest
 

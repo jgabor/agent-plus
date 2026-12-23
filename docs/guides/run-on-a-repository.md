@@ -233,8 +233,9 @@ Three things differ with Antigravity:
 Four things differ with OpenCode:
 
 - Under `NETWORK -`, the hosts that stay allowed are those of the provider
-  that `MODEL` names. Without a `MODEL`, there are none, so OpenCode reaches
-  a model only where a rule allows it.
+  that `MODEL` names. Without a `MODEL`, or with a provider that `ap` doesn't
+  [know](../reference/agentfile/auth.md#opencodes-providers), there are none,
+  so OpenCode reaches a model only where a rule allows it.
 - OpenCode keeps its sign-in and its conversation history in one database. So
   `AUTH login` keeps the history too, and `PERSIST` without `AUTH login` is a
   build error.

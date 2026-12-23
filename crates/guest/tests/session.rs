@@ -320,6 +320,73 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
     assert_eq!(sent, [Out::Host(answer[..answer.len() - 1].to_vec())]);
 }
 
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+#[test]
+fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
+    let long = "a".repeat(acp::MAX_MESSAGE);
+    let cancelled = Ok(json::parse(r#"{"outcome":{"outcome":"cancelled"}}"#).unwrap());
+    let refused = Err(Error {
+        code: Error::INVALID_REQUEST,
+        message: "a message is at most 4194304 bytes".to_owned(),
+        data: None,
+    });
+    let ask = r#""method":"session/request_permission""#;
+    let nested = r#"{"id":1,"method":"no","text":"\\\"}],\"id\":2,[{"}"#;
+    let mut driver = opened();
+    for (request, id, result) in [
+        (
+            format!(r#"{{"jsonrpc":"2.0","id":"q",{ask},"params":{{"title":"{long}"}}}}"#),
+            Id::String("q".to_owned()),
+            &cancelled,
+        ),
+        // The ID and the method come after all else, and what only looks
+        // like them inside the params isn't the request's own.
+        (
+            format!(r#"{{"params":[{nested},"{long}"], {ask} , "id" : 3 ,"jsonrpc":"2.0"}}"#),
+            Id::Number(3),
+            &cancelled,
+        ),
+        (
+            format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"fs/write_text_file","params":{{"content":"{long}"}}}}"#
+            ),
+            Id::Number(4),
+            &refused,
+        ),
+        // A method too long to keep is still a request's.
+        (
+            format!(r#"{{"jsonrpc":"2.0","method":"{long}","id":5}}"#),
+            Id::Number(5),
+            &refused,
+        ),
+    ] {
+        // It comes in parts, as a pipe gives it, and what follows it is
+        // read as ever.
+        let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"next"}}}}"#;
+        let output = format!("{request}\n{update}\n");
+        let sent: Vec<_> = (output.as_bytes().chunks(65_536))
+            .flat_map(|part| driver.harness_output(part))
+            .collect();
+        let [answer, Out::Host(next)] = &sent[..] else {
+            panic!("{} for {id:?}", sent.len());
+        };
+        let result = result.clone();
+        assert_eq!(line(answer), Message::Response { id, result });
+        assert_eq!(next, update.as_bytes());
+    }
+    // What asks nothing gets no answer, however long it is, and nor does a
+    // line that isn't a message.
+    for quiet in [
+        format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"x":"{long}"}}}}"#),
+        format!(r#"{{"jsonrpc":"2.0","id":0,"result":{{"id":6,"method":"x","x":"{long}"}}}}"#),
+        format!(r#"{{"id":7,"method":"x","params":{{"x":"{long}"}}}}"#),
+        format!(r#"[{{"jsonrpc":"2.0","id":8,"method":"x"}},"{long}"]"#),
+        long,
+    ] {
+        assert_eq!(driver.harness_output(format!("{quiet}\n").as_bytes()), []);
+    }
+}
+
 #[test]
 fn pass_through_forwards_usage_update_and_maps_prompt_usage_to_ap_usage() {
     let mut driver = opened();

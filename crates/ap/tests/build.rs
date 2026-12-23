@@ -14610,7 +14610,7 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
     // paths (`Agentfile`, `Agentfile.lock`, `.git`, git directory entries, nested
     // submodules/worktrees, bare repository, case-insensitive and trailing dots),
     // and relative rules resolved against working directory (`WORKDIR`, single
-    // directory share, or default `~` with multiple directory shares).
+    // directory share, or default `~` with multiple directories).
     let dir = scratch.project(
         "breaking",
         "AGENT claude\nOS minimal\n\
@@ -14735,6 +14735,24 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
         lines[1].starts_with("Agentfile:7: warning: ")
             && lines[1].contains("+write:code/Agentfile"),
         "{lines:?}"
+    );
+
+    // (c) A directory share and a repository -> workdir is `/home/agent`.
+    let repo = scratch.project(
+        "rel-repo",
+        "AGENT claude\nOS minimal\n\
+         SHARE ./docs ro\n\
+         REPO ./tools\n\
+         PERMISSIONS +write:docs/readme.md\n",
+    );
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    local_repo(&repo.join("tools"));
+    let output = scratch.ap(&repo, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("`/home/agent/docs/readme.md` is in an `ro` share"),
+        "{}",
+        stderr(&output)
     );
 
     // 3. Clean tree: writable paths in `rw` (including `.git/index`, `.git/objects`,

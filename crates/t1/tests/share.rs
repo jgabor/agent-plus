@@ -257,6 +257,20 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
         "{report}"
     );
     assert_eq!(array(&report, &["files"]), ["inner.txt"], "{report}");
+
+    // A repository counts as a share does, so a `SHARE` beside it leaves no
+    // only directory.
+    for (name, lines, directory) in [
+        ("repo", "REPO ./tools\n", "/home/agent/git/tools"),
+        ("both", "SHARE ./project ro\nREPO ./tools\n", "/home/agent"),
+    ] {
+        let dir = scratch.root.join(name);
+        fs::create_dir_all(dir.join("project")).unwrap();
+        repository(&scratch, &dir.join("tools"));
+        scratch.build(name, &agentfile(lines));
+        let report = scratch.run(name);
+        assert_eq!(string(&report, &["directory"]), directory, "{report}");
+    }
 }
 
 /// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
@@ -267,15 +281,9 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
 fn the_example_starts_in_its_repository_because_of_its_workdir() {
     let scratch = scratch("example");
     let dir = scratch.root.join("example");
-    let repo = dir.join("agent-plus");
-    for path in [&repo, &dir.join("references")] {
-        fs::create_dir_all(path).unwrap();
-    }
+    fs::create_dir_all(dir.join("references")).unwrap();
     fs::write(dir.join("output.log"), "").unwrap();
-    git(&scratch, &repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("README"), "hello\n").unwrap();
-    git(&scratch, &repo, &["add", "README"]);
-    git(&scratch, &repo, &["commit", "-q", "-m", "start"]);
+    repository(&scratch, &dir.join("agent-plus"));
     let without = "REPO ./agent-plus\nSHARE ./references\nSHARE ./output.log rw\n";
     let workdir = "WORKDIR ~/git/agent-plus\n";
     let starts_in = |lines: &str| {
@@ -969,6 +977,15 @@ fn git(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Makes a git repository with one commit at `dir`.
+fn repository(scratch: &Scratch, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    git(scratch, dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join("README"), "hello\n").unwrap();
+    git(scratch, dir, &["add", "README"]);
+    git(scratch, dir, &["commit", "-q", "-m", "start"]);
 }
 
 // spec(SHARE): In a linked worktree, `.git` is a file that points outside the share, so git doesn't work inside the guest, and `ap apply` applies files rather than a branch.

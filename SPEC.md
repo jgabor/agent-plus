@@ -2481,8 +2481,9 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   and so does one with files in a submodule or with a linked worktree. Once
   `ap` has moved a repository into the persisted home, it stays the agent's
   copy through every later rebuild. A repository that the agent keeps hides a
-  new one beneath it. A repository that the agent deleted stays deleted. When
-  a rebuild removes a `REPO`, its repository leaves the persisted home too,
+  new one beneath it. A repository that the agent deleted stays deleted. A run
+  that would start in that repository fails, and the error names it. When a
+  rebuild removes a `REPO`, its repository leaves the persisted home too,
   unless the agent left work in it. Files that the agent itself made at a new
   `REPO`'s path stay in the repository's place.
 

@@ -4246,7 +4246,7 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     let repo = "/home/agent/git/tools";
     scratch.build_locked("repo", &fake(&format!("REPO {url}\n")), &source);
     // The agent writes in the repository, and the run ends.
-    let first = scratch.run(&["repo", "-p", "put git/tools/scratch.txt written"]);
+    let first = scratch.run(&["repo", "-p", "put scratch.txt written"]);
     // The repository joins the harness's workspace.
     assert!(
         (array(&first, &["arguments"]).windows(2)).any(|pair| pair == ["--add-dir", repo]),
@@ -4254,14 +4254,8 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     );
     let second = scratch.run(&["repo", "-p", PROMPT]);
     let files = array(&second, &["files"]);
-    assert!(
-        files.iter().any(|file| file == "git/tools/README.md"),
-        "{second}"
-    );
-    assert!(
-        !files.iter().any(|file| file == "git/tools/scratch.txt"),
-        "{second}"
-    );
+    assert!(files.iter().any(|file| file == "README.md"), "{second}");
+    assert!(!files.iter().any(|file| file == "scratch.txt"), "{second}");
 
     // In a run, the guest's `git` finds the repository clean at its commit.
     scratch.build_locked(
@@ -4279,6 +4273,31 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     printed(&git("rev-parse HEAD"), &format!("{commit}\n"));
     printed(&git("status --porcelain --untracked-files=all"), "");
     drop(run);
+}
+
+// spec(REPO): A run that would start in that repository fails, and the error names it.
+#[test]
+fn a_run_fails_when_the_agent_deleted_the_repo_it_starts_in() {
+    let scratch = scratch("deleted-repo");
+    let url = "https://localhost:1/tools.git";
+    let (_, source) = cached_repo(&scratch, url);
+    let agentfile = fake(&format!(
+        "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+    ));
+    scratch.build_locked("deleted", &agentfile, &source);
+    let repo = "/home/agent/git/tools";
+    let (mut run, name) = start_headless(&scratch, "deleted");
+    printed(&scratch.exec(&name, &["rm", "-rf", repo], b""), "");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+
+    let output = scratch.ap(&["run", "deleted"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+    assert!(
+        stderr.contains(&format!("the working directory {repo} isn't a directory")),
+        "{stderr}"
+    );
 }
 
 // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.

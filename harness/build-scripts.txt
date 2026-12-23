@@ -33,6 +33,3 @@ unicode-general-category 1.1.0 Compiles `src/tables.rs` into a Rust lookup table
 bpe-openai 0.3.3 Decompresses its bundled tiktoken vocabularies and writes serialized dictionaries into OUT_DIR with pure-Rust flate2, bpe, and rmp-serde. Runs and compiles nothing.
 cpufeatures 0.3.2 Runs only `rustc --print target-features`, and writes a Rust macro from it into OUT_DIR. Compiles nothing. Only age under crates/seal needs it.
 curve25519-dalek 5.1.0 Runs only `rustc --version`, through rustc_version, and sets cfgs for the word size and the backend from it and the target. Compiles nothing. Only age under crates/seal needs it.
-mime_guess 2.0.5 Writes its own table of MIME types into OUT_DIR as Rust, the other way round. Runs and compiles nothing. Only age's rust-embed under crates/seal needs it, to build.
-parking_lot_core 0.9.12 Sets a cfg for thread sanitizer builds. Runs and compiles nothing. Only age's i18n-embed under crates/seal needs it.
-thiserror 1.0.69 Runs rustc on its own Rust probe for a nightly feature, and sets one cfg. Compiles no C. Only age's i18n-embed under crates/seal needs it.

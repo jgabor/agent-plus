@@ -144,6 +144,43 @@ fn an_encrypted_private_key_needs_its_own_passphrase() {
     assert_eq!(PrivateKey::parse("", None).err(), Some(BadKey::NotAKey));
 }
 
+/// `age` is built with the packages in `stand-ins/`, so all it knows of each
+/// of its messages is the ID.
+#[test]
+fn no_error_shows_the_id_of_a_message() {
+    assert_eq!(
+        age::EncryptError::MissingRecipients.to_string(),
+        "err-missing-recipients"
+    );
+    let no_keys = seal_to_keys(b"value", &[]).unwrap_err();
+    assert_eq!(no_keys.to_string(), "there is no key to seal to");
+    let kind = "`ecdsa-sha2-nistp256` keys don't work, only `ssh-ed25519` and `ssh-rsa` ones";
+    let encryption = "the key's encryption isn't one that works";
+    for (error, text) in [
+        (private("ecdsa", None).err(), kind),
+        (
+            private("ed25519_locked", None).err(),
+            "the key needs its passphrase",
+        ),
+        (
+            private("ed25519_locked", Some("wrong")).err(),
+            "the passphrase doesn't decrypt the key",
+        ),
+        (
+            private("ed25519_chacha", Some(PASSPHRASE)).err(),
+            encryption,
+        ),
+        (
+            private("rsa_pem_locked", Some(PASSPHRASE)).err(),
+            encryption,
+        ),
+        (PrivateKey::parse("", None).err(), "it isn't an SSH key"),
+        (PublicKey::parse("").err(), "it isn't an SSH key"),
+    ] {
+        assert_eq!(error.unwrap().to_string(), text);
+    }
+}
+
 /// A published test vector: what its header says, and its age file.
 struct Vector {
     expect: String,

@@ -1,0 +1,6 @@
+[package]
+name = "i18n-embed-fl"
+version = "0.10.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false

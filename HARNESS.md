@@ -483,7 +483,8 @@ with no `.git` or no tracked `.sh` files passes the `shell` check without
 linting any file. It prints each finding on stderr, then `pass shell` or
 `fail shell`. Releases of ShellCheck differ in their rules, so
 `harness/sandbox/setup.sh` pins the release that the Linux machine has, by
-its checksum. When the Linux machine gets a newer one, raise the pin.
+its checksum, for a sandbox and the [runner gate](#runner-gate). When the
+Linux machine gets a newer one, raise the pin.
 
 **Video tools.** The tests of our AV1 encoder and WebM writer compare them
 with `dav1d`, `ffmpeg` with `ffprobe`, and `mkvinfo` from MKVToolNix, and the
@@ -2301,10 +2302,10 @@ else runs our tests there.
 So `runner-gate.yml` runs `cargo xtask gate` on a GitHub-hosted runner at each
 push to `main`. GitHub-hosted x86_64 runners can run the VMM, once a udev rule
 opens KVM and a systemd user session is started. The `runner-setup` action in
-`.github/actions/` does both first, and lets the runner's user map ids in a
-user namespace. The gate finds such a fault within one merge of the commit
-that brought it, and it blocks no PR. The gate on the owner's machines still
-decides every merge.
+`.github/actions/` does both first, lets the runner's user map ids in a user
+namespace, and installs the ShellCheck release that the sandbox pins. The gate
+finds such a fault within one merge of the commit that brought it, and it
+blocks no PR. The gate on the owner's machines still decides every merge.
 
 Three jobs run the gate side by side, because `t2` takes longer there than any
 other step, and OpenCode's tests take about as long as the rest of `t2`:

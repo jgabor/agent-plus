@@ -397,7 +397,9 @@ fn serve_files(root: PathBuf) -> (u16, Arc<Mutex<Vec<String>>>) {
         for stream in listener.incoming().flatten() {
             let mut stream = BufReader::new(stream);
             let (mut line, mut header) = (String::new(), String::new());
-            let _ = stream.read_line(&mut line);
+            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
             while stream.read_line(&mut header).unwrap_or(0) > 0 && header != "\r\n" {
                 header.clear();
             }
@@ -535,8 +537,8 @@ fn the_standard_toolchains_work_and_download_a_version_that_a_project_asks_for()
     let (status, said) = sh(&run.name, rust);
     assert_eq!(status, Some(0), "{said}");
     assert!(said.contains("the other rustc\n"), "{said}");
-    // uv takes only an archive whose digest it knows, which no stand-in has,
-    // so the check serves none, and the request shows what uv asks for.
+    // uv's own list has the digest of each archive, so the check serves none,
+    // and the request shows what uv asks for.
     let (status, said) = sh(&run.name, python);
     assert_ne!(status, Some(0), "{said}");
     let asked = asked.lock().unwrap();

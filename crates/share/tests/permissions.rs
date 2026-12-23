@@ -370,6 +370,7 @@ fn a_read_rule_denies_reading_and_listing_its_path_and_everything_beneath() {
     }
 }
 
+// spec(PERMISSIONS): `ap`'s filesystem serves those files and enforces the rules on your host, so they hold for every process in the guest, whichever harness runs: the harness, plugin code, and any script the agent starts.
 // spec(PERMISSIONS): `write` covers creating, changing, renaming, and removing.
 #[test]
 fn a_write_rule_denies_creating_changing_renaming_and_removing() {

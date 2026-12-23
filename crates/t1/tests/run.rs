@@ -29,7 +29,7 @@ use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::report::{array, seen, sessions, shown, string};
-use t1::scratch::{Scratch, opened_once};
+use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, stopped};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
@@ -872,25 +872,22 @@ fn every_process_in_the_vm_can_read_an_env_value() {
 
     // The harness has it, and so does what the harness starts.
     let mut command = run_command(&scratch, "greeted", "mcp greeting", &[]);
-    let mut run = Started(command.spawn().unwrap());
-    let mut stdout = BufReader::new(run.0.stdout.take().unwrap()).lines();
-    let report = stdout.next().unwrap().unwrap();
-    assert_eq!(seen(&report, "GREETING"), value, "{report}");
-    let said = stdout.next().unwrap().unwrap();
-    assert_eq!(said, format!("the server has {value}"));
+    let mut run = Run::start(&scratch, &mut command);
+    assert_eq!(seen(&run.report, "GREETING"), value, "{}", run.report);
+    let mut said = String::new();
+    run.stdout.read_line(&mut said).unwrap();
+    assert_eq!(said, format!("the server has {value}\n"));
 
     // So does a command beside it, and one with no environment of its own
     // reads it from theirs.
-    let rows = scratch.ps();
-    let name = rows[0].split_whitespace().next().unwrap();
     printed(
-        &scratch.exec(name, &["printenv", "GREETING"], b""),
+        &scratch.exec(&run.name, &["printenv", "GREETING"], b""),
         &format!("{value}\n"),
     );
     let read = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | grep ^GREETING= | sort -u";
     let path = "PATH=/usr/bin:/bin";
     printed(
-        &scratch.exec(name, &["env", "-i", path, "sh", "-c", read], b""),
+        &scratch.exec(&run.name, &["env", "-i", path, "sh", "-c", read], b""),
         &format!("GREETING={value}\n"),
     );
 }
@@ -4346,8 +4343,8 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     drop(run);
 }
 
-/// Commits a file in the repository where the agent starts, and pushes the
-/// commit to its `origin`, with the token in `PUSH_TOKEN` if there is one.
+/// Commits a file in the agent's repository, and pushes the commit to its
+/// `origin`, with the token in `PUSH_TOKEN` if there is one.
 /// Only an agent with no secret needs the server's authority in its home.
 const PUSH: &str = "if [ -f ~/authority.pem ]; then export GIT_SSL_CAINFO=~/authority.pem; fi && \
     cd ~/git/tools && echo work > work.txt && git add . && \

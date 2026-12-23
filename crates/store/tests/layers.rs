@@ -396,7 +396,14 @@ fn kill_midway(dir: &Path, helper: &str, prepare: impl Fn(), midway: impl Fn() -
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        wait_until(helper, || midway() || child.try_wait().unwrap().is_some());
+        wait_until(helper, || {
+            let ended = child.try_wait().unwrap();
+            assert!(
+                ended.is_none_or(|status| status.success()),
+                "{helper} failed"
+            );
+            midway() || ended.is_some()
+        });
         child.kill().unwrap();
         child.wait().unwrap();
         if midway() {
@@ -450,7 +457,7 @@ fn hold_back_frame(root: &Path) -> File {
         .unwrap()
 }
 
-// spec(Build): `ap rm` and rebuilds also remove an unfinished layer or copy that a killed `ap` left in the store.
+// spec(Build): `ap rm`, and a rebuild that changes the agent, also remove each agent's layer, or copy of one, that a killed `ap` left unfinished in the store.
 #[test]
 fn a_writer_killed_midway_leaves_no_partial_layer() {
     let dir = empty_root("killed");
@@ -469,12 +476,17 @@ fn a_writer_killed_midway_leaves_no_partial_layer() {
         assert_eq!(&sha256_of(&layers.get(name).unwrap()), name);
     }
 
-    Agents::new(&root).remove("notes").unwrap();
+    // The lock of a killed download, which nothing holds.
+    fs::write(stored.join(format!(".{DATA_SHA256}.lock")), b"").unwrap();
+    record(&root, "notes", &finished);
+
+    // A rebuild of the agent.
+    record(&root, "notes", &finished);
 
     assert_eq!(files(&stored), finished);
 }
 
-// spec(Build): `ap rm` and rebuilds also remove an unfinished layer or copy that a killed `ap` left in the store.
+// spec(Build): `ap rm`, and a rebuild that changes the agent, also remove each agent's layer, or copy of one, that a killed `ap` left unfinished in the store.
 #[test]
 fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
     let dir = empty_root("killed-open");

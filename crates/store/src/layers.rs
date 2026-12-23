@@ -191,7 +191,10 @@ impl Layers {
         for dir in [&self.dir, &self.plain] {
             for name in entries(dir)? {
                 if is_unfinished(&name) {
-                    remove_unheld(&dir.join(name))?;
+                    let path = dir.join(name);
+                    remove_unheld(&path).map_err(|error| {
+                        io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                    })?;
                 }
             }
         }
@@ -407,7 +410,7 @@ fn remove_unheld(path: &Path) -> io::Result<()> {
 }
 
 /// Removes the file at `path`, unless it is gone already.
-fn remove_if_there(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),

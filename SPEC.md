@@ -489,8 +489,9 @@ directory) and writes an image into the local store.
   run reads each layer from an uncompressed copy in the store, which the
   first run that needs the layer makes, after checking the layer against its
   digest. Later runs read the copy as it is, without checking it again. A
-  layer's copy is freed with the layer. `ap rm` and rebuilds also remove an
-  unfinished layer or copy that a killed `ap` left in the store.
+  layer's copy is freed with the layer. `ap rm`, and a rebuild that changes
+  the agent, also remove each agent's layer, or copy of one, that a killed
+  `ap` left unfinished in the store.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap` downloads. Its

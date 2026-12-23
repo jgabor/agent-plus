@@ -2072,8 +2072,11 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 /// Then it ends any synchronized update, in which the terminal would draw
 /// nothing of this until it timed out. Next it saves the cursor and how text
 /// is drawn, and puts them back after. In between, the cursor's position
-/// counts from the top of the screen, and text is drawn in ASCII, white on
-/// black, whatever the guest set. The colors are exact, because the guest can
+/// counts from the top of the screen, and text is drawn in ASCII, in the
+/// primary font, white on black, whatever the guest set. The font is SGR 10,
+/// because the Linux console, when it isn't in UTF-8, sets the high bit of
+/// each letter after SGR 12. It isn't put back, because that console doesn't
+/// save it with the cursor. The colors are exact, because the guest can
 /// redefine your terminal's default colors (OSC 10 and 11) and its palette
 /// (OSC 4), and could make the text one color with what is behind it.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
@@ -2082,7 +2085,7 @@ fn bottom_line(row: u16, text: &str, columns: u16) -> String {
         .take(columns.saturating_sub(1).into())
         .collect();
     format!(
-        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
     )
 }
@@ -4051,7 +4054,7 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }

@@ -3,6 +3,7 @@
 //! `git` makes.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use miniz_oxide::deflate;
 
@@ -30,6 +31,8 @@ impl Repository {
     pub fn pack(&self, ids: &BTreeSet<Id>, most: u64) -> Result<Option<Packed>, Error> {
         let packs = self.packs()?;
         // Where the packs hold each of them, so that a delta finds its base.
+        // They are read in that order, because git writes the base of an
+        // offset delta before it, and what is alike together.
         let mut held: HashMap<(usize, u64), Id> = HashMap::new();
         let mut places = Vec::with_capacity(ids.len());
         for id in ids {
@@ -41,13 +44,14 @@ impl Repository {
                     break;
                 }
             }
-            places.push(place);
+            places.push((place, *id));
         }
+        places.sort_unstable();
         let count = u32::try_from(ids.len()).map_err(|_| corrupt("a pack can't hold as many"))?;
         let mut pack = b"PACK\0\0\0\x02".to_vec();
         pack.extend(count.to_be_bytes());
         let mut entries = Vec::with_capacity(ids.len());
-        for (id, place) in ids.iter().zip(places) {
+        for (place, id) in places {
             let start = pack.len();
             let opened = match place {
                 Some((n, offset)) => packs[n].opened()?.map(|opened| (n, offset, opened)),
@@ -55,7 +59,8 @@ impl Repository {
             };
             let (object, delta) = match opened {
                 Some((n, offset, opened)) => {
-                    let (object, delta) = opened.read_stored(offset, self.limit, &self.total)?;
+                    let (object, delta) =
+                        opened.read_stored(offset, self.limit, &self.total, &self.held)?;
                     let delta = delta.and_then(|delta| {
                         let base = held.get(&(n, delta.base))?;
                         Some((*base, delta.size, delta.data))
@@ -63,9 +68,12 @@ impl Repository {
                     (object, delta)
                 }
                 // It is loose, or git has packed it again since.
-                None => (self.object(id)?.ok_or_else(|| missing(id))?, None),
+                None => {
+                    let object = self.object(&id)?.ok_or_else(|| missing(&id))?;
+                    (Arc::new(object), None)
+                }
             };
-            object.check(id)?;
+            object.check(&id)?;
             match delta {
                 Some((base, size, data)) => {
                     entry_header(&mut pack, REF_DELTA, size);
@@ -77,8 +85,9 @@ impl Repository {
             if pack.len() as u64 > most {
                 return Ok(None);
             }
-            entries.push((*id, !crc32(!0, &pack[start..]), start as u64));
+            entries.push((id, !crc32(!0, &pack[start..]), start as u64));
         }
+        entries.sort_unstable();
         let checksum = sha1(&pack);
         pack.extend(checksum.0);
         let index = pack_index(&entries, &checksum);

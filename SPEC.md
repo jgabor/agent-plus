@@ -2554,7 +2554,8 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   SHA-1.
 - `ap build` fails with an error that names a local repository when it would
   read more than 1 TiB of its objects in all, counted as [SHARE](#share)
-  counts an agent's.
+  counts an agent's. An object that `ap build` still holds in memory from an
+  earlier read counts without the objects and deltas beneath it.
 - With `history`, the clone of a shallow local repository has the history
   that the repository has.
 - Without `<dest>`, a local repository is named after the last name in its

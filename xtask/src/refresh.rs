@@ -329,10 +329,10 @@ impl Refresh<'_> {
         let ceilings = limit::ceilings_reached();
         let ended = if stale {
             // It takes the slot ahead, in this turn. It has no thread, so it
-            // proves a PR that waits for the owner. It keeps the budgets of a
-            // record at the tip of the branch. A PR that waits has none,
-            // because the worker's `prepare` didn't prove it, so its bench
-            // runs.
+            // proves a PR that waits for the owner. It keeps the budgets that a
+            // record at the tip of the branch measured. A PR that waits has no
+            // record, because the worker's `prepare` didn't prove it, so its
+            // bench runs.
             drop(slot);
             let args = ["prepare", &number.to_string(), "--keep-budgets"];
             let prepared = self.prove(&args, number, &turn, row);

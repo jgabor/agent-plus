@@ -1033,7 +1033,9 @@ impl<'s, 'a> Stack<'s, 'a> {
         };
         let (top_score, lower) = scores.split_last().expect("a stack has a PR");
         let mut top = self.compose(tree, lower.len(), top_score, walked, true)?;
-        if let Some(kept) = self.top().kept {
+        // With no PR that can change a budget, no bench is stood in for, and what
+        // the kept record holds is only what an older `main` had.
+        if let Some(kept) = self.bencher.and(self.top().kept) {
             // A pinned size is the same on every machine, and the spec score
             // is the rebased tree's, so those of the rebased tree stand, and
             // the bench's results are kept.

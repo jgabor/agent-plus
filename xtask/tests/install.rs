@@ -298,14 +298,15 @@ fn an_archive_that_unpacks_in_part_leaves_the_ap_you_had() {
 
 #[test]
 fn a_directory_in_the_place_of_ap_is_refused() {
-    let (_, script) = &*RELEASE;
-    let server = Server::new(Vec::new());
+    let (archive, script) = &*RELEASE;
+    let server = Server::sending(archive, archive.len());
     let user = User::new("directory");
     fs::create_dir_all(user.bin().join("ap")).unwrap();
     let output = user.pipes(script, &server, &[]);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
-    let why = "nothing was installed, because ";
+    let why = "ap is a directory";
     assert!(stderr(&output).contains(why), "{}", stderr(&output));
+    assert_eq!(server.asked(), [""; 0]);
     assert!(user.files().is_empty());
     user.assert_no_work();
 }

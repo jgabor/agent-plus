@@ -119,26 +119,23 @@ pub enum Unopened {
 /// Encrypts `value` so that the private key of each of `keys` opens it. It
 /// fails when `keys` is empty.
 pub fn seal_to_keys(value: &[u8], keys: &[PublicKey]) -> io::Result<Vec<u8>> {
-    let keys = keys.iter().map(|key| &key.0 as &dyn age::Recipient);
-    seal(
-        value,
-        Encryptor::with_recipients(keys).map_err(io::Error::other)?,
-    )
+    seal(value, keys.iter().map(|key| &key.0 as &dyn age::Recipient))
 }
 
 /// Encrypts `value` so that `passphrase` opens it.
 pub fn seal_to_passphrase(value: &[u8], passphrase: &str) -> io::Result<Vec<u8>> {
     let mut recipient = scrypt::Recipient::new(SecretString::from(passphrase));
     recipient.set_work_factor(WORK);
-    let recipient = [&recipient as &dyn age::Recipient];
-    seal(
-        value,
-        Encryptor::with_recipients(recipient.into_iter()).map_err(io::Error::other)?,
-    )
+    seal(value, [&recipient as &dyn age::Recipient].into_iter())
 }
 
-fn seal(value: &[u8], to: Encryptor) -> io::Result<Vec<u8>> {
-    let mut writer = to.wrap_output(Vec::new())?;
+fn seal<'a>(value: &[u8], to: impl Iterator<Item = &'a dyn age::Recipient>) -> io::Result<Vec<u8>> {
+    // The text of age's own error is only a message ID, because of
+    // `stand-ins/`. Its other errors are for recipients that don't mix, which
+    // no caller passes.
+    let mut writer = Encryptor::with_recipients(to)
+        .map_err(|_| io::Error::other("there is no key to seal to"))?
+        .wrap_output(Vec::new())?;
     writer.write_all(value)?;
     writer.finish()
 }

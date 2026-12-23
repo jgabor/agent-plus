@@ -332,7 +332,7 @@ fn parse_bytes(text: &str) -> Option<u64> {
 }
 
 /// Quotes `word` for `sh`.
-fn quote(word: &str) -> String {
+pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 

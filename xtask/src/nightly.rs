@@ -95,14 +95,16 @@ pub fn run() -> Result<Verdict, Problem> {
     // `main` with itself only measures it, which is why the bench comes first,
     // on the quietest machine.
     let mut checks = vec![("bench", state(bench::compare(&root, Some(""), &|_| Ok(()))))];
-    // The warm sandbox is built in a sandbox of its own, while the checks
-    // below run here, so it takes nothing here. It waits for the bench, which
-    // measures on the quietest machine. Its sandbox lives as long as the run.
-    let (built, building) = mpsc::channel();
-    {
-        let (root, commit) = (root.clone(), commit.clone());
-        thread::spawn(move || built.send(sandbox::build(&root, &commit, seconds, deadline)));
-    }
+    // The warm sandbox is built in a sandbox of its own, and the second
+    // machine's warm disk in its VM, while the checks below run here, so they
+    // take nothing here. They wait for the bench, which measures on the
+    // quietest machine. The sandbox lives as long as the run.
+    let building = in_background(&root, &commit, move |root, commit| {
+        sandbox::build(root, commit, seconds, deadline)
+    });
+    let building_vm = in_background(&root, &commit, move |root, commit| {
+        sandbox::vm::build(root, commit, deadline)
+    });
     // Between its checks, the job lets waiting work go first, as each run of
     // the tests does between packages. A check that a bench waits for too
     // long, such as fuzzing, pauses for it.
@@ -157,23 +159,12 @@ pub fn run() -> Result<Verdict, Problem> {
             other.map(|_| ())
         }
     };
-    // The build stops at the night's limit, and then gets the time a step gets
-    // to wind down. A call to `boat` that holds it longer, which nothing
-    // stops, leaves it behind, as a kill does.
-    let left = deadline.limit(u64::MAX).unwrap_or(0) + limit::STOP_SECONDS;
-    let warmed = match building.recv_timeout(Duration::from_secs(left)) {
-        Ok(warmed) => warmed,
-        // What it left behind may still finish before the job ends.
-        Err(RecvTimeoutError::Timeout) => Err(Problem(
-            "the warm sandbox's build ran into the night's limit".to_string(),
-        )),
-        Err(RecvTimeoutError::Disconnected) => {
-            Err(Problem("the warm sandbox's build panicked".to_string()))
-        }
-    };
+    let warmed = built(&building, "the warm sandbox's build", deadline);
+    let vm_warmed = built(&building_vm, "the build of the VM's warm disk", deadline);
     let sandbox_gate_failed = matches!(warmed, Ok(Some(Verdict::Fail)));
     let sandboxed = warmed.transpose().map_or(SKIP, state);
     checks.push(("sandbox", sandboxed));
+    checks.push(("vm", vm_warmed.transpose().map_or(SKIP, state)));
     // Check before posting tonight's report whether last night's `sandbox`
     // check failed too, skipping the case where both `gate` and `sandbox`
     // failed only because the gate on main failed.
@@ -232,6 +223,40 @@ pub fn run() -> Result<Verdict, Problem> {
     written?;
     println!("nightly: {word}");
     Ok(verdict)
+}
+
+/// What a build that [`in_background`] started sends once it ends.
+type Building = mpsc::Receiver<Result<Option<Verdict>, Problem>>;
+
+/// Runs `build` at `commit` while the job goes on.
+fn in_background(
+    root: &Path,
+    commit: &str,
+    build: impl FnOnce(&Path, &str) -> Result<Option<Verdict>, Problem> + Send + 'static,
+) -> Building {
+    let (built, building) = mpsc::channel();
+    let (root, commit) = (root.to_path_buf(), commit.to_string());
+    thread::spawn(move || built.send(build(&root, &commit)));
+    building
+}
+
+/// How `build`, which `what` names, ended. It stops at the night's limit, and
+/// then gets the time a step gets to wind down. A call that holds it longer,
+/// which nothing stops, leaves it behind, as a kill does.
+fn built(
+    build: &Building,
+    what: &str,
+    deadline: limit::Deadline,
+) -> Result<Option<Verdict>, Problem> {
+    let left = deadline.limit(u64::MAX).unwrap_or(0) + limit::STOP_SECONDS;
+    match build.recv_timeout(Duration::from_secs(left)) {
+        Ok(built) => built,
+        // What it left behind may still finish before the job ends.
+        Err(RecvTimeoutError::Timeout) => {
+            Err(Problem(format!("{what} ran into the night's limit")))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(Problem(format!("{what} panicked"))),
+    }
 }
 
 /// The keys for the paid checks that the owner has put in place. A key is

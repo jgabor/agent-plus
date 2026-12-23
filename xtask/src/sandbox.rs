@@ -1,8 +1,9 @@
 //! `gate --sandbox` and `run --sandbox`, which run the gate, or `cargo xtask
-//! run <command>`, in a fork of the warm boat.dev sandbox, and the build of
-//! the warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md
-//! says. Nothing here takes a place, a lock, or a target directory. When no
-//! fork gives the command's exit status, the command runs here, as it would
+//! run <command>`, in a VM on the owner's second machine, or in a fork of the
+//! warm boat.dev sandbox when that gives no exit status, and the build of the
+//! warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md says.
+//! Nothing here takes a place, a lock, or a target directory. When no fork
+//! gives the command's exit status either, the command runs here, as it would
 //! without `--sandbox`, and later `--sandbox` commands in the repository skip
 //! boat.dev for 30 minutes.
 
@@ -135,18 +136,36 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     sandboxed(&arguments, || lock::run(command))
 }
 
-/// `warm`, which builds the warm sandbox again at `origin/main`, once it is
-/// fetched, as the nightly job's `sandbox` step does, with the nightly
-/// limit, and without the rest of the job.
+/// `warm`, which builds the warm sandbox and the second machine's warm disk
+/// again at `origin/main`, once it is fetched, as the nightly job's `sandbox`
+/// and `vm` steps do, with the nightly limit, and without the rest of the job.
 pub fn make_warm() -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commit = merge::fetch_main(&root)?;
     let seconds = limit::seconds(nightly::SECONDS_OVERRIDE, nightly::SECONDS)?;
     let deadline = Deadline::after(seconds, 0);
-    build(&root, &commit, seconds, deadline)?.ok_or_else(|| {
-        Problem(format!(
-            "{commit} has no {SETUP}, so there is nothing to build"
-        ))
+    let (built, vm) = thread::scope(|scope| {
+        let vm = scope.spawn(|| vm::build(&root, &commit, deadline));
+        let built = build(&root, &commit, seconds, deadline);
+        (
+            built,
+            vm.join().expect("the build of the warm disk panicked"),
+        )
+    });
+    let built = built.and_then(|built| {
+        built.ok_or_else(|| {
+            Problem(format!(
+                "{commit} has no {SETUP}, so there is nothing to build"
+            ))
+        })
+    });
+    // Only one problem can be returned.
+    if let (Err(_), Err(Problem(why))) = (&built, &vm) {
+        say(why);
+    }
+    Ok(match (built?, vm?) {
+        (_, Some(Verdict::Fail)) => Verdict::Fail,
+        (built, _) => built,
     })
 }
 
@@ -368,11 +387,12 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
     }
 }
 
-/// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
-/// exit status there, as a merge's supervisor ends as the merge does. If no
-/// fork gives its exit status, says why, records the fallback for 30 minutes
-/// unless `HEAD` alone caused it, and runs `here`. Either way, appends one
-/// JSON record to [`LOG_FILE`].
+/// Runs `cargo xtask <arguments>` in the second machine's VM, or else in a
+/// fork, at `HEAD`, and exits with its exit status there, as a merge's
+/// supervisor ends as the merge does. Says why the VM gave no exit status, if
+/// there is a second machine. If no fork gives one either, says why, records
+/// the fallback for 30 minutes unless `HEAD` alone caused it, and runs `here`.
+/// Either way, appends one JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
     here: impl FnOnce() -> Result<Verdict, Problem>,
@@ -382,21 +402,38 @@ fn sandboxed(
     let setup = setup_at(&root, "HEAD")?;
     let started = now_stamp();
     let started_at = Instant::now();
-    let log = |fork: Option<&str>, exit: i32, reason: Option<&str>| {
+    let host = vm::host(&root);
+    let in_vm = host.map(|host| vm::check(&host, &commits, setup.as_deref(), arguments));
+    // Why the VM gave no exit status, which is part of the reason for each
+    // place after it.
+    let passed_over = match &in_vm {
+        Some(Err(why)) => {
+            say(&format!("{why}, so the command goes on to boat.dev"));
+            Some(why.as_str())
+        }
+        _ => None,
+    };
+    let log = |on: Place, fork: Option<&str>, exit: i32, reason: Option<&str>| {
+        let reasons: Vec<&str> = passed_over.into_iter().chain(reason).collect();
+        let reason = (!reasons.is_empty()).then(|| reasons.join(", and "));
         record_run(
             &root,
             &RunRecord {
+                on,
                 fork,
                 command: arguments,
                 commit: &commits.head,
                 started: &started,
                 duration_ms: elapsed_ms(started_at),
                 exit,
-                fallback: reason.is_some(),
-                reason,
+                reason: reason.as_deref(),
             },
         );
     };
+    if let Some(Ok(code)) = in_vm {
+        log(Place::Vm, None, code, None);
+        process::exit(code);
+    }
     if let Some(active) = active_fallback(&root) {
         let reason = format!(
             "skipping boat.dev since {} ({})",
@@ -405,13 +442,13 @@ fn sandboxed(
         );
         say(&format!("{reason}, so the command runs here"));
         let result = here();
-        log(None, result_exit(&result), Some(&reason));
+        log(Place::Here, None, result_exit(&result), Some(&reason));
         return result;
     }
     match in_a_fork(&root, &commits, setup.as_deref(), arguments) {
         Ok((fork, code)) => {
             clear_fallback(&root);
-            log(Some(&fork), code, None);
+            log(Place::Boat, Some(&fork), code, None);
             process::exit(code);
         }
         Err(Unforked { fork, why, lasts }) => {
@@ -420,20 +457,36 @@ fn sandboxed(
             }
             say(&format!("{why}, so the command runs here"));
             let result = here();
-            log(fork.as_deref(), result_exit(&result), Some(&why));
+            log(
+                Place::Here,
+                fork.as_deref(),
+                result_exit(&result),
+                Some(&why),
+            );
             result
         }
     }
 }
 
+/// Where a `--sandbox` command ran.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// The VM on the second machine.
+    Vm,
+    /// A fork on boat.dev.
+    Boat,
+    Here,
+}
+
 struct RunRecord<'a> {
+    on: Place,
     fork: Option<&'a str>,
     command: &'a [&'a str],
     commit: &'a str,
     started: &'a str,
     duration_ms: u64,
     exit: i32,
-    fallback: bool,
+    /// Why it didn't run in a place before `on`, if one was tried.
     reason: Option<&'a str>,
 }
 
@@ -442,14 +495,19 @@ fn format_run_record(record: &RunRecord<'_>) -> String {
     let reason = record
         .reason
         .map_or_else(|| "null".to_string(), |why| quoted(&single_line(why)));
+    let on = match record.on {
+        Place::Vm => "vm",
+        Place::Boat => "boat.dev",
+        Place::Here => "here",
+    };
     format!(
-        "{{\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",
+        "{{\"on\":\"{on}\",\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",
         quoted_list(record.command),
         quoted(record.commit),
         quoted(record.started),
         record.duration_ms,
         record.exit,
-        record.fallback,
+        record.on == Place::Here,
     )
 }
 
@@ -1722,26 +1780,441 @@ impl Guard {
     }
 }
 
+pub mod vm {
+    //! The VM on the owner's second Linux machine, where `--sandbox` runs a
+    //! command before it tries boat.dev, as Worker in HARNESS.md says. Each call
+    //! sends [`SCRIPT`] over SSH, and reads what the script says from its stderr.
+    //! No message here names the machine, because workers quote messages in PRs.
+
+    use super::{
+        COMMAND_TIMEOUT_OVERRIDE, Commits, Out, READY_TIMEOUT_OVERRIDE, SETUP, checkout, clean,
+        command_timeout, lines, override_u64, pass_on, setup_at, xtask,
+    };
+    use crate::limit::{self, Deadline};
+    use crate::{Problem, Verdict, base, group, lock};
+    use std::fs;
+    use std::io::{self, Read, Write};
+    use std::path::Path;
+    use std::process::{self, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// The file in the shared `xtask` directory that holds the machine's SSH
+    /// name. Without it, there is no second machine.
+    const HOST_FILE: &str = "sandbox-host";
+    /// What runs on the machine. It says there how to call it, and what it says.
+    const SCRIPT: &str = include_str!("../../harness/sandbox/vm.sh");
+    /// How long the VM may take to start, for a check. It takes about 15 seconds.
+    const READY_SECONDS: u64 = 2 * 60;
+    /// How often the script hears that `xtask` still runs. It stops the VM after
+    /// a minute without a word, and at once when the connection closes.
+    const ALIVE: Duration = Duration::from_secs(10);
+    /// How much longer than its command a check's VM may live, once started.
+    const MARGIN_SECONDS: u64 = 60;
+    /// How long the script may take to end, once the command has.
+    const END: Duration = Duration::from_secs(30);
+    /// Starts each line that a build's VM prints, as [`super::MARK`] does for a
+    /// line from boat.dev.
+    const MARK: &str = "vm: ";
+    /// The step whose exit status is the command's own.
+    const COMMAND: &str = "the command";
+    const GATE: &str = "the gate on main";
+    /// No password prompt, no forwarding of an agent or a port, no connection
+    /// shared with another `ssh`, and nothing said, because what `ssh` says names
+    /// the machine. A connection that stops answering is lost in 15 seconds.
+    const SSH: [&str; 16] = [
+        "-q",
+        "-a",
+        "-x",
+        "-T",
+        "-S",
+        "none",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=3",
+    ];
+
+    /// The machine's SSH name, if the owner has given one.
+    pub(super) fn host(root: &Path) -> Option<String> {
+        let path = lock::directory_path(root).ok()?.join(HOST_FILE);
+        let name = fs::read_to_string(path).ok()?.trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Runs `cargo xtask <arguments>` in the VM at `commits`, on the warm disk
+    /// that `setup`, the blob id of the setup script at `HEAD`, set up. Returns
+    /// its exit status, which is 1 for one stopped at the timeout, or why the VM
+    /// gave none.
+    pub(super) fn check(
+        host: &str,
+        commits: &Commits,
+        setup: Option<&str>,
+        arguments: &[&str],
+    ) -> Result<i32, String> {
+        let setup = setup.ok_or_else(|| format!("HEAD has no {SETUP}"))?;
+        let seconds = command_timeout();
+        let ready = override_u64(READY_TIMEOUT_OVERRIDE, READY_SECONDS).max(1);
+        let steps = [
+            ("the checkout of HEAD", words(&checkout(commits))),
+            (COMMAND, words(&xtask(arguments))),
+        ];
+        let vm = Vm {
+            mode: "check",
+            setup,
+            lifetime: ready.saturating_add(seconds).saturating_add(MARGIN_SECONDS),
+            ready,
+            seconds,
+            to: Out::Own,
+        };
+        match vm.run(host, &steps) {
+            End::Exited { step, code, .. } if step == COMMAND => Ok(code),
+            End::Exited { step, code, .. } => Err(format!(
+                "{step} in the VM on the second machine ended with exit status {code}"
+            )),
+            End::OutOfTime => {
+                super::say(&format!(
+                    "`cargo xtask {}` in the VM stopped at the {seconds} second timeout, which {COMMAND_TIMEOUT_OVERRIDE} sets",
+                    arguments.join(" ")
+                ));
+                Ok(1)
+            }
+            End::Refused(why) | End::Lost(why) => Err(why),
+        }
+    }
+
+    /// Makes the machine's warm disk again at `commit`, which is `main`, as
+    /// [`super::build`] makes the warm sandbox, by `deadline`. The disk before it
+    /// stays until the gate has passed on the new one. There is nothing to build
+    /// without a machine or a setup script, or when the machine is busy, off,
+    /// full, or unreachable.
+    pub fn build(
+        root: &Path,
+        commit: &str,
+        deadline: Deadline,
+    ) -> Result<Option<Verdict>, Problem> {
+        let (Some(host), Some(setup)) = (host(root), setup_at(root, commit)?) else {
+            return Ok(None);
+        };
+        let script = base::git_text(root, &["cat-file", "blob", &setup])?;
+        let main = Commits {
+            head: commit.to_string(),
+            base: commit.to_string(),
+        };
+        // From a file, as the script says.
+        let set_up = format!(
+            "printf %s {} > \"$HOME/setup.sh\" && sh \"$HOME/setup.sh\" && rm \"$HOME/setup.sh\"",
+            limit::quote(&script)
+        );
+        let steps = [
+            ("the setup", set_up),
+            ("the checkout of main", words(&checkout(&main))),
+            (GATE, words(&xtask(&["gate"]))),
+            ("the cleanup", words(&clean())),
+        ];
+        let left = deadline.limit(u64::MAX)?;
+        let vm = Vm {
+            mode: "build",
+            setup: &setup,
+            lifetime: left,
+            ready: left,
+            seconds: left,
+            to: Out::Marked,
+        };
+        let stays = "the second machine's warm disk stays as it was, because";
+        match vm.run(&host, &steps) {
+            End::Exited { warm: true, .. } => {
+                super::say("the second machine has a new warm disk");
+                Ok(Some(Verdict::Pass))
+            }
+            End::Exited { step, code, .. } if step == GATE && code != 0 => {
+                super::say(&format!("{stays} {GATE} failed there"));
+                Ok(Some(Verdict::Fail))
+            }
+            End::Exited { code: 0, .. } => Err(Problem(format!(
+                "{stays} the VM didn't shut down after the gate had passed"
+            ))),
+            End::Exited { step, code, .. } => Err(Problem(format!(
+                "{stays} {step} there ended with exit status {code}"
+            ))),
+            End::Refused(why) => {
+                super::say(&format!("{stays} {why}"));
+                Ok(None)
+            }
+            End::Lost(why) => Err(Problem(format!("{stays} {why}"))),
+            End::OutOfTime => Err(Problem(format!("{stays} it ran into the night's limit"))),
+        }
+    }
+
+    /// A run of the script.
+    pub(super) struct Vm<'a> {
+        pub(super) mode: &'a str,
+        /// The blob id of the setup script that names the warm disk.
+        pub(super) setup: &'a str,
+        /// How many seconds the machine lets the VM live.
+        pub(super) lifetime: u64,
+        /// How many seconds the VM may take to start.
+        pub(super) ready: u64,
+        /// How many seconds the steps get, once it has.
+        pub(super) seconds: u64,
+        pub(super) to: Out,
+    }
+
+    /// How a run of the script ended.
+    pub(super) enum End {
+        /// The last `step` that started ended with `code`, and the disk is the
+        /// `warm` one now.
+        Exited {
+            step: String,
+            code: i32,
+            warm: bool,
+        },
+        /// The machine started nothing, couldn't be reached, or had its checks
+        /// turned off as this one ran.
+        Refused(String),
+        Lost(String),
+        OutOfTime,
+    }
+
+    pub(super) enum Event {
+        /// A line that the script said, without its token.
+        Said(String),
+        /// Any other line on stderr.
+        Printed(String),
+        Closed,
+    }
+
+    impl Vm<'_> {
+        /// Runs each of `steps`, a name and a line for the guest's shell, until
+        /// one fails. However this ends, the script's input ends with it, and the
+        /// VM with that.
+        fn run(&self, host: &str, steps: &[(&str, String)]) -> End {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos());
+            let token = format!("agent-plus-check-{}-{nanos}", process::id());
+            let program: Vec<String> = steps
+                .iter()
+                .map(|(name, line)| format!("echo '{token} step {name}' >&2 && {line}"))
+                .collect();
+            let lifetime = self.lifetime.to_string();
+            let remote = words(&[
+                "bash",
+                "-c",
+                SCRIPT,
+                "vm",
+                self.mode,
+                &token,
+                self.setup,
+                &lifetime,
+                &program.join(" && "),
+            ]);
+            let mut command = Command::new("ssh");
+            command
+                .args(SSH)
+                .args(["--", host, &remote])
+                .stdin(Stdio::piped())
+                .stdout(match self.to {
+                    Out::Own => Stdio::inherit(),
+                    Out::Stderr | Out::Marked => Stdio::piped(),
+                })
+                .stderr(Stdio::piped());
+            let (mut child, watcher) = match group::start(&mut command) {
+                Ok(started) => started,
+                Err(e) => return End::Refused(format!("couldn't run `ssh`: {e}")),
+            };
+            let alive = keep_alive(child.stdin.take().expect("the input is piped"));
+            let printed = child.stdout.take().map(|stdout| {
+                let to = self.to;
+                thread::spawn(move || lines(stdout).for_each(|line| print(&line, to)))
+            });
+            let stderr = child.stderr.take().expect("stderr is piped");
+            let (tx, rx) = mpsc::channel();
+            let reader = thread::spawn(move || read(stderr, &token, &tx));
+            let end = self.follow(&rx);
+            drop(alive);
+            watcher.stop();
+            let _ = child.wait();
+            let _ = reader.join();
+            if let Some(printed) = printed {
+                let _ = printed.join();
+            }
+            end
+        }
+
+        /// Follows what the script says until it ends, or a limit runs out.
+        pub(super) fn follow(&self, events: &mpsc::Receiver<Event>) -> End {
+            let mut limit = Instant::now() + Duration::from_secs(self.ready);
+            let (mut started, mut warm) = (false, false);
+            let (mut step, mut last) = (String::new(), None);
+            let mut code = None;
+            loop {
+                let left = limit.saturating_duration_since(Instant::now());
+                // A VM that never stops printing doesn't put its limit off.
+                let event = if left.is_zero() {
+                    Err(RecvTimeoutError::Timeout)
+                } else {
+                    events.recv_timeout(left)
+                };
+                let said = match event {
+                    Ok(Event::Said(said)) => said,
+                    Ok(Event::Printed(line)) => {
+                        print(&line, if started { self.to } else { Out::Marked });
+                        last = Some(line);
+                        continue;
+                    }
+                    Ok(Event::Closed) | Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) if code.is_some() => break,
+                    Err(RecvTimeoutError::Timeout) if started => return End::OutOfTime,
+                    Err(RecvTimeoutError::Timeout) => {
+                        return End::Lost(format!(
+                            "the VM on the second machine didn't start in {} seconds",
+                            self.ready
+                        ));
+                    }
+                };
+                let (word, rest) = said.split_once(' ').unwrap_or((&said, ""));
+                match word {
+                    // Checks turned off after the end don't undo it. A build isn't over
+                    // until its disk is the warm one.
+                    "refused" if code.is_none() || (self.mode == "build" && !warm) => {
+                        return End::Refused(format!("the second machine is out: {rest}"));
+                    }
+                    "started" => {
+                        started = true;
+                        limit = Instant::now() + Duration::from_secs(self.seconds);
+                    }
+                    "step" => step = rest.to_string(),
+                    "ended" => {
+                        code = rest.parse().ok();
+                        // A build still shuts the VM down, in the time it has.
+                        if self.mode == "check" {
+                            limit = Instant::now() + END;
+                        }
+                    }
+                    "used" => super::say(&used(rest)),
+                    "warm" => warm = true,
+                    _ => {}
+                }
+            }
+            match code {
+                Some(code) => End::Exited { step, code, warm },
+                None if started => End::Lost(
+                    "the VM on the second machine was lost before its command ended".to_string(),
+                ),
+                None => match last {
+                    Some(why) => {
+                        End::Lost(format!("the VM on the second machine didn't start: {why}"))
+                    }
+                    None => End::Refused("couldn't reach the second machine".to_string()),
+                },
+            }
+        }
+    }
+
+    /// `words` as one line for a shell.
+    fn words(words: &[&str]) -> String {
+        let quoted: Vec<String> = words.iter().map(|word| limit::quote(word)).collect();
+        quoted.join(" ")
+    }
+
+    /// Writes a line to `input` now and then, until the sender it returns is
+    /// dropped, or nothing reads the input.
+    fn keep_alive(mut input: ChildStdin) -> Sender<()> {
+        let (alive, ended) = mpsc::channel();
+        thread::spawn(move || {
+            while input.write_all(b"\n").is_ok()
+                && ended.recv_timeout(ALIVE) == Err(RecvTimeoutError::Timeout)
+            {}
+        });
+        alive
+    }
+
+    /// Sends each line of `stderr`, told apart by `token`. A line that a program
+    /// left unended can come before the token.
+    fn read(stderr: impl Read, token: &str, events: &Sender<Event>) {
+        for line in lines(stderr) {
+            let (printed, said) = match line.split_once(token) {
+                Some((before, said)) => (before, Some(said.trim())),
+                None => (line.as_str(), None),
+            };
+            if said.is_none() || !printed.is_empty() {
+                let _ = events.send(Event::Printed(printed.to_string()));
+            }
+            if let Some(said) = said {
+                let _ = events.send(Event::Said(said.to_string()));
+            }
+        }
+        let _ = events.send(Event::Closed);
+    }
+
+    /// Prints a line of the VM's as `to` says, which is stderr for one that isn't
+    /// marked, because the command's stdout goes to its own.
+    fn print(line: &str, to: Out) {
+        let mark = match to {
+            Out::Marked => MARK,
+            Out::Own | Out::Stderr => "",
+        };
+        pass_on(io::stderr().lock(), &format!("{mark}{line}\n"));
+    }
+
+    /// Says what the VM took, from its most memory in bytes and its CPU time in
+    /// microseconds.
+    fn used(said: &str) -> String {
+        let mut numbers = said.split(' ').map(|word| word.parse().unwrap_or(0));
+        let mut next = || numbers.next().unwrap_or(0u64);
+        let (memory, cpu) = (next() >> 20, next() / 60_000_000);
+        format!("the VM took at most {memory} MiB of memory, and {cpu} minutes of CPU time")
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Fail, RunRecord, classify, format_run_record, has_code};
+    use super::{Fail, Out, Place, RunRecord, classify, format_run_record, has_code, vm};
     use crate::json::{self, Json};
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_vm_that_never_stops_printing_still_runs_out_of_time() {
+        let (print, events) = mpsc::channel();
+        let vm = vm::Vm {
+            mode: "check",
+            setup: "",
+            lifetime: 0,
+            ready: 0,
+            seconds: 0,
+            to: Out::Own,
+        };
+        print.send(vm::Event::Said("started".to_string())).unwrap();
+        print.send(vm::Event::Printed("noise".to_string())).unwrap();
+        // The limit is over before the first event is read.
+        assert!(matches!(vm.follow(&events), vm::End::Lost(_)));
+        assert_eq!(events.try_iter().count(), 2);
+    }
 
     #[test]
     fn format_run_record_writes_single_line_json() {
         let line = format_run_record(&RunRecord {
+            on: Place::Here,
             fork: None,
             command: &["run", "sh", "-c", "echo \"hi\""],
             commit: "abc123",
             started: "2026-12-14T18:05:12Z",
             duration_ms: 42,
             exit: 1,
-            fallback: true,
             reason: Some("line 1\n  line \"2\""),
         });
         assert!(line.ends_with('\n'));
         assert_eq!(line.trim_end().lines().count(), 1);
         let parsed = json::parse(line.trim_end()).expect("valid JSON");
+        assert_eq!(parsed.get("on").and_then(Json::as_str), Some("here"));
         assert_eq!(parsed.get("fork"), Some(&Json::Null));
         assert_eq!(parsed.get("commit").and_then(Json::as_str), Some("abc123"));
         assert_eq!(parsed.get("duration_ms").and_then(Json::as_u64), Some(42));

@@ -1,7 +1,9 @@
 //! Runs `gate --sandbox` and `run --sandbox` against a fake `boat` on `PATH`,
 //! which records each call and plays back the service's answers, in a
 //! repository whose `origin` is a bare repository beside it. No test reaches
-//! boat.dev, and none finds the real `boat` on `PATH`.
+//! boat.dev, and none finds the real `boat` on `PATH`. A test with a second
+//! machine has a fake `ssh` too, which runs the real script for that machine
+//! here, with a fake of each program that would start a VM.
 //!
 //! Its tests read the whole tree, because they run `xtask`, cargo, and git
 //! on it.
@@ -1842,4 +1844,472 @@ fn sandbox_log_write_failure_warns_and_keeps_exit_status() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(said.contains("sandbox.log"), "{said}");
+}
+
+/// The name in `sandbox-host`, which nothing that `xtask` says may give away.
+const HOST: &str = "owners-desktop";
+/// What runs on the second machine.
+const VM: &str = include_str!("../../harness/sandbox/vm.sh");
+
+/// The fake `ssh`, in `bin`. A connection to the guest runs its command here,
+/// in the home directory `guest`. Any other runs the command as the second
+/// machine would, in the home directory `machine`, and in a session of its
+/// own, so that only the end of its input tells it that `ssh` was killed. It
+/// can't connect when there is a file `down`.
+const SSH: &str = r#"#!/bin/sh
+d="$(dirname "$0")/.."
+host=
+for last; do before=$host; host=$last; done
+case "$before" in
+  user@127.0.0.1)
+    # The guest answers once its VM runs.
+    [ -s "$d/qemu.pid" ] || exit 255
+    HOME="$d/guest" PATH="$d/guest-bin:$PATH" exec sh -c "$last" ;;
+  owners-desktop) ;;
+  *) echo "not the host: $before" >&2; exit 3 ;;
+esac
+if [ -e "$d/down" ]; then exit 255; fi
+HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
+"#;
+
+/// The second machine's programs. `systemd-run` and `pasta` run what follows
+/// `--`, and the scope is the session. `systemctl` finds it active while there
+/// is a file `busy`, and its stop ends the session.
+const MACHINE: [(&str, &str); 10] = [
+    (
+        "systemd-run",
+        "echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
+    ),
+    (
+        "systemctl",
+        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -TERM -s $(cat \"$d/session\") ;;\nesac",
+    ),
+    (
+        "free",
+        "echo '      total used free shared buff/cache available'\necho \"Mem: 30 9 9 0 9 $(cat \"$d/memory\")\"",
+    ),
+    ("df", "echo ' Avail'; echo \"  $(cat \"$d/disk\")\""),
+    (
+        "ip",
+        "case \"$*\" in\n*route\\ show*) echo 'default via 203.0.113.1 dev lan'; echo '203.0.113.0/24 dev lan'; echo '0.0.0.0/1 dev vpn' ;;\n*address*) echo '2: wan inet 198.51.100.7/32 scope global wan' ;;\n*) echo \"$*\" >> \"$d/closed\" ;;\nesac",
+    ),
+    (
+        "qemu-system-x86_64",
+        "echo \"$*\" > \"$d/qemu\"; trap 'exit 0' TERM; sleep 1000 &\necho $$ > \"$d/qemu.pid\"; wait",
+    ),
+    ("qemu-img", "exit 0"),
+    ("zstd", "echo unexpected >&2; exit 3"),
+    // Only the page that names the router's address is asked for.
+    ("curl", "cat \"$d/router\""),
+    ("ssh-keygen", "echo unexpected >&2; exit 3"),
+];
+
+/// The guest's programs. Its `cargo` records its arguments, prints `out` and
+/// `err`, waits at the FIFO `hold` if there is one, and exits with `status`.
+const GUEST: [(&str, &str); 3] = [
+    (
+        "cargo",
+        "echo \"$*\" >> \"$d/cargo\"; cat \"$d/out\"; cat \"$d/err\" >&2\nif [ -p \"$d/hold\" ]; then read _ < \"$d/hold\"; fi\nexit \"$(cat \"$d/status\")\"",
+    ),
+    ("cloud-init", "exit 0"),
+    (
+        "sudo",
+        "echo \"$*\" >> \"$d/sudo\"; kill \"$(cat \"$d/qemu.pid\")\"",
+    ),
+];
+
+/// The hash that the script pins for its download `what`.
+fn pin(what: &str) -> &'static str {
+    let name = format!("{what}_hash=");
+    VM.lines()
+        .find_map(|line| line.strip_prefix(&name))
+        .unwrap()
+}
+
+/// A [`Repo`] whose owner has a second machine.
+struct Machine {
+    repo: Repo,
+    /// Holds what the fakes read and record.
+    dir: PathBuf,
+}
+
+impl Machine {
+    /// A machine that nothing keeps from running a VM, with a warm disk that
+    /// the setup script at `HEAD` set up, and a guest whose `cargo` prints
+    /// what the fork's does, and passes.
+    fn new(name: &str) -> Machine {
+        let repo = Repo::new(name);
+        let dir = repo.root.parent().unwrap().to_path_buf();
+        common::write(&repo.root, ".git/xtask/sandbox-host", &format!("{HOST}\n"));
+        let machine = Machine { repo, dir };
+        common::write_tool(&machine.repo.bin.join("ssh"), SSH);
+        for (bin, tools) in [("machine-bin", &MACHINE[..]), ("guest-bin", &GUEST[..])] {
+            fs::create_dir_all(machine.dir.join(bin)).unwrap();
+            for (tool, body) in tools {
+                let body = format!("#!/bin/sh\nd=\"$(dirname \"$0\")/..\"\n{body}\n");
+                common::write_tool(&machine.dir.join(bin).join(tool), &body);
+            }
+        }
+        fs::create_dir_all(machine.files()).unwrap();
+        let pasta = machine.files().join(format!("pasta-{}", pin("pasta")));
+        fs::create_dir_all(&pasta).unwrap();
+        common::write_tool(
+            &pasta.join("pasta"),
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
+        );
+        common::write(&machine.files(), "key", "");
+        common::write(&machine.files(), "key.pub", "key\n");
+        let blob = machine.repo.git(&["rev-parse", &format!("HEAD:{SETUP}")]);
+        common::write(&machine.files(), &format!("warm-{blob}.qcow2"), "warm\n");
+        for (name, content) in [
+            ("memory", "10\n"),
+            ("disk", "100\n"),
+            ("controllers", "cpu io memory pids\n"),
+            ("router", "ip=198.51.100.9\n"),
+            ("out", "pass floors\nfail lint\n"),
+            ("err", "lint: it said \"no\"\n"),
+            ("status", "0\n"),
+        ] {
+            machine.set(name, content);
+        }
+        let origin = machine.dir.join("origin.git");
+        let clone = machine.dir.join("guest/agent-plus");
+        machine.repo.git(&[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ]);
+        machine
+    }
+
+    fn files(&self) -> PathBuf {
+        self.dir.join("machine/agent-plus-checks")
+    }
+
+    fn set(&self, name: &str, content: &str) {
+        fs::write(self.dir.join(name), content).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.dir.join(name)).unwrap_or_default()
+    }
+
+    /// The names of the warm disks there.
+    fn warm(&self) -> Vec<String> {
+        let mut disks: Vec<String> = fs::read_dir(self.files())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("warm-"))
+            .collect();
+        disks.sort();
+        disks
+    }
+
+    /// Runs the script there as the owner does, from the copy that a check
+    /// leaves.
+    fn turn(&self, to: &str) {
+        let mut path = OsString::from(self.dir.join("machine-bin"));
+        path.push(":");
+        path.push(common::path(&[]));
+        let status = Command::new(self.files().join("checks"))
+            .arg(to)
+            .env("HOME", self.dir.join("machine"))
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// Puts the image there that a build copies, as if one had downloaded it.
+    fn add_image(&self) {
+        let image = format!("image-{}.img", pin("image"));
+        common::write(&self.files(), &image, "image\n");
+    }
+
+    /// Starts `cargo xtask <arguments>`, whose `cargo` waits in the guest,
+    /// and returns once it does.
+    fn hold(&self, arguments: &[&str]) -> common::Ends {
+        common::fifo(&self.dir.join("hold"));
+        let xtask = self
+            .repo
+            .xtask(arguments)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let xtask = common::Ends(xtask);
+        common::wait_until("the command in the VM never started", || {
+            !self.read("cargo").is_empty()
+        });
+        xtask
+    }
+
+    /// Waits until the VM is gone.
+    fn assert_gone(&self) {
+        let qemu = self.read("qemu.pid");
+        assert!(!qemu.is_empty(), "no VM ran");
+        common::wait_until("the VM outlived its command", || {
+            !common::running(qemu.trim())
+        });
+    }
+
+    /// Asserts that the last record says that the command ran `on` a place,
+    /// and why it ran in none before it, and that nothing `said` or recorded
+    /// names the machine.
+    #[track_caller]
+    fn assert_ran(&self, on: &str, why: &str, said: &str) {
+        let records = sandbox_records(&self.repo);
+        let record = records.last().unwrap();
+        let text = |key: &str| record.get(key).and_then(json::Json::as_str);
+        assert_eq!(text("on"), Some(on), "{record:?}\n{said}");
+        assert!(
+            text("reason").unwrap_or_default().contains(why),
+            "{record:?}"
+        );
+        assert_eq!(text("reason").is_none(), why.is_empty(), "{record:?}");
+        assert!(said.contains(why), "{said}");
+        assert!(!said.contains(HOST) && !format!("{record:?}").contains(HOST));
+    }
+}
+
+#[test]
+fn a_command_runs_in_the_vm_first_and_ends_as_it_ended_there() {
+    common::each(&[0, 1, 255], |&code| {
+        let machine = Machine::new(&format!("vm-{code}"));
+        machine.set("status", &format!("{code}\n"));
+        let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+        assert!(said.contains("lint: it said \"no\"\n"), "{said}");
+        assert_eq!(machine.read("cargo"), "xtask gate\n");
+        let guest = machine.dir.join("guest/agent-plus");
+        let there = machine
+            .repo
+            .git(&["-C", guest.to_str().unwrap(), "rev-parse", "HEAD"]);
+        assert_eq!(there, machine.repo.git(&["rev-parse", "HEAD"]));
+        machine.assert_ran("vm", "", &said);
+        assert_eq!(machine.repo.calls(), Vec::<String>::new());
+        machine.assert_gone();
+    });
+}
+
+#[test]
+fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
+    let machine = Machine::new("vm-limits");
+    let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let scope = machine.read("scope");
+    for limit in [
+        "--user --scope",
+        "--unit=agent-plus-check.scope",
+        "-p CPUWeight=idle -p IOWeight=1 -p MemoryMax=9G -p MemorySwapMax=0",
+        "-p IOWriteBandwidthMax=",
+        "-p RuntimeMaxSec=2880 ",
+    ] {
+        assert!(scope.contains(limit), "no {limit} in {scope}");
+    }
+    let qemu = machine.read("qemu");
+    // `snapshot=on` is an overlay whose name QEMU deletes as it opens it.
+    for option in ["-smp 6 -m 8G", ",snapshot=on"] {
+        assert!(qemu.contains(option), "no {option} in {qemu}");
+    }
+    let closed = machine.read("closed");
+    for network in [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "203.0.113.0/24",
+        // The machine's own address on the internet, and its router's.
+        "198.51.100.7",
+        "198.51.100.9",
+    ] {
+        let route = format!("route replace unreachable {network}\n");
+        assert!(closed.contains(&route), "{network} is open: {closed}");
+    }
+    assert!(!closed.contains("0.0.0.0/1\n"), "{closed}");
+}
+
+#[test]
+fn a_machine_that_cant_take_the_command_sends_it_on_to_boat() {
+    type Case = (&'static str, fn(&Machine), &'static str);
+    let cases: [Case; 8] = [
+        (
+            "off",
+            |m| common::write(&m.files(), "off", ""),
+            "turned off",
+        ),
+        ("busy", |m| m.set("busy", ""), "another check runs there"),
+        ("memory", |m| m.set("memory", "9\n"), "only 9 GiB of memory"),
+        ("disk", |m| m.set("disk", "99\n"), "only 99 GiB of disk"),
+        (
+            "controllers",
+            |m| m.set("controllers", "cpu memory pids\n"),
+            "limit the use of the disk",
+        ),
+        // Without the router's address, it can't be closed to the VM.
+        (
+            "router",
+            |m| m.set("router", ""),
+            "the internet can't be reached there",
+        ),
+        (
+            "setup",
+            |m| {
+                let warm = m.files().join(&m.warm()[0]);
+                fs::rename(warm, m.files().join("warm-0.qcow2")).unwrap();
+            },
+            "no warm disk there was set up with HEAD's setup script",
+        ),
+        (
+            "down",
+            |m| m.set("down", ""),
+            "couldn't reach the second machine",
+        ),
+    ];
+    common::each(&cases, |(name, make, why)| {
+        let machine = Machine::new(&format!("vm-out-{name}"));
+        make(&machine);
+        let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        machine.assert_ran("boat.dev", why, &said);
+        assert_eq!(machine.read("qemu"), "", "a VM started");
+    });
+}
+
+#[test]
+fn a_command_that_neither_the_vm_nor_boat_runs_runs_here_and_says_why() {
+    let machine = Machine::new("vm-none");
+    machine.set("busy", "");
+    machine.repo.answer("status", "1\n");
+    let path = without_boat(Some(&machine.repo.bin));
+    let said = assert_runs_here(&machine.repo, path, "signed in");
+    machine.assert_ran("here", "another check runs there", &said);
+    let records = sandbox_records(&machine.repo);
+    let reason = records[0].get("reason").and_then(json::Json::as_str);
+    assert!(reason.unwrap().contains("signed in"), "{reason:?}");
+}
+
+#[test]
+fn a_vm_that_cant_check_out_head_sends_the_command_on_to_boat() {
+    let machine = Machine::new("vm-checkout");
+    fs::remove_dir_all(machine.dir.join("guest/agent-plus")).unwrap();
+    let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    machine.assert_ran("boat.dev", "the checkout of HEAD in the VM", &said);
+    machine.assert_gone();
+}
+
+#[test]
+fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
+    let machine = Machine::new("vm-turned-off");
+    let mut xtask = machine.hold(&["gate", "--sandbox"]);
+    machine.turn("off");
+    let status = xtask.0.wait().unwrap();
+    let mut said = String::new();
+    let mut err = xtask.0.stderr.take().unwrap();
+    err.read_to_string(&mut said).unwrap();
+    // The command went on to boat.dev, and passed there.
+    assert_eq!(status.code(), Some(0), "{said}");
+    machine.assert_ran("boat.dev", "checks were turned off there", &said);
+    machine.assert_gone();
+
+    fs::remove_file(machine.dir.join("hold")).unwrap();
+    let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    machine.assert_ran("boat.dev", "turned off", &stderr(&output));
+    machine.turn("on");
+    let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    machine.assert_ran("vm", "", &stderr(&output));
+}
+
+#[test]
+fn a_vm_lost_halfway_sends_the_command_on_to_boat() {
+    let machine = Machine::new("vm-lost");
+    let mut xtask = machine.hold(&["gate", "--sandbox"]);
+    let session = machine.read("session");
+    let mut kill = Command::new("pkill");
+    let killed = kill.args(["-KILL", "-s", session.trim()]).status().unwrap();
+    assert!(killed.success());
+    let status = xtask.0.wait().unwrap();
+    let mut said = String::new();
+    let mut err = xtask.0.stderr.take().unwrap();
+    err.read_to_string(&mut said).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
+    machine.assert_ran("boat.dev", "was lost before its command ended", &said);
+    machine.assert_gone();
+}
+
+/// Nothing in `xtask` can act on a kill, so the script notices that the
+/// connection is gone. A build's disk goes with its VM.
+#[test]
+fn a_killed_command_leaves_no_vm_and_no_half_made_disk() {
+    common::each(&[&["gate", "--sandbox"][..], &["warm"][..]], |&arguments| {
+        let machine = Machine::new(&format!("vm-killed-{}", arguments[0]));
+        machine.add_image();
+        let xtask = machine.hold(arguments);
+        let warm = machine.warm();
+        let mut kill = Command::new("kill");
+        let pid = xtask.0.id().to_string();
+        assert!(kill.args(["-KILL", &pid]).status().unwrap().success());
+        machine.assert_gone();
+        common::wait_until("the build's disk stayed", || {
+            !machine.files().join("build.qcow2").exists()
+        });
+        assert_eq!(machine.warm(), warm);
+    });
+}
+
+#[test]
+fn a_command_that_runs_out_of_time_in_the_vm_fails_there() {
+    let machine = Machine::new("vm-timeout");
+    common::fifo(&machine.dir.join("hold"));
+    let output = machine
+        .repo
+        .xtask(&["gate", "--sandbox"])
+        .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "3")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("3 second timeout"), "{said}");
+    machine.assert_ran("vm", "", &said);
+    assert_eq!(machine.repo.calls(), Vec::<String>::new());
+    machine.assert_gone();
+}
+
+/// The machine's warm disk is made again only once the gate passes on the new
+/// one, and is named for the setup script on `main`.
+#[test]
+fn warm_makes_the_warm_disk_again_once_its_gate_passes() {
+    common::each(&[0, 1], |&code| {
+        let machine = Machine::new(&format!("vm-warm-{code}"));
+        machine.set("status", &format!("{code}\n"));
+        machine.add_image();
+        common::write(&machine.files(), "warm-0.qcow2", "older\n");
+        let before = machine.warm();
+        let output = machine.repo.xtask(&["warm"]).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        assert!(said.lines().any(|line| line == "vm: pass floors"), "{said}");
+        assert!(!said.contains(HOST), "{said}");
+        assert_eq!(machine.read("cargo"), "xtask gate\n");
+        if code == 0 {
+            let blob = machine
+                .repo
+                .git(&["rev-parse", &format!("origin/main:{SETUP}")]);
+            let disk = format!("warm-{blob}.qcow2");
+            assert_eq!(machine.warm(), [disk.as_str()], "{said}");
+            let content = fs::read_to_string(machine.files().join(disk)).unwrap();
+            assert_eq!(content, "image\n");
+            assert_eq!(machine.read("sudo"), "systemctl poweroff\n");
+        } else {
+            assert_eq!(machine.warm(), before, "{said}");
+            assert!(said.contains("the gate on main failed there"), "{said}");
+        }
+        machine.assert_gone();
+        assert!(!machine.files().join("build.qcow2").exists(), "{said}");
+    });
 }

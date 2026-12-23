@@ -30,7 +30,7 @@ const REPORT_ISSUE: &str =
     "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true}]";
 const WAITING: &str = "[{\"number\":30,\"title\":\"Promises that end in a colon\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":31,\"title\":\"Something else\",\"labels\":[{\"name\":\"auto:pr\"}],\"isPinned\":false}]";
 const WAITING_FOR_EITHER: &str = "[{\"number\":30,\"title\":\"Ready\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":32,\"title\":\"Stuck\",\"labels\":[{\"name\":\"answer-needed\"}],\"isPinned\":false}]";
-const CHECKS_PASSED: &str = "\nChecks: 3 passed, 9 skipped (`t2`, `release`, `cargo-install`, `harnesses`, `mcp`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
+const CHECKS_PASSED: &str = "\nChecks: 3 passed, 10 skipped (`t2`, `release`, `cargo-install`, `harnesses`, `mcp`, `t3`, `fuzz`, `mutation`, `sandbox`, `vm`)\n";
 
 /// The fake `boat`, first on `PATH` in every test, so that no test reaches
 /// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
@@ -177,7 +177,7 @@ fn check_state(comment: &str, name: &str) -> &'static str {
         .filter(|w| ["passed", "failed", "skipped"].contains(&w[1].trim_end_matches(',')))
         .filter_map(|w| w[0].parse::<usize>().ok())
         .sum();
-    assert_eq!(counted, 12, "{comment}");
+    assert_eq!(counted, 13, "{comment}");
     let name = format!("`{name}`");
     for (word, state) in [("failed", "fail"), ("skipped", "skip")] {
         let names = line
@@ -2170,6 +2170,46 @@ fn a_gate_that_fails_in_the_new_sandbox_keeps_the_warm_sandbox_from_before() {
     assert_forks(&repo, "bx_warm");
 }
 
+/// The second machine's warm disk is made again beside the warm sandbox, and
+/// how that ends is a check of its own. The fake `ssh` answers as the script
+/// there does, after the token that the script gets.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_nightly_makes_the_second_machines_warm_disk_again() {
+    let gate = "started\nstep the gate on main";
+    let cases = [
+        ("pass", format!("{gate}\nended 0\nused 0 0\nwarm"), 0),
+        ("fail", format!("{gate}\nended 1"), 1),
+        ("skip", "refused another check runs there".to_string(), 0),
+        // As when it can't be reached: `ssh` says nothing.
+        ("skip", String::new(), 0),
+    ];
+    common::each(&cases, |(state, said, code)| {
+        let repo = sandbox_repo(&format!("vm-{state}-{}", said.len()));
+        common::write(&repo.root, ".git/xtask/sandbox-host", "owners-desktop\n");
+        let lines: String = said.lines().map(|line| format!("{line}\n")).collect();
+        repo.set_boat("vm-says", &lines);
+        common::write_tool(
+            &repo.bin.join("ssh"),
+            "#!/bin/sh\nfor last; do :; done\n\
+             printf '%s\\n' \"$last\" > \"$(dirname \"$0\")/ssh-call\"\n\
+             token=$(printf '%s' \"$last\" | grep -o 'agent-plus-check-[0-9]*-[0-9]*' | head -n 1)\n\
+             sed \"s/^/$token /\" \"$(dirname \"$0\")/vm-says\" >&2\n",
+        );
+        let output = repo.xtask(&["nightly"]);
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(*code), "{said}");
+        let comment = repo.comment();
+        assert_eq!(check_state(&comment, "vm"), *state, "{comment}");
+        assert_eq!(check_state(&comment, "sandbox"), "pass", "{comment}");
+        let call = repo.read_bin("ssh-call");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        assert!(call.contains("'vm' 'build'"), "{call}");
+        assert!(call.contains(&head), "{call}");
+        assert!(!said.contains("owners-desktop"), "{said}");
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_build_killed_before_its_snapshot_is_done_keeps_the_warm_sandbox_from_before() {
@@ -2432,7 +2472,7 @@ fn a_reporting_error_still_prints_check_summaries() {
         assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
         assert!(stderr(&output).contains(error), "{}", stderr(&output));
         let expected = format!(
-            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip cargo-install\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\n"
+            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip cargo-install\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\nskip vm\n"
         );
         assert!(stdout(&output).ends_with(&expected), "{}", stdout(&output));
     };

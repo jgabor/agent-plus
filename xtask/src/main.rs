@@ -46,16 +46,15 @@ usage: cargo xtask <command>
 
 commands:
   gate [--sandbox | --without-t2 | --only-t2 [[--without] <harness>]]
-                   run the checks a change must pass, here or in a fork of
-                   the warm boat.dev sandbox, or all but T2, or only T2, or
-                   only T2's tests of one harness, or all of T2 but those
+                   run the checks a change must pass, here or in a sandbox,
+                   or all but T2, or only T2, or only T2's tests of one
+                   harness, or all of T2 but those
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises
   run [--sandbox] <command>
                    run a command under a shared hold of the activity lock, or
-                   run `cargo xtask run <command>` in a fork of the warm
-                   sandbox
+                   run `cargo xtask run <command>` in a sandbox
   places [--since <hours>]
                    print what held the test places in the last day, or hours,
                    and what holds them now
@@ -64,8 +63,8 @@ commands:
   bench            compare the budgets with the base build
   report [--json]  print the nightly report
   nightly          run the slow checks on main, and post the report
-  warm             build the warm sandbox again at origin/main, as the
-                   nightly job does
+  warm             build the warm sandbox, and the second machine's warm
+                   disk, again at origin/main, as the nightly job does
   roadmap [--details]
                    print the roadmap, or the owner's view of it
   next [--exclude <issue>...]

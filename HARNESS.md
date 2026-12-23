@@ -1140,7 +1140,7 @@ is a failure, and 2 is bad usage or an environment error.
 
 | Command | Behavior |
 |---|---|
-| `cargo xtask gate [--sandbox \| --without-t2 \| --only-t2 [[--without] <harness>]]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm`. With `--without-t2`, it runs every step but `t2`, and with `--only-t2`, it runs only that one. A harness after `--only-t2`, such as `opencode`, runs only that harness's test program, and `--without` before it runs the rest of `t2`. Either still leaves out a harness that the change can't affect. The jobs of the [runner gate](#runner-gate) use these |
+| `cargo xtask gate [--sandbox \| --without-t2 \| --only-t2 [[--without] <harness>]]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a [sandbox](#worker): a VM on the second machine, or a fork of the warm sandbox, which is the newest stopped one named `agent-plus-warm`. With `--without-t2`, it runs every step but `t2`, and with `--only-t2`, it runs only that one. A harness after `--only-t2`, such as `opencode`, runs only that harness's test program, and `--without` before it runs the rest of `t2`. Either still leaves out a harness that the change can't affect. The jobs of the [runner gate](#runner-gate) use these |
 | `cargo xtask spec` | Prints each finding of the gate's `spec` check that needs no test result, and exits 1 if there is one. It runs no test, and takes no [place](#check-tiers) |
 | `cargo xtask score` | Runs the score-relevant tests, and prints the three scores |
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
@@ -1156,10 +1156,10 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask refresh` | Runs the [refresh](#refresh), which proves and merges the `land-needed` PRs that the owner approved |
 | `cargo xtask land <pr>` | Runs the [merge sequence](#merge-sequence) through the squash, under the rules for the owner |
 | `cargo xtask prove <pr> <merge\|prepare\|land> [--keep <file>]` | Proves a PR that changes `xtask/` outside `xtask/tests/` with its own xtask, in its rebased tree, for the [merge sequence](#merge-sequence) |
-| `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr. With `--sandbox`, it runs `cargo xtask run <command>` in a fork of the warm sandbox, as `gate --sandbox` does |
+| `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does |
 | `cargo xtask places [--since <hours>]` | Prints, from the [record of the places](#check-tiers), what took a place in the last 24 hours, or the hours given, by command, and then what holds one now |
 | `cargo xtask nightly` | Runs the [nightly sequence](#nightly-job) |
-| `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) again at `origin/main`, as the nightly job's `sandbox` step does, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails there, and 2 when the build fails or `main` has no setup script |
+| `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) and the second machine's warm disk again at `origin/main`, as the nightly job's `sandbox` and `vm` steps do, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails in either, and 2 when a build fails or `main` has no setup script |
 | `cargo xtask report` | Builds the nightly report from the ledger |
 | `cargo xtask roadmap [--details]` | Prints the [roadmap](#roadmap), or its details, and writes nothing |
 | `cargo xtask remove` | Removes the worktree it runs in, and its local branch. It exits 1 and keeps both when git refuses a worktree with changes. When git fails after it starts deleting, `remove` deletes what is left at the path git recorded, and deletes the branch only once the directory stays gone |
@@ -1550,13 +1550,53 @@ over, runs any outstanding journey checks and the gate, and merges or prepares
 the PR. That worker keeps the Mac's proof, as AGENTS.md says. Only the gate on
 Linux decides a merge, so no merge slot spans machines.
 
-A worker runs its gate, and its focused test runs, in a disposable sandbox on
-boat.dev, so that it waits for a place on the Linux machine only when no
-sandbox can run its check. The sandbox belongs to the account that `boat`, the
-service's CLI, is signed in to on the Linux machine. `cargo xtask gate
---sandbox` runs the gate there, and `cargo xtask run --sandbox <command>` runs
-`cargo xtask run <command>` there. Neither takes a place, a lock, or a target
-directory on the Linux machine.
+A worker runs its gate, and its focused test runs, in a disposable sandbox, so
+that it waits for a place on the Linux machine only when no sandbox can run its
+check. `cargo xtask gate --sandbox` runs the gate there, and `cargo xtask run
+--sandbox <command>` runs `cargo xtask run <command>` there. Neither takes a
+place, a lock, or a target directory on the Linux machine. The sandbox is a VM
+on the owner's second Linux machine, if there is one, and otherwise one on
+boat.dev, whose starts each day are limited.
+
+The second machine is somebody's desktop, so a check there must never be
+noticeable:
+
+- Its SSH name is in the file `sandbox-host` in the shared `xtask` directory.
+  Without that file, there is no second machine. The name goes in no commit,
+  issue, or PR, so no message of `xtask` holds it.
+- `xtask` sends `harness/sandbox/vm.sh` over SSH, which runs the VM under QEMU
+  and KVM as a normal user. Nothing is installed there. Everything it writes is
+  in one directory, `~/agent-plus-checks`: the warm disk, the cloud image that
+  the warm disk is made from, the key that opens the VM, and `pasta`. It
+  downloads the image and `pasta` once, and checks each against a pinned hash.
+- One VM runs at a time, with 6 virtual CPUs and 8 GiB of memory. QEMU runs in
+  a systemd user scope with a limit of 9 GiB of memory and no swap, a time
+  limit, an idle CPU weight, and the lowest disk weight, beside the slices that
+  hold the desktop. A disk with no I/O scheduler, as NVMe usually has, ignores
+  the weight, so the scope also gets at most 400 MB and 20,000 operations a
+  second each way. When memory runs out, the kernel kills the VM first.
+- No VM starts with less than 10 GiB of memory available, or less than 100 GiB
+  of disk free. The VM's disk holds at most 48 GiB, and the directory has at
+  most two of them, so all its files stay under 100 GiB.
+- A check gets an overlay of the warm disk. QEMU deletes the overlay's name as
+  it opens it, so the overlay goes when QEMU ends, however it ends. When the
+  command is stopped, or the connection is lost, the script hears no more from
+  `xtask`, and stops the VM within a minute.
+- The VM gets no directory, secret, SSH agent, or token of either machine. QEMU
+  runs in a network namespace that `pasta` connects to the internet, where
+  every private range, every network and address of the second machine, and the
+  address that its router has on the internet are unreachable. Nothing in the
+  guest can change that. The script asks Cloudflare for the router's address.
+- `~/agent-plus-checks/checks off` on the second machine turns this off, and
+  stops a running check. `~/agent-plus-checks/checks on` turns it on again.
+- When the second machine is busy, off, full, or unreachable, has no warm disk
+  that the setup script at `HEAD` set up, or loses the VM before the command
+  ends, `xtask` says why on stderr, and goes on to boat.dev. The next command
+  tries the second machine again, because the try takes seconds.
+
+On boat.dev, the sandbox belongs to the account that `boat`, the service's CLI,
+is signed in to on the Linux machine. What follows holds for both places,
+except where it names boat.dev, a fork, or `boat`:
 
 - The sandbox tests the commit at `HEAD`. The command refuses a worktree with
   changes, or a `HEAD` that GitHub doesn't have, with exit 2, so the worker
@@ -1603,13 +1643,15 @@ directory on the Linux machine.
   `boat history` even when the command's output is buffered. It removes the
   file when the command exits, and the guard removes it if `xtask` is killed.
 - When each `--sandbox` command finishes, `xtask` appends one JSON line to
-  `sandbox.log` in the shared `xtask` directory. Each record holds `fork`
-  (the last fork id made, or `null` if none), `command` (the `xtask`
+  `sandbox.log` in the shared `xtask` directory. Each record holds `on`
+  (where the command ran: `vm`, `boat.dev`, or `here`), `fork` (the last
+  fork id made, or `null` if none), `command` (the `xtask`
   arguments as an array), `commit` (`HEAD`), and `started` (UTC timestamp,
   `YYYY-MM-DDTHH:MM:SSZ`). It also holds `duration_ms` (elapsed
-  milliseconds), `exit` (`xtask`'s exit status), `fallback` (boolean), and
-  `reason` (why it fell back, or `null` when it ran in a fork). Commands
-  refused before trying boat.dev, or killed before they finish, write no
+  milliseconds), `exit` (`xtask`'s exit status), `fallback` (whether it ran
+  here), and `reason` (why it ran in none of the places before that one, or
+  `null` when it ran in the first that there is). Commands
+  refused before trying a sandbox, or killed before they finish, write no
   record. Lines aren't trimmed. A write that fails says so on stderr, and
   the command still exits with its status.
 - When no sandbox gives an exit status, the command says why on stderr, and
@@ -1622,9 +1664,9 @@ directory on the Linux machine.
   check out `HEAD`, or when the sandbox is lost before its command ends. The
   nightly job labels the warm sandbox with the blob id of the script that set
   it up, and a warm sandbox with no label counts as set up with another. After
-  a fallback, each `--sandbox` command in the repository runs locally at once
-  for the next 30 minutes, and says on stderr why and since when. The first
-  command after that tries boat.dev again. A fallback for the setup script
+  a fallback, each `--sandbox` command in the repository skips boat.dev for
+  the next 30 minutes, and says on stderr why and since when. The first
+  command after that tries it again. A fallback for the setup script
   starts no such wait, because only commands at a `HEAD` with another script
   would skip boat.dev for it.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
@@ -1649,10 +1691,16 @@ costs only a colder target, unless the setup script changed. The warm
 sandbox is a cache, as a target directory is, so losing it costs time and
 nothing else.
 
-`cargo xtask warm` makes the warm sandbox again in the same way, at any
-time, at `origin/main` once it fetches `main`, with the setup script there,
-so that a change to the script needn't wait for the nightly job. It runs only
-the build, and takes no place, lock, or target directory here.
+The job makes the second machine's warm disk again at the same time, with the
+same script, from a fresh copy of the cloud image. The new disk replaces the one
+before only once the gate has passed on it. The script's blob id is in the
+disk's name.
+
+`cargo xtask warm` makes the warm sandbox and the warm disk again in the same
+way, at any time, at `origin/main` once it fetches `main`, with the setup
+script there, so that a change to the script needn't wait for the nightly job.
+It runs only these two builds, and takes no place, lock, or target directory
+here.
 
 A gate in a sandbox is the worker's own check before it opens a PR. It is
 never proof for `merge`, `prepare`, or `land`, which run their own gate on
@@ -1660,8 +1708,8 @@ the Linux machine as before, so the merge gate doesn't change. The sandbox
 holds no GitHub token, so nothing in it can push, post a status, or merge, and
 nothing it prints reaches the ledger. A bench never runs there, because the
 budgets are measured on the Linux machine. A PR whose proof ran in a sandbox
-says so, because that is another host: Ubuntu 24.04, on ext4, under nested
-KVM.
+says so, and which one, as `sandbox.log` does, because that is another host:
+Ubuntu 24.04, on ext4, under nested KVM.
 
 Model selection escalates in a fixed order: improve the brief, raise the
 effort, then change the model. Reviewers use a different provider from the
@@ -2261,7 +2309,10 @@ does the following on `main`:
    before stays. A build that fails then deletes the sandbox it made. One
    that is killed leaves it, named `agent-plus-build`, and a later build
    that passes deletes it once it has stopped or failed. A tree without the
-   setup script skips the check.
+   setup script skips the check. The build of the second machine's warm disk
+   is the `vm` check, and a line that a command there printed starts with
+   `vm: `. It is skipped when there is no second machine, or when that
+   machine is busy, off, full, or unreachable, and the log says which.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the README's `cargo install` command, the check of each harness's
    channel, T3, the journey, fuzzing, and mutation testing. The
@@ -2459,8 +2510,8 @@ the steps above" passes. No scheduled work runs on GitHub.
 | VMs | Each has a timeout and a recorded PID |
 | Builds and VM runs | Shared hold of the activity lock, through `xtask` |
 | Test runs and `cargo xtask run` | Their target directory alone, a place, then a shared hold of the activity lock |
-| A gate or a run with `--sandbox` | A [fork](#worker) of the warm sandbox each, deleted when it ends, and no place, lock, or target directory here |
-| Warm sandbox | Forked by workers, and made again only by the nightly job |
+| A gate or a run with `--sandbox` | The one VM on the [second machine](#worker), or a fork of the warm sandbox each, deleted when it ends, and no place, lock, or target directory here |
+| Warm sandbox and warm disk | Copied by workers, and made again only by the nightly job and `warm` |
 | Bench | Exclusive hold of the activity lock |
 | Merge | Exclusive merge slot |
 | Refresh | One run at a time, and the merge slot from each PR's proof to its squash |
@@ -2491,10 +2542,11 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Time limit on an issue | 8 hours of active time |
 | Review rounds | 3, or 5 for security, data loss, or concurrency |
 | Minimum free disk | 50 GiB |
-| Sandbox size | boat.dev's `default`: 4 vCPUs, 8 GB, and KVM |
+| Sandbox size | On boat.dev, its `default`: 4 vCPUs, 8 GB, and KVM. On the second machine, 6 vCPUs, 8 GiB, and KVM |
 | Sandbox command timeout | 45 minutes (`XTASK_SANDBOX_TIMEOUT_SECONDS`) |
 | Wait for a fork's home directory | 5 minutes (`XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS`) |
-| Sandbox lifetime | The sandbox command timeout, the wait for the home directory, and 5 minutes (55 minutes) for a fork, and the nightly limit for the warm sandbox's build |
+| Sandbox lifetime | The sandbox command timeout, the wait for the home directory, and 5 minutes (55 minutes) for a fork, and the nightly limit for the warm sandbox's build. The second machine's VM lives as long, with 3 minutes in place of the wait and the 5 minutes |
+| Start of the second machine's VM | 2 minutes (`XTASK_SANDBOX_READY_TIMEOUT_SECONDS`) |
 | Tries to fork a sandbox | 3 |
 | Boat RPC limit | 30 seconds (4 minutes for `fork --wait` and `new`) |
 | Sandbox silence before probe | 3 minutes |
@@ -2635,6 +2687,13 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
   checks off on the Linux machine, run `boat logout`; every `--sandbox`
   command then runs locally at once (the nightly `sandbox` check still fails
   until `boat` is signed in again or `harness/sandbox/setup.sh` is removed).
+- If you have a second Linux machine that can run workers' checks, write its
+  SSH name to `sandbox-host` in the shared `xtask` directory, and make SSH to
+  it work without a password. It needs QEMU, `qemu-img`, `curl`, `zstd`, `ssh`,
+  and `ip`, a user who can open `/dev/kvm`, and a systemd that gives the user's
+  manager the `io` controller. Then run `cargo xtask warm`. To stop its checks,
+  run `~/agent-plus-checks/checks off` on it, and `checks on` to go on. To
+  end them for good, remove `sandbox-host`, and that directory.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and
   `answer-needed` on the issue or on the open PR that closes it. A workflow
   runs `cargo xtask mirror` to copy the change to the other side, and only the

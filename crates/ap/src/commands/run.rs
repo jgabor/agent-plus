@@ -4128,6 +4128,37 @@ mod tests {
         assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{before:?}");
     }
 
+    // spec(Run): The question is in your terminal's primary font, whatever font the guest selected, because the Linux console can draw the letters of another font as other characters.
+    // spec(Run): That font stays selected after the question, until the guest selects another.
+    #[test]
+    fn the_question_is_in_the_primary_font_which_stays_selected() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        // The guest selects the second alternate font, in which the Linux
+        // console sets the high bit of each letter.
+        let output = Filter::default().push(b"\x1b[12m");
+        asking.show(false, &output);
+        assert_eq!(stdout.take(), "\x1b[12m");
+
+        asking.ask(b"https://example.com", SIZE);
+        let line = stdout.take();
+        let (before, after) = line.split_once("ap: ").unwrap();
+        assert_eq!(fonts(before), ["10"], "{before:?}");
+        assert!(asking.answer(b"n"));
+        let after = after.to_owned() + &stdout.take();
+        assert!(fonts(&after).iter().all(|font| *font == "10"), "{after:?}");
+    }
+
+    /// The fonts that `sent` selects, in order: SGR 10 for the primary font,
+    /// and 11 to 20 for the others.
+    fn fonts(sent: &str) -> Vec<&str> {
+        sent.split("\x1b[")
+            .filter_map(|sequence| sequence.split_once('m'))
+            .flat_map(|(parameters, _)| parameters.split(';'))
+            .filter(|parameter| matches!(parameter.parse(), Ok(10..=20)))
+            .collect()
+    }
+
     // spec(Run): The question shows at once, even when the guest has begun a synchronized update, which holds back what your terminal draws.
     #[test]
     fn the_question_ends_the_guest_s_synchronized_update() {

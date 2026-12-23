@@ -602,6 +602,10 @@ directory) and writes an image into the local store.
   terminal could read the question as the rest of it. What the guest then
   sends of a sequence that the question ended shows as text. The question is
   white on black, in exact colors that output from the guest can't change.
+  The question is in your terminal's primary font, whatever font the guest
+  selected, because the Linux console can draw the letters of another font as
+  other characters. That font stays selected after the question, until the
+  guest selects another.
   The question shows at once, even when the guest has begun a synchronized
   update, which holds back what your terminal draws. The first key you type
   answers it, and reaches nothing else. While it is open, the harness's

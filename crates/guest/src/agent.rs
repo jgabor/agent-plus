@@ -2629,6 +2629,7 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
+    use std::sync::atomic::AtomicUsize;
     #[cfg(target_os = "linux")]
     use std::{io::pipe, os::fd::BorrowedFd};
 
@@ -2926,6 +2927,41 @@ mod tests {
             reason.starts_with(&format!("can't connect to port {port}: ")),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn an_exec_connection_is_offered_again_until_one_takes_its_request() {
+        /// Takes the host's end of each connection that `connect` opens.
+        static HOSTS: OnceLock<Sender<UnixStream>> = OnceLock::new();
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        fn connect(port: u32) -> io::Result<File> {
+            assert_eq!(port, EXEC_PORT);
+            if ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 1 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let (guest, host) = UnixStream::pair()?;
+            let hosts = HOSTS.get().unwrap();
+            hosts.send(host).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            Ok(File::from(OwnedFd::from(guest)))
+        }
+        let (hosts, offered) = mpsc::channel();
+        HOSTS.set(hosts).unwrap();
+        let context = Context {
+            env: Vec::new(),
+            directory: Vec::new(),
+            relays: Relays::new(HANG).unwrap(),
+        };
+        offer_exec(Arc::new(context), connect);
+
+        // The host hangs up before it asks for anything, and the attempt
+        // after that fails.
+        drop(offered.recv_timeout(HANG).expect("no first connection"));
+        let mut host = offered.recv_timeout(HANG).expect("no other connection");
+        host.set_read_timeout(Some(HANG)).unwrap();
+        // Nothing can listen on port 0.
+        ToGuest::Connect(0).write(&mut host).unwrap();
+        let answer = ToHost::read(&mut host).unwrap();
+        assert!(matches!(answer, Some(ToHost::Failed(_))), "{answer:?}");
     }
 
     /// A server on the loopback that answers its first connection with

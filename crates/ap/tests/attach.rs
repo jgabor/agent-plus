@@ -279,20 +279,14 @@ fn an_attach_whose_window_can_t_open_says_why_and_stays_attached() {
     let scratch = Scratch::new("no-window");
     let (name, record, listener) = scratch.run();
     // The session's runtime directory holds a socket where its display
-    // should be, which closes each connection before it says anything, and
-    // `ap`'s own directory, which holds the run's socket. A socket's address
-    // holds about 104 bytes, fewer than a deep checkout's target directory
-    // needs, so the directory has a short link.
+    // should be, which closes each connection before it says anything. A
+    // socket's address holds about 104 bytes, fewer than a deep checkout's
+    // target directory needs, so the directory has a short link.
     let runtime = scratch.home.join("session");
     fs::create_dir_all(&runtime).unwrap();
     let short = PathBuf::from(format!("/tmp/ap-attach-{}", process::id()));
     let _ = fs::remove_file(&short);
     std::os::unix::fs::symlink(&runtime, &short).unwrap();
-    std::os::unix::fs::symlink(
-        scratch.home.join(".local/share/ap/runtime"),
-        runtime.join("ap"),
-    )
-    .unwrap();
     let display = UnixListener::bind(short.join("wayland-0")).unwrap();
     thread::spawn(move || {
         for connection in display.incoming() {

@@ -59,6 +59,11 @@ impl Connection {
     pub fn port(&self) -> u32 {
         self.host_port
     }
+
+    /// The port that the guest connected from.
+    pub fn guest_port(&self) -> u32 {
+        self.guest_port
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

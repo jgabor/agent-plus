@@ -2327,6 +2327,9 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
     assert_eq!(columns[1], "sleepy", "{rows:?}");
     let socket = scratch.runtime.join("ap").join(format!("{name}.sock"));
     assert!(socket.exists(), "{socket:?}");
+    let runtime = scratch.home.join(".local/share/ap/runtime");
+    let link = runtime.join(format!("{name}.sock"));
+    assert_eq!(fs::read_link(&link).unwrap(), socket);
     // The run process, which holds the VM, the network process, and the
     // cleanup process.
     let processes = descendants(run.0.id());
@@ -2342,6 +2345,7 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
     );
     assert_eq!(scratch.ps(), Vec::<String>::new());
     assert!(!socket.exists(), "{socket:?} outlived the run");
+    assert!(fs::read_link(&link).is_err(), "{link:?} outlived the run");
 }
 
 // spec(Run): **End.** A run that `ap run` started ends when that `ap run` exits, for any reason, including a closed terminal or a killed `ap run` process, and its VM stops with it.

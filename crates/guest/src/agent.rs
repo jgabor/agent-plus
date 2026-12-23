@@ -77,7 +77,9 @@
 //! directory. Each command has its own connection, so one that doesn't read
 //! its input, or whose output isn't read, holds back only itself. A
 //! [`ToGuest::Connect`] there takes the connection in place of a command, as
-//! [`relay`] says.
+//! [`relay`] says. In a boot with a desktop, it keeps one open to the host's
+//! [`TOOL_PORT`] in the same way, and carries out the
+//! [`ToGuest::Tool`] that arrives there, as [`mcp::answer_app`] says.
 //!
 //! Before the harness starts, the init binds its own program at [`OPENER`],
 //! in place of what the root had there. A harness that opens a URL runs it,
@@ -126,7 +128,7 @@ use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
     PassThroughConfig, ProtocolError, Replay, Servers, SessionFiles, SessionFormat, Size, Start,
-    ToCompositor, ToGuest, ToHost,
+    TOOL_PORT, ToCompositor, ToGuest, ToHost,
 };
 use crate::replay;
 use crate::session::{self, Drive, Out};
@@ -340,12 +342,13 @@ pub fn serve(
             }
             ToGuest::Start(start) => (start, None),
             ToGuest::Session(start, driver) => (start, Some(driver)),
-            // A command beside the harness comes on its own connection, and
-            // only a program that runs takes the rest. The answer to a
-            // computer-use request, or to a call, comes on the request's own
-            // connection.
+            // A command beside the harness, or a tool for an app, comes on
+            // its own connection, and only a program that runs takes the
+            // rest. The answer to a computer-use request, or to a call, comes
+            // on the request's own connection.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
+            | ToGuest::Tool(_)
             | ToGuest::Input(_)
             | ToGuest::EndOfInput
             | ToGuest::Resize(_)
@@ -384,6 +387,9 @@ pub fn serve(
                 if desktop || calls {
                     serve_mcp(offered, Arc::clone(&context))?;
                 }
+                if desktop && connect.is_some() {
+                    offer(TOOL_PORT, Arc::clone(&context), linux::connect_reserved);
+                }
                 Ok((harness(&start, driver.is_some(), resolved)?, context))
             });
         // Before anything of the agent's starts, and once what it writes in is mounted.
@@ -420,7 +426,7 @@ pub fn serve(
             _ => None,
         };
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
-            offer_exec(Arc::clone(context), connect);
+            offer(EXEC_PORT, Arc::clone(context), connect);
         }
         // The protocol gives a session no terminal.
         match (started, start.terminal, driver) {
@@ -580,15 +586,17 @@ impl Relays {
     }
 }
 
-/// Opens a connection to the host, and runs the first command it asks for
-/// there, or relays the connection it asks for, after opening the next one. The host refuses a connection
-/// only while it holds as many as it can, so a refused one is tried again
-/// [`REFUSED_RETRY`] later. One that can't open for another reason, or that
-/// ends first, takes no command, and offers no more.
-fn offer_exec(context: Arc<Context>, connect: Connect) {
+/// Opens a connection to `port` on the host, and does what it asks for
+/// there, after opening the next one: on [`EXEC_PORT`], it runs a command, or
+/// relays a connection, and on [`TOOL_PORT`], it carries out a tool for an
+/// app. The host refuses a connection only while it holds as many as it can,
+/// so a refused one is tried again [`REFUSED_RETRY`] later. One that can't
+/// open for another reason, or that ends first, takes no request, and offers
+/// no more.
+fn offer(port: u32, context: Arc<Context>, connect: Connect) {
     thread::spawn(move || {
         let mut channel = loop {
-            match connect(EXEC_PORT) {
+            match connect(port) {
                 Ok(channel) => break channel,
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
                     #[expect(
@@ -600,15 +608,17 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
                 Err(_) => return,
             }
         };
-        let request = ToGuest::read(&mut channel);
-        if !matches!(request, Ok(Some(ToGuest::Exec(_) | ToGuest::Connect(_)))) {
+        let Ok(Some(request)) = ToGuest::read(&mut channel) else {
             return;
-        }
-        offer_exec(Arc::clone(&context), connect);
+        };
+        offer(port, Arc::clone(&context), connect);
         // A host that hung up has nobody left to tell.
         let _ = match request {
-            Ok(Some(ToGuest::Exec(exec))) => run_exec(&exec, &context, &mut channel),
-            Ok(Some(ToGuest::Connect(port))) => relay(port, &mut channel, &context.relays),
+            ToGuest::Exec(exec) => run_exec(&exec, &context, &mut channel),
+            ToGuest::Connect(port) => relay(port, &mut channel, &context.relays),
+            ToGuest::Tool(tool) => {
+                mcp::answer_app(&tool, &mut channel, &|command| launch(command, &context))
+            }
             _ => Ok(()),
         };
     });
@@ -1081,7 +1091,7 @@ pub fn accessible_chromium(root: &Path) -> io::Result<()> {
 /// beside the harness.
 fn serve_mcp(offered: mcp::Offered, context: Arc<Context>) -> Result<(), String> {
     mcp::start(offered, move |tool| {
-        mcp::carry_out(tool, &|command| launch(command, &context))
+        mcp::carry_out(tool, &|command| launch(command, &context), || true)
     })
     .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }

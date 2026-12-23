@@ -133,7 +133,7 @@ use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -804,6 +804,10 @@ fn run_agent(
     let opened = File::open(&dir).map_err(fail(&format!("can't open {}", dir.display())))?;
     let socket_name = runs::socket_name(&run.name);
     let socket = runs::short_path(&opened, &socket_name);
+    // What connects to the run looks in the store, because an app can start
+    // `ap mcp` without your `XDG_RUNTIME_DIR`. So the socket has a link there.
+    let in_store = runs::runtime_dir(None, root);
+    let link = in_store.join(&socket_name);
     // The cleanup process starts before the socket exists, so that it
     // removes the socket however this process ends. The name is the run's
     // alone, so there's no other socket it could remove.
@@ -816,6 +820,7 @@ fn run_agent(
     cleanup
         .arg0(runs::CLEANUP)
         .arg(dir.join(&socket_name))
+        .arg(&link)
         .args(&run_states.0)
         .stdin(lifeline)
         .stdout(Stdio::null())
@@ -824,6 +829,18 @@ fn run_agent(
         .spawn()
         .map_err(fail("can't start the run's cleanup"))?;
     let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
+    if dir != in_store {
+        (DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&in_store))
+        .and_then(|()| match symlink(dir.join(&socket_name), &link) {
+            // Both paths lead to one directory, which has the socket.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            linked => linked,
+        })
+        .map_err(fail("can't link the run's socket"))?;
+    }
     // What the run's other processes say shows through this process. Dropped
     // after each of their sockets, however this ends, it shows what they said
     // before this process says why the run failed.
@@ -960,6 +977,7 @@ fn run_agent(
         Arc::clone(&writer),
         terminal.map(|size| (Arc::clone(&keys), size)),
         share_with_attach(name, os, screens),
+        has_desktop("ap mcp", name, os),
     );
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
     // and its URL is printed before your terminal is in raw mode.
@@ -1298,14 +1316,10 @@ fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, 
 /// `os`, which has no desktop.
 fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
     let Some(screens) = screens else {
-        let refused = match os {
+        let refused = match has_desktop("ap attach --gui", agent, os) {
             // No window opens on macOS yet.
-            Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
-            Os::Minimal | Os::Standard => format!(
-                "`ap attach --gui` needs `OS {}`, and agent {agent} has `OS {}`",
-                Os::Desktop.name(),
-                os.name()
-            ),
+            Ok(()) => "`ap attach --gui` is not built yet".to_owned(),
+            Err(refused) => refused,
         };
         return Box::new(move || Err(refused.clone()));
     };
@@ -1313,6 +1327,19 @@ fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::Sha
         let shared = screens.screen().map(<[OwnedFd; 2]>::from);
         shared.map_err(|error| format!("can't share the desktop's screen: {error}"))
     })
+}
+
+/// Why `command` can't use the desktop of the agent `agent`, if it can't:
+/// the agent has the tier `os`, which has no desktop.
+fn has_desktop(command: &str, agent: &str, os: Os) -> Result<(), String> {
+    match os {
+        Os::Desktop => Ok(()),
+        Os::Minimal | Os::Standard => Err(format!(
+            "`{command}` needs `OS {}`, and agent {agent} has `OS {}`",
+            Os::Desktop.name(),
+            os.name()
+        )),
+    }
 }
 
 /// Opens a window that shows `screen`, titled with the agent's name and the
@@ -4863,6 +4890,7 @@ mod tests {
                     Arc::new(Mutex::new(dummy_a)),
                     None,
                     share_with_attach("helper", Os::Minimal, None),
+                    has_desktop("ap mcp", "helper", Os::Minimal),
                 );
                 let mut log_file = File::options()
                     .create(true)

@@ -1,6 +1,6 @@
 //! The real system calls.
 
-use crate::protocol::Size;
+use crate::protocol::{Size, is_reserved};
 use crate::{MOUNTS, Mount, System, net, root, share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{
@@ -16,6 +16,7 @@ use std::os::unix::fs::{self as unix_fs, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -191,6 +192,8 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
+    #[link_name = "bind"]
+    fn bind_socket(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -769,22 +772,61 @@ pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
 /// Connects to `port` on the host over vsock. The connection is
 /// close-on-exec, so no program that this process starts holds it.
 pub fn connect_to_host(port: u32) -> io::Result<File> {
+    connect_from(vsock()?, port)
+}
+
+/// Connects the vsock socket `stream` to `port` on the host.
+fn connect_from(stream: File, port: u32) -> io::Result<File> {
+    let (address, length) = vsock_address(HOST_CID, port);
+    // SAFETY: `address` outlives the call, and `length` is its size.
+    checked(unsafe { connect(stream.as_raw_fd(), &address, length) })?;
+    Ok(stream)
+}
+
+/// Connects to `port` on the host as [`connect_to_host`] does, but from a
+/// port that [`is_reserved`], so that the host can tell this connection from
+/// the agent's. It fails for a process that isn't root.
+pub fn connect_reserved(port: u32) -> io::Result<File> {
+    /// Each connection takes the port after the last one's, so that none
+    /// takes a port whose last connection the host may still hold.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const ANY_CID: u32 = u32::MAX;
+    const RESERVED: u32 = 1023;
+    const { assert!(is_reserved(RESERVED) && !is_reserved(RESERVED + 1)) };
+    let stream = vsock()?;
+    let mut taken = Ok(());
+    for _ in 0..RESERVED {
+        let from = 1 + NEXT.fetch_add(1, Ordering::Relaxed) % RESERVED;
+        let (address, length) = vsock_address(ANY_CID, from);
+        // SAFETY: `address` outlives the call, and `length` is its size.
+        taken = checked(unsafe { bind_socket(stream.as_raw_fd(), &address, length) }).map(drop);
+        if !matches!(&taken, Err(error) if error.kind() == io::ErrorKind::AddrInUse) {
+            break;
+        }
+    }
+    taken?;
+    connect_from(stream, port)
+}
+
+/// A new vsock socket, which is close-on-exec.
+fn vsock() -> io::Result<File> {
     // SAFETY: this call takes no pointers.
     let fd = checked(unsafe { socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0) })?;
     // SAFETY: `socket` returned a new descriptor that nothing else owns.
-    let stream = unsafe { File::from_raw_fd(fd) };
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// The vsock address of `port` of the machine `cid`, and its size.
+fn vsock_address(cid: u32, port: u32) -> (VsockAddress, u32) {
     let address = VsockAddress {
         family: AF_VSOCK as u16,
         reserved: 0,
         port,
-        cid: HOST_CID,
+        cid,
         flags: 0,
         zero: [0; 3],
     };
-    let length = size_of::<VsockAddress>() as u32;
-    // SAFETY: `address` outlives the call, and `length` is its size.
-    checked(unsafe { connect(fd, &address, length) })?;
-    Ok(stream)
+    (address, size_of::<VsockAddress>() as u32)
 }
 
 /// Opens a new terminal of this size. Returns its controlling side, which

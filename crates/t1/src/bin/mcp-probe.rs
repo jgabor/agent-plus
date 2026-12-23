@@ -138,6 +138,17 @@
 //! `harness` and what it noted, and the two lines from [`FIFO`], sorted,
 //! each line ending in a newline.
 //!
+//! With `drags` as its argument, it opens the keyboard and the pointer, and
+//! prints `beside` and a newline, at which the check asks for drags as an
+//! app does. Then it calls `drag` 3 times, from 1 and 1 to 1 and 2, and
+//! prints the first 36 reports as `events`, as above.
+//!
+//! With `pose` as its argument, it connects to the port that the init takes
+//! the tools of apps from, as [`TOOL_PORT`] says: first from a port that
+//! only root may take, and then from any other. It prints `reserved` and
+//! the error's kind, then `other` and `closed` if the host took nothing from
+//! it, or `open` if it did.
+//!
 //! With `descriptors-of` and a name as its arguments, it writes the name and
 //! what its descriptors above 2 are to [`FIFO`], as one line.
 
@@ -146,10 +157,13 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
+use guest::linux::{connect_reserved, connect_to_host, readable_within};
 use guest::mcp::PORT;
+use guest::protocol::TOOL_PORT;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
@@ -804,6 +818,40 @@ fn descriptors() -> Vec<u8> {
         .into_bytes()
 }
 
+/// Drags beside the drags of apps, as the module says, and returns the
+/// events of them all.
+fn drags() -> Vec<u8> {
+    // Each drag moves, presses, moves, and releases.
+    const REPORTS: usize = 9 * 4;
+    let devices = Devices::open().unwrap();
+    let reading = thread::spawn(move || devices.read(REPORTS));
+    io::stdout().write_all(b"beside\n").unwrap();
+    for _ in 0..3 {
+        ask(&call("drag", r#"{"x":1,"y":1,"to_x":1,"to_y":2}"#));
+    }
+    framed("events", reading.join().unwrap().unwrap().as_bytes())
+}
+
+/// Tries to take the init's place for an app, as the module says, and
+/// returns what it prints.
+fn pose() -> String {
+    let reserved = match connect_reserved(TOOL_PORT) {
+        Ok(_) => "connected".to_owned(),
+        Err(error) => format!("{:?}", error.kind()),
+    };
+    // The host sends nothing before an app asks for a tool, so a connection
+    // that it takes stays quiet, and one that it doesn't ends.
+    let other = connect_to_host(TOOL_PORT).and_then(|host| {
+        // Far past the time a reset takes.
+        readable_within(host.as_fd(), 10_000)
+    });
+    let other = match other {
+        Ok(false) => "open",
+        _ => "closed",
+    };
+    format!("reserved {reserved}\nother {other}\n")
+}
+
 /// What each of this process's descriptors above 2 is, each after a space,
 /// as its number, `=`, and then `vsock:` and the host's port it connects
 /// to for a vsock socket, or `vsock` once it has no peer, `socket:` and the
@@ -924,6 +972,14 @@ fn main() {
     }
     if argument == "descriptors" {
         io::stdout().write_all(&descriptors()).unwrap();
+        return;
+    }
+    if argument == "drags" {
+        io::stdout().write_all(&drags()).unwrap();
+        return;
+    }
+    if argument == "pose" {
+        io::stdout().write_all(pose().as_bytes()).unwrap();
         return;
     }
     if argument == "spawn" {

@@ -14,6 +14,10 @@
 //! handling, protocol version negotiation, tool lists, argument validation,
 //! and `batch` live in [`mcp`].
 //!
+//! `ap mcp` serves the desktop's tools to an app on the host, with the same
+//! [`mcp`], and asks the init for each one, which [`answer_app`] carries out
+//! as it does the agent's own.
+//!
 //! Any program in the guest can send it anything, so the reader is strict
 //! and bounded. A request is an HTTP/1.1 `POST` to [`PATH`], with a head of
 //! at most [`MAX_HEAD`] bytes, and a JSON body of at most [`MAX_BODY`] bytes
@@ -33,10 +37,11 @@
 use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
-    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_PROMPT,
-    MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
+    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_OUTPUT,
+    MAX_PROMPT, MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::ffi::c_int;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsFd;
@@ -49,6 +54,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use crate::protocol::Tool;
 pub use mcp::{NAME, Offered};
 
 const _: () = assert!(mcp::MAX_TEXT == MAX_TEXT);
@@ -97,20 +103,6 @@ const TYPE_WAIT: Duration = Duration::from_secs(300);
 const ENDED_CHECK: c_int = 50;
 /// The most header fields a request may have.
 const HEADERS: usize = 32;
-
-/// What a tool asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Tool {
-    /// A pixel-level tool, which the host carries out.
-    Host(Computer),
-    /// One of the compositor's own tools, which the compositor answers.
-    Compositor(ToCompositor),
-    /// Starts the program that the first argument names, with the rest as
-    /// its arguments, and waits for its first window.
-    Launch(Vec<String>),
-    /// Calls an agent, through the host.
-    Call(Call),
-}
 
 /// What became of a tool that was carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,7 +527,8 @@ fn guest_button(button: mcp::Button) -> Button {
     }
 }
 
-fn guest_tool(tool: &mcp::Tool) -> Tool {
+/// What `tool` asks the guest for.
+pub fn guest_tool(tool: &mcp::Tool) -> Tool {
     match tool {
         mcp::Tool::Screenshot => Tool::Host(Computer::Screenshot),
         mcp::Tool::PointerMove(at) => Tool::Host(Computer::PointerMove(guest_point(*at))),
@@ -602,7 +595,8 @@ fn mcp_window(window: Window) -> mcp::Window {
     }
 }
 
-fn mcp_carried(carried: Carried) -> mcp::Carried {
+/// What became of a tool, as [`mcp`] tells a client of it.
+pub fn mcp_carried(carried: Carried) -> mcp::Carried {
     match carried {
         Carried::Png(png) => mcp::Carried::Png(png),
         Carried::Windows(windows) => {
@@ -628,7 +622,14 @@ fn mcp_carried(carried: Carried) -> mcp::Carried {
 /// compositor says which window it opened first, unless the program, and
 /// every process in its group, ends before the compositor answers. It runs
 /// as root, as the init does, because the compositor answers only root.
-pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
+///
+/// The pixel-level tools of the agent and of each app run one at a time, and
+/// one that is no longer `wanted` when its turn comes does nothing.
+pub fn carry_out(
+    tool: &Tool,
+    launch: Launch,
+    wanted: impl FnOnce() -> bool,
+) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => {
             // A compositor that can't start says why itself, and the host
@@ -638,7 +639,10 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
             // long the compositor types.
             static ONE: Mutex<()> = Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-            ask_host(request)
+            match wanted() {
+                true => ask_host(request),
+                false => Err("the call was cancelled".to_owned()),
+            }
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
         Tool::Call(call) => {
@@ -661,6 +665,64 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
             ask_compositor(&ToCompositor::Launched(group), ended)
         }
     }
+}
+
+/// Carries out `tool` for an app on the host, which asked for it on `host`,
+/// and answers it there, as [`read_answer`] reads the answer. An app that
+/// cancels a call hangs up on it.
+pub fn answer_app(tool: &Tool, host: &mut File, launch: Launch) -> Result<(), ProtocolError> {
+    // The host sends nothing after the tool, so all that is left to read is
+    // the end.
+    let wanted = || !linux::readable_within(host.as_fd(), 0).unwrap_or(true);
+    let carried = carry_out(tool, launch, wanted);
+    let mut answer = Vec::new();
+    write_answer(carried, &mut answer)?;
+    for part in answer.chunks(MAX_OUTPUT) {
+        ToHost::Stdout(part.to_vec()).write(host)?;
+    }
+    ToHost::Exited(0).write(host)
+}
+
+/// Writes what became of a tool to `answer`, as [`read_answer`] reads it. A
+/// call of an agent has no such answer.
+pub fn write_answer(
+    carried: Result<Carried, String>,
+    answer: &mut impl Write,
+) -> Result<(), ProtocolError> {
+    let end = |settled| match settled {
+        true => FromCompositor::Done,
+        false => FromCompositor::Unsettled,
+    };
+    let (parts, end): (Vec<FromCompositor>, _) = match carried {
+        Ok(Carried::Png(png)) => {
+            let parts = png.chunks(MAX_OUTPUT);
+            let parts = parts.map(|part| FromCompositor::Png(part.to_vec()));
+            (parts.collect(), end(true))
+        }
+        Ok(Carried::Tree(tree)) => {
+            let parts = tree.as_bytes().chunks(MAX_OUTPUT);
+            let parts = parts.map(|part| FromCompositor::Tree(part.to_vec()));
+            (parts.collect(), end(true))
+        }
+        Ok(Carried::Windows(windows)) => {
+            let windows = windows.into_iter().map(FromCompositor::Window);
+            (windows.collect(), end(true))
+        }
+        Ok(Carried::Opened { window, settled }) => {
+            (vec![FromCompositor::Opened(window)], end(settled))
+        }
+        Ok(Carried::Settled) => (Vec::new(), end(true)),
+        Ok(Carried::Unsettled) => (Vec::new(), end(false)),
+        Ok(Carried::Agents(_) | Carried::Turn { .. } | Carried::Stopped) => {
+            return Err(ProtocolError::Malformed);
+        }
+        Err(reason) => {
+            let mut reason = reason.into_bytes();
+            reason.truncate(MAX_OUTPUT);
+            (Vec::new(), FromCompositor::Refused(reason))
+        }
+    };
+    (parts.iter().chain([&end])).try_for_each(|part| part.write(answer))
 }
 
 /// Asks the host to carry out `request`, on a connection of its own to
@@ -786,77 +848,117 @@ impl Read for Until<'_> {
     }
 }
 
-/// Reads the compositor's answer to `request` from `answer`. The compositor
-/// runs as `agent`, so this takes only what answers `request`: for
-/// [`ToCompositor::Windows`], at most [`MAX_WINDOWS`] windows, then
-/// [`FromCompositor::Done`], for [`ToCompositor::Capture`], a PNG of at
-/// most [`MAX_PNG`] bytes, then [`FromCompositor::Done`], for
-/// [`ToCompositor::UiTree`], from 1 to [`MAX_TREE`] bytes of UTF-8, then
-/// [`FromCompositor::Done`], for [`ToCompositor::Launched`], one
-/// [`FromCompositor::Opened`], and for it and each request that changes a
-/// window, acts on one, or types, then [`FromCompositor::Done`] or
-/// [`FromCompositor::Unsettled`]. A refusal is the compositor's reason.
+/// Reads the compositor's answer to `request` from `answer`, as
+/// [`read_answer`] says. The compositor runs as `agent`.
 pub fn compositor_answer(
     answer: &mut impl Read,
     request: &ToCompositor,
 ) -> Result<Carried, String> {
+    read_answer(answer, Takes::of(request), "the compositor")
+}
+
+/// Reads the guest's answer to the app's `tool` from `answer`, on the host,
+/// as [`read_answer`] says.
+pub fn app_answer(answer: &mut impl Read, tool: &Tool) -> Result<Carried, String> {
+    let takes = match tool {
+        Tool::Host(Computer::Screenshot) => Takes::Png,
+        Tool::Host(_) => Takes::Settled,
+        Tool::Launch(_) => Takes::Opened,
+        Tool::Compositor(request) => Takes::of(request),
+        Tool::Call(_) => return Err("an app calls no agent".to_owned()),
+    };
+    read_answer(answer, takes, "the run")
+}
+
+/// What answers a request.
+#[derive(Clone, Copy)]
+enum Takes {
+    Windows,
+    Png,
+    Tree,
+    /// The window that opened, and whether the screen settled.
+    Opened,
+    /// Only whether the screen settled.
+    Settled,
+}
+
+impl Takes {
+    /// What answers `request`.
+    fn of(request: &ToCompositor) -> Takes {
+        match request {
+            ToCompositor::Windows => Takes::Windows,
+            ToCompositor::Capture(_) => Takes::Png,
+            ToCompositor::UiTree(_) => Takes::Tree,
+            ToCompositor::Launched(_) => Takes::Opened,
+            ToCompositor::Focus(_)
+            | ToCompositor::Move { .. }
+            | ToCompositor::Close(_)
+            | ToCompositor::UiAct { .. }
+            | ToCompositor::Type(_)
+            | ToCompositor::Keymap => Takes::Settled,
+        }
+    }
+}
+
+/// Reads the answer of `whose` that `takes` names from `answer`. The agent
+/// may have chosen what is in it, so this takes nothing else: for
+/// [`Takes::Windows`], at most [`MAX_WINDOWS`] windows, then
+/// [`FromCompositor::Done`], for [`Takes::Png`], a PNG of at most
+/// [`MAX_PNG`] bytes, then [`FromCompositor::Done`], for [`Takes::Tree`],
+/// from 1 to [`MAX_TREE`] bytes of UTF-8, then [`FromCompositor::Done`], for
+/// [`Takes::Opened`], one [`FromCompositor::Opened`], and for it and
+/// [`Takes::Settled`], then [`FromCompositor::Done`] or
+/// [`FromCompositor::Unsettled`]. A refusal is the reason that it gives.
+fn read_answer(answer: &mut impl Read, takes: Takes, whose: &str) -> Result<Carried, String> {
     use FromCompositor::{Done, Opened, Png, Refused, Tree, Unsettled};
-    use ToCompositor::{Capture, Close, Focus, Launched, Move, Type, UiAct, UiTree, Windows};
+    let malformed = || format!("{whose}'s answer is malformed");
     let (mut windows, mut bytes, mut opened) = (Vec::new(), Vec::new(), None);
     loop {
-        let settled = match (FromCompositor::read(answer), request) {
-            (Ok(Some(FromCompositor::Window(window))), Windows) if windows.len() < MAX_WINDOWS => {
+        let settled = match (FromCompositor::read(answer), takes) {
+            (Ok(Some(FromCompositor::Window(window))), Takes::Windows)
+                if windows.len() < MAX_WINDOWS =>
+            {
                 windows.push(window);
                 continue;
             }
-            (Ok(Some(Png(part))), Capture(_)) if bytes.len() + part.len() <= MAX_PNG => {
+            (Ok(Some(Png(part))), Takes::Png) if bytes.len() + part.len() <= MAX_PNG => {
                 bytes.extend(part);
                 continue;
             }
-            (Ok(Some(Tree(part))), UiTree(_)) if bytes.len() + part.len() <= MAX_TREE => {
+            (Ok(Some(Tree(part))), Takes::Tree) if bytes.len() + part.len() <= MAX_TREE => {
                 bytes.extend(part);
                 continue;
             }
-            (Ok(Some(Opened(window))), Launched(_)) if opened.is_none() => {
+            (Ok(Some(Opened(window))), Takes::Opened) if opened.is_none() => {
                 opened = Some(window);
                 continue;
             }
-            (Ok(Some(Done)), Windows) => return Ok(Carried::Windows(windows)),
-            (Ok(Some(Done)), Capture(_)) if !bytes.is_empty() => return Ok(Carried::Png(bytes)),
-            (Ok(Some(Done)), UiTree(_)) if !bytes.is_empty() => {
+            (Ok(Some(Done)), Takes::Windows) => return Ok(Carried::Windows(windows)),
+            (Ok(Some(Done)), Takes::Png) if !bytes.is_empty() => return Ok(Carried::Png(bytes)),
+            (Ok(Some(Done)), Takes::Tree) if !bytes.is_empty() => {
                 return String::from_utf8(bytes)
                     .map(Carried::Tree)
-                    .map_err(|_| MALFORMED.to_owned());
+                    .map_err(|_| malformed());
             }
-            (
-                Ok(Some(Done)),
-                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. } | Type(_),
-            ) => true,
-            (
-                Ok(Some(Unsettled)),
-                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. } | Type(_),
-            ) => false,
+            (Ok(Some(Done)), Takes::Opened | Takes::Settled) => true,
+            (Ok(Some(Unsettled)), Takes::Opened | Takes::Settled) => false,
             (Ok(Some(Refused(reason))), _) if opened.is_none() => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
             }
-            (Ok(None), _) => return Err("the compositor ended with no answer".to_owned()),
+            (Ok(None), _) => return Err(format!("{whose} ended with no answer")),
             (Err(crate::protocol::ProtocolError::Io(error)), _) => {
-                return Err(format!("can't read the compositor's answer: {error}"));
+                return Err(format!("can't read {whose}'s answer: {error}"));
             }
-            _ => return Err(MALFORMED.to_owned()),
+            _ => return Err(malformed()),
         };
-        return match (request, opened) {
-            (Launched(_), Some(window)) => Ok(Carried::Opened { window, settled }),
-            (Launched(_), None) => Err(MALFORMED.to_owned()),
+        return match (takes, opened) {
+            (Takes::Opened, Some(window)) => Ok(Carried::Opened { window, settled }),
+            (Takes::Opened, None) => Err(malformed()),
             (_, _) if settled => Ok(Carried::Settled),
             (_, _) => Ok(Carried::Unsettled),
         };
     }
 }
-
-/// What the server says of an answer from the compositor that it doesn't
-/// take.
-const MALFORMED: &str = "the compositor's answer is malformed";
 
 #[cfg(test)]
 mod tests {
@@ -864,6 +966,7 @@ mod tests {
     use acp::Error;
     use extensions::json::{self, Value};
     use std::cell::RefCell;
+    use std::os::fd::OwnedFd;
 
     /// A connection whose client sends `sent`, at most `step` bytes a read,
     /// and whose answers collect in `answered`.
@@ -1058,6 +1161,30 @@ mod tests {
                     .clone()
             })
             .collect()
+    }
+
+    // spec(ap mcp): A pixel-level call that is cancelled before its turn does nothing, and one that has started goes on to its end, so no key or button stays pressed.
+    #[test]
+    fn a_click_whose_app_hung_up_before_its_turn_asks_the_host_for_nothing() {
+        let (mut app, init) = UnixStream::pair().unwrap();
+        app.shutdown(Shutdown::Write).unwrap();
+        let click = Tool::Host(Computer::Click {
+            at: Point { x: 1, y: 1 },
+            button: Button::Left,
+            count: 1,
+        });
+        let mut init = File::from(OwnedFd::from(init));
+        answer_app(&click, &mut init, &|_| panic!("a click launches nothing")).unwrap();
+        drop(init);
+        let mut answer = Vec::new();
+        while let Some(ToHost::Stdout(part)) = ToHost::read(&mut app).unwrap() {
+            answer.extend(part);
+        }
+        // A click that asks the host fails with why it can't reach it.
+        assert_eq!(
+            app_answer(&mut &answer[..], &click),
+            Err("the call was cancelled".to_owned())
+        );
     }
 
     /// The result of calling `tool` with `arguments`, as a model whose agent

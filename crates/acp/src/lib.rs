@@ -71,7 +71,8 @@ pub enum Id {
 }
 
 impl Id {
-    fn read(value: &Value) -> Option<Id> {
+    /// Reads an ID from the JSON that a message carries it as.
+    pub fn read(value: &Value) -> Option<Id> {
         match value {
             Value::Null => Some(Id::Null),
             Value::String(text) => Some(Id::String(text.clone())),

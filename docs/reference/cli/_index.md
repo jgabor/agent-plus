@@ -49,6 +49,7 @@ its arguments and options, what it prints, its exit status, and examples.
 | [`ap secret`](secret.md) | Keep the commands that print your secrets' values |
 | [`ap acp`](acp.md) | Serve an agent to an editor over the Agent Client Protocol |
 | [`ap api`](api.md) | Serve the control API for agents on a local socket |
+| [`ap mcp`](mcp.md) | Let an app on your host drive a running agent's desktop |
 
 ## The machine and `ap` itself
 

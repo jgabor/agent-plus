@@ -71,7 +71,9 @@ pub(super) fn connect(name: &str) -> Result<(Runs, UnixStream), String> {
     if !store::valid_run_name(name) || !runs.active(name).map_err(|error| error.to_string())? {
         return Err(gone());
     }
-    let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
+    // Every run has its socket here, or a link to it. An app can start
+    // `ap mcp` with another `XDG_RUNTIME_DIR` than the run's, or none.
+    let dir = runs::runtime_dir(None, &root);
     // The run can end at any moment, and take its socket with it.
     let opened = File::open(&dir).map_err(|_| gone())?;
     let socket = runs::short_path(&opened, &runs::socket_name(name));

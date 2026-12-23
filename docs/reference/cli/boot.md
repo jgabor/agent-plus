@@ -1,7 +1,7 @@
 ---
 title: ap boot
 description: Boot a bare machine with no agent, to check that VMs work.
-weight: 21
+weight: 22
 params:
   spec: [ap-boot]
 ---

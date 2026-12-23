@@ -281,7 +281,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The next line of `input`, without its line feed, or [`Refusal::TooLong`]
 /// for one longer than [`acp::MAX_MESSAGE`], which is skipped and not kept.
 /// `None` once `input` ends or fails.
-fn read_line(input: &mut impl BufRead) -> Option<Result<Vec<u8>, Refusal>> {
+pub fn read_line(input: &mut impl BufRead) -> Option<Result<Vec<u8>, Refusal>> {
     let mut line = Vec::new();
     let mut long = false;
     loop {

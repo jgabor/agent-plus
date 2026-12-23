@@ -1976,7 +1976,8 @@ pub mod vm {
             code: i32,
             warm: bool,
         },
-        /// The machine started nothing, or couldn't be reached.
+        /// The machine started nothing, couldn't be reached, or had its checks
+        /// turned off as this one ran.
         Refused(String),
         Lost(String),
         OutOfTime,
@@ -2081,7 +2082,11 @@ pub mod vm {
                 };
                 let (word, rest) = said.split_once(' ').unwrap_or((&said, ""));
                 match word {
-                    "refused" => return End::Refused(format!("the second machine is out: {rest}")),
+                    // Checks turned off after the end don't undo it. A build isn't over
+                    // until its disk is the warm one.
+                    "refused" if code.is_none() || (self.mode == "build" && !warm) => {
+                        return End::Refused(format!("the second machine is out: {rest}"));
+                    }
                     "started" => {
                         started = true;
                         limit = Instant::now() + Duration::from_secs(self.seconds);

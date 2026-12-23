@@ -11,7 +11,7 @@
 # it on a fresh disk, which becomes the warm one if the command exits 0. Both
 # say what happens on stderr, on lines that start with <token>:
 #
-#     refused <why>       nothing was started
+#     refused <why>       nothing was started, or the owner stopped it
 #     started             the VM is up, and the command starts
 #     ended <status>      the command ended, which the guest says
 #     used <bytes> <us>   the most memory, and the CPU time, that the VM took

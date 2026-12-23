@@ -1861,7 +1861,10 @@ d="$(dirname "$0")/.."
 host=
 for last; do before=$host; host=$last; done
 case "$before" in
-  user@127.0.0.1) HOME="$d/guest" PATH="$d/guest-bin:$PATH" exec sh -c "$last" ;;
+  user@127.0.0.1)
+    # The guest answers once its VM runs.
+    [ -s "$d/qemu.pid" ] || exit 255
+    HOME="$d/guest" PATH="$d/guest-bin:$PATH" exec sh -c "$last" ;;
   owners-desktop) ;;
   *) echo "not the host: $before" >&2; exit 3 ;;
 esac
@@ -1888,11 +1891,11 @@ const MACHINE: [(&str, &str); 10] = [
     ("df", "echo ' Avail'; echo \"  $(cat \"$d/disk\")\""),
     (
         "ip",
-        "case \"$*\" in\n*route\\ show*) echo 'default via 203.0.113.1 dev lan'; echo '203.0.113.0/24 dev lan' ;;\n*address*) echo '2: wan inet 198.51.100.7/32 scope global wan' ;;\n*) echo \"$*\" >> \"$d/closed\" ;;\nesac",
+        "case \"$*\" in\n*route\\ show*) echo 'default via 203.0.113.1 dev lan'; echo '203.0.113.0/24 dev lan'; echo '0.0.0.0/1 dev vpn' ;;\n*address*) echo '2: wan inet 198.51.100.7/32 scope global wan' ;;\n*) echo \"$*\" >> \"$d/closed\" ;;\nesac",
     ),
     (
         "qemu-system-x86_64",
-        "echo \"$*\" > \"$d/qemu\"; echo $$ > \"$d/qemu.pid\"\ntrap 'exit 0' TERM; sleep 1000 & wait",
+        "echo \"$*\" > \"$d/qemu\"; trap 'exit 0' TERM; sleep 1000 &\necho $$ > \"$d/qemu.pid\"; wait",
     ),
     ("qemu-img", "exit 0"),
     ("zstd", "echo unexpected >&2; exit 3"),
@@ -2125,6 +2128,7 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
         let route = format!("route replace unreachable {network}\n");
         assert!(closed.contains(&route), "{network} is open: {closed}");
     }
+    assert!(!closed.contains("0.0.0.0/1\n"), "{closed}");
 }
 
 #[test]

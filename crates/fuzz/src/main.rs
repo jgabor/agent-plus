@@ -3482,6 +3482,8 @@ const TARGETS: [Target; 54] = [
             // A request whose ID and method come last, and an update.
             r#"{"params":{"path":"/it","content":"%"},"method":"fs/write_text_file","id":2,"jsonrpc":"2.0"}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%"}}}}"#,
+            // A request whose ID leaves an answer no room.
+            r#"{"jsonrpc":"2.0","id":"%","method":"terminal/create"}"#,
         ],
         words: &[
             "%",
@@ -10604,7 +10606,7 @@ mod tests {
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        assert_eq!(passed, [(1, false), (0, false), (0, false)]);
+        assert_eq!(passed, [(1, false), (0, false), (0, false), (0, false)]);
     }
 
     #[test]

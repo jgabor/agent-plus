@@ -38,7 +38,10 @@
 //! passes to the host only a session's update, a permission request, and
 //! the answer to one of the host's prompts, each as the harness wrote it.
 //! It answers every other request from the harness with an error, and drops
-//! everything else that either side sends.
+//! everything else that either side sends. A line from the harness that is
+//! longer than an ACP message never reaches the host: a permission request
+//! is answered as no, any other request with an error, and the rest is
+//! dropped.
 //!
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
@@ -47,10 +50,10 @@ use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::protocol::{ConfigKey, Driver, PassThroughConfig, Servers};
 use acp::{
-    Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, Invalid,
-    MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption,
-    Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason, ToolCall,
-    ToolCallUpdate, TranscriptMeta, TurnUsage, VERSION, Value,
+    Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Envelope, Error, Id,
+    Invalid, MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind, Outcome,
+    PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason,
+    ToolCall, ToolCallUpdate, TranscriptMeta, TurnUsage, VERSION, Value,
 };
 use extensions::json;
 use extensions::plugin::{ANTIGRAVITY_SCHEMA, ROOT};
@@ -467,8 +470,13 @@ impl Drive for PassThrough {
     }
 
     fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
-        let lines = self.lines.split(output);
-        lines.iter().flat_map(|line| self.message(line)).collect()
+        let lines = self.lines.split_checked(output).into_iter();
+        lines
+            .flat_map(|line| match line {
+                Ok(line) => self.message(&line),
+                Err(outline) => refuse_too_long(&outline).into_iter().collect(),
+            })
+            .collect()
     }
 
     fn harness_ended(&mut self) -> Vec<Out> {
@@ -1020,18 +1028,21 @@ fn matches_setting(option: &ConfigOption, key: &ConfigKey) -> bool {
     }
 }
 
-/// A harness's output, cut into lines. A line longer than an ACP message
-/// is skipped, so a driver never holds more than one message's bytes.
+/// A harness's output, cut into lines. Of a line longer than an ACP message
+/// it keeps only the [`Outline`], which is no longer than one, so what a
+/// driver holds of a line has a limit.
 pub(crate) struct Lines {
-    /// The output since its last line feed, or `None` while the rest of a
-    /// line that is too long is skipped.
-    line: Option<Vec<u8>>,
+    /// The output since its last line feed, unless `long` has it.
+    line: Vec<u8>,
+    /// What is kept of the line since that line feed, once it is too long.
+    long: Option<Outline>,
 }
 
 impl Lines {
     pub(crate) fn new() -> Lines {
         Lines {
-            line: Some(Vec::new()),
+            line: Vec::new(),
+            long: None,
         }
     }
 
@@ -1041,26 +1052,141 @@ impl Lines {
     }
 
     /// Each line that `output` ends in stream order, without its line feed:
-    /// `Some(line)` for lines up to [`MAX_MESSAGE`] bytes and `None` at the
-    /// exact position of each discarded oversized line.
-    pub(crate) fn split_checked(&mut self, mut output: &[u8]) -> Vec<Option<Vec<u8>>> {
+    /// `Ok(line)` for lines up to [`MAX_MESSAGE`] bytes, and at the exact
+    /// position of each longer one, `Err` with its outline, as
+    /// [`Outline::end`] gives it.
+    pub(crate) fn split_checked(&mut self, mut output: &[u8]) -> Vec<Result<Vec<u8>, Vec<u8>>> {
         let mut lines = Vec::new();
         while !output.is_empty() {
             let end = output.iter().position(|byte| *byte == b'\n');
             let (part, rest) = output.split_at(end.unwrap_or(output.len()));
-            if let Some(line) = &mut self.line {
-                match line.len() + part.len() > MAX_MESSAGE {
-                    true => self.line = None,
-                    false => line.extend_from_slice(part),
-                }
+            if self.long.is_none() && self.line.len() + part.len() > MAX_MESSAGE {
+                let mut long = Outline::new();
+                long.read(&mem::take(&mut self.line));
+                self.long = Some(long);
+            }
+            match &mut self.long {
+                Some(long) => long.read(part),
+                None => self.line.extend_from_slice(part),
             }
             output = rest;
             if let Some((_, rest)) = output.split_first() {
                 output = rest;
-                lines.push(self.line.replace(Vec::new()));
+                lines.push(match self.long.take() {
+                    Some(long) => Err(long.end()),
+                    None => Ok(mem::take(&mut self.line)),
+                });
             }
         }
         lines
+    }
+}
+
+/// The members that say whether a message is a request, and which one.
+const OUTLINED: [&str; 3] = ["jsonrpc", "id", "method"];
+
+/// What a line longer than [`MAX_MESSAGE`] asks, read as the line comes: the
+/// message with only its [`OUTLINED`] members. It doesn't check that the rest
+/// of the line is JSON.
+struct Outline {
+    /// How many objects and arrays the next byte is in.
+    depth: usize,
+    /// Whether the next byte is in a string, and whether a `\` escapes it.
+    quoted: bool,
+    escaped: bool,
+    /// Which of the message's outlined members the next byte is in, once its
+    /// name has ended.
+    member: Option<&'static str>,
+    /// What has come of the name or the value that the next byte is in,
+    /// without what an object or array holds, or `None` once that is too
+    /// long to keep.
+    token: Option<Vec<u8>>,
+    /// The outlined members that have ended, each after a `{` or a `,`.
+    kept: Vec<u8>,
+}
+
+impl Outline {
+    fn new() -> Outline {
+        Outline {
+            depth: 0,
+            quoted: false,
+            escaped: false,
+            member: None,
+            token: Some(Vec::new()),
+            kept: Vec::new(),
+        }
+    }
+
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match byte {
+                _ if self.quoted => {
+                    self.quoted = self.escaped || byte != b'"';
+                    self.escaped = !self.escaped && byte == b'\\';
+                    self.keep(byte);
+                }
+                b'"' => {
+                    self.quoted = true;
+                    self.keep(byte);
+                }
+                b'{' | b'[' => self.depth += 1,
+                b'}' | b']' => {
+                    self.end_member();
+                    self.depth = self.depth.saturating_sub(1);
+                }
+                b',' => self.end_member(),
+                b':' if self.depth == 1 => {
+                    let name = self.token.replace(Vec::new());
+                    let name = name.and_then(|name| json::parse(str::from_utf8(&name).ok()?));
+                    let name = name.as_ref().and_then(Value::as_str);
+                    self.member = OUTLINED.into_iter().find(|member| name == Some(*member));
+                }
+                b' ' | b'\t' | b'\r' => {}
+                _ => self.keep(byte),
+            }
+        }
+    }
+
+    /// Adds `byte` to the token, if it is the message's own.
+    fn keep(&mut self, byte: u8) {
+        if self.depth == 1
+            && let Some(token) = &mut self.token
+        {
+            match self.kept.len() + token.len() < MAX_MESSAGE {
+                true => token.push(byte),
+                false => self.token = None,
+            }
+        }
+    }
+
+    /// Ends the message's own member that the last byte was in, if it was in
+    /// one. An ID too long to keep is too long to answer, so it is left out,
+    /// and a method too long to keep is one that nobody knows, so it is as
+    /// good as an empty one.
+    fn end_member(&mut self) {
+        if self.depth != 1 {
+            return;
+        }
+        let value = match (self.member.take(), self.token.replace(Vec::new())) {
+            (Some(member), Some(value)) => Some((member, value)),
+            (Some("method"), None) => Some(("method", b"\"\"".to_vec())),
+            _ => None,
+        };
+        if let Some((member, value)) = value {
+            self.kept.push(match self.kept.is_empty() {
+                true => b'{',
+                false => b',',
+            });
+            self.kept.extend(format!("\"{member}\":").bytes());
+            self.kept.extend(value);
+        }
+    }
+
+    /// The outline, once the line has ended. It isn't a message if the line
+    /// isn't one.
+    fn end(mut self) -> Vec<u8> {
+        self.kept.push(b'}');
+        self.kept
     }
 }
 
@@ -1094,6 +1220,26 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
         id,
         result: Err(error),
     }
+}
+
+/// What answers a message from the harness that is too long to read, whose
+/// [`Outline`] is `outline`, if it is a request: a no to a permission
+/// request, as SPEC.md's `Messages` says, and an error to any other.
+fn refuse_too_long(outline: &[u8]) -> Option<Out> {
+    let message = json::object(outline, MAX_MESSAGE).ok()?;
+    let Envelope::Request { id, method, .. } = Envelope::read(message).ok()? else {
+        return None;
+    };
+    to_harness(&match method == Method::RequestPermission.name() {
+        true => Message::Response {
+            id,
+            result: Ok(Answer::RequestPermission(Outcome::Cancelled).value()),
+        },
+        false => {
+            let why = format!("a message is at most {MAX_MESSAGE} bytes");
+            refusal(id, Error::INVALID_REQUEST, &why)
+        }
+    })
 }
 
 /// Builds a JSON-RPC error response for an unexpected incoming request or

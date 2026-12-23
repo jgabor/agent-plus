@@ -5,6 +5,8 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -189,6 +191,33 @@ pub fn locked(path: &Path) -> bool {
         Err(TryLockError::WouldBlock) => true,
         Err(TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
     }
+}
+
+/// Returns once a process waits for the lock that this one holds on the file at
+/// `path`. The kernel then keeps it there until this process lets the lock go.
+/// Only Linux lists the requests that wait, in `/proc/locks`, each below the
+/// lock it waits for and with its number.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn wait_for_a_waiter(path: &Path) {
+    let inode = format!(":{}", fs::metadata(path).unwrap().ino());
+    let holder = std::process::id().to_string();
+    let why = format!("nothing waited for the lock on {}", path.display());
+    wait_until(&why, || {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        let mut held = None;
+        locks.lines().any(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words[..] {
+                [number, "->", _, _, _, _, file, ..] => held == Some((number, file)),
+                [number, _, _, _, by, file, ..] if by == holder && file.ends_with(&inode) => {
+                    held = Some((number, file));
+                    false
+                }
+                _ => false,
+            }
+        })
+    });
 }
 
 /// Returns once `ready` is true, or fails the test with `why` at the limit.

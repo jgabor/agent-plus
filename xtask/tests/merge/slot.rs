@@ -224,12 +224,8 @@ fn a_merge_waits_for_the_merge_slot() {
             Err(_) => panic!("it never said that it waits: {heard:?}"),
         }
     }
-    // It says so before it waits, so give it time to go on if it didn't wait.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2281 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(500));
+    // It says so before it waits.
+    common::wait_for_a_waiter(&repo.root.join(".git/xtask/merge.lock"));
     let calls = repo.calls();
     assert!(!calls.contains("refs/remotes/origin/"), "{calls}");
     let tree = format!("{}/xtask-merge-", repo.temp.display());

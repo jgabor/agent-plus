@@ -541,10 +541,7 @@ impl Refresh<'_> {
             Err(_) => {}
         }
         let why = format!("it waits for the owner: {why}");
-        if self.end(handed, Some(LAND_NEEDED), &why) {
-            // The owner can have armed it already.
-            self.done.remove(&number);
-        }
+        self.end(handed, Some(LAND_NEEDED), &why);
         Ok(())
     }
 

@@ -488,8 +488,23 @@ directory) and writes an image into the local store.
   adds a `MODEL` line, it writes `LOCK 1` as the first line; when it
   encounters an unsupported `LOCK <n>`, an unknown record, or a malformed
   record, it leaves `Agentfile.lock` unchanged, reports the error on standard
-  error, and continues running. A lockfile from before `ap` recorded the OS
-  image gets the one `ap` pins.
+  error, and continues running. For each file that the harness is installed
+  from, and for each layer of the OS image, the lockfile records a digest for
+  x86_64 and one for arm64, whichever your host is. <!-- waived: summary -->So
+  a lockfile that has both pins a build on Linux and on a Mac. `ap build`
+  downloads the harness and the OS image for its own architecture only. The
+  other architecture's digests are part of no layer's key. A lockfile that has
+  a digest for only one architecture gets the other's at the next build, for
+  the version it records, and keeps the one it has. When a build has no digest
+  for its own architecture and can't get one, as when the harness's publisher
+  has no file for it, the build fails, and says which file and which
+  architecture. When that file is a layer of the OS image, and `ap` pins a
+  version with a digest for that architecture, the error says to run
+  `ap update`. When a build can't get the other architecture's digest, it goes
+  on without it, and prints nothing about it. Apart from the harness's own
+  program, a file that a release publishes for neither architecture, such as
+  bubblewrap in an older Codex release, needs no digest.
+  A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that
   records an OS image older than the oldest one `ap` builds with, and says to
@@ -567,6 +582,11 @@ directory) and writes an image into the local store.
   `ap run` resumes, the run goes on from where it was.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
+- **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
+  when it wakes. The time that a Mac sleeps doesn't count toward a run's 24
+  hours. Within 5 seconds of when a Mac wakes, the guest's clock agrees with
+  your host's again, to within a second. Time that `ap run` is suspended doesn't
+  count toward the 5 seconds. `ap` doesn't keep a Mac awake.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, `--record=<path>`, and
   `--approve=<file>`. Of these, only `-p`, `--share`, and `--network` change
@@ -643,10 +663,11 @@ directory) and writes an image into the local store.
   starts to ask to open a URL, and hasn't finished asking 5 seconds later, is
   refused, so it blocks other requests to open one for 5 seconds at most. On
   yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as
-  its one argument and no shell. When `ap run` has no terminal, it opens
-  nothing. A headless run opens nothing either, because it reads none of your
-  keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
-  (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
+  its one argument and no shell. On macOS, the opener is `open`. When `ap run`
+  has no terminal, it opens nothing. A headless run opens nothing either,
+  because it reads none of your keys. <!-- waived: vendor -->Sign-in pages
+  often redirect to a local callback (`http://localhost:<port>` or
+  `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in
   page and an MCP server's OAuth page do, `ap` binds that callback
   port on the host's `127.0.0.1` and forwards one connection into the
@@ -5439,10 +5460,20 @@ The first `ap build` of this Agentfile asks you to approve its grants.
 | Host | Status | Requirement |
 |---|---|---|
 | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
-| macOS on Apple Silicon | v0.1.0 | Hypervisor.framework |
+| macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
 | Linux arm64 | next | Read and write access to `/dev/kvm` |
 | Windows x86_64 | next | Windows Hypervisor Platform enabled |
 | macOS on Intel | not planned | |
+
+<!-- waived: why -->
+macOS 15 is the first with an interrupt controller for arm64 guests in
+Hypervisor.framework.
+
+<!-- waived: vendor -->
+macOS lets `ap` start a VM only when its code signature, which can be an ad hoc
+one, has the `com.apple.security.hypervisor` entitlement. Without it, a command
+that starts a VM fails, and the error names the entitlement, and `codesign` as
+the program that adds it.
 
 On Linux, `ap run --gui` and `ap attach --gui` need a Wayland session (see
 [Run](#run)).

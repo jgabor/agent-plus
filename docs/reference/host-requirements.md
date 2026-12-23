@@ -15,7 +15,7 @@ walks through the same checks as you set up.
 | Host | Status | Needs |
 |---|---|---|
 | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
-| macOS on Apple Silicon | v0.1.0 | Hypervisor.framework |
+| macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
 | Linux arm64 | next | Read and write access to `/dev/kvm` |
 | Windows x86_64 | next | Windows Hypervisor Platform turned on |
 | macOS on Intel | not planned | |
@@ -32,6 +32,34 @@ test -r /dev/kvm && test -w /dev/kvm && echo ok
 The guest's CPU architecture is always the host's, so an x86_64 host runs
 x86_64 agents, and an arm64 host runs arm64 agents. Debian builds the same
 packages for both.
+
+## macOS
+
+`ap` runs its VMs with Hypervisor.framework, which is part of macOS. macOS 15
+is the first version whose framework has an interrupt controller for arm64
+guests, so older ones can't run `ap`'s VMs. This prints your version:
+
+```sh
+sw_vers -productVersion
+```
+
+macOS lets `ap` start a VM only when its code signature has the
+`com.apple.security.hypervisor` entitlement. The signature can be an ad hoc
+one, which takes no Apple account. Without the entitlement, a command that
+starts a VM fails, and says that `codesign` adds it. This shows the
+entitlements of the `ap` on your `PATH`:
+
+```sh
+codesign --display --entitlements - "$(command -v ap)"
+```
+
+When a Mac sleeps, its runs pause, and they go on when it wakes. `ap` doesn't
+keep a Mac awake. To keep yours from idling to sleep during a long run, start
+the run with macOS's own `caffeinate`:
+
+```sh
+caffeinate -i ap run my-agent
+```
 
 ## CPU
 

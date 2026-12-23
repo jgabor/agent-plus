@@ -60,6 +60,7 @@ fn errors_of(text: &str) -> Vec<Error> {
 
 // spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
 // spec(Paths): Host paths appear in text paths, `ADD`, `SHARE`, and local sources.
+// spec(ADD): A `<src>` outside the build context is a [grant](#grants).
 #[test]
 fn host_paths_outside_the_context_are_grants() {
     let grants = grants_of(
@@ -166,6 +167,7 @@ fn a_secret_named_twice_is_one_grant_with_the_widest_access() {
 }
 
 // spec(Grants): | Host environment variables | `$NAME` in `ENV` values |
+// spec(ENV): Reading a host variable is a [grant](#grants).
 #[test]
 fn variables_in_env_values_are_grants() {
     let grants = grants_of(

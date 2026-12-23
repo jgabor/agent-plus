@@ -6,12 +6,12 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use rustls::{ServerConnection, StreamOwned};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 /// Who a server lets fetch.
 #[derive(Clone, Copy)]
@@ -44,10 +44,10 @@ pub struct GitServer {
 }
 
 impl GitServer {
-    /// Serves the repositories under `root` to those `access` lets fetch.
-    /// The file `gitconfig` there, if any, configures the server's git.
-    pub fn start(root: &Path, access: Access) -> GitServer {
-        let config = super::tls_config();
+    /// Serves the repositories under `root` to those `access` lets fetch,
+    /// with the certificate in `config`. The file `gitconfig` there, if any,
+    /// configures the server's git.
+    pub fn start(root: &Path, access: Access, config: Arc<ServerConfig>) -> GitServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -82,14 +82,6 @@ impl GitServer {
     pub fn authorizations(&self) -> Vec<Option<String>> {
         self.requests.lock().unwrap().clone()
     }
-}
-
-/// Writes the certificate the server presents into `dir`, and returns the
-/// file, for `GIT_SSL_CAINFO`.
-pub fn certificate(dir: &Path) -> PathBuf {
-    let file = dir.join("git-server.pem");
-    std::fs::write(&file, super::CERT).unwrap();
-    file
 }
 
 /// Answers each request on one connection, until the client closes it.

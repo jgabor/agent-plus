@@ -13,11 +13,13 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -26,7 +28,8 @@ use ap::boot::{self, Guest, Layer, Report};
 use ap::{fetch, lock};
 use guest::protocol::ToGuest;
 use store::{Agents, Layers};
-use t1::{guest_binary, kernel, os};
+use t1::scratch::{Run, Scratch};
+use t1::{guest_binary, kernel, os, sha256};
 use vmm::deadline::Deadline;
 
 /// A guard against a hang, far past the few seconds a boot of the
@@ -326,6 +329,229 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
         ] {
             assert!(!package.starts_with(bootish), "{package}");
         }
+    }
+}
+
+/// The version of Rust that a project asks for, which no image has.
+const OTHER_RUST: &str = "1.42.0";
+const RUST_TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Makes in `root` what Rust's server has for the version [`OTHER_RUST`]: the
+/// channel's manifest, and a `rustc` that is a script. rustup asks for both
+/// by the paths of `static.rust-lang.org`, and checks their digests.
+fn other_rust(root: &Path) {
+    let dist = root.join("dist");
+    let package = format!("rustc-{OTHER_RUST}-{RUST_TARGET}");
+    let files = root.join(&package);
+    fs::create_dir_all(files.join("rustc/bin")).unwrap();
+    fs::create_dir_all(&dist).unwrap();
+    for (path, text) in [
+        ("rust-installer-version", "3\n"),
+        ("components", "rustc\n"),
+        ("rustc/manifest.in", "file:bin/rustc\n"),
+        ("rustc/bin/rustc", "#!/bin/sh\necho the other rustc\n"),
+    ] {
+        fs::write(files.join(path), text).unwrap();
+    }
+    let program = files.join("rustc/bin/rustc");
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    let archive = dist.join(format!("{package}.tar.gz"));
+    let packed = Command::new("tar")
+        .args([
+            "-czf",
+            archive.to_str().unwrap(),
+            "-C",
+            root.to_str().unwrap(),
+            &package,
+        ])
+        .status()
+        .unwrap();
+    assert!(packed.success(), "{packed}");
+    let hash = sha256(&archive);
+    let manifest = format!(
+        "manifest-version = \"2\"\ndate = \"2020-03-12\"\n\
+         [pkg.rust]\nversion = \"{OTHER_RUST}\"\n\
+         [pkg.rust.target.{RUST_TARGET}]\navailable = true\n\
+         url = \"https://static.rust-lang.org/dist/{package}.tar.gz\"\nhash = \"{hash}\"\n\
+         [[pkg.rust.target.{RUST_TARGET}.components]]\n\
+         pkg = \"rustc\"\ntarget = \"{RUST_TARGET}\"\n\
+         [pkg.rustc]\nversion = \"{OTHER_RUST}\"\n\
+         [pkg.rustc.target.{RUST_TARGET}]\navailable = true\n\
+         url = \"https://static.rust-lang.org/dist/{package}.tar.gz\"\nhash = \"{hash}\"\n\
+         [profiles]\nminimal = [\"rustc\"]\n"
+    );
+    let channel = dist.join(format!("channel-rust-{OTHER_RUST}.toml"));
+    fs::write(&channel, manifest).unwrap();
+    let digest = format!("{}  {}\n", sha256(&channel), channel.display());
+    fs::write(channel.with_extension("toml.sha256"), digest).unwrap();
+}
+
+/// Serves the files under `root` over HTTP on your host's loopback, and
+/// returns the port, and the path of each request.
+fn serve_files(root: PathBuf) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&asked);
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = BufReader::new(stream);
+            let (mut line, mut header) = (String::new(), String::new());
+            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            while stream.read_line(&mut header).unwrap_or(0) > 0 && header != "\r\n" {
+                header.clear();
+            }
+            let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            let found = fs::read(root.join(path.trim_start_matches('/')));
+            noted.lock().unwrap().push(path);
+            let status = if found.is_ok() {
+                "200 OK"
+            } else {
+                "404 Not Found"
+            };
+            let body = found.unwrap_or_default();
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let stream = stream.get_mut();
+            let _ = stream
+                .write_all(head.as_bytes())
+                .and_then(|()| stream.write_all(&body));
+        }
+    });
+    (port, asked)
+}
+
+/// Uses each toolchain, from where the version managers put their defaults:
+/// builds a C, a Rust, and a Go program, with no network, and prints what
+/// each says.
+const USE_TOOLCHAINS: &str = r#"set -e
+mkdir ~/try && cd ~/try
+git --version; bash --version | head -n 1; ls --version | head -n 1
+curl --version | head -n 1; rg --version | head -n 1
+echo 'int puts(const char *); int main(void) { return puts("made with gcc") < 0; }' > c.c
+printf 'c: c.c\n\tgcc -o c c.c\n' > Makefile
+make -s c && ./c
+pkg-config --version | sed 's/^/pkg-config /'
+rustup default | sed 's/^/rustup has /'
+echo 'fn main() { println!("made with rustc"); }' > r.rs && rustc r.rs && ./r
+cargo --version
+printf 'package main\nfunc main() { println("made with go") }\n' > g.go && go run g.go 2>&1
+uv --version
+uv run python -c 'print("made with python")'
+python3 -c 'print("made with python3")'
+vp --version | head -n 1
+node -e 'console.log("made with node")'
+npm --version | sed 's/^/npm /'
+"#;
+
+/// How each line that [`USE_TOOLCHAINS`] prints starts.
+const TOOLCHAINS_SAY: [&str; 17] = [
+    "git version ",
+    "GNU bash, version ",
+    "ls (GNU coreutils) ",
+    "curl ",
+    "ripgrep ",
+    "made with gcc",
+    "pkg-config ",
+    "rustup has 1.",
+    "made with rustc",
+    "cargo 1.",
+    "made with go",
+    "uv ",
+    "made with python",
+    "made with python3",
+    "vp v",
+    "made with node",
+    "npm ",
+];
+
+// spec(OS): The `standard` toolchains are git, bash, coreutils, curl, ripgrep, a C build toolchain (gcc, make, pkg-config), Rust (through rustup), Go, Python (through uv), and Node.js (through Vite+, `vp`).
+// spec(OS): The version managers come with a default version installed.
+// spec(OS): A project that asks for another version (for example, through `rust-toolchain.toml` or `.python-version`) gets it downloaded at run time, where `NETWORK` allows.
+// spec(OS): Those downloads are not in the lockfile.
+#[test]
+fn the_standard_toolchains_work_and_download_a_version_that_a_project_asks_for() {
+    let directory = env!("CARGO_TARGET_TMPDIR");
+    let scratch = Scratch::new(directory, "os-standard", os::put_desktop, TIMEOUT);
+    let mirror = scratch.root.join("mirror");
+    other_rust(&mirror);
+    let (port, asked) = serve_files(mirror);
+    // The managers' own variables name your host in place of their servers.
+    let from = format!("http://host.ap.internal:{port}");
+    let lines = format!(
+        "AGENT claude:0.0.0\nOS standard\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n\
+         ENV RUSTUP_DIST_SERVER {from}\nENV UV_PYTHON_INSTALL_MIRROR {from}/python\n\
+         ENV UV_HTTP_RETRIES 0\n\
+         ADD ./project\n"
+    );
+    let dir = scratch.root.join("tools");
+    fs::create_dir_all(dir.join("project")).unwrap();
+    for (file, text) in [
+        (
+            "rust-toolchain.toml",
+            format!("[toolchain]\nchannel = \"{OTHER_RUST}\"\n"),
+        ),
+        (".python-version", "3.9\n".to_owned()),
+    ] {
+        fs::write(dir.join("project").join(file), text).unwrap();
+    }
+    let sh = |name: &str, script: &str| {
+        let output = scratch.ap(&["exec", name, "sh", "-c", script]);
+        let all = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(all).unwrap())
+    };
+    let start = || {
+        let mut command = scratch.command(&["run", "tools", "-p", "go"]);
+        Run::start(&scratch, &mut command)
+    };
+    let rust = "cd ~/project && rustc --version";
+    let python = "cd ~/project && uv run python --version";
+
+    scratch.build("tools", &lines);
+    let run = start();
+    let (status, said) = sh(&run.name, USE_TOOLCHAINS);
+    assert_eq!(status, Some(0), "{said}");
+    let said: Vec<&str> = said.lines().collect();
+    assert_eq!(said.len(), TOOLCHAINS_SAY.len(), "{said:#?}");
+    for (line, starts) in said.iter().zip(TOOLCHAINS_SAY) {
+        assert!(line.starts_with(starts), "{starts}: {said:#?}");
+    }
+    // `NETWORK` allows no download yet.
+    for script in [rust, python] {
+        let (status, said) = sh(&run.name, script);
+        assert_ne!(status, Some(0), "{said}");
+    }
+    assert_eq!(*asked.lock().unwrap(), Vec::<String>::new());
+    drop(run);
+
+    // Each manager asks for the version its file names once a rule allows
+    // it, and the lockfile stays as the build wrote it.
+    scratch.build("tools", &format!("{lines}NETWORK +host.ap.internal\n"));
+    let lock = || fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let before = lock();
+    let run = start();
+    let (status, said) = sh(&run.name, rust);
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.contains("the other rustc\n"), "{said}");
+    // uv's own list has the digest of each archive, so the check serves none,
+    // and the request shows what uv asks for.
+    let (status, said) = sh(&run.name, python);
+    assert_ne!(status, Some(0), "{said}");
+    let asked = asked.lock().unwrap();
+    let archive = format!("/dist/rustc-{OTHER_RUST}-{RUST_TARGET}.tar.gz");
+    assert!(asked.contains(&archive), "{asked:?}");
+    let last = asked.last().unwrap();
+    assert!(
+        last.starts_with("/python/") && last.contains("/cpython-3.9."),
+        "{asked:?}"
+    );
+    assert_eq!(lock(), before);
+    for version in [OTHER_RUST, "cpython-3.9"] {
+        assert!(!before.contains(version), "{before}");
     }
 }
 

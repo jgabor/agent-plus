@@ -340,7 +340,7 @@ impl Server {
 
 /// The configuration of a TLS server that presents the certificate for
 /// `localhost` and `github.com`.
-fn tls_config() -> Arc<ServerConfig> {
+pub fn tls_config() -> Arc<ServerConfig> {
     let certs = vec![CertificateDer::from_pem_slice(CERT.as_bytes()).unwrap()];
     let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
     Arc::new(
@@ -351,6 +351,14 @@ fn tls_config() -> Arc<ServerConfig> {
             .with_single_cert(certs, key)
             .unwrap(),
     )
+}
+
+/// Writes the certificate that [`tls_config`] presents into `dir`, and
+/// returns the file, for `GIT_SSL_CAINFO`.
+pub fn certificate(dir: &Path) -> PathBuf {
+    let file = dir.join("git-server.pem");
+    fs::write(&file, CERT).unwrap();
+    file
 }
 
 /// Makes closing `stream` reset it, as a dropped connection does.

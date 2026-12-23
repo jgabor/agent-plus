@@ -29,9 +29,15 @@ use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::report::{array, seen, sessions, shown, string};
-use t1::scratch::{Scratch, opened_once};
+use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, stopped};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
+
+#[expect(dead_code, reason = "a push needs only some of this module")]
+#[path = "../../ap/tests/common/git_server.rs"]
+mod git_server;
+
+use git_server::{Access, GitServer};
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
@@ -511,6 +517,7 @@ fn has_env(report: &str, name: &str) -> bool {
 // spec(Agentfile reference): `ap run` starts that image in an isolated Linux microVM.
 // spec(Overview): | [`PROMPT`](#prompt) | build | no | Embed the prompt for repeated or scheduled runs. Makes runs headless. |
 // spec(Overview): | [`ENV`](#env) | run | yes | Set environment variables the agent can read. |
+// spec(ENV): `ENV` sets an environment variable inside the guest.
 // spec(Variables): `${NAME:-default}` uses `default` when `NAME` is unset or empty.
 // spec(PROMPT): `PROMPT` embeds your instructions in the agent, so the same task can run on a schedule or be repeated without retyping it.
 // spec(PROMPT): `-p` replaces `PROMPT` for that run.
@@ -741,6 +748,7 @@ fn private_source(scratch: &Scratch, name: &str) {
 
 // spec(Run): Everything the image puts in `/home/agent` belongs to `agent`.
 // spec(ADD): In the guest, what `ADD` copies belongs to the user `agent`, with its read, write, and execute bits from the host.
+// spec(ADD): Writes by the agent go to the run's overlay and disappear when the run ends, unless `PERSIST home` keeps them.
 // spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
 #[test]
 fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
@@ -754,17 +762,24 @@ fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
              ENV FAKE_HARNESS_WRITE deep/new.txt:private.txt:/home/agent/.claude/settings.json\n"
         ),
     );
-    // The run exits with the harness's status only if every write worked.
-    let report = scratch.run(&["edits", "-p", PROMPT]);
+    // The run exits with the harness's status only if every write worked. The
+    // next run finds what `ADD` copied, and none of the writes.
+    for _ in 0..2 {
+        let report = scratch.run(&["edits", "-p", PROMPT]);
+        assert_eq!(
+            string(&report, &["directory"]),
+            "/home/agent/src",
+            "{report}"
+        );
+        assert_eq!(
+            array(&report, &["files"]),
+            ["deep/added.txt", "private.txt"],
+            "{report}"
+        );
+    }
     assert_eq!(
-        string(&report, &["directory"]),
-        "/home/agent/src",
-        "{report}"
-    );
-    assert_eq!(
-        array(&report, &["files"]),
-        ["deep/added.txt", "private.txt"],
-        "{report}"
+        fs::read_to_string(scratch.root.join("edits/src/private.txt")).unwrap(),
+        "private"
     );
 
     private_source(&scratch, "owners");
@@ -801,6 +816,8 @@ fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
 }
 
 // spec(PROMPT): You can leave it out and give the prompt at run time with `-p` or `--prompt`.
+// spec(WORKDIR): A path that isn't a directory when the run starts fails the run, and the error names it.
+// spec(WORKDIR): `ap` doesn't create it.
 #[test]
 fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
     let scratch = scratch("workdir");
@@ -814,14 +831,64 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
         "{report}"
     );
 
-    scratch.build("nowhere", &fake("WORKDIR ~/nowhere\n"));
-    let output = scratch.ap(&["run", "nowhere", "-p", PROMPT]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(
-        stderr.contains("the working directory /home/agent/nowhere isn't a directory"),
-        "{stderr}"
+    // Nothing is there, in the home or in a share the agent can write, or a
+    // file is.
+    let work = scratch.root.join("nowhere/work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("file"), "").unwrap();
+    for path in ["nowhere", "work/missing", "work/file"] {
+        let lines = format!("SHARE ./work rw\nWORKDIR ~/{path}\n");
+        scratch.build("nowhere", &fake(&lines));
+        let output = scratch.ap(&["run", "nowhere", "-p", PROMPT]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let says = format!("the working directory /home/agent/{path} isn't a directory");
+        assert!(stderr.contains(&says), "{stderr}");
+    }
+    assert_eq!(names_in(&work), ["file"]);
+}
+
+/// An MCP server that prints the variable `GREETING` from its environment.
+const GREETING_SERVER: &str = "#!/bin/sh\necho \"the server has $GREETING\"\n";
+
+// spec(ENV): Every `ENV` value is visible to the agent and to every process in the VM.
+#[test]
+fn every_process_in_the_vm_can_read_an_env_value() {
+    let scratch = scratch("env-visible");
+    let source = scratch.root.join("greeted/mcp");
+    fs::create_dir_all(&source).unwrap();
+    let servers = r#"{"mcpServers":{"greeting":{"command":"./server.sh"}}}"#;
+    fs::write(source.join(".mcp.json"), servers).unwrap();
+    fs::write(source.join("server.sh"), GREETING_SERVER).unwrap();
+    fs::set_permissions(source.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let value = "hello-from-env-4c1f";
+    scratch.build(
+        "greeted",
+        &fake(&format!(
+            "MCP ./mcp\nENV GREETING {value}\nENV FAKE_HARNESS_SLEEP 300\n"
+        )),
+    );
+
+    // The harness has it, and so does what the harness starts.
+    let mut command = run_command(&scratch, "greeted", "mcp greeting", &[]);
+    let mut run = Run::start(&scratch, &mut command);
+    assert_eq!(seen(&run.report, "GREETING"), value, "{}", run.report);
+    let mut said = String::new();
+    run.stdout.read_line(&mut said).unwrap();
+    assert_eq!(said, format!("the server has {value}\n"));
+
+    // So does a command beside it, and one with no environment of its own
+    // reads it from theirs.
+    printed(
+        &scratch.exec(&run.name, &["printenv", "GREETING"], b""),
+        &format!("{value}\n"),
+    );
+    let read = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | grep ^GREETING= | sort -u";
+    let path = "PATH=/usr/bin:/bin";
+    printed(
+        &scratch.exec(&run.name, &["env", "-i", path, "sh", "-c", read], b""),
+        &format!("GREETING={value}\n"),
     );
 }
 
@@ -4276,6 +4343,93 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     drop(run);
 }
 
+/// Commits a file in the agent's repository, and pushes the commit to its
+/// `origin`, with the token in `PUSH_TOKEN` if there is one.
+/// Only an agent with no secret needs the server's authority in its home.
+const PUSH: &str = "if [ -f ~/authority.pem ]; then export GIT_SSL_CAINFO=~/authority.pem; fi && \
+    cd ~/git/tools && echo work > work.txt && git add . && \
+    git -c user.name=agent -c user.email=agent@localhost commit -q -m work && \
+    export GIT_TERMINAL_PROMPT=0 && \
+    timeout 60 git -c \"http.extraHeader=Authorization: Bearer $PUSH_TOKEN\" push -q";
+
+// spec(REPO): To keep work, have the agent push it (where `NETWORK` and a `SECRET` allow), or work in a `SHARE` instead.
+#[test]
+fn work_in_a_repo_is_kept_by_a_push_or_in_a_share() {
+    let scratch = scratch("repo-push");
+    let (config, authority) = upstream::tls_config("host.ap.internal");
+    scratch.trust(&authority);
+    let served = scratch.root.join("served");
+    fs::create_dir(&served).unwrap();
+    let access = Access::Password("Bearer the-value");
+    let server = GitServer::start(&served, access, config);
+    let url = format!("https://host.ap.internal:{}/tools.git", server.port);
+    let (commit, source) = cached_repo(&scratch, &url);
+    let work = scratch.root.join("repo-work");
+    host_git(
+        &served,
+        &["clone", "-q", "--bare", work.to_str().unwrap(), "tools.git"],
+    );
+    let bare = served.join("tools.git");
+    host_git(&bare, &["config", "http.receivepack", "true"]);
+    let subjects = || host_git(&bare, &["log", "--format=%s", "main"]);
+
+    let allowed = "NETWORK +host.ap.internal\n";
+    let secret = "SECRET PUSH_TOKEN @host.ap.internal\n";
+    let authority_file = "ADD ./authority.pem\n";
+    let push = |agent: &str, lines: &str| {
+        let dir = scratch.root.join(agent);
+        fs::create_dir_all(dir.join("kept")).unwrap();
+        fs::write(dir.join("authority.pem"), &authority).unwrap();
+        let agentfile = fake(&format!(
+            "REPO {url}\nSHARE ./kept rw\nENV FAKE_HARNESS_SLEEP 300\n{lines}"
+        ));
+        scratch.build_locked(agent, &agentfile, &source);
+        let mut command = scratch.command(&["run", agent, "-p", PROMPT]);
+        command
+            .env("PUSH_TOKEN", "the-value")
+            .stdout(Stdio::piped());
+        let (mut run, name, _) = start_run(&scratch, command);
+        // Each run starts from the image's commit.
+        let head = scratch.exec(
+            &name,
+            &["git", "-C", "/home/agent/git/tools", "rev-parse", "HEAD"],
+            b"",
+        );
+        printed(&head, &format!("{commit}\n"));
+        let pushed = scratch.exec(&name, &["sh", "-c", PUSH], b"");
+        printed(
+            &scratch.exec(&name, &["sh", "-c", "echo work > ~/kept/work.txt"], b""),
+            "",
+        );
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+        assert_eq!(
+            fs::read_to_string(dir.join("kept/work.txt")).unwrap(),
+            "work\n"
+        );
+        pushed
+    };
+
+    // Without the rule, the push reaches no server, and without the secret,
+    // the server refuses it.
+    let closed = push("closed", authority_file);
+    assert_ne!(closed.status.code(), Some(0), "{closed:?}");
+    assert_eq!(server.requests(), 0);
+    let unsigned = push("unsigned", &format!("{allowed}{authority_file}"));
+    assert_ne!(unsigned.status.code(), Some(0), "{unsigned:?}");
+    assert_ne!(server.requests(), 0, "{unsigned:?}");
+    let said = String::from_utf8_lossy(&unsigned.stderr);
+    assert!(said.contains("could not read Username"), "{said}");
+    assert_eq!(subjects(), "one");
+
+    for _ in 0..2 {
+        host_git(&bare, &["update-ref", "refs/heads/main", &commit]);
+        let pushed = push("open", &format!("{allowed}{secret}"));
+        assert_eq!(pushed.status.code(), Some(0), "{pushed:?}");
+        assert_eq!(subjects(), "work\none");
+    }
+}
+
 // spec(REPO): A run that would start in that repository fails, and the error names it.
 #[test]
 fn a_run_fails_when_the_agent_deleted_the_repo_it_starts_in() {
@@ -5753,6 +5907,7 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 // spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
 // spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
 // spec(PERSIST): What a persisted home keeps includes shell startup files such as `.bashrc`, programs in `~/.local/bin`, harness settings the adapter doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
+// spec(ADD): Writes by the agent go to the run's overlay and disappear when the run ends, unless `PERSIST home` keeps them.
 // spec(PERSIST): Code that ran once can leave something behind for every later run.
 // spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
 // spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.

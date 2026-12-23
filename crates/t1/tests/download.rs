@@ -10,11 +10,9 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::SystemTime;
 
-use ap::network::Authority;
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use t1::{kernel, os};
+use rustls::{ServerConnection, StreamOwned};
+use t1::{kernel, os, upstream};
 
 const BODY: &str = "the pinned file";
 const OK: &str = "200 OK";
@@ -28,18 +26,8 @@ const EXPIRED: &str = "618 jwt:expired";
 /// `directory`, and returns the URL of `/release` and the paths asked for,
 /// in order.
 fn release(directory: &Path, statuses: &'static [&str]) -> (String, Arc<Mutex<Vec<String>>>) {
-    let now = SystemTime::now();
-    let authority = Authority::generate(now).unwrap();
-    let leaf = authority.issue("127.0.0.1", now).unwrap();
-    fs::write(directory.join("ca.pem"), authority.certificate_pem()).unwrap();
-    let provider = Arc::new(rustls_graviola::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf.certificate], leaf.key)
-        .unwrap();
-    let config = Arc::new(config);
+    let (config, authority) = upstream::tls_config("127.0.0.1");
+    fs::write(directory.join("ca.pem"), authority).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     let paths = Arc::new(Mutex::new(Vec::new()));

@@ -2072,17 +2072,20 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 /// Then it ends any synchronized update, in which the terminal would draw
 /// nothing of this until it timed out. Next it saves the cursor and how text
 /// is drawn, and puts them back after. In between, the cursor's position
-/// counts from the top of the screen, and text is drawn in ASCII, white on
-/// black, whatever the guest set. The colors are exact, because the guest can
-/// redefine your terminal's default colors (OSC 10 and 11) and its palette
-/// (OSC 4), and could make the text one color with what is behind it.
+/// counts from the top of the screen, and text is drawn in ASCII, in the
+/// primary font, white on black, whatever the guest set. SGR 10 selects the
+/// font, because after SGR 12 a Linux console that isn't in UTF-8 sets the
+/// high bit of each letter, even after SI. That console doesn't save the font
+/// with the cursor, so it isn't put back. The colors are exact, because the
+/// guest can redefine your terminal's default colors (OSC 10 and 11) and its
+/// palette (OSC 4), and could make the text one color with what is behind it.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
     let shown: String = text
         .chars()
         .take(columns.saturating_sub(1).into())
         .collect();
     format!(
-        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
     )
 }
@@ -4051,7 +4054,7 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }
@@ -4126,6 +4129,37 @@ mod tests {
         // colors.
         let (_, last) = before.rsplit_once("\x1b[").unwrap();
         assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{before:?}");
+    }
+
+    // spec(Run): The question is in your terminal's primary font, whatever font the guest selected, because the Linux console can draw the letters of another font as other characters.
+    // spec(Run): `ap` doesn't select the guest's font again after the question, so that console keeps its primary font until the guest selects one.
+    #[test]
+    fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        // The guest selects the second alternate font, in which the Linux
+        // console sets the high bit of each letter.
+        let output = Filter::default().push(b"\x1b[12m");
+        asking.show(false, &output);
+        assert_eq!(stdout.take(), "\x1b[12m");
+
+        asking.ask(b"https://example.com", SIZE);
+        let line = stdout.take();
+        let (before, after) = line.split_once("ap: ").unwrap();
+        assert_eq!(fonts(before), ["10"], "{before:?}");
+        assert!(asking.answer(b"n"));
+        let after = after.to_owned() + &stdout.take();
+        assert!(fonts(&after).iter().all(|font| *font == "10"), "{after:?}");
+    }
+
+    /// The fonts that `sent` selects, in order: SGR 10 for the primary font,
+    /// and 11 to 20 for the others.
+    fn fonts(sent: &str) -> Vec<&str> {
+        sent.split("\x1b[")
+            .filter_map(|sequence| sequence.split_once('m'))
+            .flat_map(|(parameters, _)| parameters.split(';'))
+            .filter(|parameter| matches!(parameter.parse(), Ok(10..=20)))
+            .collect()
     }
 
     // spec(Run): The question shows at once, even when the guest has begun a synchronized update, which holds back what your terminal draws.

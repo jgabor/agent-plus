@@ -70,7 +70,7 @@ It is replaced or kept whole, never file by file.
   persisted state with `ap reset <agent>`. Until then, it stays the agent's
   copy through every rebuild. It hides a new repository beneath it. A copy
   that the agent deleted stays deleted, and a run that would start in it
-  fails.
+  fails until you add a `WORKDIR` or run `ap reset <agent>`.
 - When a rebuild removes the `REPO`, the repository goes too, unless the
   agent left work in it. Files that the agent itself made at a new `REPO`'s
   path stay in the repository's place.

@@ -4285,13 +4285,16 @@ fn a_run_fails_when_the_agent_deleted_the_repo_it_starts_in() {
     let agentfile = fake(&format!(
         "REPO {url}\nPERSIST home\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
     ));
-    scratch.build_locked("deleted", &agentfile, &source);
+    // The fake harness writes where it starts, which would race the removal.
+    let elsewhere = format!("{agentfile}WORKDIR ~\n");
+    scratch.build_locked("deleted", &elsewhere, &source);
     let repo = "/home/agent/git/tools";
     let (mut run, name) = start_headless(&scratch, "deleted");
     printed(&scratch.exec(&name, &["rm", "-rf", repo], b""), "");
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
 
+    scratch.build_locked("deleted", &agentfile, &source);
     let output = scratch.ap(&["run", "deleted"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(FAILED), "{output:?}");

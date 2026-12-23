@@ -199,6 +199,22 @@ pub fn parse_for<'a>(
     source: &str,
     adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
 ) -> Result<Vec<Instruction>, Vec<Error>> {
+    let (instructions, errors) = parse_lines(source, adapter);
+    match errors.is_empty() {
+        true => Ok(instructions),
+        false => Err(errors),
+    }
+}
+
+/// Reads a whole Agentfile as [`parse_for`] does, and returns every
+/// instruction beside the errors, so that a caller can go on to check the
+/// lines that have none. A line whose arguments or text can't be read, or
+/// whose instruction is unknown, keeps its name and has no arguments, so
+/// that a check that looks for it knows it is there.
+pub fn parse_lines<'a>(
+    source: &str,
+    adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
+) -> (Vec<Instruction>, Vec<Error>) {
     let source = source.replace("\r\n", "\n").replace('\r', "\n");
     let mut instructions = Vec::new();
     let mut errors = Vec::new();
@@ -220,12 +236,19 @@ pub fn parse_for<'a>(
         let mut fail = |message: String| errors.push(Error::new(line, message));
         let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let name = word.to_ascii_uppercase();
+        let unread = |name: String| Instruction {
+            line,
+            name,
+            arguments: Vec::new(),
+            text: None,
+        };
         let Some(definition) = INSTRUCTIONS.iter().find(|d| d.name == name) else {
             errors.push(Error::with_kind(
                 line,
                 ErrorKind::UnknownInstruction,
                 format!("unknown instruction `{word}`"),
             ));
+            instructions.push(unread(name));
             continue;
         };
         if name == "AGENT" && first_line != Some(line) && !seen.contains_key("AGENT") {
@@ -251,6 +274,7 @@ pub fn parse_for<'a>(
                 }
                 Err(found) => {
                     errors.extend(found);
+                    instructions.push(unread(name));
                     continue;
                 }
             }
@@ -263,6 +287,7 @@ pub fn parse_for<'a>(
                     for (kind, message) in found {
                         errors.push(Error::with_kind(line, kind, message));
                     }
+                    instructions.push(unread(name));
                     continue;
                 }
             }
@@ -289,12 +314,8 @@ pub fn parse_for<'a>(
             "an Agentfile must start with `AGENT`".to_string(),
         ));
     }
-    if errors.is_empty() {
-        Ok(instructions)
-    } else {
-        errors.sort_by_key(|error| error.line);
-        Err(errors)
-    }
+    errors.sort_by_key(|error| error.line);
+    (instructions, errors)
 }
 
 /// Splits a line's arguments, or returns every error in them. An unclosed

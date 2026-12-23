@@ -121,25 +121,26 @@ impl Settings {
 
     /// Reads the settings from the instructions that [`crate::parse`]
     /// returned. It skips the other instructions, and returns every error it
-    /// finds, in line order.
+    /// finds, in line order. Of an instruction that [`crate::parse_lines`]
+    /// found twice, it takes the first that can be read.
     pub fn read(instructions: &[Instruction]) -> Result<Settings, Vec<Error>> {
         let mut errors = Vec::new();
         let mut agent = None;
-        let mut os = Os::default();
+        let mut os = None;
         let mut model = None;
         let mut effort = None;
-        let mut mode = Mode::default();
-        let mut compression = Compression::default();
+        let mut mode = None;
+        let mut compression = None;
         for instruction in instructions {
             match setting(instruction) {
                 None => {}
                 Some(Err(message)) => errors.push(Error::new(instruction.line, message)),
-                Some(Ok(Setting::Agent(value))) => agent = Some(value),
-                Some(Ok(Setting::Os(value))) => os = value,
-                Some(Ok(Setting::Model(value))) => model = Some(value),
-                Some(Ok(Setting::Effort(value))) => effort = Some(value),
-                Some(Ok(Setting::Mode(value))) => mode = value,
-                Some(Ok(Setting::Compression(value))) => compression = value,
+                Some(Ok(Setting::Agent(value))) => agent = agent.or(Some(value)),
+                Some(Ok(Setting::Os(value))) => os = os.or(Some(value)),
+                Some(Ok(Setting::Model(value))) => model = model.or(Some(value)),
+                Some(Ok(Setting::Effort(value))) => effort = effort.or(Some(value)),
+                Some(Ok(Setting::Mode(value))) => mode = mode.or(Some(value)),
+                Some(Ok(Setting::Compression(value))) => compression = compression.or(Some(value)),
             }
         }
         if (agent.as_ref()).is_some_and(|agent| agent.harness == Harness::OpenCode) {
@@ -158,11 +159,11 @@ impl Settings {
         match agent {
             Some(agent) if errors.is_empty() => Ok(Settings {
                 agent,
-                os,
+                os: os.unwrap_or_default(),
                 model,
                 effort,
-                mode,
-                compression,
+                mode: mode.unwrap_or_default(),
+                compression: compression.unwrap_or_default(),
             }),
             _ => {
                 errors.sort_by_key(|error| error.line);
@@ -173,7 +174,8 @@ impl Settings {
 }
 
 /// The error of `model` and `effort`, which `instructions` set, under
-/// OpenCode, if they have one.
+/// OpenCode, if they have one. A `MODEL` that can't be read has an error of
+/// its own.
 fn check_opencode(
     instructions: &[Instruction],
     model: Option<&str>,
@@ -182,7 +184,7 @@ fn check_opencode(
     let line = |name: &str| Some(instructions.iter().find(|it| it.name == name)?.line);
     let (name, message) = match (model.map(opencode_model), effort) {
         (Some(Err(message)), _) => ("MODEL", message),
-        (None, Some(_)) => (
+        (None, Some(_)) if line("MODEL").is_none() => (
             "EFFORT",
             "`EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model"
                 .to_string(),
@@ -201,10 +203,13 @@ fn check_opencode(
 
 /// The error of each `PERSIST` line in `instructions` under OpenCode with no
 /// `AUTH login`. Keeping the database would keep a sign-in that no line asked
-/// for, because OpenCode leaves its bytes there after it signs out.
+/// for, because OpenCode leaves its bytes there after it signs out. An `AUTH`
+/// that can't be read has an error of its own, and may be meant as one.
 fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
-    let login = (instructions.iter())
-        .any(|it| it.name == "AUTH" && it.arguments == [crate::Auth::Login.name()]);
+    let login = instructions.iter().any(|it| {
+        it.name == "AUTH"
+            && (it.arguments == [crate::Auth::Login.name()] || crate::secrets::check(it).is_err())
+    });
     (instructions.iter())
         .filter(|it| it.name == "PERSIST" && !login)
         .filter_map(|it| {

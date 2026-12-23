@@ -1,6 +1,6 @@
 //! The argument rules of an Agentfile line.
 
-use agentfile::{Error, Instruction, Part, Secrets, Text, parse};
+use agentfile::{Error, Instruction, Part, Reserved, Secrets, Text, parse, parse_lines};
 
 /// Parses `line` after an `AGENT` line, and returns its arguments.
 fn arguments_of(line: &str) -> Vec<String> {
@@ -210,4 +210,26 @@ fn unquoted_double_dash_arguments_return_reserved_flag_kind_without_ap_version()
     assert_eq!(mixed.len(), 2, "{mixed:?}");
     assert_eq!(mixed[0].kind, agentfile::ErrorKind::ReservedFlag);
     assert_eq!(mixed[1].kind, agentfile::ErrorKind::Other);
+}
+
+#[test]
+fn a_line_that_can_not_be_read_keeps_its_name() {
+    let (instructions, errors) = parse_lines(
+        "AGENT claude\nnope x\nmodel \"opus\nSYSTEM ```\n",
+        |_, _| Reserved::default(),
+    );
+    let lines: Vec<usize> = errors.iter().map(|error| error.line).collect();
+    assert_eq!(lines, [2, 3, 4]);
+    let kept: Vec<(usize, &str, usize)> = (instructions.iter())
+        .map(|it| (it.line, it.name.as_str(), it.arguments.len()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (1, "AGENT", 1),
+            (2, "NOPE", 0),
+            (3, "MODEL", 0),
+            (4, "SYSTEM", 0)
+        ]
+    );
 }

@@ -1805,8 +1805,8 @@ it, and stay commands.
   with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
 - With `AUTH login`, that error names `ap run <agent> -p ""`, where you sign
   in.
-- With `AUTH key` or `AUTH token`, that error names the variable on your host
-  that holds the credential.
+- With `AUTH key` or `AUTH token`, that error names the host variable that
+  `ap` reads the credential from.
 - With no `AUTH` line, that error names `AUTH login`, which keeps a sign-in
   between runs.
 

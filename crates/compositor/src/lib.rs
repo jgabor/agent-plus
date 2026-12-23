@@ -1906,7 +1906,9 @@ impl State {
     fn move_pointer(&mut self, time: u32) {
         let mut under = self.surface_under(self.cursor);
         // Smithay holds the pointer only for a press with no menu open.
-        let held = !self.held.is_empty() && !self.is_on_menus_app(under.as_ref());
+        let menus = (self.grabbed.as_ref()).and_then(|(window, _)| surface_of(window));
+        let on_menus_app = menus.is_some_and(|menus| is_on_app(under.as_ref(), &menus));
+        let held = !self.held.is_empty() && !on_menus_app;
         if held {
             under = (self.under.clone()).filter(|(surface, _)| surface.is_alive());
         }
@@ -1924,14 +1926,6 @@ impl State {
         self.under.clone_from(&under);
         self.pointer.clone().motion(self, under, &event);
         self.in_frame = true;
-    }
-
-    /// Whether a menu is open, and `under` is a surface of its app.
-    fn is_on_menus_app(&self, under: Option<&(WlSurface, Point<f64, Logical>)>) -> bool {
-        let menus = (self.grabbed.as_ref()).and_then(|(window, _)| surface_of(window));
-        menus.is_some_and(|menus| {
-            under.is_some_and(|(surface, _)| surface.id().same_client_as(&menus.id()))
-        })
     }
 
     /// Raises the window under the pointer, and gives it the keyboard. An
@@ -2124,6 +2118,12 @@ impl State {
             self.space.unmap_elem(&window);
         }
     }
+}
+
+/// Whether `under`, what the pointer is on, is a surface of the app whose
+/// surface is `app`.
+fn is_on_app(under: Option<&(WlSurface, Point<f64, Logical>)>, app: &WlSurface) -> bool {
+    under.is_some_and(|(surface, _)| surface.id().same_client_as(&app.id()))
 }
 
 /// The surface that `target`, a window or what has the keyboard, draws on,
@@ -2796,15 +2796,13 @@ impl XdgShellHandler for State {
     /// The popup's window is raised, and the popup gets the keyboard, and its
     /// app keeps the pointer, until it closes. A popup of a menu that was
     /// dismissed before its app heard is dismissed too, and so is one that
-    /// asks while a button is held on another app's window.
+    /// asks while a button is held that wasn't pressed on its app.
     fn grab(&mut self, popup: PopupSurface, _: WlSeat, serial: Serial) {
         let orphan = popup.get_parent_surface().is_none_or(|parent| {
             compositor::get_role(&parent) == Some(XDG_POPUP_ROLE)
                 && self.popups.find_popup(&parent).is_none()
         });
-        let app = popup.wl_surface().id();
-        let busy = !self.held.is_empty()
-            && (self.under.as_ref()).is_some_and(|(surface, _)| !surface.id().same_client_as(&app));
+        let busy = !self.held.is_empty() && !is_on_app(self.under.as_ref(), popup.wl_surface());
         let window = (self.window_with(popup.wl_surface())).filter(|_| !orphan && !busy);
         let popup = PopupKind::Xdg(popup);
         let Some(window) = window else {

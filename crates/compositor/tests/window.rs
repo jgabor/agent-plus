@@ -1071,17 +1071,23 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     }
     window.close_popup(&menu);
 
-    // A menu that asks for a grab while the button is held on another app's
-    // window is dismissed, and that window gets the release.
-    compositor.input(moved_and((210, 210), 1));
-    assert_eq!(other.pointed(&compositor), ["enter", "press"]);
-    let denied = window.popup(&parent, (10, 10, 50, 40), true);
-    assert_eq!(window.dismissed(&compositor), from_ref(&denied.popup));
-    assert_eq!(window.client.popup, None);
+    // A menu that asks for a grab while the button is held where no window
+    // is, or on another app's window, is dismissed, and that window gets the
+    // release.
+    for (at, heard) in [
+        ((600, 600), &[][..]),
+        ((210, 210), &["enter", "press", "release"]),
+    ] {
+        compositor.input(moved_and(at, 1));
+        window.hear(&compositor);
+        let denied = window.popup(&parent, (10, 10, 50, 40), true);
+        assert_eq!(window.dismissed(&compositor), from_ref(&denied.popup));
+        assert_eq!(window.client.popup, None);
+        window.close_popup(&denied);
+        compositor.input(moved_and(at, 0));
+        assert_eq!(other.pointed(&compositor), heard);
+    }
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
-    window.close_popup(&denied);
-    compositor.input(moved_and((210, 210), 0));
-    assert_eq!(other.pointed(&compositor), ["release"]);
 
     // The `focus` tool dismisses the menu for another window, and not for
     // its own.

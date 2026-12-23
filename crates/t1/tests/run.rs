@@ -4378,6 +4378,7 @@ fn work_in_a_repo_is_kept_by_a_push_or_in_a_share() {
 
     let allowed = "NETWORK +host.ap.internal\n";
     let secret = "SECRET PUSH_TOKEN @host.ap.internal\n";
+    let authority_file = "ADD ./authority.pem\n";
     let push = |agent: &str, lines: &str| {
         let dir = scratch.root.join(agent);
         fs::create_dir_all(dir.join("kept")).unwrap();
@@ -4414,10 +4415,10 @@ fn work_in_a_repo_is_kept_by_a_push_or_in_a_share() {
 
     // Without the rule, the push reaches no server, and without the secret,
     // the server refuses it.
-    let closed = push("closed", "");
+    let closed = push("closed", authority_file);
     assert_ne!(closed.status.code(), Some(0), "{closed:?}");
     assert_eq!(server.requests(), 0);
-    let unsigned = push("unsigned", &format!("{allowed}ADD ./authority.pem\n"));
+    let unsigned = push("unsigned", &format!("{allowed}{authority_file}"));
     assert_ne!(unsigned.status.code(), Some(0), "{unsigned:?}");
     assert_ne!(server.requests(), 0, "{unsigned:?}");
     let said = String::from_utf8_lossy(&unsigned.stderr);

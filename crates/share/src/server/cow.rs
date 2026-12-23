@@ -45,7 +45,11 @@
 //!   So does a power loss, after which a filesystem can hold a later change
 //!   and not an earlier one, unless the earlier one was synced. So the
 //!   server syncs what the copy holds and the group before the move, and
-//!   the directory that names the copy before `MOVED`.
+//!   the directory that names the copy before `MOVED`. In a share of your
+//!   files, it also syncs what the records say is in the tree before it
+//!   syncs them, whichever path the sync is for: the name of each copy, and
+//!   what each copy of your file holds. What the agent wrote and didn't
+//!   sync can still be lost, as on any disk.
 //!
 //!   A removal is recorded before the copy goes from the tree, so a record
 //!   never names a copy that a server removed before it stopped.
@@ -355,11 +359,11 @@ pub(super) struct Cow {
     xattrs: BTreeMap<Vec<u8>, Xattrs>,
     /// The paths with a `BASE` record.
     based: BTreeSet<Vec<u8>>,
-    /// Each directory in the tree that the server put a name in since it
-    /// was last synced, where the guest thinks the name was there before,
-    /// so it never syncs the directory for it. A share of kept state has
-    /// none, because a guest, of this run or another, made every name in
-    /// its tree.
+    /// Each directory in the tree that the server put a name in, and each
+    /// copy it made of your file, unless it was synced since. The records
+    /// rely on them, and the guest can't know to sync them all. A share of
+    /// kept state has none, because its records also name what other
+    /// servers made, which this one can't tell was synced.
     unsynced: BTreeSet<Vec<u8>>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
@@ -1610,23 +1614,23 @@ impl Cow {
     }
 
     /// Syncs what a move of the copy at `path` to `to` relies on, once it is
-    /// recorded and before the tree changes: what the copy holds, the
-    /// directories above either name that the guest can't know to sync, and
-    /// the records. As for an fsync, only the store that outlives the run
-    /// needs it.
+    /// recorded and before the tree changes: what the copy holds, and the
+    /// records. As for an fsync, only the store that outlives the run needs
+    /// it.
     fn sync_move(&mut self, path: &[u8], to: &[u8]) -> Result<(), i32> {
         if !self.is_shared(to) {
             return Ok(());
         }
         match self.open_copy(path, READ_FLAGS) {
-            Ok(copy) => sync(copy.as_fd(), false)?,
+            Ok(copy) => {
+                sync(copy.as_fd(), false)?;
+                self.unsynced.remove(path);
+            }
             // A directory, or what your host put in the copy's place.
             Err(libc::ELOOP | libc::ENXIO) => {}
             Err(error) => return Err(error),
         }
-        self.sync_above(path)?;
-        self.sync_above(to)?;
-        self.shared().sync_records()
+        self.sync_records()
     }
 
     /// Syncs the name that a move gave the copy now at `path`, before a
@@ -1634,7 +1638,7 @@ impl Cow {
     /// records puts that record on disk, whether the move is there or not.
     fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
         match self.is_shared(path) {
-            true => self.sync_directory(split(path).0),
+            true => self.sync_upper(split(path).0),
             false => Ok(()),
         }
     }
@@ -1710,16 +1714,28 @@ impl Cow {
     }
 
     /// Makes `path`'s directory in the tree.
-    fn mkdir_upper(&self, path: &[u8]) -> Result<(), i32> {
+    fn mkdir_upper(&mut self, path: &[u8]) -> Result<(), i32> {
         let (dir, name) = self.upper_parent(path)?;
-        sys::mkdirat(dir.as_fd(), &c(name), DIR_MODE).map_err(errno)
+        sys::mkdirat(dir.as_fd(), &c(name), DIR_MODE).map_err(errno)?;
+        self.named_upper(path);
+        Ok(())
     }
 
     /// Makes `path` a regular file in the tree, open with `flags`.
-    fn create_upper(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
+    fn create_upper(&mut self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
         let flags = flags | libc::O_EXCL | libc::O_NOFOLLOW;
         let tree = self.store(path).tree.as_fd();
-        sys::create_beneath(tree, &c(path), flags, FILE_MODE).map_err(errno)
+        let made = sys::create_beneath(tree, &c(path), flags, FILE_MODE).map_err(errno)?;
+        self.named_upper(path);
+        Ok(made)
+    }
+
+    /// Notes that the directory that holds `path` in the tree has a name to
+    /// sync before the records.
+    fn named_upper(&mut self, path: &[u8]) {
+        if !self.kept() {
+            self.unsynced.insert(split(path).0.to_vec());
+        }
     }
 
     /// Makes each directory above `path` in the tree.
@@ -1727,10 +1743,7 @@ impl Cow {
         for parent in parents(path).skip(1) {
             match self.open_upper(parent, PATH_FLAGS) {
                 Ok(_) => {}
-                Err(libc::ENOENT) => {
-                    self.mkdir_upper(parent)?;
-                    self.unsynced.insert(split(parent).0.to_vec());
-                }
+                Err(libc::ENOENT) => self.mkdir_upper(parent)?,
                 Err(error) => return Err(error),
             }
         }
@@ -1744,9 +1757,6 @@ impl Cow {
             return Ok(());
         }
         self.make_parents(path)?;
-        if view.upper.is_none() {
-            self.unsynced.insert(split(path).0.to_vec());
-        }
         let Some(lower) = &view.lower else {
             // A directory in the tree that you have since removed.
             self.base(path, None)?;
@@ -1773,6 +1783,7 @@ impl Cow {
             }
             kind => {
                 let copy = self.create_upper(path, libc::O_WRONLY)?;
+                self.unsynced.insert(path.to_vec());
                 let made = (|| {
                     let entry = match kind {
                         libc::S_IFREG => {
@@ -2337,9 +2348,9 @@ impl Cow {
         self.is_listed(one) == self.is_listed(other)
     }
 
-    /// Takes the nodes and the unsynced directories at `path` and beneath
-    /// it away from their paths, and with `to`, gives each the same place
-    /// beneath `to`.
+    /// Takes the nodes and what isn't synced at `path` and beneath it away
+    /// from their paths, and with `to`, gives each the same place beneath
+    /// `to`.
     fn move_nodes(&mut self, path: &[u8], to: Option<&[u8]>) {
         let at = |key: &&Vec<u8>| *key == path || beneath(key, path);
         let place = |key: &[u8]| to.map(|to| [to, &key[path.len()..]].concat());
@@ -2865,10 +2876,9 @@ impl Cow {
     /// `struct fuse_fsync_in`, for the file a handle has open, or for the
     /// directory `node`, which syncs its directory in the tree. A copy in
     /// the tree counts only if its name is there and a record names it, so
-    /// each directory above it that the guest can't know to sync is synced
-    /// too, and the records. Only the store that outlives the run needs
-    /// it, because a share that keeps only the names it lists removes the
-    /// run's store when the run ends.
+    /// the records are synced too, with what they rely on. Only the store
+    /// that outlives the run needs it, because a share that keeps only the
+    /// names it lists removes the run's store when the run ends.
     fn fsync(&mut self, node: u64, body: &[u8]) -> Answer {
         let data_only = u32_at(body, 8).ok_or(libc::EINVAL)? & 1 != 0;
         let path = match self.path(node) {
@@ -2878,43 +2888,56 @@ impl Cow {
             Err(error) => return Err(error),
         };
         match (self.file(body), &path) {
-            (Ok((fd, _)), _) => sync(fd.as_fd(), data_only)?,
-            (Err(libc::EISDIR), Some(path)) => self.sync_directory(path)?,
+            (Ok((fd, _)), path) => {
+                sync(fd.as_fd(), data_only)?;
+                if let Some(path) = path
+                    && !self.reads_yours(body)
+                {
+                    self.unsynced.remove(path);
+                }
+            }
+            (Err(libc::EISDIR), Some(path)) => self.sync_upper(path)?,
             (Err(libc::EISDIR), None) => {}
             (Err(error), _) => return Err(error),
         }
-        if let Some(path) = &path {
-            self.sync_above(path)?;
-        }
-        self.shared().sync_records()?;
+        self.sync_records()?;
         Ok(Vec::new())
     }
 
-    /// Syncs each directory above `path` in the tree that the guest can't
-    /// know to sync.
-    fn sync_above(&mut self, path: &[u8]) -> Result<(), i32> {
-        for above in parents(path) {
-            if self.unsynced.contains(above) {
-                self.sync_directory(above)?;
-            }
+    /// Syncs what the records rely on in the tree, and then the records.
+    fn sync_records(&mut self) -> Result<(), i32> {
+        while let Some(path) = self.unsynced.first().cloned() {
+            self.sync_upper(&path)?;
         }
-        Ok(())
+        self.shared().sync_records()
     }
 
-    /// Syncs the directory at `path` in the tree, if the tree has one, and
-    /// all of it, so that every name in it is synced.
-    fn sync_directory(&mut self, path: &[u8]) -> Result<(), i32> {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    /// Syncs the directory or the copy at `path` in the tree, if the tree
+    /// has one, and all of it, so that every name in a directory is synced.
+    fn sync_upper(&mut self, path: &[u8]) -> Result<(), i32> {
         let tree = self.shared().tree.as_fd();
-        match sys::open_beneath(tree, &c(path), flags).map_err(errno) {
-            Ok(dir) => sync(dir.as_fd(), false)?,
-            // The agent made nothing there. In a share of kept state,
-            // another run may have removed it, or put a file there.
-            Err(libc::ENOENT | libc::ENOTDIR) => {}
+        match sys::open_beneath(tree, &c(path), READ_FLAGS).map_err(errno) {
+            Ok(found) => {
+                let mode = sys::fstat(found.as_fd()).map_err(errno)?.st_mode;
+                if is(mode, libc::S_IFDIR) || is(mode, libc::S_IFREG) {
+                    sync(found.as_fd(), false)?;
+                }
+            }
+            // The agent made nothing there, or your host put something else
+            // in its place. In a share of kept state, another run may have
+            // removed it, or put a file there.
+            Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO) => {}
             Err(error) => return Err(error),
         }
         self.unsynced.remove(path);
         Ok(())
+    }
+
+    /// Whether the handle in `body` has your file open, and not the agent's
+    /// copy.
+    fn reads_yours(&self, body: &[u8]) -> bool {
+        let handle = u64_at(body, 0).and_then(|handle| self.handles.get(&handle));
+        matches!(handle, Some(Handle::File { lower: true, .. }))
     }
 
     /// The file that holds `owner`'s POSIX locks on the file of the handle
@@ -2923,11 +2946,7 @@ impl Cow {
     /// open for reading, which may no longer be at its path.
     fn lock_file(&mut self, body: &[u8], owner: u64) -> Result<&mut Locks, i32> {
         let (fd, node) = self.file(body)?;
-        let handle = u64_at(body, 0).ok_or(libc::EINVAL)?;
-        let reads_yours = matches!(
-            self.handles.get(&handle),
-            Some(Handle::File { lower: true, .. })
-        );
+        let reads_yours = self.reads_yours(body);
         let (dev, ino) = file_id(fd.as_fd())?;
         let key = (node, owner, dev, ino);
         if !self.locks.contains_key(&key) {

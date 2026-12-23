@@ -978,7 +978,13 @@ fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
     let pending = pending(&tree);
     let (mut guest, synced) = Guest::syncing(cow_root(&tree.root, &pending));
     guest.mkdir(1, b"made").unwrap();
-    check_syncs(&mut guest, &synced, "made", &pending, &["tree", "tree/made"]);
+    check_syncs(
+        &mut guest,
+        &synced,
+        "made",
+        &pending,
+        &["tree", "tree/made"],
+    );
 }
 
 // To the guest, your file and the directories above it already had their

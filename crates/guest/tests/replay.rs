@@ -101,6 +101,17 @@ fn agent_text(session_id: &str, text: &str) -> Json {
     )
 }
 
+/// What OpenCode replays where it compacted a session.
+fn compaction(session_id: &str) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "session_info_update",
+            "_meta": {"opencode/compaction": {"status": "completed"}}
+        }),
+    )
+}
+
 fn acp_command(harness: &Path, replay_dir: &Path, env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(harness);
     command
@@ -503,6 +514,8 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     let initial_updates = vec![
         user_text(parent_id, "First prompt"),
         agent_text(parent_id, "First reply"),
+        // Counted neither here nor in the replay.
+        compaction(parent_id),
         user_text(parent_id, "Unanswered prompt"),
     ];
     write_replay_session(&dir, parent_id, &parent_header, &initial_updates);
@@ -681,13 +694,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
         }),
         &[
             user_text("ses-new-a", "Unanswered first session"),
-            update_msg(
-                "ses-new-a",
-                serde_json::json!({
-                    "sessionUpdate": "session_info_update",
-                    "_meta": {"opencode/compaction": {"status": "completed"}}
-                }),
-            ),
+            compaction("ses-new-a"),
         ],
     );
 
@@ -784,6 +791,7 @@ fn replay_omits_answer_for_cut_short_last_turn_and_records_end_turn_for_finished
             user_text(sid1, "Finished"),
             agent_text(sid1, "Done"),
             user_text(sid1, "Cut off before reply"),
+            compaction(sid1),
         ],
     );
     let out1 = replay::run(

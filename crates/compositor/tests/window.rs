@@ -957,7 +957,7 @@ fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
     ]);
     assert_eq!(window.pointed(&compositor), ["leave", "enter", "release"]);
     window.close_popup(&menu);
-    assert_eq!(window.dismissed(&compositor), []);
+    assert!(window.dismissed(&compositor).is_empty());
     compositor.stop();
 }
 
@@ -988,7 +988,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     click(&compositor, 115, 20);
     let on_menu = ["leave", "enter", "press", "release"];
     assert_eq!(window.pointed(&compositor), on_menu);
-    assert_eq!(window.dismissed(&compositor), []);
+    assert!(window.dismissed(&compositor).is_empty());
     assert_eq!(window.focus(&compositor), Some(submenu.surface.clone()));
 
     // One where no window is dismisses each menu, the topmost first, and the
@@ -1034,7 +1034,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     let menu = window.menu(&parent, (10, 10), pool);
     let own = ask(&compositor, ToCompositor::Focus(1));
     assert_eq!(own, Ok(Carried::Settled));
-    assert_eq!(window.dismissed(&compositor), []);
+    assert!(window.dismissed(&compositor).is_empty());
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     let another = ask(&compositor, ToCompositor::Focus(2));
     assert_eq!(another, Ok(Carried::Settled));

@@ -23,7 +23,7 @@ use acp::{Message, Notification, Request};
 use ap::fetch;
 use ap::store::Store;
 use extensions::json::{self, Value};
-use guest::linux::{open_terminal, program_has_ended, readable, take_terminal};
+use guest::linux::{open_terminal, program_has_ended, readable, readable_within, take_terminal};
 use guest::protocol::Size;
 use t1::client::{Client, at};
 use t1::started::Started;
@@ -230,8 +230,8 @@ pub struct Interactive {
     exited: bool,
     /// Everything the terminal has shown.
     shown: Arc<Mutex<Vec<u8>>>,
-    /// Closing this stops the reader, which lets go of its side of the
-    /// terminal.
+    /// Closing this stops the reader once it has read what is left in the
+    /// terminal. It then lets go of its side of the terminal.
     stop_reading: Option<PipeWriter>,
     reader: Option<thread::JoinHandle<()>>,
     /// The controller side of the terminal, kept open to send input until the
@@ -274,7 +274,12 @@ impl Interactive {
         let reader = thread::spawn(move || {
             hold(&stopped);
             let mut buffer = [0; 4096];
-            while let Ok(false) = program_has_ended(side.as_fd(), stopped.as_fd()) {
+            while let Ok(stopping) = program_has_ended(side.as_fd(), stopped.as_fd()) {
+                // Asks again, because output can come after the first answer
+                // looked at the terminal, and before it looked at `stopped`.
+                if stopping && !matches!(readable_within(side.as_fd(), 0), Ok(true)) {
+                    return;
+                }
                 match side.read(&mut buffer) {
                     Ok(count @ 1..) => screen.lock().unwrap().extend_from_slice(&buffer[..count]),
                     _ => return,
@@ -304,8 +309,9 @@ impl Interactive {
     }
 
     /// Waits until `done`, given what the terminal has shown, returns true,
-    /// and asks it again every 100 ms. Fails, naming `what` it waited for,
-    /// if the run exits first, or `within` passes.
+    /// and asks it again every 100 ms. Once the run has exited, asks a last
+    /// time, with everything the terminal was given. Fails, naming `what` it
+    /// waited for, if that isn't it either, or `within` passes.
     pub fn wait_until(&mut self, what: &str, within: Duration, mut done: impl FnMut(&str) -> bool) {
         let deadline = Instant::now() + within;
         loop {
@@ -314,6 +320,7 @@ impl Interactive {
             let exited = self.run.try_wait().unwrap();
             if exited.is_some() {
                 self.exited = true;
+                self.finish_reading();
             }
             let shown = self.shown();
             if done(&shown) {
@@ -334,6 +341,15 @@ impl Interactive {
             thread::sleep(Duration::from_millis(100));
         }
     }
+
+    /// Stops the reader, and waits until `shown` has everything the terminal
+    /// was given.
+    fn finish_reading(&mut self) {
+        drop(self.stop_reading.take());
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
 }
 
 impl Drop for Interactive {
@@ -347,10 +363,7 @@ impl Drop for Interactive {
             wait_for_group_exit(pgid);
         }
         let _ = self.run.wait();
-        drop(self.stop_reading.take());
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.finish_reading();
     }
 }
 

@@ -521,28 +521,28 @@ impl Repository {
     /// that is refused before it is inflated past its header, and a delta
     /// whose result is larger is refused before it is applied. A chain of
     /// deltas is applied one delta at a time, so reading an object holds no
-    /// more than a piece of its file, its base, one delta, and itself,
-    /// besides what [`Repository::read_by`] holds. A file read whole, a pack index, `packed-refs`, or a loose ref, is
-    /// refused as corrupt when it is longer than `limit` too, and so are
-    /// the pack indexes, before any is read, when they are longer than
-    /// that in all. Packs found again, once one is gone, are held beside
-    /// the first, and can be as long once more. Without a limit, an object
-    /// can be as large as its header says, and a file as long as it says.
+    /// more than a piece of its file, its base, one delta, and itself, besides
+    /// what [`Repository::read_by`] holds. A file read whole, a pack index,
+    /// `packed-refs`, or a loose ref, is refused as corrupt when it is longer
+    /// than `limit` too, and so are the pack indexes, before any is read, when
+    /// they are longer than that in all. Packs found again, once one is gone,
+    /// are held beside the first, and can be as long once more. Without a
+    /// limit, an object can be as large as its header says, and a file as long
+    /// as it says.
     pub fn with_limit(self, limit: usize) -> Repository {
         Repository { limit, ..self }
     }
 
-    /// The same repository, refusing as corrupt a read of an object that
-    /// would take what its reads take from now on past `total` bytes. An
-    /// object takes its size. One that a pack holds as a delta also takes
-    /// the size of each delta in its chain, and of what each is applied to,
-    /// down to the
-    /// first of those that [`Repository::read_by`] holds.
-    /// Each of these takes at least 16 KiB, and 4 KiB more for each block of
-    /// its zlib stream after the first. The sizes that start a delta are
-    /// read before the rest of it, so the blocks up to them take that twice.
-    /// An object is refused for its sizes before any of it is applied, or
-    /// inflated past the first 32 KiB of each of its deltas, where those are.
+    /// The same repository, refusing as corrupt a read of an object that would
+    /// take what its reads take from now on past `total` bytes. An object
+    /// takes its size. One that a pack holds as a delta also takes the size of
+    /// each delta in its chain, and of what each is applied to, down to the
+    /// first of those that [`Repository::read_by`] holds. Each of these takes
+    /// at least 16 KiB, and 4 KiB more for each block of its zlib stream after
+    /// the first. The sizes that start a delta are read before the rest of it,
+    /// so the blocks up to them take that twice. An object is refused for its
+    /// sizes before any of it is applied, or inflated past the first 32 KiB of
+    /// each of its deltas, where those are.
     pub fn with_total(self, total: u64) -> Repository {
         let total = Total::new(total);
         Repository { total, ..self }

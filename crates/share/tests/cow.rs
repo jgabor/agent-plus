@@ -1220,6 +1220,11 @@ fn a_removal_is_in_the_records_on_disk_before_anything_else_is_synced() {
     assert_eq!(log.take(), ["step", "step", "sync records"]);
     sync(&mut guest);
     assert_eq!(log.take(), ["sync tree/z", "sync tree/a", "sync records"]);
+    assert_eq!(guest.remove(UNLINK, a, b"after"), 0);
+    guest.mkdir(a, b"after").unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    sync(&mut guest);
+    log.take();
     guest.create(a, b"before", 0).unwrap();
     assert_eq!(guest.remove(UNLINK, a, b"three"), 0);
     assert_eq!(log.take(), ["sync tree/a", "step", "step"]);
@@ -1243,10 +1248,51 @@ fn a_removal_is_in_the_records_on_disk_before_anything_else_is_synced() {
     );
 }
 
-// The disk has no record of a file that was never synced, so an agent can
-// make and remove many with no sync.
+// `git checkout` removes each file it changes and makes it again. The disk
+// has the old copy or the new one, whatever is synced first, so no number of
+// them costs a sync. A new file with another name still does, as does one
+// that takes the place of a directory.
 #[test]
-fn a_removal_of_a_file_that_no_record_on_disk_names_syncs_nothing() {
+fn a_file_that_replaces_a_removed_one_syncs_nothing() {
+    let host = Tree::new("cow-remove-replaced");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let names = [&b"one"[..], b"two"];
+    for name in names {
+        guest.create(1, name, 0).unwrap();
+    }
+    guest.mkdir(1, b"dir").unwrap();
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    for _ in 0..2 {
+        for name in names {
+            assert_eq!(guest.remove(UNLINK, 1, name), 0);
+            guest.create(1, name, 0).unwrap();
+        }
+    }
+    assert_eq!(log.take(), ["step"; 8]);
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(log.take(), ["sync tree/z", "sync records"]);
+
+    // Once it is gone for good, its record goes first again.
+    assert_eq!(guest.remove(UNLINK, 1, b"one"), 0);
+    guest.create(1, b"one", 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, 1, b"one"), 0);
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    let steps = ["step"; 4].into_iter();
+    let expected: Vec<_> = steps.chain(["sync records", "sync tree/z"]).collect();
+    assert_eq!(log.take(), expected);
+
+    assert_eq!(guest.remove(RMDIR, 1, b"dir"), 0);
+    guest.create(1, b"dir", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+}
+
+// The server has synced no record of a file that was made since it last did,
+// so an agent can make and remove many with no sync.
+#[test]
+fn a_removal_of_a_file_that_no_synced_record_names_syncs_nothing() {
     let host = Tree::new("cow-remove-temporary");
     let pending = pending(&host);
     let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
@@ -1256,7 +1302,7 @@ fn a_removal_of_a_file_that_no_record_on_disk_names_syncs_nothing() {
     for _ in 0..2 {
         guest.create(1, b"temporary", 0).unwrap();
         assert_eq!(guest.remove(UNLINK, 1, b"temporary"), 0);
-        // Yours has no copy to lose either.
+        // Nor has it synced one of the copy of your file.
         guest.overwrite("hello.txt", b"the agent's").unwrap();
     }
     assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), 0);

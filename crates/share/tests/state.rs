@@ -922,6 +922,26 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
         assert_eq!(log.take(), records_first, "next: {next}");
     }
 
+    // The guest syncs a file it already has open, so no request names a path
+    // after the other server removes one. Either server can have synced the
+    // record of the other's file.
+    let dir = state("remove-syncs-open");
+    let ((mut one, first), (mut two, second)) = (logging(&dir), logging(&dir));
+    let (z, handle) = two.create(1, b"z", 0).unwrap();
+    make(&mut one, &[("x", Some("X")), ("y", Some("Y"))]);
+    let listing = one.opendir(1).unwrap();
+    assert_eq!(two.fsync(FSYNC, z, handle), 0);
+    second.take();
+    first.take();
+    assert_eq!(one.remove(UNLINK, 1, b"x"), 0);
+    assert_eq!(two.fsync(FSYNC, z, handle), 0);
+    assert_eq!(second.take(), ["sync records", "sync tree/z"]);
+    assert_eq!(one.remove(UNLINK, 1, b"y"), 0);
+    assert_eq!(one.fsync(FSYNCDIR, 1, listing), 0);
+    let expected = ["step", "step", "step", "step"].into_iter();
+    let expected: Vec<_> = expected.chain(records_first).collect();
+    assert_eq!(first.take(), expected);
+
     // A rename to what the run alone keeps takes the file from the share.
     let dir = state("remove-syncs-names");
     let (kept, run) = (dir.join("kept"), dir.join("run"));

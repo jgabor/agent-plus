@@ -430,35 +430,43 @@ fn a_write_rule_keeps_one_file_of_an_rw_share_as_it_was_and_the_file_beside_it_c
 
 // spec(PERMISSIONS): The most specific rule wins, as in [NETWORK](#network): a longer path beats a shorter one, and two rules for the same path and access with opposite signs resolve to deny.
 // spec(PERMISSIONS): A `+` rule only allows again what a broader `-` rule denied.
+// spec(Format): Apart from `AGENT`, which comes first, instruction order matters only for text: repeated `SYSTEM` values concatenate in file order.
 #[test]
 fn the_rule_for_the_longest_path_wins_and_a_tie_denies() {
-    let tree = project("permissions-specific");
-    let rules = [
-        ("-write:2", ""),
-        ("+write:3", "docs"),
-        ("-write:4", "docs/locked"),
-        ("+read:3", "notes"),
-        ("-read:3", "notes"),
-    ];
-    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
-    let docs = guest.walk("docs").unwrap();
-    let locked = guest.walk("docs/locked").unwrap();
-    assert_eq!(guest.create(1, b"top", 0), Err(EACCES));
-    let (_, handle) = guest.create(docs, b"page", 0).unwrap();
-    guest.release(handle);
-    assert_eq!(guest.create(locked, b"page", 0), Err(EACCES));
-    assert_eq!(guest.read_file("notes/a"), Err(EACCES));
-    drop(guest);
-    // Two rules that cover the whole share: the one for the longer guest
-    // path wins.
-    let rules = [("-write:1", ""), ("+write:2", "")];
-    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
-    let (_, handle) = guest.create(1, b"top", 0).unwrap();
-    guest.release(handle);
-    drop(guest);
-    let rules = [("+write:1", ""), ("-write:2", "")];
-    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
-    assert_eq!(guest.create(1, b"second", 0), Err(EACCES));
+    for reversed in [false, true] {
+        let tree = project(&format!("permissions-specific-{reversed}"));
+        // A guest whose rules are in this order, or in the reverse of it.
+        let guest = |rules: &[(&'static str, &'static str)]| {
+            let mut rules = rules.to_vec();
+            if reversed {
+                rules.reverse();
+            }
+            ruled(direct(&tree.root, Mode::ReadWrite), &rules)
+        };
+        let mut specific = guest(&[
+            ("-write:2", ""),
+            ("+write:3", "docs"),
+            ("-write:4", "docs/locked"),
+            ("+read:3", "notes"),
+            ("-read:3", "notes"),
+        ]);
+        let docs = specific.walk("docs").unwrap();
+        let locked = specific.walk("docs/locked").unwrap();
+        assert_eq!(specific.create(1, b"top", 0), Err(EACCES));
+        let (_, handle) = specific.create(docs, b"page", 0).unwrap();
+        specific.release(handle);
+        assert_eq!(specific.create(locked, b"page", 0), Err(EACCES));
+        assert_eq!(specific.read_file("notes/a"), Err(EACCES));
+        drop(specific);
+        // Two rules that cover the whole share: the one for the longer guest
+        // path wins.
+        let mut allowed = guest(&[("-write:1", ""), ("+write:2", "")]);
+        let (_, handle) = allowed.create(1, b"top", 0).unwrap();
+        allowed.release(handle);
+        drop(allowed);
+        let mut denied = guest(&[("+write:1", ""), ("-write:2", "")]);
+        assert_eq!(denied.create(1, b"second", 0), Err(EACCES));
+    }
 }
 
 // spec(PERMISSIONS): It can't make an `ro` share writable, or open the files that `SHARE` keeps read-only.

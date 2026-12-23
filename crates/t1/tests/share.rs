@@ -260,6 +260,7 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
 
 /// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
 /// repository and a file in the build context in place of the ones it names.
+/// The check that builds the Example sees that its `WORKDIR` is this one.
 // spec(Example): The agent starts in `~/git/agent-plus`, because of `WORKDIR`.
 #[test]
 fn the_example_starts_in_its_repository_because_of_its_workdir() {
@@ -276,9 +277,6 @@ fn the_example_starts_in_its_repository_because_of_its_workdir() {
     git(&scratch, &repo, &["commit", "-q", "-m", "start"]);
     let without = "REPO ./agent-plus\nSHARE ./references\nSHARE ./output.log rw\n";
     let workdir = "WORKDIR ~/git/agent-plus\n";
-    let spec = include_str!("../../../SPEC.md");
-    let example = spec.split("\n## Example\n").nth(1).unwrap();
-    assert!(example.contains(workdir), "the Example has another WORKDIR");
     let starts_in = |lines: &str| {
         scratch.build("example", &agentfile(lines));
         let report = scratch.run("example");

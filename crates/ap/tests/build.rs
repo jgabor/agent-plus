@@ -349,12 +349,8 @@ fn build_reads_the_agentfile_in_path() {
 fn the_example_builds_into_an_image_that_holds_what_it_names() {
     let scratch = Scratch::new("example");
     common::seed_os_layers(&scratch.store());
-    let output = scratch.root.join("output.log");
-    fs::write(&output, "").unwrap();
-    let dir = scratch.project("notes", &common::example(&output));
-    fs::create_dir(dir.join("references")).unwrap();
-    fs::create_dir(dir.join("fixtures")).unwrap();
-    fs::write(dir.join("fixtures/database.sqlite"), "rows").unwrap();
+    let agentfile = common::example(&scratch.root.join("notes"));
+    let dir = scratch.project("notes", &agentfile);
     // Each server serves every repository, and GitHub's are fetched from the
     // last one. The two `.mcp.json` files are what GitHub has.
     let own = plugin_remote(&scratch, "jgabor/agent-plus", |_| {});
@@ -402,6 +398,10 @@ fn the_example_builds_into_an_image_that_holds_what_it_names() {
     let mut expected = locked.to_vec();
     expected.sort();
     assert_eq!(sources, expected);
+
+    // T1's `share` sees where a run with this line starts.
+    let workdir = declared("WORKDIR", &["~/git/agent-plus"]);
+    assert!(scratch.agent("notes").declared.contains(&workdir));
 
     // The image is in the store, and holds what each build instruction
     // names, even once the files are gone.
@@ -517,6 +517,10 @@ fn a_run_instruction_is_stored_as_written_and_bakes_nothing() {
     assert_eq!(scratch.agent("notes").layers, agent.layers);
 }
 
+/// `ap` gives each `PLUGIN` line's plugin, and each `MCP` line's source, a
+/// directory named after its place among them, so this has one of each. A run
+/// reads the `NETWORK` and `PERMISSIONS` lines, and the checks of those in
+/// `net` and `share` prove that their order doesn't matter either.
 // spec(Format): Apart from `AGENT`, which comes first, instruction order matters only for text: repeated `SYSTEM` values concatenate in file order.
 #[test]
 fn instruction_order_matters_only_for_text() {
@@ -8953,6 +8957,7 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
 // spec(PLUGIN): `ap build --strict` makes that an error.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
 #[test]
 fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     let scratch = Scratch::new("plugin-to-codex");

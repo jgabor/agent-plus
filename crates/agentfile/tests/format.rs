@@ -93,6 +93,7 @@ fn a_trailing_backslash_does_not_continue_the_line() {
 }
 
 // spec(Format): `AGENT` must be the first instruction, and it appears exactly once.
+// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
 #[test]
 fn agent_comes_first_and_appears_once() {
     assert_eq!(names("# setup\n\nAGENT claude\n")[0].1, "AGENT");

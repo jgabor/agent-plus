@@ -239,13 +239,8 @@ fn no_on_a_terminal_builds_nothing() {
 #[test]
 fn the_first_build_of_the_example_asks_for_the_grants_that_the_spec_lists() {
     let scratch = Scratch::new("example");
-    let output = scratch.root.join("output.log");
-    fs::write(&output, "").unwrap();
-    let dir = scratch.project("notes", &common::example(&output));
-    for path in ["references", "fixtures"] {
-        fs::create_dir(dir.join(path)).unwrap();
-    }
-    fs::write(dir.join("fixtures/database.sqlite"), "").unwrap();
+    let agentfile = common::example(&scratch.root.join("notes"));
+    let dir = scratch.project("notes", &agentfile);
     let run = scratch.on_terminal(&dir, &["build"], "n\n");
     assert_eq!(run.code, Some(1), "{}", run.screen);
     // A secret without `visible` is hidden, and `AGENT claude` stands for
@@ -258,7 +253,7 @@ fn the_first_build_of_the_example_asks_for_the_grants_that_the_spec_lists() {
          NETWORK +https://codeberg.org/forgejo/forgejo\n  \
          NETWORK +kagi.com\n  NETWORK +mcp.context7.com\n  POLICY -\n\
          Approve them? [y/N] ",
-        output.display()
+        scratch.root.join("output.log").display()
     );
     assert!(run.screen.contains(&expected), "{}", run.screen);
     assert!(run.screen.contains("nothing was built"), "{}", run.screen);

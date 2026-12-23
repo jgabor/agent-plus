@@ -56,9 +56,17 @@ pub fn seed_layer(root: &Path, sha256: &str) {
     fs::write(layers.join(sha256), level_frame).unwrap();
 }
 
-/// The Agentfile in SPEC.md's Example section, which shares the file
-/// `output` in place of `/var/log/output.log`, since a host may lack that.
-pub fn example(output: &Path) -> String {
+/// The Agentfile in SPEC.md's Example section, whose build context `dir`
+/// gets the files that it names there. A host may lack
+/// `/var/log/output.log`, so it shares `output.log`, beside `dir`, in its
+/// place.
+pub fn example(dir: &Path) -> String {
+    let output = dir.with_file_name("output.log");
+    fs::write(&output, "").unwrap();
+    for path in ["references", "fixtures"] {
+        fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    fs::write(dir.join("fixtures/database.sqlite"), "rows").unwrap();
     let spec = include_str!("../../../../SPEC.md");
     let section = spec.split("\n## Example\n").nth(1).unwrap();
     let agentfile = section.split("\n````\n").nth(1).unwrap();

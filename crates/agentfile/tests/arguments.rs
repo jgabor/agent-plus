@@ -76,8 +76,8 @@ fn one_dash_is_a_value() {
 fn no_instruction_takes_a_flag() {
     for definition in agentfile::INSTRUCTIONS {
         let name = definition.name;
-        // These take text, which has no arguments to be a flag.
-        if ["SYSTEM", "PROMPT", "ENV"].contains(&name) {
+        // These take text, which has no arguments.
+        if ["SYSTEM", "PROMPT"].contains(&name) {
             continue;
         }
         for flag in ["--force", "--help", "--"] {

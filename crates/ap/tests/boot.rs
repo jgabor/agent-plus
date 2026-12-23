@@ -4,6 +4,7 @@
 use ap::boot;
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -131,8 +132,13 @@ fn a_kvm_device_needs_read_and_write_access() {
     let error = boot::check_kvm(&root).unwrap_err();
     assert_eq!(error.exit_code(), 125);
     let device = root.join("device");
+    let _ = fs::remove_file(&device);
     fs::write(&device, "").unwrap();
     boot::check_kvm(&device).unwrap();
+    // Root can read a file that lets no one read it.
+    fs::set_permissions(&device, fs::Permissions::from_mode(0o200)).unwrap();
+    let readable = fs::File::open(&device).is_ok();
+    assert_eq!(boot::check_kvm(&device).is_ok(), readable);
 }
 
 #[test]

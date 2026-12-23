@@ -78,7 +78,7 @@ pub fn run() -> u8 {
 /// returns that signal once each session's run has ended.
 fn serve() -> Result<libc::c_int, String> {
     let host = Api::new()?;
-    let dir = &host.dir;
+    let dir = &runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &host.root);
     (DirBuilder::new().recursive(true).mode(0o700))
         .create(dir)
         .map_err(at(dir))?;
@@ -221,15 +221,13 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
     let _ = UnixStream::connect(socket);
 }
 
-/// What the control API needs of your host: the store at `root`, and the
-/// directory `dir`, where `ap api` binds its socket.
+/// What the control API needs of your host: the store at `root`.
 pub(super) struct Api {
     pub(super) root: PathBuf,
-    pub(super) dir: PathBuf,
 }
 
 impl Api {
-    /// The store and that directory, where your environment puts them.
+    /// The store, where your environment puts it.
     pub(super) fn new() -> Result<Api, String> {
         let home = std::env::var_os("HOME");
         let root = ap::store::default_root(
@@ -237,8 +235,7 @@ impl Api {
             home.as_deref(),
         )
         .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
-        let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
-        Ok(Api { root, dir })
+        Ok(Api { root })
     }
 }
 

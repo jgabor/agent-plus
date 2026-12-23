@@ -157,6 +157,12 @@ fn ap_ps_lists_a_run_started_with_another_xdg_runtime_dir() {
     let started = 1_794_567_729 * SECOND;
     let (without, _without_record, _without_socket) = scratch.run("notes", started);
     let (with, _with_record, _with_socket) = scratch.run_with(Some(&one), "web", started + SECOND);
+    // One whose `ap` is a link to the store's own runtime directory.
+    let linked = scratch.home.join("linked");
+    fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink(&scratch.runtime, linked.join("ap")).unwrap();
+    let (same, _same_record, _same_socket) =
+        scratch.run_with(Some(&linked), "web", started + 2 * SECOND);
 
     for xdg_runtime_dir in [None, Some(&*one), Some(&*other)] {
         let output = scratch.ap_with(xdg_runtime_dir, &["ps"]);
@@ -165,6 +171,7 @@ fn ap_ps_lists_a_run_started_with_another_xdg_runtime_dir() {
             String::from_utf8(output.stdout).unwrap(),
             format!(
                 "NAME      AGENT  STARTED\n\
+                 {same}  web    2026-11-13T11:02:11Z\n\
                  {with}  web    2026-11-13T11:02:10Z\n\
                  {without}  notes  2026-11-13T11:02:09Z\n"
             ),

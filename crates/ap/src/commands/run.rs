@@ -1044,7 +1044,6 @@ fn run_agent(
             };
             let host = Api {
                 root: root.to_owned(),
-                dir: dir.clone(),
             };
             let asker = asker(asking.as_ref(), turns.client());
             (first, host, Arc::clone(&writer), asker)

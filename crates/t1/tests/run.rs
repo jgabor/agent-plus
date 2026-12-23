@@ -2583,13 +2583,8 @@ fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
     assert_eq!(unreached.status.code(), Some(1), "{unreached:?}");
     assert!(running(vm), "{unreached:?}");
     // One without the run's `XDG_RUNTIME_DIR` reaches it.
-    let stop = Command::new(guest_binary::ap())
-        .args(["stop", &name])
-        .env_clear()
-        .env("HOME", &scratch.home)
-        .output()
-        .unwrap();
-    printed(&stop, "");
+    let mut stop = scratch.command(&["stop", &name]);
+    printed(&stop.env_remove("XDG_RUNTIME_DIR").output().unwrap(), "");
     // The VM lives in the run process, which has ended by now.
     ended(&[vm], Instant::now(), "the VM outlived ap stop");
     let status = wait_within(&mut run, Duration::from_secs(10));

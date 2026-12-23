@@ -2292,7 +2292,7 @@ pub fn cleanup(args: &[OsString]) -> u8 {
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(()) => true,
     };
-    // The link goes first, so that it never leads nowhere.
+    // The link goes first, so that no command follows it to nothing.
     let mut all = gone(std::fs::remove_file(link));
     all &= gone(std::fs::remove_file(socket));
     for directory in directories {

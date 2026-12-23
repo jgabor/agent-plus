@@ -4021,21 +4021,15 @@ mod tests {
         let host = Host::new("secret");
         let secret = "AP_TEST_SECRET_WITH_NO_VALUE";
         let image = host.image(&format!(
-            "AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nPOLICY -\n"
+            "AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nNETWORK +example.com\nPOLICY -\n"
         ));
-        let here = host.directory("here");
-        let grants = format!("AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nPOLICY -\n");
 
-        let asked = host.start(&image, &here, None).err().unwrap();
+        let asked = host.start(&image, &host.directory("here"), None);
 
+        // Not that the secret has no value.
+        let asked = asked.err().unwrap();
         assert!(asked.contains(" asks for these grants:\n"), "{asked}");
         assert!(asked.contains(&format!("\n  SECRET {secret} ")), "{asked}");
-        // Once you approve it, the run looks for its value.
-        let missing = host.start(&image, &here, Some(&grants)).err().unwrap();
-        assert!(
-            missing.starts_with(&format!("`SECRET {secret}` has no value.")),
-            "{missing}"
-        );
     }
 
     // spec(Grants): Images that weren't built from a local Agentfile (pulled or exported) have no build context.

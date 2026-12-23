@@ -73,6 +73,10 @@ pub mod server {
         }
     }
 
+    /// No server makes an entry, so `vfat` changes nothing.
+    #[doc(hidden)]
+    pub fn serve_as_vfat(_vfat: bool) {}
+
     /// No server lists a `.git`, so `hook` never runs.
     #[doc(hidden)]
     pub fn when_git_is_listed(_hook: Option<Box<dyn FnMut()>>) {}

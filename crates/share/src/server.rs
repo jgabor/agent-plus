@@ -30,7 +30,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git};
+use crate::root::{Place, bare, bare_entry, fold_bytes, is_dot_git, vfat_short_name};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -49,6 +49,15 @@ thread_local! {
     /// identity of a directory above the one it started from.
     static GOING_UP: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Whether this thread takes every filesystem for vfat.
+    static AS_VFAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes this thread take every filesystem for vfat, until it is set again.
+/// A test does so, because mounting vfat takes root.
+#[doc(hidden)]
+pub fn serve_as_vfat(vfat: bool) {
+    AS_VFAT.set(vfat);
 }
 
 /// Runs `hook` each time a walk up the tree on this thread has read the
@@ -64,6 +73,8 @@ const OUT_HEADER: usize = 16;
 const ROOT: u64 = 1;
 /// The process ID of the guest's init.
 const INIT_PID: u32 = 1;
+/// The filesystem type of vfat and msdos, from `<linux/magic.h>`.
+const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
 /// The most one read, one write, or one directory listing holds.
 const MAX_READ: usize = 128 << 10;
 const MAX_WRITE: u32 = MAX_READ as u32;
@@ -192,8 +203,9 @@ impl Place {
     }
 
     /// Whether making the entry `name` in `directory`, at this place, makes
-    /// it a bare repository, as git finds one. Its entries match folded, and
-    /// a directory that can't be listed counts as one that would be.
+    /// it a bare repository, as git finds one. Its entries match folded, or
+    /// by a second name that opens them, and a directory that can't be listed
+    /// counts as one that would be.
     fn completes(self, directory: BorrowedFd, name: &[u8]) -> bool {
         let Some(made) = bare_entry(name) else {
             return false;
@@ -205,7 +217,8 @@ impl Place {
             return true;
         };
         bare(|entry| {
-            bare_entry(entry.to_bytes()).is_some_and(|entry| entry == made || held.contains(entry))
+            bare_entry(entry.to_bytes()).is_some_and(|name| name == made || held.contains(name))
+                || holds(directory, entry)
         })
     }
 
@@ -226,6 +239,21 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
     let fd = sys::open_beneath(directory, name, flags).map_err(errno)?;
     let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
     Ok((fd, stat))
+}
+
+/// The name whose protection an entry made at `name` in `directory` gets. On
+/// vfat, that is the short name the entry can get. Mounted with `nonumtail`,
+/// vfat gives `co nfig` the short name `CONFIG` while no entry has it.
+fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
+    let on_vfat = || {
+        let vfat = |stat: libc::statfs| stat.f_type as u32 == MSDOS_SUPER_MAGIC;
+        AS_VFAT.get() || sys::fstatfs(directory).is_ok_and(vfat)
+    };
+    let name = name.to_bytes();
+    match vfat_short_name(name) {
+        Some(short) if on_vfat() => short.as_bytes(),
+        _ => name,
+    }
 }
 
 /// Whether `directory` holds the entry `name`, of any kind. An entry that
@@ -1027,7 +1055,8 @@ impl Share {
         let umask = u32_at(body, 8).ok_or(libc::EINVAL)?;
         let name = entry_name(body.get(16..).ok_or(libc::EINVAL)?)?;
         let (directory, place) = self.directory(parent)?;
-        if place.fixes(name.as_bytes()) || place.completes(directory.as_fd(), name.as_bytes()) {
+        let made_as = made_as(directory.as_fd(), &name);
+        if place.fixes(made_as) || place.completes(directory.as_fd(), made_as) {
             return Err(libc::EPERM);
         }
         // A file that was there is truncated only once it is known not to be
@@ -1182,7 +1211,8 @@ impl Share {
         let umask = u32_at(body, 4).ok_or(libc::EINVAL)?;
         let name = entry_name(body.get(8..).ok_or(libc::EINVAL)?)?;
         let (directory, place) = self.directory(parent)?;
-        if place.fixes(name.as_bytes()) || place.completes(directory.as_fd(), name.as_bytes()) {
+        let made_as = made_as(directory.as_fd(), &name);
+        if place.fixes(made_as) || place.completes(directory.as_fd(), made_as) {
             return Err(libc::EPERM);
         }
         sys::mkdirat(directory.as_fd(), &name, mode & !umask & 0o7777).map_err(errno)?;
@@ -1198,9 +1228,10 @@ impl Share {
             return Err(libc::ENOENT);
         }
         let (directory, place) = self.directory(parent)?;
-        if place.fixes(name.as_bytes())
-            || place.completes(directory.as_fd(), name.as_bytes())
-            || !place.takes(name.as_bytes(), libc::S_IFLNK)
+        let made_as = made_as(directory.as_fd(), &name);
+        if place.fixes(made_as)
+            || place.completes(directory.as_fd(), made_as)
+            || !place.takes(made_as, libc::S_IFLNK)
         {
             return Err(libc::EPERM);
         }
@@ -1214,11 +1245,12 @@ impl Share {
         let name = entry_name(body.get(8..).ok_or(libc::EINVAL)?)?;
         let (directory, place) = self.directory(parent)?;
         let found = self.node(old)?;
+        let made_as = made_as(directory.as_fd(), &name);
         if found.place == Place::Fixed
             || is(found.mode, libc::S_IFDIR)
-            || place.fixes(name.as_bytes())
-            || place.completes(directory.as_fd(), name.as_bytes())
-            || !place.takes(name.as_bytes(), found.mode)
+            || place.fixes(made_as)
+            || place.completes(directory.as_fd(), made_as)
+            || !place.takes(made_as, found.mode)
         {
             return Err(libc::EPERM);
         }
@@ -1269,8 +1301,10 @@ impl Share {
         let target = entry_at(into.as_fd(), &new);
         let stat = source.as_ref().ok().map(|(_, stat)| stat);
         let old_as = from_place.known_as(from.as_fd(), &old, stat);
-        let stat = target.as_ref().ok().map(|(_, stat)| stat);
-        let new_as = into_place.known_as(into.as_fd(), &new, stat);
+        let new_as = match &target {
+            Ok((_, stat)) => into_place.known_as(into.as_fd(), &new, Some(stat)),
+            Err(_) => made_as(into.as_fd(), &new),
+        };
         if from_place.keeps(old_as) || into_place.fixes(new_as) {
             return Err(libc::EPERM);
         }

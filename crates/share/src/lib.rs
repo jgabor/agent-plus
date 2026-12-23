@@ -337,7 +337,7 @@ fn open_kept(arg: &OsString) -> io::Result<RawFd> {
 fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let usage = || {
         io::Error::other(
-            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] (ro | rw) descriptor | cow descriptor descriptor | state descriptor | names descriptor descriptor names)...",
+            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] ((ro | rw) descriptor | cow descriptor descriptor) | state descriptor | names descriptor descriptor names)...",
         )
     };
     let mut taken: Vec<i32> = kept.into_iter().collect();

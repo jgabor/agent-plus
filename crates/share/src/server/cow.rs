@@ -58,6 +58,11 @@
 //! mode, and each directory and regular file with your times.
 //! The agent's changes there are recorded as anywhere else.
 //!
+//! A file share shows one file of yours in the root, by its name. Nothing
+//! else beside it is served, a `.git` directory included, and the file can't
+//! be removed or renamed, so the records name it alone. While the agent has
+//! written no copy, a file your host put in its place isn't served either.
+//!
 //! The server sets no mode and no time itself once it is confined, so no
 //! code of its own can change your files' modes or times. A mode is a
 //! record, and a copy's times are set by the times process, which reaches
@@ -317,6 +322,8 @@ impl Store {
 pub(super) struct Cow {
     /// Your files, or none in a share of kept state.
     root: Option<OwnedFd>,
+    /// For a file share, the file of yours it shows.
+    only: Option<Only>,
     owner: Owner,
     /// The copy of your `.git`, if the root held one when the run started.
     git: Option<OwnedFd>,
@@ -352,8 +359,9 @@ pub(super) struct Cow {
     /// until the guest lets them go.
     held: Vec<(LockKey, OwnedFd)>,
     /// `/proc/self/fd`, opened with `O_PATH` before the process is confined,
-    /// so a lock on your file can open the file a handle reads again. The
-    /// root already leads there, by `..`, so it reaches nothing more.
+    /// so a lock on your file can open the file a handle reads again, and a
+    /// file share the file it checked. The root already leads there, by
+    /// `..`, so it reaches nothing more.
     descriptors: OwnedFd,
     next_node: u64,
     next_handle: u64,
@@ -1194,18 +1202,30 @@ fn finish(copy: BorrowedFd, stat: &libc::stat) -> io::Result<()> {
 }
 
 impl Cow {
-    /// A share of `root` that keeps its changes in `pending`, which must be
-    /// empty, so a run never takes over another's changes.
-    pub(super) fn new(root: OwnedFd, pending: OwnedFd, owner: Owner) -> io::Result<Self> {
+    /// A share of `root`, or with `file`, of the file with that name in it,
+    /// that keeps its changes in `pending`, which must be empty, so a run
+    /// never takes over another's changes.
+    pub(super) fn new(
+        root: OwnedFd,
+        file: Option<CString>,
+        pending: OwnedFd,
+        owner: Owner,
+    ) -> io::Result<Self> {
         for fd in [&root, &pending] {
             if !is(sys::fstat(fd.as_fd())?.st_mode, libc::S_IFDIR) {
                 return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
             }
         }
+        let only = file.map(|name| Only::new(&root, name)).transpose()?;
         let store = Store::new(pending)?;
-        let git = capture(root.as_fd(), store.pending.as_fd())?;
+        // A `.git` beside a file isn't in the file's share.
+        let git = match only {
+            Some(_) => None,
+            None => capture(root.as_fd(), store.pending.as_fd())?,
+        };
         let made = Kept::default();
-        Self::serving(Some(root), owner, git, store, None, made)
+        let share = Self::serving(Some(root), owner, git, store, None, made)?;
+        Ok(Self { only, ..share })
     }
 
     /// A share of kept state in `directory`, which holds what an earlier
@@ -1263,6 +1283,7 @@ impl Cow {
     ) -> io::Result<Self> {
         Ok(Self {
             root,
+            only: None,
             owner,
             git,
             store,
@@ -1289,10 +1310,15 @@ impl Cow {
         })
     }
 
-    /// The share's root, if it has one, and its pending directories.
-    pub(super) fn directories(&self) -> (Option<BorrowedFd<'_>>, Vec<BorrowedFd<'_>>) {
+    /// What the share reaches of yours, if it shows any: its root, or a
+    /// file share's file alone. Then its pending directories.
+    pub(super) fn reached(&self) -> (Option<BorrowedFd<'_>>, Vec<BorrowedFd<'_>>) {
+        let only = self.only.as_ref().map(|only| &only.file);
         let stores = self.stores().map(|store| store.pending.as_fd());
-        (self.root.as_ref().map(AsFd::as_fd), stores.collect())
+        (
+            only.or(self.root.as_ref()).map(AsFd::as_fd),
+            stores.collect(),
+        )
     }
 
     /// Each store the share has.
@@ -1379,9 +1405,28 @@ impl Cow {
         self.stores().map(|store| store.times.socket()).collect()
     }
 
+    /// Opens your file at `path` with `flags`. A file share opens the file
+    /// it checked, and fails with `ESTALE` once your host put another in its
+    /// place.
     fn open_lower(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
+        if let (Some(only), Some(root)) = (&self.only, &self.root)
+            && !path.is_empty()
+        {
+            let found = still_the_file(&only.file, root, &c(path))?;
+            return match flags & libc::O_PATH {
+                0 => self.open_again(found.as_fd(), flags),
+                _ => Ok(found),
+            };
+        }
         let (dir, path) = self.lower(path).ok_or(libc::ENOENT)?;
         sys::open_beneath(dir, &c(path), flags).map_err(errno)
+    }
+
+    /// Opens the file of yours that `fd` has open again, with `flags`,
+    /// wherever it is now.
+    fn open_again(&self, fd: BorrowedFd, flags: i32) -> Result<OwnedFd, i32> {
+        let flags = flags & !libc::O_NOFOLLOW;
+        sys::open_held(self.descriptors.as_fd(), fd, flags).map_err(errno)
     }
 
     /// Where your file at `path` is, as the guest sees it: the copy of your
@@ -1863,6 +1908,9 @@ impl Cow {
 
     fn lookup(&mut self, parent: u64, body: &[u8]) -> Answer {
         let name = entry_name(body)?;
+        if parent == ROOT && self.only.as_ref().is_some_and(|only| only.name != name) {
+            return Err(libc::ENOENT);
+        }
         let dir = self.directory(parent)?;
         self.remember(join(&dir, name.as_bytes()))
     }
@@ -1886,13 +1934,20 @@ impl Cow {
     }
 
     /// `struct fuse_getattr_in`. A node that is gone still has the file a
-    /// handle holds open.
+    /// handle holds open. A file share's node is its file even once your host
+    /// replaced it, because an `fstat` in the guest names no handle.
     fn getattr(&self, node: u64, body: &[u8]) -> Answer {
         match self.path(node) {
-            Ok(path) => Ok(attr_out(
-                &self.attributes(node, &self.view(&path)?)?,
-                self.owner,
-            )),
+            Ok(path) => {
+                let mut stat = match (self.view(&path), &self.only) {
+                    (Err(libc::ESTALE), Some(only)) => {
+                        sys::fstat(only.file.as_fd()).map_err(errno)?
+                    }
+                    (view, _) => view?.stat()?,
+                };
+                stat.st_ino = node;
+                Ok(attr_out(&stat, self.owner))
+            }
             Err(libc::ENOENT) if u32_at(body, 0).ok_or(libc::EINVAL)? & GETATTR_FH != 0 => {
                 let Some(Handle::File { fd, mode, .. }) =
                     self.handles.get(&u64_at(body, 8).ok_or(libc::EINVAL)?)
@@ -2841,15 +2896,18 @@ impl Cow {
         let key = (node, owner, dev, ino);
         if !self.locks.contains_key(&key) {
             let path = self.path(node)?;
-            let view = self.view(&path)?;
-            if !is(view.stat()?.st_mode, libc::S_IFREG) {
-                return Err(libc::EINVAL);
-            }
-            let flags = READ_FLAGS & !libc::O_NOFOLLOW;
-            let fd = match reads_yours {
-                true => {
-                    sys::open_held(self.descriptors.as_fd(), fd.as_fd(), flags).map_err(errno)?
+            match self.view(&path) {
+                // Your host replaced a file share's file, which the handle
+                // still reads.
+                Err(libc::ESTALE) if reads_yours => {}
+                view => {
+                    if !is(view?.stat()?.st_mode, libc::S_IFREG) {
+                        return Err(libc::EINVAL);
+                    }
                 }
+            }
+            let fd = match reads_yours {
+                true => self.open_again(fd.as_fd(), READ_FLAGS)?,
                 false => self.open_upper(&path, LOCK_FLAGS)?,
             };
             self.locks.insert(key, Locks::new(fd));
@@ -2944,6 +3002,9 @@ fn let_records_go(records: BorrowedFd) -> io::Result<()> {
 /// of kept state holds its records for each request that can reach a
 /// path.
 pub(super) fn dispatch(share: &mut Cow, request: &Request) -> Option<Answer> {
+    if share.only.is_some() && !file_share_allows(request) {
+        return Some(Err(libc::EPERM));
+    }
     let holds = share.kept()
         && !matches!(
             request.opcode,

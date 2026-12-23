@@ -231,8 +231,12 @@ fn a_malformed_request_gets_no_answer() {
 #[test]
 fn a_file_share_shows_its_file_and_nothing_beside_it() {
     let tree = Tree::new("file");
-    for mode in [Mode::ReadOnly, Mode::ReadWrite] {
-        let mut guest = Guest::file(&tree.root, "hello.txt", mode);
+    let guests = [
+        Guest::file(&tree.root, "hello.txt", Mode::ReadOnly),
+        Guest::file(&tree.root, "hello.txt", Mode::ReadWrite),
+        Guest::cow_file(&tree.root, "hello.txt", &tree.base.join("pending")),
+    ];
+    for mut guest in guests {
         assert_eq!(guest.read_file("hello.txt").unwrap(), INSIDE);
         for name in [
             "dir",
@@ -300,20 +304,17 @@ fn a_file_share_shows_the_file_it_started_with() {
 #[test]
 fn a_file_share_must_be_of_a_file() {
     let tree = Tree::new("file-dir");
-    for name in ["dir", "link", "missing"] {
-        let directory = OwnedFd::from(File::open(&tree.root).unwrap());
-        let name = std::ffi::CString::new(name).unwrap();
-        let root = Root::file(directory, name, Mode::ReadOnly);
-        assert!(Server::new(vec![root]).is_err());
-    }
-    // Copy-on-write isn't built for a file.
     let pending = tree.base.join("pending");
     fs::create_dir(&pending).unwrap();
-    let directory = OwnedFd::from(File::open(&tree.root).unwrap());
-    let pending = OwnedFd::from(File::open(&pending).unwrap());
-    let name = std::ffi::CString::new("hello.txt").unwrap();
-    let root = Root::file(directory, name, Mode::CopyOnWrite(pending));
-    assert!(Server::new(vec![root]).is_err());
+    for name in ["dir", "link", "missing"] {
+        let pending = OwnedFd::from(File::open(&pending).unwrap());
+        for mode in [Mode::ReadOnly, Mode::CopyOnWrite(pending)] {
+            let directory = OwnedFd::from(File::open(&tree.root).unwrap());
+            let name = std::ffi::CString::new(name).unwrap();
+            let root = Root::file(directory, name, mode);
+            assert!(Server::new(vec![root]).is_err());
+        }
+    }
 }
 
 #[test]

@@ -135,6 +135,101 @@ fn files_the_agent_has_not_written_show_your_changes_live() {
     assert_eq!(guest.read_file("dir/nested.txt").unwrap(), b"the agent's");
 }
 
+// The file is live until the agent writes it. A `.git` directory beside it
+// isn't captured, and the records name the file alone.
+#[test]
+fn a_shared_file_s_changes_land_in_pending_and_your_file_stays() {
+    let tree = Tree::new("cow-file");
+    fs::create_dir(tree.root.join(".git")).unwrap();
+    let before = walk(&tree.root);
+    let pending = pending(&tree);
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::cow_file(&tree.root, "hello.txt", &pending);
+    assert_eq!(guest.read_file("hello.txt").unwrap(), INSIDE);
+    fs::write(&path, b"yours, changed").unwrap();
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"yours, changed");
+
+    // A reader and its lock move to the agent's copy, as in a directory.
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    assert_eq!(guest.setattr(hello, FATTR_MODE, 0, 0o600), 0);
+    assert_eq!(guest.setattr(hello, FATTR_MTIME, 0, 0), 0);
+    assert_eq!(
+        guest.read(READ, reader, 0, 64),
+        (0, b"the agent's".to_vec())
+    );
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"the agent's");
+    assert_eq!(guest.lookup(1, b".git"), Err(ENOENT));
+    drop(guest);
+
+    assert_eq!(fs::read(&path).unwrap(), b"yours, changed");
+    let names = |list: Vec<(String, fs::Metadata)>| {
+        list.into_iter()
+            .map(|(name, meta)| (name, meta.mode()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(walk(&tree.root)), names(before));
+    let kept: Vec<_> = walk(&pending).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(kept, ["records", "tree", "tree/hello.txt"]);
+    assert_eq!(
+        fs::read(pending.join("tree/hello.txt")).unwrap(),
+        b"the agent's"
+    );
+    assert_eq!(base(&pending, "hello.txt"), state_of(&path));
+}
+
+// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
+// spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
+#[test]
+fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
+    let tree = Tree::new("cow-file-replaced");
+    let mut guest = Guest::cow_file(&tree.root, "hello.txt", &pending(&tree));
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    // You keep the file it opened under another name, and replace it.
+    let (path, opened) = (tree.root.join("hello.txt"), tree.base.join("opened"));
+    fs::rename(&path, &opened).unwrap();
+    fs::write(&path, b"replaced").unwrap();
+    for flags in [0, O_WRONLY, O_RDWR] {
+        assert_eq!(guest.open(hello, flags), Err(ESTALE), "{flags}");
+    }
+    assert_eq!(guest.lookup(1, b"hello.txt"), Err(ESTALE));
+    assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
+    // What was open still shows, reads, and locks the file it opened, and
+    // nothing is pending. A `stat` or an `fstat` names no handle.
+    let (error, attr) = guest.call(GETATTR, hello, &[0; 16]);
+    assert_eq!(error, 0);
+    let size = u64::from_le_bytes(attr[24..32].try_into().unwrap());
+    assert_eq!(size, INSIDE.len() as u64);
+    assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    assert!(host_locked(&opened, libc::F_WRLCK as i16));
+    assert!(!host_locked(&path, libc::F_WRLCK as i16));
+    drop(guest);
+    assert!(records(&pending(&tree)).is_empty());
+
+    let mut guest = Guest::cow_file(&tree.root, "hello.txt", &tree.base.join("next"));
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"replaced");
+}
+
+// spec(SHARE): In a copy-on-write share, once the agent has written a shared file, it keeps its own copy, even if a program on your host replaces or removes yours.
+#[test]
+fn a_shared_file_the_agent_wrote_stays_its_own_when_you_replace_or_remove_yours() {
+    let tree = Tree::new("cow-file-kept");
+    let mut guest = Guest::cow_file(&tree.root, "hello.txt", &pending(&tree));
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    fs::write(tree.base.join("new"), b"replaced").unwrap();
+    fs::rename(tree.base.join("new"), tree.root.join("hello.txt")).unwrap();
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"the agent's");
+    guest.overwrite("hello.txt", b"the agent's, again").unwrap();
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"the agent's, again");
+    fs::remove_file(tree.root.join("hello.txt")).unwrap();
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"the agent's, again");
+}
+
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 // spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
 #[test]

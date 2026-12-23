@@ -2096,7 +2096,7 @@ fn show(log: &mut impl Write, stderr: bool, shown: &[u8], terminal: &mut impl Wr
 }
 
 /// A share of a run, opened: its root, as [`share::Root`] has it, the
-/// path of the share's directory on your host, and the names in its root
+/// path on your host of what it shares, and the names in its root
 /// that the guest shows from the image.
 struct Opened {
     directory: File,
@@ -2182,6 +2182,9 @@ fn keep_pending(
                     made = true;
                 }
                 let dir = (runs.create_pending_share(run, &opened.host)).map_err(&kept)?;
+                if opened.file.is_some() {
+                    ap::pending::mark_file(&dir).map_err(&kept)?;
+                }
                 share::Mode::CopyOnWrite(File::open(dir).map_err(&kept)?)
             }
         };
@@ -2459,11 +2462,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     for (share, (host, directory)) in files.share.iter().zip(&checked) {
         let shown = format!("`SHARE {}`", agentfile::print_argument(&share.source));
         let mode = match share.mode {
-            ShareMode::CopyOnWrite if !directory => {
-                return Err(fail(format!(
-                    "{shown}: a copy-on-write file `SHARE` is not built yet. Give it `ro` or `rw`"
-                )));
-            }
             ShareMode::CopyOnWrite => share::Mode::CopyOnWrite(()),
             ShareMode::ReadOnly => share::Mode::ReadOnly,
             ShareMode::ReadWrite => share::Mode::ReadWrite,

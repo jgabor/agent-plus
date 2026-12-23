@@ -610,6 +610,31 @@ fn a_confined_server_serves_a_file_share_s_file_alone() {
     assert!(server.wait().unwrap().success());
     assert_eq!(fs::read(tree.root.join("hello.txt")).unwrap(), b"from");
     assert!(!tree.root.join("new.txt").exists());
+
+    // A copy-on-write share of it reads it until the agent writes it.
+    let pending = tree.base.join("pending");
+    fs::create_dir(&pending).unwrap();
+    let roots = [
+        ("file\nhello.txt\ncow", tree.root.as_path()),
+        ("", &pending),
+    ];
+    let (mut server, socket) = start(&roots, None);
+    let mut guest = Guest::over(socket);
+    let node = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(node, 0).unwrap();
+    assert_eq!(guest.read(READ, reader, 0, 64), (0, b"from".to_vec()));
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    guest.overwrite("hello.txt", b"pending").unwrap();
+    assert_eq!(guest.read_file("hello.txt"), Ok(b"pending".to_vec()));
+    assert_eq!(guest.lookup(1, b"dir"), Err(ENOENT));
+
+    drop(guest);
+    assert!(server.wait().unwrap().success());
+    assert_eq!(fs::read(tree.root.join("hello.txt")).unwrap(), b"from");
+    assert_eq!(
+        fs::read(pending.join("tree/hello.txt")).unwrap(),
+        b"pending"
+    );
 }
 
 #[test]

@@ -31,12 +31,13 @@
 //! directory for each copy-on-write share, numbered from 1 in share order:
 //!
 //! ```text
-//! pending/k3x9q2mf/1/root      the share's directory on your host
+//! pending/k3x9q2mf/1/root      the directory or file on your host it shares
+//! pending/k3x9q2mf/1/file      there if that is a file, and empty
 //! pending/k3x9q2mf/1/tree      what the share server keeps, as
 //! pending/k3x9q2mf/1/records   `share` says
 //! ```
 //!
-//! `root` holds the directory's absolute path, as bytes, with no newline.
+//! `root` holds an absolute path, as bytes, with no newline.
 //!
 //! `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and
 //! `ap build --replace` hold an exclusive lock on `pending` itself while they
@@ -74,7 +75,7 @@ const RECORDS: &str = "records";
 /// A copy-on-write share of a run, as its pending directory keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingShare {
-    /// The share's directory on your host.
+    /// The share's directory on your host, or the file it shares.
     pub root: PathBuf,
     /// The directory that holds `tree` and `records`.
     pub dir: PathBuf,
@@ -414,7 +415,7 @@ impl Runs {
 
     /// Adds a directory for the next copy-on-write share of the run with this
     /// name, beneath the one [`Runs::create_pending`] made, and records that
-    /// the share's directory on your host is `root`. The share server keeps
+    /// what it shares on your host is `root`. The share server keeps
     /// the share's changes in the directory it returns.
     pub fn create_pending_share(&self, name: &str, root: &Path) -> io::Result<PathBuf> {
         check_run_name(name)?;
@@ -457,7 +458,7 @@ impl Runs {
     }
 
     /// The copy-on-write shares of the run with this name, in share order:
-    /// each one's directory on your host, and the directory that keeps its
+    /// what each one shares on your host, and the directory that keeps its
     /// changes. A run with no pending directory has none.
     pub fn pending_shares(&self, name: &str) -> io::Result<Vec<PendingShare>> {
         check_run_name(name)?;

@@ -12,8 +12,8 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use agentfile::{Network, parse};
 use ap::network::{Authority, Decryption, Hidden, Injection, Proxy};
+use guest::linux::readable_within;
 use guest::net;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection};
@@ -1711,10 +1712,13 @@ fn a_udp_flow_closes_after_60_seconds_with_no_datagram() {
     assert!(!flow.received(&mut guest, b"late", second));
 }
 
-/// The addresses that the lookup of a [`Raced`] finds, in its order, and the
-/// port of the connection.
-const FIRST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-const SECOND: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
+/// The addresses that `example.com` may have, and the port of a connection
+/// to it.
+const V6: [IpAddr; 2] = [
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)),
+];
+const V4: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 const PORT: u16 = 8080;
 
 /// A guest that opens a connection to `example.com`.
@@ -1727,9 +1731,9 @@ struct Raced {
 }
 
 impl Raced {
-    /// One whose proxy has the answer to its lookup, and has taken a turn
+    /// One whose lookup found `addresses`, and whose proxy has taken a turn
     /// since.
-    fn new() -> Raced {
+    fn new(addresses: &[IpAddr]) -> Raced {
         let (ap_run, lookups) = link();
         let (ap_run, lookups) = (UnixDatagram::from(ap_run), UnixDatagram::from(lookups));
         ap_run.set_nonblocking(true).unwrap();
@@ -1752,9 +1756,17 @@ impl Raced {
         // A question is a mark, an id, and the name. Its answer is the id,
         // and each address after its family.
         let mut answer = question[1..5].to_vec();
-        for address in [FIRST, SECOND] {
-            answer.push(4);
-            answer.extend(address.octets());
+        for address in addresses {
+            match address {
+                IpAddr::V4(v4) => {
+                    answer.push(4);
+                    answer.extend(v4.octets());
+                }
+                IpAddr::V6(v6) => {
+                    answer.push(6);
+                    answer.extend(v6.octets());
+                }
+            }
         }
         ap_run.send(&answer).unwrap();
         clock.advance(Duration::ZERO);
@@ -1776,27 +1788,26 @@ impl Raced {
 }
 
 /// A listener on `address` whose `accept` doesn't wait.
-fn listening(address: Ipv4Addr) -> TcpListener {
+fn listening(address: IpAddr) -> TcpListener {
     let listener = TcpListener::bind((address, PORT)).unwrap();
     listener.set_nonblocking(true).unwrap();
     listener
 }
 
+/// Whether a connection comes to wait on `listener`, which can be after its
+/// other end has opened.
+fn queued(listener: &TcpListener) -> bool {
+    readable_within(listener.as_fd(), WAIT.as_millis() as i32).unwrap()
+}
+
 /// A listener as [`listening`]'s that answers no connection until the one
 /// it holds is accepted, and that one.
-fn full(address: Ipv4Addr) -> (TcpListener, TcpStream) {
+fn full(address: IpAddr) -> (TcpListener, TcpStream) {
     let listener = listening(address);
     // SAFETY: a plain call on a socket that `listener` owns.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
     let held = TcpStream::connect((address, PORT)).unwrap();
-    let mut queue = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: `queue` is one valid `pollfd` that outlives the call.
-    let ready = unsafe { libc::poll(&raw mut queue, 1, WAIT.as_millis() as i32) };
-    assert_eq!(ready, 1, "{}", io::Error::last_os_error());
+    assert!(queued(&listener));
     (listener, held)
 }
 
@@ -1808,9 +1819,9 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
         return;
     }
     // The proxy refuses a name's connection to loopback.
-    for address in [FIRST, SECOND] {
+    for address in V6.into_iter().chain([V4]) {
         let added = Command::new("ip")
-            .args(["addr", "add", &format!("{address}/32"), "dev", "lo"])
+            .args(["addr", "add", &address.to_string(), "dev", "lo"])
             .status();
         assert!(
             added.as_ref().is_ok_and(|added| added.success()),
@@ -1818,35 +1829,35 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
         );
     }
 
-    // The first address doesn't answer, so the second gets its turn after
-    // 250 milliseconds.
-    let first = full(FIRST);
-    let second = listening(SECOND);
-    let mut raced = Raced::new();
+    // The IPv6 addresses don't answer, so IPv4 gets its turn after 250
+    // milliseconds, before the second of them.
+    let silent = V6.map(full);
+    let answering = listening(V4);
+    let mut raced = Raced::new(&[V6[0], V6[1], V4]);
     raced.clock.advance(Duration::from_millis(249));
-    let early = second.accept().map(|_| ()).map_err(|error| error.kind());
+    let early = answering.accept().map(|_| ()).map_err(|error| error.kind());
     assert_eq!(early, Err(io::ErrorKind::WouldBlock));
     raced.clock.advance(Duration::from_millis(1));
     assert!(raced.opens());
-    second.accept().unwrap();
-    drop((raced, first, second));
+    assert!(queued(&answering));
+    drop((raced, silent, answering));
 
-    // Neither answers at first. The first then does, when the kernel next
-    // asks it, which is a second later.
-    let (first, _held) = full(FIRST);
-    let second = full(SECOND);
-    let mut raced = Raced::new();
+    // Neither address answers at first. The earlier one then does, when the
+    // kernel next asks it, which is a second later.
+    let (earlier, _held) = full(V6[0]);
+    let later = full(V4);
+    let mut raced = Raced::new(&[V6[0], V4]);
     raced.clock.advance(Duration::from_millis(250));
-    first.accept().unwrap();
+    earlier.accept().unwrap();
     assert!(raced.opens());
-    first.accept().unwrap();
-    drop((raced, first, second));
+    assert!(queued(&earlier));
+    drop((raced, earlier, later));
 
-    // Nothing listens on the first, which refuses, so the second gets its
-    // turn at once.
-    let second = listening(SECOND);
-    assert!(Raced::new().opens());
-    second.accept().unwrap();
+    // Nothing listens on the first address, which refuses, so the next gets
+    // its turn at once.
+    let answering = listening(V4);
+    assert!(Raced::new(&[V6[0], V4]).opens());
+    assert!(queued(&answering));
 }
 
 /// A plain destination that greets each connection first, as an SMTP

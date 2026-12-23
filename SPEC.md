@@ -4816,9 +4816,9 @@ first-launch state for OpenCode (see
 **Sending your prompt.** An interactive run sends its prompt once OpenCode has a
 model, which can be after you sign in, even a prompt that opens a menu in
 OpenCode's own input, such as a slash command, or one that ends OpenCode there,
-such as `exit`. A new run sends no prompt that is only white space. In a new run
-too, a slash command that OpenCode's server knows runs as a command, and any
-other prompt that starts with `/`, such as `/exit`, is sent as it is. In any
+such as `exit`. A new run sends no prompt that is only white space. As in a
+resumed run, a slash command that OpenCode's server knows runs as a command, and
+any other prompt that starts with `/`, such as `/exit`, is sent as it is. In any
 other prompt of a new interactive run, each carriage return and each `\r\n`
 becomes `\n`, and a prompt whose last word starts with `@` gets a space at its
 end.

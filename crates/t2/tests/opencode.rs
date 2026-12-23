@@ -389,7 +389,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
 }
 
 // spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
-// spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
+// spec(Run under OpenCode): As in a resumed run, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 #[test]
 fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() {
     let scratch = Scratch::new("opencode-slash");
@@ -475,10 +475,14 @@ export default { id: "later", setup: () => writeFileSync("/tmp/later", "") }
     assert_eq!(api_list(&scratch, &name, "/api/model"), []);
     let exec = |script: &str| scratch.ap(&["exec", &name, "sh", "-c", script]).status;
     // OpenCode loads the adapter's plugin again after a project's new one.
-    let added = "mkdir .opencode/plugins && cp later.js .opencode/plugins";
-    assert_eq!(exec(added).code(), Some(0));
+    // It loads one only when it sees the copy, so this copies it until then.
+    let copy = "mkdir -p .opencode/plugins && cp later.js .opencode/plugins";
     run.wait_until("OpenCode to load its plugins again", WITHIN, |_| {
-        exec("test -f /tmp/later").success()
+        let loaded = exec("test -f /tmp/later").success();
+        if !loaded {
+            assert_eq!(exec(copy).code(), Some(0));
+        }
+        loaded
     });
     assert_eq!(exec("cp later.json opencode.json").code(), Some(0));
     reaches(&mut run, &upstream, ("exit", ""), ("fake", None));

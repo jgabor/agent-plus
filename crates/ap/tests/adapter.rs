@@ -2898,7 +2898,7 @@ fn opencode_gets_the_images_servers_at_every_start() {
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 // spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
 // spec(Run under OpenCode): A new run sends no prompt that is only white space.
-// spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
+// spec(Run under OpenCode): As in a resumed run, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
@@ -3000,7 +3000,6 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         ("@src\r\n", "@src\n"),
         ("@src here", "@src here"),
         ("me@src /own", "me@src /own"),
-        ("exit\r\n", "exit\n"),
     ] {
         let prepared = prepare(
             Some("a/b"),
@@ -3056,6 +3055,12 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
             "{model:?} {prompt:?}: {argv:?}"
         );
     }
+    let word = prepare(None, Taking::Interactive, false, Some(b"exit\r\n"));
+    assert_eq!(word.adapter_prompt.as_deref(), Some(&b"exit\n"[..]));
+    assert_eq!(
+        plugin_of(&word),
+        Some(opencode::session_prompt(b"exit\n").as_slice())
+    );
     let keep_alive = opencode::keep_alive();
     for (name, script) in [
         ("keep_alive", keep_alive.as_slice()),

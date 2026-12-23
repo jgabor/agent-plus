@@ -129,12 +129,10 @@ const SESSION_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:f
 export default {
   id: "ap.session-prompt",
   setup: ({ agent, model, session }) => {
-    let first = false
     try {
       const sessionID = readFileSync(file, "utf8").trim()
       unlinkSync(file)
-      globalThis.apSession = { sessionID, active: false }
-      first = true
+      globalThis.apSession = { sessionID, active: false, sent: false }
     } catch {}
     const state = globalThis.apSession
     if (!state?.sessionID) return
@@ -164,6 +162,8 @@ export default {
       while (!(await model.list()).data.length) {
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
+      if (state.sent) return
+      state.sent = true
       state.active = true
       try {
         if (given.startsWith("/")) {
@@ -184,7 +184,7 @@ export default {
         state.active = false
       }
     }
-    if (first) void send().catch((error) => console.error("ap.session-prompt:", error))
+    void send().catch((error) => console.error("ap.session-prompt:", error))
   },
 }
 "#;
@@ -199,8 +199,8 @@ export default {
 ///
 /// While `opencode api` runs, [`PROMPT_SESSION`] doesn't exist yet, so the
 /// plugin does nothing there. When interactive OpenCode starts, it reads and
-/// removes [`PROMPT_SESSION`], so a plugin reload never sends the prompt again,
-/// and `globalThis` keeps the session for the reloaded plugin's hook.
+/// removes [`PROMPT_SESSION`]. OpenCode can load the plugin again, so
+/// `globalThis` keeps the session, and whether its prompt went.
 /// A server slash command runs as a command, and an unavailable variant is
 /// cleared on the session before the turn, as OpenCode's interface does. A
 /// session with no model of its own gets its agent's from OpenCode, so the

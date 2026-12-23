@@ -10,8 +10,9 @@
 //! refused, because the guest can only name one it was given.
 //!
 //! Of each path, this keeps only as many names as the longest rule's path
-//! has. Every rule treats what is beneath those as it treats them, and the
-//! guest can nest directories without end.
+//! has, except in an overlay's share. Every rule treats what is beneath
+//! those as it treats them, and the guest can nest directories without end.
+//! So a path here says what the rules decide, and not where the file is.
 //!
 //! `read` covers opening a file to read or run it, reading a symlink, and
 //! listing a directory. `write` covers opening a file to change it, and
@@ -120,7 +121,8 @@ impl Canonical<'_> {
 /// One share's rules, and the path of each node the guest holds.
 pub(super) struct Rules {
     rules: Vec<Rule>,
-    /// How many names, from the root down, `paths` keeps of a path.
+    /// How many names, from the root down, `paths` keeps of a path: all of
+    /// them in a share that holds an overlay's upper layer.
     depth: usize,
     /// Each node's path beneath the root, its names joined by `/`, up to
     /// `depth` of them, and how many times the guest was given it.
@@ -541,14 +543,16 @@ impl Rules {
         }
     }
 
-    /// The path of the name a request makes or removes.
+    /// The path of the name a request makes or removes, beneath what this
+    /// keeps of its directory's.
     fn named(&self, request: &Request) -> Result<Vec<u8>, i32> {
         let at = named_at(request.opcode).ok_or(libc::EINVAL)?;
         let name = entry_name(request.body.get(at..).ok_or(libc::EINVAL)?)?;
         Ok(join(self.path(request.node)?, name.to_bytes()))
     }
 
-    /// The old path and the new one of a rename.
+    /// The old path and the new one of a rename, each beneath what this
+    /// keeps of its directory's.
     fn renamed(&self, request: &Request) -> Result<(Vec<u8>, Vec<u8>), i32> {
         let body = request.body;
         let to = u64_at(body, 0).ok_or(libc::EINVAL)?;
@@ -675,16 +679,16 @@ mod tests {
     fn a_node_s_path_decides_as_its_full_path_does_however_deep_it_is() {
         let mut rules = rules(&[
             ("-read:1", "a"),
-            ("+read:3", "a/b/a"),
-            ("-write:2", "b/a"),
-            ("-write:3", "b/b/b"),
+            ("+read:3", "a/bb/a"),
+            ("-write:2", "bb/a"),
+            ("-write:3", "bb/bb/bb"),
         ]);
         let mut nodes = vec![(ROOT, Vec::new())];
         let mut at = 0;
         while nodes.len() < 127 {
             let (parent, path) = nodes[at].clone();
             at += 1;
-            for name in [b"a", b"b"] {
+            for name in [&b"a"[..], b"bb"] {
                 let given = ROOT + nodes.len() as u64;
                 mkdir(&mut rules, parent, name, given);
                 nodes.push((given, join(&path, name)));
@@ -698,8 +702,10 @@ mod tests {
             };
             let kept = rules.path(*node).unwrap();
             let name = String::from_utf8_lossy(full);
+            let first: Vec<_> = full.split(|&byte| byte == b'/').take(3).collect();
+            assert_eq!(kept, first.join(&b'/'), "{name}");
             assert_eq!(decide(kept), decide(full), "{name}");
-            for entry in [b"a", b"b"] {
+            for entry in [&b"a"[..], b"bb"] {
                 let (kept, full) = (join(kept, entry), join(full, entry));
                 assert_eq!(decide(&kept), decide(&full), "an entry of {name}");
             }

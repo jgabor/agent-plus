@@ -9,6 +9,10 @@
 //! a path here is always a file's real one. A node this doesn't know is
 //! refused, because the guest can only name one it was given.
 //!
+//! Of each path, this keeps only as many names as the longest rule's path
+//! has. Every rule treats what is beneath those as it treats them, and the
+//! guest can nest directories without end.
+//!
 //! `read` covers opening a file to read or run it, reading a symlink, and
 //! listing a directory. `write` covers opening a file to change it, and
 //! creating, changing, renaming, and removing an entry. Looking a file up,
@@ -28,6 +32,7 @@
 //! renames it into place. No rule covers that directory, so such a rename is
 //! judged by what it changes at its new path alone, as
 //! [`Rules::refuse_placed`] says, and a node takes the path it moved to.
+//! Both need whole paths, so this keeps them whole there.
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -115,8 +120,10 @@ impl Canonical<'_> {
 /// One share's rules, and the path of each node the guest holds.
 pub(super) struct Rules {
     rules: Vec<Rule>,
-    /// Each node's path beneath the root, its names joined by `/`, and how
-    /// many times the guest was given it.
+    /// How many names, from the root down, `paths` keeps of a path.
+    depth: usize,
+    /// Each node's path beneath the root, its names joined by `/`, up to
+    /// `depth` of them, and how many times the guest was given it.
     paths: BTreeMap<u64, (Vec<u8>, u64)>,
     /// Directories at or beneath the share's root whose entries match
     /// case-insensitively (`""` for the root itself).
@@ -149,6 +156,14 @@ fn exchanges(request: &Request) -> bool {
 /// Whether `path` is `dir` or beneath it.
 fn covers(dir: &[u8], path: &[u8]) -> bool {
     path == dir || beneath(path, dir)
+}
+
+/// How many names `path` has. The root's path has none.
+fn names(path: &[u8]) -> usize {
+    match path.is_empty() {
+        true => 0,
+        false => path.split(|&byte| byte == b'/').count(),
+    }
 }
 
 /// Whether `covering`, the rules that cover a path for one access, allow it.
@@ -322,8 +337,14 @@ impl Rules {
                 libc::O_PATH | libc::O_DIRECTORY,
             )?),
         };
+        let longest = rules.iter().map(|rule| names(rule.path.to_bytes())).max();
+        let depth = match work {
+            Some(_) => usize::MAX,
+            None => longest.unwrap_or(0),
+        };
         Ok(Some(Self {
             rules,
+            depth,
             paths: BTreeMap::from([(ROOT, (Vec::new(), 1))]),
             casefold,
             root,
@@ -570,7 +591,10 @@ impl Rules {
                 if given == 0 {
                     return;
                 }
-                let path = join(parent, name.to_bytes());
+                let path = match names(parent) < self.depth {
+                    true => join(parent, name.to_bytes()),
+                    false => parent.to_vec(),
+                };
                 let known = self.paths.entry(given).or_insert((Vec::new(), 0));
                 known.0 = path;
                 known.1 = known.1.saturating_add(1);

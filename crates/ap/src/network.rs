@@ -558,4 +558,48 @@ mod tests {
     fn a_network_process_panics_under_rust_backtrace() {
         vmm::confine::check_panic(PANIC, true);
     }
+
+    /// Why `ap run` can't start `program` with `args` as its network
+    /// process.
+    #[cfg(target_os = "linux")]
+    fn refusal(program: &str, args: &[&str], injection: &Injection) -> io::Error {
+        let args: Vec<_> = args.iter().map(OsString::from).collect();
+        let started = start(
+            Path::new(program),
+            &args,
+            injection,
+            output::stderr().as_fd(),
+        );
+        started.err().expect("the network process started")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_network_process_that_exits_before_its_authority_fails_the_start() {
+        let error = refusal("/bin/false", &[], &Injection::default());
+        assert_eq!(
+            error.to_string(),
+            "the network process sent no certificate authority"
+        );
+    }
+
+    /// The injection is far larger than a socket's buffer, so the send waits
+    /// for a process that never reads them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_network_process_that_exits_before_the_secrets_fails_the_start() {
+        let injection = Injection {
+            headers: vec!["x".repeat(16 << 20)],
+            ..Injection::default()
+        };
+        let sends_authority = ["-c", "echo -----BEGIN CERTIFICATE-----"];
+        let error = refusal("/bin/sh", &sends_authority, &injection);
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ),
+            "{error}"
+        );
+    }
 }

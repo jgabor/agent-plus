@@ -2101,3 +2101,57 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
         )
     );
 }
+
+/// You can neither list nor search `pgdata`. You can search `data`, so the
+/// agent can change a file beneath it by name, and your `.gitignore` there
+/// still counts.
+// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): Git-ignored files are neither shown nor applied.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
+    let scratch = Scratch::new("unlistable");
+    let share = &scratch.share;
+    for dir in ["pgdata", "data/logs", "src"] {
+        fs::create_dir_all(share.join(dir)).unwrap();
+    }
+    fs::write(share.join("data/logs/.gitignore"), "*.log\n").unwrap();
+    let files = ["data/logs/a.log", "data/logs/a.txt", "src/main.rs"];
+    for file in files {
+        yours(share, file, b"one\n");
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    for file in files {
+        record(&pending, &base(share, file));
+        write(&pending, file, 0o644, b"two\n");
+    }
+    let modes = |pgdata, data| {
+        for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
+            fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    modes(0o000, 0o311);
+
+    let output = scratch.ap(&["diff", &run]);
+
+    modes(0o755, 0o755);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "diff --git a/data/logs/a.txt b/data/logs/a.txt\n",
+            "--- a/data/logs/a.txt\n",
+            "+++ b/data/logs/a.txt\n",
+            "@@ -1 +1 @@\n",
+            "-one\n",
+            "+two\n",
+            "diff --git a/src/main.rs b/src/main.rs\n",
+            "--- a/src/main.rs\n",
+            "+++ b/src/main.rs\n",
+            "@@ -1 +1 @@\n",
+            "-one\n",
+            "+two\n",
+            "skipped 1 git-ignored file\n",
+        )
+    );
+}

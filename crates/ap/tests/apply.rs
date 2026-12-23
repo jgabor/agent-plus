@@ -4848,3 +4848,50 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
     assert_eq!(stdout(&output), "");
     repository.assert_last_commit(&tree, during);
 }
+
+/// You can neither list nor search `pgdata`. You can search `data`, so the
+/// agent can change a file beneath it by name, and your `.gitignore` there
+/// still counts, whether the changes land in your files or as a branch.
+// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): Git-ignored files are neither shown nor applied.
+#[test]
+fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
+    let files = ["data/logs/a.log", "data/logs/a.txt", "main.rs"];
+    let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {
+        fs::create_dir(share.join("pgdata")).unwrap();
+        fs::create_dir_all(share.join("data/logs")).unwrap();
+        fs::write(share.join("data/logs/.gitignore"), "*.log\n").unwrap();
+        for file in files {
+            fs::write(share.join(file), "one\n").unwrap();
+            change(share, pending, file, 0o644, b"two\n");
+        }
+        let modes = |pgdata, data| {
+            for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
+                fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        modes(0o000, 0o311);
+        let output = apply();
+        modes(0o755, 0o755);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+    };
+
+    let scratch = Scratch::new("unlistable");
+    let (run, pending) = scratch.run("notes", 1);
+    applied(&scratch.share, &pending, &|| scratch.ap(&["apply", &run]));
+    assert_eq!(
+        files.map(|file| scratch.read(file)),
+        ["one\n", "two\n", "two\n"]
+    );
+
+    let repository = Repository::new("unlistable-branch", true, &[]);
+    applied(repository.share(), &repository.pending, &|| {
+        repository.apply()
+    });
+    let tree = ["ls-tree", "-r", "--name-only", &repository.branch()];
+    assert_eq!(
+        repo::run(repository.share(), &tree),
+        "README\ndata/logs/a.txt\nmain.rs"
+    );
+}

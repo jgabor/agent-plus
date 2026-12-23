@@ -3534,6 +3534,8 @@ those can run commands.
     Your `.gitignore` files in the share decide which files are
     git-ignored, and ones the agent wrote don't. `ap diff` counts them
     across every share.
+  - A directory in the share that you can't list stops neither `ap diff` nor
+    `ap apply`.
   - Where your directory holds a git-ignored file, and the agent wrote a
     file or symlink in its place, `ap apply` skips that file and says why,
     unless it changed on your side.

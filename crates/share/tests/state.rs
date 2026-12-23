@@ -879,6 +879,63 @@ struct Move<'a> {
     after: &'a [(&'a str, Option<&'a str>)],
 }
 
+// A sync of anything can put a removal on disk, where the records may still
+// name the copy that went. So the removal's record is synced first,
+// whichever server syncs: the one that removed the file, another run's, or
+// the next. Those two also remove a copy that a server left when it stopped
+// inside the removal.
+#[test]
+fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
+    let logging = |dir: &Path| {
+        let root = Root::new(OwnedFd::from(File::open(dir).unwrap()), Mode::State);
+        Guest::logging(root, dir)
+    };
+    let sync_root = |guest: &mut Guest| {
+        let listing = guest.opendir(1).unwrap();
+        assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0);
+    };
+    let records_first = ["sync ", "sync records", "sync tree"];
+
+    let dir = state("remove-syncs");
+    let (mut guest, log) = logging(&dir);
+    make(&mut guest, &[("x", Some("X"))]);
+    sync_root(&mut guest);
+    log.take();
+    assert_eq!(guest.remove(UNLINK, 1, b"x"), 0);
+    sync_root(&mut guest);
+    assert_eq!(log.take(), ["step", "step", "sync records", "sync tree"]);
+
+    for next in [false, true] {
+        let dir = state(&format!("remove-syncs-stopped-{next}"));
+        let stop = Stop::default();
+        let mut one = serve_stopping(&dir, stop.clone());
+        let other = (!next).then(|| logging(&dir));
+        make(&mut one, &[("x", Some("X"))]);
+        sync_root(&mut one);
+        stop.at(1);
+        assert_eq!(one.remove_or_stop(UNLINK, 1, b"x"), None);
+        assert!(dir.join("tree/x").exists());
+        let (mut two, log) = other.unwrap_or_else(|| logging(&dir));
+        assert_eq!(two.walk("x"), Err(ENOENT));
+        assert!(!dir.join("tree/x").exists());
+        sync_root(&mut two);
+        assert_eq!(log.take(), records_first, "next: {next}");
+    }
+
+    // A rename to what the run alone keeps takes the file from the share.
+    let dir = state("remove-syncs-names");
+    let (kept, run) = (dir.join("kept"), dir.join("run"));
+    for made in [&kept, &run] {
+        fs::create_dir(made).unwrap();
+    }
+    let (mut guest, log) = Guest::logging(names_root(&kept, &run, &["x"]), &kept);
+    make(&mut guest, &[("x", Some("X"))]);
+    assert_eq!(guest.rename(1, b"x", 1, b"y", 0), 0);
+    log.take();
+    sync_root(&mut guest);
+    assert_eq!(log.take(), records_first);
+}
+
 /// Stops a server of a share of kept state at each step of `moving` in
 /// turn, from the first, and checks that the next server shows what the
 /// share keeps of it, which `keeps` says, as it was before the move, or as

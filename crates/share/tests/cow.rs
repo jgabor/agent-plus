@@ -1186,6 +1186,83 @@ fn an_fsync_syncs_each_copy_the_records_name_before_them() {
     assert_eq!(log.take(), ["sync tree/z"]);
 }
 
+// A sync of anything can put a removal on disk, where the records may still
+// name the copy that went. So the removal's record is synced before anything
+// else is, and before the tree gets a new name, which the records need
+// synced first. The two steps are the removal's record and the removal.
+#[test]
+fn a_removal_is_in_the_records_on_disk_before_anything_else_is_synced() {
+    let host = Tree::new("cow-remove-syncs");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let a = guest.mkdir(1, b"a").unwrap();
+    guest.mkdir(a, b"dir").unwrap();
+    for name in ["one", "two", "three", "four", "five"] {
+        guest.create(a, name.as_bytes(), 0).unwrap();
+    }
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    let sync = |guest: &mut Guest| assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    sync(&mut guest);
+    log.take();
+
+    // The directory it was in, and then another file.
+    assert_eq!(guest.remove(UNLINK, a, b"one"), 0);
+    let listing = guest.opendir(a).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, a, listing), 0);
+    assert_eq!(log.take(), ["step", "step", "sync records", "sync tree/a"]);
+    assert_eq!(guest.remove(RMDIR, a, b"dir"), 0);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["step", "step", "sync records", "sync tree/z"]);
+
+    // A new name after the removal, and then one before it.
+    assert_eq!(guest.remove(UNLINK, a, b"two"), 0);
+    guest.create(a, b"after", 0).unwrap();
+    assert_eq!(log.take(), ["step", "step", "sync records"]);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["sync tree/z", "sync tree/a", "sync records"]);
+    guest.create(a, b"before", 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, a, b"three"), 0);
+    assert_eq!(log.take(), ["sync tree/a", "step", "step"]);
+    sync(&mut guest);
+    assert_eq!(log.take(), ["sync records", "sync tree/z"]);
+
+    // A rename syncs too, once it has recorded what it will move.
+    assert_eq!(guest.remove(UNLINK, a, b"four"), 0);
+    log.take();
+    assert_eq!(guest.rename(a, b"five", 1, b"moved", 0), 0);
+    assert_eq!(
+        log.take(),
+        [
+            "step",
+            "sync records",
+            "sync tree/a/five",
+            "step",
+            "sync tree",
+            "step",
+        ]
+    );
+}
+
+// The disk has no record of a file that was never synced, so an agent can
+// make and remove many with no sync.
+#[test]
+fn a_removal_of_a_file_that_no_record_on_disk_names_syncs_nothing() {
+    let host = Tree::new("cow-remove-temporary");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    for _ in 0..2 {
+        guest.create(1, b"temporary", 0).unwrap();
+        assert_eq!(guest.remove(UNLINK, 1, b"temporary"), 0);
+        // Yours has no copy to lose either.
+        guest.overwrite("hello.txt", b"the agent's").unwrap();
+    }
+    assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), 0);
+    assert_eq!(log.take(), ["step"; 6]);
+}
+
 // A reader of a file you replaced stays on it, so its fsync isn't one of the
 // copy the agent has since made at that path.
 #[test]

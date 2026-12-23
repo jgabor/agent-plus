@@ -511,6 +511,15 @@ impl Repo {
         self.lines("boat-calls")
     }
 
+    /// Whether any call to the fake `boat` ran `command`. The other arguments
+    /// can hold the worktree's path, and so any word that a branch's name does.
+    fn boat_ran(&self, command: &str) -> bool {
+        let calls = self.boat_calls();
+        calls
+            .iter()
+            .any(|call| call.split(' ').nth(1) == Some(command))
+    }
+
     /// The lines of the file `name`, or none when it isn't there.
     fn lines(&self, name: &str) -> Vec<String> {
         match fs::read_to_string(self.bin.join(name)) {
@@ -2241,13 +2250,8 @@ fn a_build_killed_before_its_snapshot_is_done_keeps_the_warm_sandbox_from_before
         format!("{SANDBOXES}bx_new agent-plus-build stopped 2026-12-09T03:00:00.000Z")
     );
     repo.set_boat("sandboxes", &format!("{sandboxes}\n"));
-    let calls = repo.boat_calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|call| call.contains("rename") || call.contains("delete")),
-        "{calls:#?}"
-    );
+    let changed = repo.boat_ran("rename") || repo.boat_ran("delete");
+    assert!(!changed, "{:#?}", repo.boat_calls());
     assert_forks(&repo, "bx_warm");
 }
 
@@ -2304,10 +2308,7 @@ fn a_call_to_boat_that_hangs_ends_the_build_and_deletes_its_sandbox() {
         assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
         assert!(said.contains("timed out"), "{said}");
         let calls = repo.boat_calls();
-        assert!(
-            !calls.iter().any(|call| call.contains("rename")),
-            "{calls:#?}"
-        );
+        assert!(!repo.boat_ran("rename"), "{calls:#?}");
         assert_eq!(calls.last().unwrap(), "1 delete bx_new --yes --json");
         assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
         assert_forks(&repo, "bx_warm");

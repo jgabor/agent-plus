@@ -4,6 +4,7 @@
 //! read allocates on its thread. A sparse file costs almost nothing on disk,
 //! so others plant a file whose length is far more than the limit.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -228,51 +229,45 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
     }
 }
 
-/// A pack of `count` blobs of `size` bytes, which end in 0, 1, and so on, and
-/// are zeros otherwise. Each but the first is a delta against the one before.
-/// Returns their names.
-fn plant_chain(root: &Path, count: u8, size: usize) -> Vec<Id> {
+/// The entries of a pack of `count` blobs of `size` bytes, which end in
+/// `first`, the number after it, and so on, and are zeros otherwise. Each but
+/// the first is a delta against the one before.
+fn blobs(first: u8, count: u8, size: usize) -> Vec<(Id, Vec<u8>)> {
     let mut data = vec![0; size];
-    let mut ids: Vec<Id> = Vec::new();
-    let mut entries = Vec::new();
-    for n in 0..count {
-        data[size - 1] = n;
-        let entry = match ids.last() {
+    let mut entries: Vec<(Id, Vec<u8>)> = Vec::new();
+    for last in first..first + count {
+        data[size - 1] = last;
+        let entry = match entries.last() {
             None => whole(3, &data),
-            Some(base) => {
-                // It copies all but the last byte, 64 KiB at a time, and then
-                // inserts that.
-                let mut delta = delta_header(size, size);
-                for at in (0..size - 1).step_by(0x10000) {
-                    let len = (size - 1 - at).min(0x10000) as u32;
-                    delta.push(0xff);
-                    delta.extend((at as u32).to_le_bytes());
-                    delta.extend(&len.to_le_bytes()[..3]);
-                }
-                delta.extend([1, n]);
-                ref_delta(base, &delta)
-            }
+            Some((base, _)) => ref_delta(base, &ending(size, last)),
         };
         let kind = Kind::Blob;
         let data = data.clone();
-        ids.push(Object { kind, data }.id());
-        entries.push((ids[ids.len() - 1], entry));
+        entries.push((Object { kind, data }.id(), entry));
     }
-    plant_pack(root, &entries);
-    ids
+    entries
 }
 
-/// What the reads of `ids` take of a total, in order, by a repository that
-/// `open` gives: the least total that they fit in.
-fn taken(open: impl Fn() -> Repository, ids: &[Id]) -> u64 {
-    let fits = |total: &u64| {
-        let repo = open().with_total(*total);
-        ids.iter().all(|id| repo.object(id).is_ok())
-    };
+/// A delta that copies all but the last of `size` bytes, 64 KiB at a time,
+/// and then inserts `last`.
+fn ending(size: usize, last: u8) -> Vec<u8> {
+    let mut delta = delta_header(size, size);
+    for at in (0..size - 1).step_by(0x10000) {
+        let len = (size - 1 - at).min(0x10000) as u32;
+        delta.push(0xff);
+        delta.extend((at as u32).to_le_bytes());
+        delta.extend(&len.to_le_bytes()[..3]);
+    }
+    delta.extend([1, last]);
+    delta
+}
+
+/// The least total with which `fits` is true.
+fn least(fits: impl Fn(u64) -> bool) -> u64 {
     let (mut low, mut high) = (0, 1 << 40);
     while low < high {
         let mid = low + (high - low) / 2;
-        match fits(&mid) {
+        match fits(mid) {
             true => high = mid,
             false => low = mid + 1,
         }
@@ -281,46 +276,62 @@ fn taken(open: impl Fn() -> Repository, ids: &[Id]) -> u64 {
 }
 
 /// A repository that holds the objects it read last applies a delta to the
-/// first of its chain that it holds, which counts for its size alone.
-// spec(REPO): An object that `ap build` still holds in memory from an earlier read counts without the objects and deltas beneath it.
+/// first beneath it that it holds. A pack is made in the order that its
+/// objects are stored in, so each of these is read right after its base.
+// spec(REPO): Beneath a delta, one that it still keeps counts as its size alone.
 #[test]
-fn an_object_that_is_held_counts_without_the_chain_beneath_it() {
+fn an_object_that_is_held_counts_as_its_size_alone_beneath_a_delta() {
     const LEAST: u64 = 16 << 10;
     const SIZE: usize = 20_000;
     let root = scratch("held-total");
-    let ids = plant_chain(&root, 4, SIZE);
+    let entries = blobs(0, 4, SIZE);
+    plant_pack(&root, &entries);
+    let ids: Vec<Id> = entries.iter().map(|(id, _)| *id).collect();
     let git = root.join(".git");
     let size = SIZE as u64;
-    // Each delta is shorter than 32 bytes, and counts with what it makes.
-    let delta = taken(|| Repository::at(&git), &ids[1..2]) - size;
-    assert!((size..size + 32).contains(&delta) && size > LEAST);
+    assert!(size > LEAST);
+    // A delta counts with what it makes.
+    let delta = (ending(SIZE, 0).len() + SIZE) as u64;
+    let taken = |repo: &dyn Fn() -> Repository, reads: &[usize]| {
+        least(|total| {
+            let repo = repo().with_total(total);
+            reads.iter().all(|&n| repo.object(&ids[n]).is_ok())
+        })
+    };
     for (reads, held, unheld) in [
         (&[3][..], size + 3 * delta, size + 3 * delta),
-        // The object itself is held, and so is each one beneath it.
-        (&[3, 3], 2 * size + 3 * delta, 2 * size + 6 * delta),
-        (&[3, 1], 2 * size + 3 * delta, 2 * size + 4 * delta),
-        // Its base is held.
+        (&[3, 3], 2 * size + 4 * delta, 2 * size + 6 * delta),
+        (&[3, 2], 2 * size + 4 * delta, 2 * size + 5 * delta),
         (&[0, 1, 2, 3], 4 * size + 3 * delta, 4 * size + 6 * delta),
     ] {
-        let reads: Vec<Id> = reads.iter().map(|&n: &usize| ids[n]).collect();
-        assert_eq!(taken(|| holding(&git), &reads), held);
-        assert_eq!(taken(|| Repository::at(&git), &reads), unheld);
+        assert_eq!(taken(&|| holding(&git), reads), held, "{reads:?}");
+        let repo = || Repository::at(&git);
+        assert_eq!(taken(&repo, reads), unheld, "{reads:?}");
     }
+    assert!(!ids.is_sorted());
+    let all: BTreeSet<Id> = ids.iter().copied().collect();
+    let packed = least(|total| holding(&git).with_total(total).pack(&all, u64::MAX).is_ok());
+    assert_eq!(packed, 4 * size + 3 * delta);
 }
 
-/// The objects are 128 MiB in all, and the repository holds the last of them,
-/// at most 96 MiB. Once the pack holds nothing, only those can be read.
+/// The objects are 128 MiB in all, and the repository holds 11 of them, those
+/// it used last. The pack is then written again with one entry and no other,
+/// so that is read only if its base is held.
+// spec(REPO): It keeps the objects that it read last from the repository's packs in memory, at most 96 MiB of them.
 #[test]
 fn the_objects_that_are_held_take_a_bounded_amount_of_memory() {
     const HELD: usize = 96 << 20;
     const SIZE: usize = 8 << 20;
     let root = scratch("held");
-    let ids = plant_chain(&root, 16, SIZE);
+    let entries = blobs(0, 16, SIZE);
+    plant_pack(&root, &entries);
     let git = root.join(".git");
+    let read = |repo: &Repository, n: usize| repo.object(&entries[n].0);
     let (repo, most) = peak(|| {
         let repo = holding(&git);
-        for id in &ids {
-            assert_eq!(repo.object(id).unwrap().unwrap().data.len(), SIZE);
+        // Once it holds as many as it can, it uses the first two again.
+        for n in (0..11).chain([1]).chain(11..16) {
+            assert_eq!(read(&repo, n).unwrap().unwrap().data.len(), SIZE);
         }
         repo
     });
@@ -328,26 +339,75 @@ fn the_objects_that_are_held_take_a_bounded_amount_of_memory() {
     // to hold and once to give.
     assert!(most > HELD - SIZE, "held {most} bytes");
     assert!(most < HELD + 3 * SIZE, "held {most} bytes");
+
     let pack = git.join("objects/pack/pack-planted.pack");
-    let mut bytes = fs::read(&pack).unwrap();
-    let end = bytes.len() - 20;
-    bytes[12..end].fill(0);
-    fs::write(&pack, bytes).unwrap();
-    // Each takes a little more than its contents, so 11 fit.
-    for (n, id) in ids.iter().enumerate() {
-        match n < 5 {
-            true => assert_corrupt(repo.object(id)),
-            false => assert_eq!(repo.object(id).unwrap().unwrap().id(), *id),
-        }
+    let bytes = fs::read(&pack).unwrap();
+    let keep = |n: usize| {
+        let start = 12 + (entries[..n].iter().map(|(_, entry)| entry.len())).sum::<usize>();
+        let mut kept = bytes.clone();
+        kept[12..start].fill(0);
+        kept[start + entries[n].1.len()..bytes.len() - 20].fill(0);
+        fs::write(&pack, kept).unwrap();
+    };
+    for n in 3..=7 {
+        keep(n);
+        assert_corrupt(read(&repo, n));
     }
-    // An object larger than all that may be held isn't.
+    // The last of these isn't held itself, so it takes the place of another.
+    for n in (8..16).chain([1, 2]) {
+        keep(n);
+        assert_eq!(read(&repo, n).unwrap().unwrap().id(), entries[n].0);
+    }
+
+    // An object larger than all that may be held isn't held.
     let root = scratch("held-large");
-    let ids = plant_chain(&root, 1, HELD + 1);
-    let git = root.join(".git");
-    let repo = holding(&git);
-    let (read, most) = peak(|| repo.object(&ids[0]).unwrap().unwrap().data.len());
+    let large = blobs(0, 1, HELD + 1);
+    plant_pack(&root, &large);
+    let repo = holding(root.join(".git"));
+    let (read, most) = peak(|| repo.object(&large[0].0).unwrap().unwrap().data.len());
     assert_eq!(read, HELD + 1);
     assert!(most < 2 * HELD, "held {most} bytes");
+}
+
+/// Two packs can have an object at the same offset, and a delta is applied to
+/// the one in its own pack.
+#[test]
+fn an_object_is_held_apart_from_those_in_other_packs() {
+    let root = scratch("held-packs");
+    let git = root.join(".git");
+    let planted = git.join("objects/pack/pack-planted");
+    let packs = [blobs(0, 2, 100), blobs(2, 2, 100)];
+    for (name, entries) in ["pack-a", "pack-b"].iter().zip(&packs) {
+        plant_pack(&root, entries);
+        for extension in ["pack", "idx"] {
+            let to = planted.with_file_name(name).with_extension(extension);
+            fs::rename(planted.with_extension(extension), to).unwrap();
+        }
+    }
+    let repo = holding(&git);
+    for (id, _) in packs.concat() {
+        assert_eq!(repo.object(&id).unwrap().unwrap().id(), id);
+    }
+}
+
+/// A pack that is written again while it is read can change a delta whose
+/// result is held, and the delta is what a new pack would copy.
+#[test]
+fn a_delta_that_changed_since_its_object_was_held_is_refused() {
+    let root = scratch("held-changed");
+    let mut entries = blobs(0, 3, 100);
+    plant_pack(&root, &entries);
+    let repo = holding(root.join(".git"));
+    let last = entries[2].0;
+    repo.object(&last).unwrap().unwrap();
+    let ids = BTreeSet::from([entries[1].0, last]);
+    assert!(repo.pack(&ids, u64::MAX).unwrap().is_some());
+    entries[2].1 = ref_delta(&entries[1].0, &ending(100, 9));
+    plant_pack(&root, &entries);
+    match repo.pack(&ids, u64::MAX) {
+        Err(Error::Corrupt(why)) => assert!(why.contains(&last.to_string()), "{why}"),
+        other => panic!("{:?}", other.map(|packed| packed.is_some())),
+    }
 }
 
 /// A zlib stream of a stored block for each of `blocks`, and then `end`.

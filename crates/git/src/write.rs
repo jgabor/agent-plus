@@ -31,21 +31,20 @@ impl Repository {
     pub fn pack(&self, ids: &BTreeSet<Id>, most: u64) -> Result<Option<Packed>, Error> {
         let packs = self.packs()?;
         // Where the packs hold each of them, so that a delta finds its base.
-        // They are read in that order, because git writes the base of an
-        // offset delta before it, and what is alike together.
-        let mut held: HashMap<(usize, u64), Id> = HashMap::new();
+        let mut names: HashMap<(usize, u64), Id> = HashMap::new();
         let mut places = Vec::with_capacity(ids.len());
         for id in ids {
             let mut place = None;
             for (n, pack) in packs.iter().enumerate() {
                 if let Some(offset) = pack.find(id)? {
                     place = Some((n, offset));
-                    held.insert((n, offset), *id);
+                    names.insert((n, offset), *id);
                     break;
                 }
             }
             places.push((place, *id));
         }
+        // In the order of a pack, most deltas come soon after their base.
         places.sort_unstable();
         let count = u32::try_from(ids.len()).map_err(|_| corrupt("a pack can't hold as many"))?;
         let mut pack = b"PACK\0\0\0\x02".to_vec();
@@ -62,7 +61,7 @@ impl Repository {
                     let (object, delta) =
                         opened.read_stored(offset, self.limit, &self.total, &self.held)?;
                     let delta = delta.and_then(|delta| {
-                        let base = held.get(&(n, delta.base))?;
+                        let base = names.get(&(n, delta.base))?;
                         Some((*base, delta.size, delta.data))
                     });
                     (object, delta)

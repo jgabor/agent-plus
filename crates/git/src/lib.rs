@@ -505,7 +505,8 @@ impl Repository {
     /// refs still look for loose files by their paths, and follow symlinks
     /// there. An object whose contents don't have its name is refused as
     /// corrupt. The objects it read last from packs are held, up to 96 MiB,
-    /// so that reading a whole history reads each chain of deltas about once.
+    /// so that a delta against one of them doesn't read the chain beneath it
+    /// again.
     pub fn read_by(self, reader: Arc<dyn Reader>) -> Repository {
         Repository {
             reader,
@@ -535,7 +536,8 @@ impl Repository {
     /// would take what its reads take from now on past `total` bytes. An
     /// object takes its size. One that a pack holds as a delta also takes
     /// the size of each delta in its chain, and of what each is applied to,
-    /// down to the first object that [`Repository::read_by`] holds.
+    /// down to the
+    /// first of those that [`Repository::read_by`] holds.
     /// Each of these takes at least 16 KiB, and 4 KiB more for each block of
     /// its zlib stream after the first. The sizes that start a delta are
     /// read before the rest of it, so the blocks up to them take that twice.

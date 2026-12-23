@@ -60,21 +60,13 @@ enum Entry {
     Delta { base: u64 },
 }
 
-/// An object as it was read from a pack.
-#[derive(Clone)]
-struct Read {
-    object: Arc<Object>,
-    /// Where the zlib data of its entry ends.
-    end: u64,
-}
-
 /// Where an object is: the address of its [`Pack`], which stays where it is
 /// for as long as its repository, and where its entry starts.
 type Place = (usize, u64);
 
-/// What a held object takes at most besides its contents, in the two maps
-/// and on its own.
-const HELD_LEAST: usize = 256;
+/// What a held object counts for besides its contents: about the most that it
+/// takes in the two maps and on its own.
+const HELD_MORE: usize = 256;
 
 /// The objects that were read last from packs, so that a delta against one
 /// of them is applied without reading the chain beneath it again. Together
@@ -82,13 +74,13 @@ const HELD_LEAST: usize = 256;
 #[derive(Default)]
 pub(crate) struct Held {
     most: usize,
-    reads: Mutex<Reads>,
+    recent: Mutex<Recent>,
 }
 
 #[derive(Default)]
-struct Reads {
+struct Recent {
     /// Each object, and when it was last used, by a count of the uses.
-    objects: HashMap<Place, (Read, u64)>,
+    objects: HashMap<Place, (Arc<Object>, u64)>,
     /// Where each is, by when it was last used.
     order: BTreeMap<u64, Place>,
     uses: u64,
@@ -103,34 +95,38 @@ impl Held {
         }
     }
 
-    fn get(&self, place: Place) -> Option<Read> {
-        let reads = &mut *self.reads.lock().expect("no holder panics");
-        let (read, used) = reads.objects.get_mut(&place)?;
-        reads.order.remove(used);
-        reads.uses += 1;
-        *used = reads.uses;
-        reads.order.insert(*used, place);
-        Some(read.clone())
+    fn get(&self, place: Place) -> Option<Arc<Object>> {
+        let recent = &mut *self.recent.lock().expect("no holder panics");
+        let (object, used) = recent.objects.get_mut(&place)?;
+        recent.order.remove(used);
+        recent.uses += 1;
+        *used = recent.uses;
+        recent.order.insert(*used, place);
+        Some(object.clone())
     }
 
-    /// Holds `read`, in place of those used longest ago. One that is larger
-    /// than all it may hold isn't held.
-    fn put(&self, place: Place, read: &Read) {
-        let size = |read: &Read| read.object.data.capacity() + HELD_LEAST;
-        let reads = &mut *self.reads.lock().expect("no holder panics");
-        if size(read) > self.most || reads.objects.contains_key(&place) {
+    /// Holds `object`, in place of what was there, and of those used longest
+    /// ago. One that is larger than all it may hold isn't held.
+    fn put(&self, place: Place, object: &Arc<Object>) {
+        let size = |object: &Object| object.data.capacity() + HELD_MORE;
+        let recent = &mut *self.recent.lock().expect("no holder panics");
+        if let Some((before, used)) = recent.objects.remove(&place) {
+            recent.order.remove(&used);
+            recent.size -= size(&before);
+        }
+        if size(object) > self.most {
             return;
         }
-        while reads.size + size(read) > self.most
-            && let Some((_, oldest)) = reads.order.pop_first()
-            && let Some((oldest, _)) = reads.objects.remove(&oldest)
+        while recent.size + size(object) > self.most
+            && let Some((_, oldest)) = recent.order.pop_first()
+            && let Some((oldest, _)) = recent.objects.remove(&oldest)
         {
-            reads.size -= size(&oldest);
+            recent.size -= size(&oldest);
         }
-        reads.size += size(read);
-        reads.uses += 1;
-        reads.order.insert(reads.uses, place);
-        reads.objects.insert(place, (read.clone(), reads.uses));
+        recent.size += size(object);
+        recent.uses += 1;
+        recent.order.insert(recent.uses, place);
+        recent.objects.insert(place, (object.clone(), recent.uses));
     }
 }
 
@@ -268,8 +264,10 @@ impl Opened<'_> {
     /// `total`, is refused before any is applied, or inflated past the start
     /// of a delta, which holds its sizes. The deltas are inflated and applied
     /// one at a time, from the base, so a long chain holds only one of them.
-    /// The base is the first object of the chain in `held`, which counts for
-    /// its size alone, and `held` then has each object that was made from it.
+    /// The base is the first object beneath it that is in `held`, which counts
+    /// for its size alone. Its own entry is always read again, because the
+    /// pack may have been written again since. Then `held` has it, and each
+    /// object that was made on the way.
     pub(crate) fn read(
         &self,
         offset: u64,
@@ -277,8 +275,8 @@ impl Opened<'_> {
         total: &Total,
         held: &Held,
     ) -> Result<Object, Error> {
-        let read = self.read_through(offset, limit, total, held)?;
-        Ok(Arc::unwrap_or_clone(read.object))
+        let (object, _) = self.read_through(offset, limit, total, held)?;
+        Ok(Arc::unwrap_or_clone(object))
     }
 
     /// The object that [`Opened::read`] reads at `offset`, and the delta that
@@ -290,7 +288,7 @@ impl Opened<'_> {
         total: &Total,
         held: &Held,
     ) -> Result<(Arc<Object>, Option<Delta>), Error> {
-        let Read { object, end } = self.read_through(offset, limit, total, held)?;
+        let (object, end) = self.read_through(offset, limit, total, held)?;
         let (Entry::Delta { base }, size, at) = self.entry(offset)? else {
             return Ok((object, None));
         };
@@ -302,31 +300,33 @@ impl Opened<'_> {
         Ok((object, Some(Delta { base, size, data })))
     }
 
-    /// What [`Opened::read`] reads at `offset`.
+    /// The object that [`Opened::read`] reads at `offset`, and where the zlib
+    /// data of its own entry ends.
     fn read_through(
         &self,
         mut offset: u64,
         limit: usize,
         total: &Total,
         held: &Held,
-    ) -> Result<Read, Error> {
+    ) -> Result<(Arc<Object>, u64), Error> {
         let pack = std::ptr::from_ref(self.pack).addr();
-        let hold = |offset, kind, (data, end)| {
+        let hold = |offset, kind, data| {
             let object = Arc::new(Object { kind, data });
-            let read = Read { object, end };
-            held.put((pack, offset), &read);
-            read
+            held.put((pack, offset), &object);
+            object
         };
         let mut deltas = Vec::new();
-        let mut read = loop {
+        let (mut object, mut end) = loop {
             // An offset delta's base comes before it, but a delta by id can
             // name any entry, so a longer chain than there are entries loops.
             if deltas.len() > self.pack.count {
                 return Err(self.bad("has a delta chain that loops"));
             }
-            if let Some(read) = held.get((pack, offset)) {
-                total.take(read.object.data.len())?;
-                break read;
+            if !deltas.is_empty()
+                && let Some(object) = held.get((pack, offset))
+            {
+                total.take(object.data.len())?;
+                break (object, 0);
             }
             let (entry, size, data) = self.entry(offset)?;
             if size > limit {
@@ -335,7 +335,8 @@ impl Opened<'_> {
             match entry {
                 Entry::Whole(kind) => {
                     total.take(size)?;
-                    break hold(offset, kind, self.inflate(data, size, total)?);
+                    let (data, end) = self.inflate(data, size, total)?;
+                    break (hold(offset, kind, data), end);
                 }
                 Entry::Delta { base } => {
                     let result = self.result_size(data, size, total)?;
@@ -349,11 +350,12 @@ impl Opened<'_> {
             }
         };
         while let Some((offset, size, at, result)) = deltas.pop() {
-            let (delta, end) = self.inflate(at, size, total)?;
-            let data = self.apply(&read.object.data, &delta, result)?;
-            read = hold(offset, read.object.kind, (data, end));
+            let delta;
+            (delta, end) = self.inflate(at, size, total)?;
+            let data = self.apply(&object.data, &delta, result)?;
+            object = hold(offset, object.kind, data);
         }
-        Ok(read)
+        Ok((object, end))
     }
 
     /// The type of the object whose entry starts at `offset`: its own, or

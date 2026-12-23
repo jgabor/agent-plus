@@ -109,11 +109,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{DirBuilder, File};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
@@ -242,6 +243,17 @@ pub fn runtime_dir(xdg_runtime_dir: Option<&OsStr>, store_root: &Path) -> PathBu
         Some(dir) if dir.is_absolute() => dir.join("ap"),
         _ => store_root.join("runtime"),
     }
+}
+
+/// Binds the socket of the run with this name in `dir`, which
+/// [`runtime_dir`] gives.
+pub fn bind(dir: &Path, _store_root: &Path, run: &str) -> io::Result<UnixListener> {
+    let at = |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", dir.display()));
+    (DirBuilder::new().recursive(true).mode(0o700))
+        .create(dir)
+        .map_err(at)?;
+    let opened = File::open(dir).map_err(at)?;
+    UnixListener::bind(short_path(&opened, &socket_name(run)))
 }
 
 /// The name of the socket of the run with this name.

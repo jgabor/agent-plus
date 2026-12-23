@@ -3,7 +3,7 @@
 //! does, by holding the lock on its record, and plays the run's `ap run` on
 //! its socket.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -16,12 +16,10 @@ use store::{Held, Runs};
 /// A guard against a hang, far past how long a fake run waits for `ap`.
 pub const HANG: Duration = Duration::from_secs(60);
 
-/// A test's own home, and the runtime directory `ap` uses without
-/// `XDG_RUNTIME_DIR`.
+/// A test's own home, and the store `ap` uses in it.
 pub struct Scratch {
     pub home: PathBuf,
     store: PathBuf,
-    runtime: PathBuf,
 }
 
 impl Scratch {
@@ -33,13 +31,8 @@ impl Scratch {
         let _ = fs::remove_dir_all(&root);
         let home = root.join("home");
         let store = home.join(".local/share/ap");
-        let runtime = store.join("runtime");
-        fs::create_dir_all(&runtime).unwrap();
-        Scratch {
-            home,
-            store,
-            runtime,
-        }
+        fs::create_dir_all(&store).unwrap();
+        Scratch { home, store }
     }
 
     /// `ap` with these arguments, and only `HOME` in its environment.
@@ -81,15 +74,21 @@ impl Scratch {
         child.wait().unwrap()
     }
 
-    /// Records a run, and makes it active, with its socket. The run is
-    /// active until the returned hold drops.
+    /// Records a run, and makes it active, with its socket, as an `ap run`
+    /// without `XDG_RUNTIME_DIR` does. The run is active until the returned
+    /// hold drops.
     pub fn run(&self) -> (String, Held, UnixListener) {
+        self.run_with(None)
+    }
+
+    /// Like [`Scratch::run`], for an `ap run` with this `XDG_RUNTIME_DIR`.
+    pub fn run_with(&self, xdg_runtime_dir: Option<&Path>) -> (String, Held, UnixListener) {
         let runs = Runs::new(&self.store);
         let run = runs.create("notes", 1_794_567_729_000_000_000).unwrap();
         let record = runs.hold(&run.name).unwrap();
-        let dir = File::open(&self.runtime).unwrap();
-        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
-        (run.name, record, UnixListener::bind(socket).unwrap())
+        let dir = ap::runs::runtime_dir(xdg_runtime_dir.map(Path::as_os_str), &self.store);
+        let socket = ap::runs::bind(&dir, &self.store, &run.name).unwrap();
+        (run.name, record, socket)
     }
 }
 

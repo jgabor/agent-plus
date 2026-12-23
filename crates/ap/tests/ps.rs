@@ -8,7 +8,7 @@
     expect(dead_code, reason = "the tests that use them need Linux")
 )]
 
-use std::fs::{self, File};
+use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -43,23 +43,40 @@ impl Scratch {
 
     /// Runs `ap` with only `HOME` in its environment.
     fn ap(&self, args: &[&str]) -> Output {
+        self.ap_with(None, args)
+    }
+
+    /// Runs `ap` with `HOME`, and this `XDG_RUNTIME_DIR` if there is one.
+    fn ap_with(&self, xdg_runtime_dir: Option<&Path>, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ap"))
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
+            .envs(xdg_runtime_dir.map(|dir| ("XDG_RUNTIME_DIR", dir)))
             .output()
             .unwrap()
     }
 
-    /// Records a run of `agent`, and gives it a socket. The run is active
-    /// until the returned hold drops.
+    /// Records a run of `agent`, and gives it a socket, as an `ap run`
+    /// without `XDG_RUNTIME_DIR` does. The run is active until the returned
+    /// hold drops.
     fn run(&self, agent: &str, started: u128) -> (String, Held, UnixListener) {
+        self.run_with(None, agent, started)
+    }
+
+    /// Like [`Scratch::run`], for an `ap run` with this `XDG_RUNTIME_DIR`.
+    fn run_with(
+        &self,
+        xdg_runtime_dir: Option<&Path>,
+        agent: &str,
+        started: u128,
+    ) -> (String, Held, UnixListener) {
         let runs = Runs::new(&self.store);
         let run = runs.create(agent, started).unwrap();
         let record = runs.hold(&run.name).unwrap();
-        let dir = File::open(&self.runtime).unwrap();
-        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
-        (run.name, record, UnixListener::bind(socket).unwrap())
+        let dir = ap::runs::runtime_dir(xdg_runtime_dir.map(Path::as_os_str), &self.store);
+        let socket = ap::runs::bind(&dir, &self.store, &run.name).unwrap();
+        (run.name, record, socket)
     }
 }
 
@@ -129,6 +146,31 @@ fn ap_ps_lists_the_active_runs_newest_first() {
         ),
         "{ended} is listed"
     );
+}
+
+// spec(ap ps): `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever `XDG_RUNTIME_DIR` it started with.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_ps_lists_a_run_started_with_another_xdg_runtime_dir() {
+    let scratch = Scratch::new("elsewhere");
+    let [one, other] = ["one", "other"].map(|name| scratch.home.join(name));
+    let started = 1_794_567_729 * SECOND;
+    let (without, _without_record, _without_socket) = scratch.run("notes", started);
+    let (with, _with_record, _with_socket) = scratch.run_with(Some(&one), "web", started + SECOND);
+
+    for xdg_runtime_dir in [None, Some(&*one), Some(&*other)] {
+        let output = scratch.ap_with(xdg_runtime_dir, &["ps"]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "NAME      AGENT  STARTED\n\
+                 {with}  web    2026-11-13T11:02:10Z\n\
+                 {without}  notes  2026-11-13T11:02:09Z\n"
+            ),
+            "with {xdg_runtime_dir:?}"
+        );
+    }
 }
 
 // spec(ap ps): `ap ps -a` also lists the finished runs whose logs are kept.

@@ -106,10 +106,8 @@ impl Scratch {
         let runs = Runs::new(&self.store);
         let run = runs.create(agent, started).unwrap();
         let record = runs.hold(&run.name).unwrap();
-        fs::create_dir_all(self.runtime()).unwrap();
-        let dir = File::open(self.runtime()).unwrap();
-        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
-        (run.name, record, UnixListener::bind(socket).unwrap())
+        let socket = ap::runs::bind(&self.runtime(), &self.store, &run.name).unwrap();
+        (run.name, record, socket)
     }
 }
 

@@ -1186,6 +1186,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   open, and keys from `ap attach` reach the harness while it does.
 - If `ap attach` falls too far behind the run's output, it says so on
   standard error and exits with status 125, and the run goes on.
+- If what reads `ap attach`'s standard output or standard error goes away,
+  `ap attach` exits with status 141 when the run next writes there, and the
+  run goes on.
 - If the run has finished or doesn't exist, `ap attach` says so on
   standard error and exits with status 125.
 - With `--gui`, `ap attach` also opens the run's desktop in a window, as
@@ -1500,6 +1503,10 @@ and exits with the command's status.
 - If the run has finished or doesn't exist, `ap exec` says so on standard
   error and exits with status 125.
 - If the run ends while the command runs, `ap exec` exits with status 125.
+- If what reads `ap exec`'s standard output or standard error goes away, as
+  `head` does once it has its lines, `ap exec` exits with status 141 when the
+  command next writes there. Nothing reads the command's output from then on,
+  so `SIGPIPE` ends the command when it writes again, unless it handles that.
 
 ### ap stop
 

@@ -599,7 +599,10 @@ fn read_failed_limited(error: git::Error, limit: Option<(usize, &str)>) -> io::E
         && why.contains("larger than the limit")
     {
         let message = if let Some(path) = why.strip_suffix(" is larger than the limit")
-            && Path::new(path).is_absolute()
+            // Alone, it is a file's path, and otherwise an object's name, or
+            // what a pack has. No file that git writes has a space in its name.
+            && path.starts_with('/')
+            && !path.rsplit('/').next().unwrap_or(path).contains(' ')
         {
             crate::add::over_limit(path, max)
         } else if why.ends_with(" are larger than the limit in all") {
@@ -811,8 +814,9 @@ impl Repo {
     /// The layer as an uncompressed EROFS image: the commit's tree at the
     /// guest path, with a `.git` beside it, all owned by `agent`. A remote
     /// source is read from `fetched`, its bare repository, and a local one,
-    /// which has no fetch, from where it is. It reads no object larger than [`MAX_OBJECT`], and fails when
-    /// the clone would take more than [`MAX_BLOCKS`].
+    /// which has no fetch, from where it is. It reads no object larger than
+    /// [`MAX_OBJECT`], and fails when the clone would take more than
+    /// [`MAX_BLOCKS`].
     pub fn image(&self, fetched: &Path) -> io::Result<Vec<u8>> {
         let repository = match &self.upstream {
             Upstream::Remote { .. } => Repository::at(fetched).with_limit(MAX_OBJECT),
@@ -2184,7 +2188,7 @@ mod tests {
     }
 
     #[test]
-    fn read_failed_limited_distinguishes_pack_indexes_from_objects() {
+    fn read_failed_limited_distinguishes_files_from_objects() {
         let limit = Some((1 << 20, "https://github.com/skillful/skills"));
         let check = |why: &str| {
             let error = read_failed_limited(git::Error::Corrupt(why.to_string()), limit);
@@ -2194,6 +2198,13 @@ mod tests {
             check("/cache/objects/pack/pack-1.idx is larger than the limit"),
             Some(
                 "/cache/objects/pack/pack-1.idx is over 1 MiB, the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check("/my notes/.git/packed-refs is larger than the limit"),
+            Some(
+                "/my notes/.git/packed-refs is over 1 MiB, the most that `ap lint` reads"
                     .to_string()
             )
         );

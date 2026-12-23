@@ -2893,7 +2893,9 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
             // With no records left, nothing is pending.
             let step = format!("{call} {nth}");
             if fs::read(pending.join("records")).is_ok_and(|records| !records.is_empty()) {
-                let shown = stdout(&scratch.ap(&["diff", &run]));
+                let output = scratch.ap(&["diff", &run]);
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+                let shown = stdout(&output);
                 assert!(!shown.contains("skipped"), "{step}: {shown}");
                 assert!(!shown.contains(".ap-"), "{step}: {shown}");
                 let output = scratch.ap(&["apply", &run]);
@@ -2946,8 +2948,11 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
     write(&pending, "z", 0o644, b"z\n");
     // The stopped `ap apply` landed two of them, one in place of your
     // directory, and you changed the other since.
+    // Held open, so that the file can't get its inode, as on ext4 (#3188).
+    let yours = fs::File::open(share.join("landed")).unwrap();
     fs::remove_dir(share.join("landed")).unwrap();
     lock("landed", "agent\n");
+    drop(yours);
     let since = lock("since", "agent\n");
     let mut journal: String = ["before", "landed", "link", "lost", "since", "z"]
         .map(|name| format!("TEMP \"{name}\" \".ap-{name}\"\n"))

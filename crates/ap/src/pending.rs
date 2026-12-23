@@ -1152,10 +1152,9 @@ impl Share<'_> {
         }
     }
 
-    /// The share's records, by their name in the share's pending
-    /// directory, as much of them as counts by its tree.
-    fn read(&self, name: &str) -> io::Result<Records> {
-        let text = self.text(name)?;
+    /// The share's records, as much of them as counts by its tree.
+    fn read(&self) -> io::Result<Records> {
+        let text = self.text(RECORDS)?;
         let counted = records::counted_in(&text, &self.dir.join("tree"));
         Records::read(&text[..counted]).map_err(io::Error::other)
     }
@@ -1181,7 +1180,7 @@ impl Share<'_> {
     /// its records name was gone. Git moves each object and ref into place
     /// whole, so history it can't read now is no better a moment later.
     fn attempt(&self) -> io::Result<Result<Shown, String>> {
-        let records = self.read(RECORDS)?;
+        let records = self.read()?;
         let landed = self.landed()?;
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;
@@ -1290,7 +1289,7 @@ impl Share<'_> {
     /// target and renamed into place, so your file is either as it was or
     /// the agent's.
     pub fn apply(&self) -> io::Result<Applied> {
-        let records = self.read(RECORDS)?;
+        let records = self.read()?;
         let landed = self.landed()?;
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;

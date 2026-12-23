@@ -826,7 +826,7 @@ impl Share<'_> {
                 "the repository's object format is {format}, and `ap apply` imports a branch only into a SHA-1 repository"
             )));
         }
-        let records = self.read(RECORDS)?;
+        let records = self.read()?;
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root)?;
         let mut agent = Agent::new(self, &records);

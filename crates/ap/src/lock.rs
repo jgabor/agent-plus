@@ -1225,7 +1225,7 @@ fn checksum(manifest: &str, platform: &str) -> Option<String> {
 
 /// Replaces the file at `path` with `text`. The file appears complete, or
 /// not at all, and a symlink at `path` is replaced, not followed.
-fn write(path: &Path, text: &str) -> io::Result<()> {
+pub fn write(path: &Path, text: &str) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let shown = path.display();
     let dir = path.parent().unwrap_or(Path::new("."));

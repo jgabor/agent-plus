@@ -7,7 +7,9 @@
 //! The agent's bottom layers are the layers of its tier's OS image that
 //! `Agentfile.lock` pins, or else the ones `ap` pins, as
 //! [`ap::lock::Lock::image`] says, each downloaded only if the store doesn't
-//! have it. Once they are stored, the lock records them. The harness layer
+//! have it. The lock records them before the layers are planned for the last
+//! time, because a layer can capture the lockfile, and a build that fails
+//! puts the lock back. The harness layer
 //! comes from the file that `Agentfile.lock` pins. After approval, a lock that
 //! doesn't resolve `AGENT` resolves again, the file is downloaded into the
 //! download cache unless it holds it, and a changed lock is written, as
@@ -27,9 +29,11 @@
 //! from there, on every build, to find two with one name. When a `REPO`'s
 //! layer finds that its source needs your credentials, a `SKILL` or a
 //! `PLUGIN` from the same repository is fetched again with them, and the
-//! layers are planned again. Each `MCP` with a local source is a layer that
-//! captures its directory, as `ap::add` says, and the harness configuration
-//! holds the servers of every `MCP` line, in the file the adapter manages. Each
+//! layers are planned again. They are too when a line names a directory that
+//! holds the lockfile, which now marks the source. Each `MCP` with a local
+//! source is a layer that captures its directory, as `ap::add` says, and the
+//! harness configuration holds the servers of every `MCP` line, in the file the
+//! adapter manages. Each
 //! `PLUGIN` is a layer that puts its plugins, each in the harness's own
 //! format, where the adapter keeps them, as `ap::add` says, and the harness
 //! configuration turns them on for a harness that reads that from a file. A
@@ -650,7 +654,7 @@ pub fn read(
     let had_model = lock.model.is_some();
     // The OS image the layers are built with: the one the lock records for
     // the tier, or for `ap update` the one `ap` pins. The lock keeps the
-    // image it records until the store has this one. Without settings,
+    // image it records until the build writes it. Without settings,
     // planning fails before it needs one.
     let mut image = Vec::new();
     let mut texts_harness = None;
@@ -916,7 +920,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
-    let changed = harness_changed || plan_stale;
+    let changed = harness_changed || sources_changed || plan_stale;
     if let Some(error) = lock
         .harness
         .as_ref()
@@ -931,13 +935,26 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         warn(&[warning])?;
     }
 
-    // A changed lock plans the layers again, with the harness it locks, and
-    // so does a plan that left out a remote `SKILL`, `PLUGIN`, or `MCP` that
-    // only now is in the download cache.
-    let mut planned = (!changed && whole).then_some((first.layers, first.prompted, first.hints));
+    // A layer can capture the lockfile, so it is written before the layers
+    // are planned, and put back if the build fails, as when the store can't
+    // get the OS image it records.
+    let mut lockfile = Lockfile {
+        path: &lock_path,
+        before: None,
+    };
+    let os_changed = lock.os != image;
+    lock.os = image.clone();
+    let rewritten =
+        os_changed || ((legacy_lock || model_dropped) && !harness_changed && !sources_changed);
+    if rewritten {
+        lockfile.write(&lock)?;
+    }
+    // A changed lock plans the layers again, with the harness it locks and
+    // the lockfile as it is now, and so does a plan that left out a remote
+    // `SKILL`, `PLUGIN`, or `MCP` that only now is in the download cache.
+    let mut planned =
+        (!changed && !rewritten && whole).then_some((first.layers, first.prompted, first.hints));
     let mut use_cache = true;
-    // Whether a source's layer only now needed your git credentials.
-    let mut marked = false;
     let (lines, hints) = loop {
         // The first try uses the planned layers. A retry plans them again.
         let (current, prompted, hints) = match planned.take() {
@@ -983,7 +1000,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             })
             .collect();
 
-        let (built, lines) = store_layers(
+        let made = make_layers(
             &agents,
             &layers,
             current,
@@ -999,14 +1016,21 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 needed.push(locked.repository.clone());
             }
         }
-        marked |= !needed.is_empty();
-        // Any but a `REPO` from it was read from a fetch without them, so it
-        // is fetched again with them, and the layers are planned again.
-        let read = |line: &RemoteLine| line.read && needed.contains(&line.remote.repository);
-        if (remotes(&instructions).iter().chain(&elsewhere)).any(read) {
-            lock.sources = settle(&elsewhere, true, &lock, &mut approving)?;
-            continue;
+        if !needed.is_empty() {
+            // Any but a `REPO` from it was read from a fetch without them, so
+            // it is fetched again with them, and the layers are planned
+            // again. So are they when one can hold the lockfile.
+            let read = |line: &RemoteLine| line.read && needed.contains(&line.remote.repository);
+            let fetch = (remotes(&instructions).iter().chain(&elsewhere)).any(read);
+            if fetch {
+                lock.sources = settle(&elsewhere, true, &lock, &mut approving)?;
+            }
+            lockfile.write(&lock)?;
+            if fetch || resolved.reads(&lock_path) {
+                continue;
+            }
         }
+        let (built, lines) = keep_layers(&layers, made)?;
         let agent = ::store::Agent {
             name: name.clone(),
             edition: ap::store::SUPPORTED_EDITION,
@@ -1051,20 +1075,40 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
-    // The store has the OS image now, so the lock records it.
-    let os_changed = lock.os != image;
-    lock.os = image;
-    if marked
-        || os_changed
-        || ((legacy_lock || model_dropped) && !harness_changed && !sources_changed)
-    {
-        lock.write(&lock_path)
-            .map_err(|error| format!("ap: {error}"))?;
-    }
+    lockfile.before = None;
     Ok((name, [lines, hints].concat()))
 }
 
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";
+
+/// Writes the lockfile as a build goes on. Dropping it puts back what the
+/// first write replaced, unless the build is done and took that away.
+struct Lockfile<'a> {
+    path: &'a Path,
+    /// What the file held before the first write.
+    before: Option<String>,
+}
+
+impl Lockfile<'_> {
+    fn write(&mut self, lock: &Lock) -> Result<(), String> {
+        if self.before.is_none() {
+            let before = fs::read_to_string(self.path)
+                .map_err(|error| format!("ap: {}: {error}", self.path.display()))?;
+            self.before = Some(before);
+        }
+        lock.write(self.path)
+            .map_err(|error| format!("ap: {error}"))
+    }
+}
+
+impl Drop for Lockfile<'_> {
+    fn drop(&mut self) {
+        if let Some(before) = &self.before {
+            // The build already failed, and says why.
+            let _ = lock::write(self.path, before);
+        }
+    }
+}
 
 /// Asks you to approve your git credentials for a source whose remote asks
 /// for them, and keeps the grants you approved.
@@ -1143,23 +1187,21 @@ enum Made {
     Fetch(lock::Image, i8),
 }
 
-/// Puts each layer in the store, unless an agent already recorded its key
-/// and the store keeps it at the layer's level, and returns the agent's layers
-/// with a line for each. Every layer is written before any download, and
-/// every download before any written layer is kept, so a layer that can't be
-/// made leaves the store as it was, and its error names its line. A `REPO`
-/// fetched to make its image asks `approving` for your git credentials if it
-/// needs them.
-fn store_layers(
+/// Writes each layer, unless an agent already recorded its key and the store
+/// keeps it at the layer's level, and returns each one's key and label, with
+/// what putting it in the store takes. [`keep_layers`] downloads and keeps
+/// them, so a layer that can't be made leaves the store as it was, and its
+/// error names its line. A `REPO` fetched to make its image asks `approving`
+/// for your git credentials if it needs them.
+fn make_layers(
     agents: &::store::Agents,
     layers: &::store::Layers,
     planned: Vec<Planned>,
     use_cache: bool,
     approving: &mut Approving,
     report: &dyn Fn(Vec<Error>) -> String,
-) -> Result<(Vec<::store::Layer>, Vec<String>), String> {
+) -> Result<Vec<(String, String, Made)>, String> {
     let io = |error: io::Error| format!("ap: {error}");
-    // Each layer's key and label, with what putting it takes.
     let mut made = Vec::new();
     let mut errors = Vec::new();
     for layer in planned {
@@ -1222,6 +1264,16 @@ fn store_layers(
     if !errors.is_empty() {
         return Err(report(errors));
     }
+    Ok(made)
+}
+
+/// Puts each layer that [`make_layers`] made in the store, and returns the
+/// agent's layers with a line for each. Every download comes before any
+/// written layer is kept.
+fn keep_layers(
+    layers: &::store::Layers,
+    made: Vec<(String, String, Made)>,
+) -> Result<(Vec<::store::Layer>, Vec<String>), String> {
     let mut built = Vec::new();
     let mut lines = Vec::new();
     let client = Client::new();
@@ -1252,7 +1304,7 @@ fn store_layers(
         });
     }
     for (index, written) in keep {
-        built[index].digest = written.keep().map_err(io)?;
+        built[index].digest = written.keep().map_err(|error| format!("ap: {error}"))?;
     }
     Ok((built, lines))
 }
@@ -1295,6 +1347,11 @@ impl Resolved {
             HostPath::resolve(text, context, home).map_err(|error| error.to_string())
         });
         resolved.clone().map_err(io::Error::other)
+    }
+
+    /// Whether `path` is, or is inside, a host path that a line names.
+    fn reads(&self, path: &Path) -> bool {
+        (self.paths.values().flatten()).any(|host| path.starts_with(host.path()))
     }
 
     /// Resolves `text` as [`Resolved::get`] does, for the instruction on

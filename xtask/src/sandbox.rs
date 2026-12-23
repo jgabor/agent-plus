@@ -152,17 +152,20 @@ pub fn make_warm() -> Result<Verdict, Problem> {
             vm.join().expect("the build of the warm disk panicked"),
         )
     });
-    if let Err(Problem(why)) = &vm {
+    let built = built.and_then(|built| {
+        built.ok_or_else(|| {
+            Problem(format!(
+                "{commit} has no {SETUP}, so there is nothing to build"
+            ))
+        })
+    });
+    // Only one problem can be returned.
+    if let (Err(_), Err(Problem(why))) = (&built, &vm) {
         say(why);
     }
-    let built = built?.ok_or_else(|| {
-        Problem(format!(
-            "{commit} has no {SETUP}, so there is nothing to build"
-        ))
-    })?;
-    Ok(match vm? {
-        Some(Verdict::Fail) => Verdict::Fail,
-        _ => built,
+    Ok(match (built?, vm?) {
+        (_, Some(Verdict::Fail)) => Verdict::Fail,
+        (built, _) => built,
     })
 }
 
@@ -1935,6 +1938,9 @@ pub mod vm {
                 super::say(&format!("{stays} {GATE} failed there"));
                 Ok(Some(Verdict::Fail))
             }
+            End::Exited { code: 0, .. } => Err(Problem(format!(
+                "{stays} the VM didn't shut down after the gate had passed"
+            ))),
             End::Exited { step, code, .. } => Err(Problem(format!(
                 "{stays} {step} there ended with exit status {code}"
             ))),
@@ -1948,21 +1954,21 @@ pub mod vm {
     }
 
     /// A run of the script.
-    struct Vm<'a> {
-        mode: &'a str,
+    pub(super) struct Vm<'a> {
+        pub(super) mode: &'a str,
         /// The blob id of the setup script that names the warm disk.
-        setup: &'a str,
+        pub(super) setup: &'a str,
         /// How many seconds the machine lets the VM live.
-        lifetime: u64,
+        pub(super) lifetime: u64,
         /// How many seconds the VM may take to start.
-        ready: u64,
+        pub(super) ready: u64,
         /// How many seconds the steps get, once it has.
-        seconds: u64,
-        to: Out,
+        pub(super) seconds: u64,
+        pub(super) to: Out,
     }
 
     /// How a run of the script ended.
-    enum End {
+    pub(super) enum End {
         /// The last `step` that started ended with `code`, and the disk is the
         /// `warm` one now.
         Exited {
@@ -1970,13 +1976,13 @@ pub mod vm {
             code: i32,
             warm: bool,
         },
-        /// The machine started nothing.
+        /// The machine started nothing, or couldn't be reached.
         Refused(String),
         Lost(String),
         OutOfTime,
     }
 
-    enum Event {
+    pub(super) enum Event {
         /// A line that the script said, without its token.
         Said(String),
         /// Any other line on stderr.
@@ -2043,14 +2049,20 @@ pub mod vm {
         }
 
         /// Follows what the script says until it ends, or a limit runs out.
-        fn follow(&self, events: &mpsc::Receiver<Event>) -> End {
+        pub(super) fn follow(&self, events: &mpsc::Receiver<Event>) -> End {
             let mut limit = Instant::now() + Duration::from_secs(self.ready);
             let (mut started, mut warm) = (false, false);
             let (mut step, mut last) = (String::new(), None);
             let mut code = None;
             loop {
                 let left = limit.saturating_duration_since(Instant::now());
-                let said = match events.recv_timeout(left) {
+                // A VM that never stops printing doesn't put its limit off.
+                let event = if left.is_zero() {
+                    Err(RecvTimeoutError::Timeout)
+                } else {
+                    events.recv_timeout(left)
+                };
+                let said = match event {
                     Ok(Event::Said(said)) => said,
                     Ok(Event::Printed(line)) => {
                         print(&line, if started { self.to } else { Out::Marked });
@@ -2092,10 +2104,12 @@ pub mod vm {
                 None if started => End::Lost(
                     "the VM on the second machine was lost before its command ended".to_string(),
                 ),
-                None => End::Lost(match last {
-                    Some(why) => format!("the VM on the second machine didn't start: {why}"),
-                    None => "couldn't reach the second machine".to_string(),
-                }),
+                None => match last {
+                    Some(why) => {
+                        End::Lost(format!("the VM on the second machine didn't start: {why}"))
+                    }
+                    None => End::Refused("couldn't reach the second machine".to_string()),
+                },
             }
         }
     }
@@ -2158,8 +2172,27 @@ pub mod vm {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fail, Place, RunRecord, classify, format_run_record, has_code};
+    use super::{Fail, Out, Place, RunRecord, classify, format_run_record, has_code, vm};
     use crate::json::{self, Json};
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_vm_that_never_stops_printing_still_runs_out_of_time() {
+        let (print, events) = mpsc::channel();
+        let vm = vm::Vm {
+            mode: "check",
+            setup: "",
+            lifetime: 0,
+            ready: 0,
+            seconds: 0,
+            to: Out::Own,
+        };
+        print.send(vm::Event::Said("started".to_string())).unwrap();
+        print.send(vm::Event::Printed("noise".to_string())).unwrap();
+        // The limit is over before the first event is read.
+        assert!(matches!(vm.follow(&events), vm::End::Lost(_)));
+        assert_eq!(events.try_iter().count(), 2);
+    }
 
     #[test]
     fn format_run_record_writes_single_line_json() {

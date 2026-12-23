@@ -54,8 +54,8 @@ pasta_url=https://archive.archlinux.org/packages/p/passt/passt-2026_12_04.a39d95
 pasta_hash=0a0a548e66301440ab3ae78f14412607f074f66ce6a61aeccd1b217e34f05ec6
 
 # The networks that no check reaches: this machine, and every private,
-# shared, link-local, multicast, and reserved range. The networks that this
-# machine is on are added when a VM starts.
+# shared, link-local, multicast, and reserved range. The networks and the
+# addresses that this machine and its router have are added when a VM starts.
 closed="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12
   192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4"
 
@@ -73,10 +73,14 @@ refuse() {
 download() {
   if [ -e "$3" ]; then return; fi
   curl --proto '=https' --fail --silent --show-error --location --retry 3 \
+    --connect-timeout 10 --speed-limit 1000 --speed-time 30 \
     --output "$3.part" "$1"
   echo "$2  $3.part" | sha256sum --check --quiet
   mv "$3.part" "$3"
 }
+
+# Deletes what a build that ended early left.
+clear_build() { rm -rf "$dir/build.qcow2" "$dir/seed" "$dir"/*.part; }
 
 # Refuses, or starts the VM in a scope that the desktop goes before.
 start() {
@@ -87,6 +91,10 @@ start() {
     command -v "$needs" >/dev/null || refuse "there is no \`$needs\` there"
   done
   [ -w /dev/kvm ] || refuse "KVM isn't open to the user there"
+  # Without the controller, systemd takes the disk limits and does nothing.
+  [[ "$(systemctl show --property=DelegateControllers \
+    "user@$(id -u).service") " =~ [=\ ]io\  ]] ||
+    refuse "systemd doesn't let a user limit the use of the disk there"
   if systemctl --user --quiet is-active "$unit"; then
     refuse "another check runs there"
   fi
@@ -111,7 +119,8 @@ start() {
   exec systemd-run --user --scope --quiet --collect --unit="$unit" \
     --description="A check of Agent+ in a VM" \
     --slice=-.slice --nice=19 --expand-environment=no \
-    -p CPUWeight=idle -p IOWeight=1 -p MemoryMax="$memory_limit" \
+    -p CPUWeight=idle -p IOWeight=1 \
+    -p MemoryMax="$memory_limit" -p MemorySwapMax=0 \
     -p "IOReadBandwidthMax=$HOME $disk_bandwidth" \
     -p "IOWriteBandwidthMax=$HOME $disk_bandwidth" \
     -p "IOReadIOPSMax=$HOME $disk_operations" \
@@ -125,12 +134,12 @@ start() {
 # so nothing in the guest can get around it.
 in_scope() {
   token=$2
-  local setup=$3 pasta=pasta-$pasta_hash network old
+  local setup=$3 pasta=pasta-$pasta_hash network router old
   cd "$dir"
   # In case it was turned off as this started.
   [ ! -e off ] || refuse "checks are turned off there"
-  # What a build that was killed left, and downloads that were pinned before.
-  rm -rf build.qcow2 seed ./*.part
+  clear_build
+  # What was pinned before.
   for old in image-* pasta-*; do
     [[ $old = *"$image_hash"* || $old = *"$pasta_hash"* ]] || rm -rf "$old"
   done
@@ -156,7 +165,13 @@ in_scope() {
     qemu-img resize --quiet build.qcow2 "$disk_size"
     seed
   fi
-  for network in $(ip -4 route show | awk '$1 ~ /^[0-9]/ { print $1 }'); do
+  # The router can serve its own pages at its address on the internet too.
+  router=$(curl --silent --show-error --max-time 10 \
+    https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p') && [ -n "$router" ] ||
+    refuse "the internet can't be reached there"
+  closed="$closed $router"
+  for network in $(ip -4 route show | awk '$1 ~ /^[0-9]/ { print $1 }') \
+    $(ip -4 -oneline address show | awk '{ sub("/.*", "", $4); print $4 }'); do
     closed="$closed $network"
   done
   # The namespace has an address that no network uses, and no port of this
@@ -210,7 +225,7 @@ guest() {
 in_network() {
   local closed=$1 mode=$2
   token=$3
-  local setup=$4 command=$6 network disk qemu alive work cgroup status=0
+  local setup=$4 command=$6 network disk qemu alive work cgroup old status=0
   for network in $closed; do
     ip route replace unreachable "$network"
   done
@@ -244,14 +259,16 @@ in_network() {
   work=$!
   # A build's disk goes too, unless it has become the warm one.
   trap 'kill -KILL -- "-$qemu" "-$alive" "-$work" 2>/dev/null || true
-    rm -rf build.qcow2 seed' EXIT
+    clear_build' EXIT
   wait -n "$alive" "$work" || status=$?
   cgroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
   say "used $(cat "$cgroup/memory.peak") $(awk '$1 == "usage_usec" { print $2 }' "$cgroup/cpu.stat")"
   if [ "$mode" = build ] && [ "$status" = 0 ]; then
     wait "$qemu"
-    rm -f warm-*.qcow2
     mv build.qcow2 "warm-$setup.qcow2"
+    for old in warm-*.qcow2; do
+      [ "$old" = "warm-$setup.qcow2" ] || rm "$old"
+    done
     say warm
   fi
   exit "$status"
@@ -282,6 +299,7 @@ case "${1-}" in
   off)
     touch "$dir/off"
     systemctl --user stop "$unit" 2>/dev/null || true
+    clear_build
     echo "checks are off"
     ;;
   on)

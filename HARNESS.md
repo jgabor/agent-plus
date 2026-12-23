@@ -1570,11 +1570,11 @@ noticeable:
   the warm disk is made from, the key that opens the VM, and `pasta`. It
   downloads the image and `pasta` once, and checks each against a pinned hash.
 - One VM runs at a time, with 6 virtual CPUs and 8 GiB of memory. QEMU runs in
-  a systemd user scope with a limit of 9 GiB of memory, a time limit, an idle
-  CPU weight, and the lowest disk weight, beside the slices that hold the
-  desktop. A disk with no I/O scheduler, as NVMe usually has, ignores the
-  weight, so the scope also gets at most 400 MB and 20,000 operations a second
-  each way. When memory runs out, the kernel kills the VM first.
+  a systemd user scope with a limit of 9 GiB of memory and no swap, a time
+  limit, an idle CPU weight, and the lowest disk weight, beside the slices that
+  hold the desktop. A disk with no I/O scheduler, as NVMe usually has, ignores
+  the weight, so the scope also gets at most 400 MB and 20,000 operations a
+  second each way. When memory runs out, the kernel kills the VM first.
 - No VM starts with less than 10 GiB of memory available, or less than 100 GiB
   of disk free. The VM's disk holds at most 48 GiB, and the directory has at
   most two of them, so all its files stay under 100 GiB.
@@ -1584,8 +1584,9 @@ noticeable:
   `xtask`, and stops the VM within a minute.
 - The VM gets no directory, secret, SSH agent, or token of either machine. QEMU
   runs in a network namespace that `pasta` connects to the internet, where
-  every private range and every network of the second machine is unreachable.
-  Nothing in the guest can change that.
+  every private range, every network and address of the second machine, and the
+  address that its router has on the internet are unreachable. Nothing in the
+  guest can change that. The script asks Cloudflare for the router's address.
 - `~/agent-plus-checks/checks off` on the second machine turns this off, and
   stops a running check. `~/agent-plus-checks/checks on` turns it on again.
 - When the second machine is busy, off, full, or unreachable, has no warm disk
@@ -2309,9 +2310,9 @@ does the following on `main`:
    that is killed leaves it, named `agent-plus-build`, and a later build
    that passes deletes it once it has stopped or failed. A tree without the
    setup script skips the check. The build of the second machine's warm disk
-   is the `vm` check, whose lines start with `vm: `. It is skipped when there
-   is no second machine, or when that machine is busy, off, full, or
-   unreachable, and the log says which.
+   is the `vm` check, and a line that a command there printed starts with
+   `vm: `. It is skipped when there is no second machine, or when that
+   machine is busy, off, full, or unreachable, and the log says which.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the README's `cargo install` command, the check of each harness's
    channel, T3, the journey, fuzzing, and mutation testing. The
@@ -2688,7 +2689,9 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
   until `boat` is signed in again or `harness/sandbox/setup.sh` is removed).
 - If you have a second Linux machine that can run workers' checks, write its
   SSH name to `sandbox-host` in the shared `xtask` directory, and make SSH to
-  it work without a password. Then run `cargo xtask warm`. To stop its checks,
+  it work without a password. It needs QEMU, `qemu-img`, `curl`, `zstd`, `ssh`,
+  and `ip`, a user who can open `/dev/kvm`, and a systemd that gives the user's
+  manager the `io` controller. Then run `cargo xtask warm`. To stop its checks,
   run `~/agent-plus-checks/checks off` on it, and `checks on` to go on. To
   end them for good, remove `sandbox-host`, and that directory.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and

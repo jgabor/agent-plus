@@ -1872,14 +1872,14 @@ HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
 /// The second machine's programs. `systemd-run` and `pasta` run what follows
 /// `--`, and the scope is the session. `systemctl` finds it active while there
 /// is a file `busy`, and its stop kills the session.
-const MACHINE: [(&str, &str); 8] = [
+const MACHINE: [(&str, &str); 10] = [
     (
         "systemd-run",
         "echo \"$*\" > \"$d/scope\"; echo $$ > \"$d/scope.pid\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
     ),
     (
         "systemctl",
-        "case \"$*\" in\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -KILL -s \"$(cat \"$d/scope.pid\")\" ;;\nesac",
+        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -KILL -s \"$(cat \"$d/scope.pid\")\" ;;\nesac",
     ),
     (
         "free",
@@ -1888,13 +1888,16 @@ const MACHINE: [(&str, &str); 8] = [
     ("df", "echo ' Avail'; echo \"  $(cat \"$d/disk\")\""),
     (
         "ip",
-        "case \"$*\" in\n*show*) echo 'default via 203.0.113.1 dev lan'; echo '203.0.113.0/24 dev lan' ;;\n*) echo \"$*\" >> \"$d/closed\" ;;\nesac",
+        "case \"$*\" in\n*route\\ show*) echo 'default via 203.0.113.1 dev lan'; echo '203.0.113.0/24 dev lan' ;;\n*address*) echo '2: wan inet 198.51.100.7/32 scope global wan' ;;\n*) echo \"$*\" >> \"$d/closed\" ;;\nesac",
     ),
     (
         "qemu-system-x86_64",
         "echo \"$*\" > \"$d/qemu\"; echo $$ > \"$d/qemu.pid\"\ntrap 'exit 0' TERM; sleep 1000 & wait",
     ),
     ("qemu-img", "exit 0"),
+    ("zstd", "echo unexpected >&2; exit 3"),
+    // Only the page that names the router's address is asked for.
+    ("curl", "echo ip=198.51.100.9"),
     ("ssh-keygen", "echo unexpected >&2; exit 3"),
 ];
 
@@ -1958,6 +1961,7 @@ impl Machine {
         for (name, content) in [
             ("memory", "10\n"),
             ("disk", "100\n"),
+            ("controllers", "cpu io memory pids\n"),
             ("out", "pass floors\nfail lint\n"),
             ("err", "lint: it said \"no\"\n"),
             ("status", "0\n"),
@@ -2013,13 +2017,19 @@ impl Machine {
         assert!(status.success());
     }
 
-    /// Starts a gate whose `cargo` waits in the guest, and returns once it
-    /// does.
-    fn hold(&self) -> common::Ends {
+    /// Puts the image there that a build copies, as if one had downloaded it.
+    fn add_image(&self) {
+        let image = format!("image-{}.img", pin("image"));
+        common::write(&self.files(), &image, "image\n");
+    }
+
+    /// Starts `cargo xtask <arguments>`, whose `cargo` waits in the guest,
+    /// and returns once it does.
+    fn hold(&self, arguments: &[&str]) -> common::Ends {
         common::fifo(&self.dir.join("hold"));
         let xtask = self
             .repo
-            .xtask(&["gate", "--sandbox"])
+            .xtask(arguments)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -2090,7 +2100,8 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
     for limit in [
         "--user --scope",
         "--unit=agent-plus-check.scope",
-        "-p CPUWeight=idle -p IOWeight=1 -p MemoryMax=9G",
+        "-p CPUWeight=idle -p IOWeight=1 -p MemoryMax=9G -p MemorySwapMax=0",
+        "-p IOWriteBandwidthMax=",
         "-p RuntimeMaxSec=2880 ",
     ] {
         assert!(scope.contains(limit), "no {limit} in {scope}");
@@ -2106,6 +2117,9 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
         "172.16.0.0/12",
         "192.168.0.0/16",
         "203.0.113.0/24",
+        // The machine's own address on the internet, and its router's.
+        "198.51.100.7",
+        "198.51.100.9",
     ] {
         let route = format!("route replace unreachable {network}\n");
         assert!(closed.contains(&route), "{network} is open: {closed}");
@@ -2115,7 +2129,7 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
 #[test]
 fn a_machine_that_cant_take_the_command_sends_it_on_to_boat() {
     type Case = (&'static str, fn(&Machine), &'static str);
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             "off",
             |m| common::write(&m.files(), "off", ""),
@@ -2124,6 +2138,11 @@ fn a_machine_that_cant_take_the_command_sends_it_on_to_boat() {
         ("busy", |m| m.set("busy", ""), "another check runs there"),
         ("memory", |m| m.set("memory", "9\n"), "only 9 GiB of memory"),
         ("disk", |m| m.set("disk", "99\n"), "only 99 GiB of disk"),
+        (
+            "controllers",
+            |m| m.set("controllers", "cpu memory pids\n"),
+            "limit the use of the disk",
+        ),
         (
             "setup",
             |m| {
@@ -2176,7 +2195,7 @@ fn a_vm_that_cant_check_out_head_sends_the_command_on_to_boat() {
 #[test]
 fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
     let machine = Machine::new("vm-turned-off");
-    let mut xtask = machine.hold();
+    let mut xtask = machine.hold(&["gate", "--sandbox"]);
     machine.turn("off");
     let status = xtask.0.wait().unwrap();
     let mut said = String::new();
@@ -2195,22 +2214,23 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
     machine.assert_ran("vm", "", &stderr(&output));
 }
 
+/// Nothing in `xtask` can act on a kill, so the script notices that the
+/// connection is gone. A build's disk goes with its VM.
 #[test]
-fn a_vm_stops_when_its_command_is_stopped_however_it_is() {
-    type Stop = (&'static str, fn(u32));
-    let stops: [Stop; 2] = [
-        ("killed", |pid| {
-            let mut kill = Command::new("kill");
-            let killed = kill.args(["-KILL", &pid.to_string()]).status().unwrap();
-            assert!(killed.success());
-        }),
-        ("tree", common::stop_tree),
-    ];
-    common::each(&stops, |(name, stop)| {
-        let machine = Machine::new(&format!("vm-{name}"));
-        let xtask = machine.hold();
-        stop(xtask.0.id());
+fn a_killed_command_leaves_no_vm_and_no_half_made_disk() {
+    common::each(&[&["gate", "--sandbox"][..], &["warm"][..]], |&arguments| {
+        let machine = Machine::new(&format!("vm-killed-{}", arguments[0]));
+        machine.add_image();
+        let xtask = machine.hold(arguments);
+        let warm = machine.warm();
+        let mut kill = Command::new("kill");
+        let pid = xtask.0.id().to_string();
+        assert!(kill.args(["-KILL", &pid]).status().unwrap().success());
         machine.assert_gone();
+        common::wait_until("the build's disk stayed", || {
+            !machine.files().join("build.qcow2").exists()
+        });
+        assert_eq!(machine.warm(), warm);
     });
 }
 
@@ -2239,8 +2259,7 @@ fn warm_makes_the_warm_disk_again_once_its_gate_passes() {
     common::each(&[0, 1], |&code| {
         let machine = Machine::new(&format!("vm-warm-{code}"));
         machine.set("status", &format!("{code}\n"));
-        let image = format!("image-{}.img", pin("image"));
-        common::write(&machine.files(), &image, "image\n");
+        machine.add_image();
         common::write(&machine.files(), "warm-0.qcow2", "older\n");
         let before = machine.warm();
         let output = machine.repo.xtask(&["warm"]).output().unwrap();

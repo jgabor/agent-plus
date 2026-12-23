@@ -31,18 +31,18 @@ edit those issues.
 3. When you wake, read the `exit` line. If it says `exit 0`, reply
    `nightly: pass` and stop.
 
-4. Find the steps that failed from the final nightly summary block (the 12
-   `{state} <step>` lines from `bench` through `sandbox` at the end of the
+4. Find the steps that failed from the final nightly summary block (the 13
+   `{state} <step>` lines from `bench` through `vm` at the end of the
    run), as a deduplicated set. This ignores `gate.rs`'s earlier `fail t2`
    line and any `fail t2` printed during a bisect's `prepare`:
 
    ```sh
    awk '
      /^(pass|fail|skip) bench$/ { gen++; n = 0; in_summary = 1; complete = 0 }
-     in_summary && /^fail (bench|gate|t2|release|cargo-install|harnesses|mcp|t3|journey|fuzz|mutation|sandbox)$/ {
+     in_summary && /^fail (bench|gate|t2|release|cargo-install|harnesses|mcp|t3|journey|fuzz|mutation|sandbox|vm)$/ {
        if (seen[$2] != gen) { seen[$2] = gen; failed[++n] = $2 }
      }
-     in_summary && /^(pass|fail|skip) sandbox$/ { in_summary = 0; complete = 1 }
+     in_summary && /^(pass|fail|skip) vm$/ { in_summary = 0; complete = 1 }
      END { if (complete) for (i = 1; i <= n; i++) print failed[i] }
    ' target/nightly.log
    ```
@@ -69,7 +69,9 @@ edit those issues.
    leave out `sandbox` too when the log has a line starting `sandbox: the
    warm sandbox stays as it was, because the gate on main failed`, because
    that is the same failure. A gate that fails only in the sandbox keeps
-   `sandbox`. Leave out `sandbox` too if the log has a line starting
+   `sandbox`. Leave out `vm` in the same way when a line starts `sandbox: the
+   second machine's warm disk stays as it was, because the gate on main
+   failed`. Leave out `sandbox` too if the log has a line starting
    `nightly: filed action-needed #` or ending `already covers the failing
    sandbox`, because `cargo xtask nightly` already filed or found an
    `action-needed` issue after two failing nights in a row.
@@ -143,7 +145,7 @@ edit those issues.
    | `journey` | `xtask/src/journey.rs` |
    | `fuzz` | `xtask/src/fuzz.rs` |
    | `mutation` | `xtask/src/mutation.rs` |
-   | `sandbox` | `xtask/src/sandbox.rs` |
+   | `sandbox`, `vm` | `xtask/src/sandbox.rs` |
 
    For `harnesses`, if more than one channel failed, list each failing
    channel's script once (deduplicated); if the log doesn't identify which

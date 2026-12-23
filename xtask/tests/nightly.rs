@@ -2181,11 +2181,14 @@ fn the_nightly_makes_the_second_machines_warm_disk_again() {
         ("pass", format!("{gate}\nended 0\nused 0 0\nwarm"), 0),
         ("fail", format!("{gate}\nended 1"), 1),
         ("skip", "refused another check runs there".to_string(), 0),
+        // As when it can't be reached: `ssh` says nothing.
+        ("skip", String::new(), 0),
     ];
     common::each(&cases, |(state, said, code)| {
-        let repo = sandbox_repo(&format!("vm-{state}"));
+        let repo = sandbox_repo(&format!("vm-{state}-{}", said.len()));
         common::write(&repo.root, ".git/xtask/sandbox-host", "owners-desktop\n");
-        repo.set_boat("vm-says", &format!("{said}\n"));
+        let lines: String = said.lines().map(|line| format!("{line}\n")).collect();
+        repo.set_boat("vm-says", &lines);
         common::write_tool(
             &repo.bin.join("ssh"),
             "#!/bin/sh\nfor last; do :; done\n\

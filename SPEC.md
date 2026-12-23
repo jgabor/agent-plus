@@ -2102,8 +2102,14 @@ screen's. New windows open at the screen's top left corner. A window's popups,
 such as its menus and tooltips, show over it, where its app puts them. As an
 X11 app moves or restacks its menus and tooltips, they move and restack on the
 screen. A click on an X11 app's menu or tooltip leaves the keyboard where it
-was. The tools' coordinates are screen pixels, counted from the top left
-corner.
+was. A Wayland app's menu that asks for a grab has the keyboard while it is
+open. Once it closes, the menu that it opened from has the keyboard, or else
+its window. A click outside the menu's window and that window's menus closes
+the menu, and goes where it would without one. A click in the menu's window
+goes to the app, which decides whether the menu closes. A menu closes too once
+another window gets the keyboard, and one that asks for a grab while another
+window has the keyboard never opens. The tools' coordinates are screen pixels,
+counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input

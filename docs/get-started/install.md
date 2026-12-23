@@ -16,7 +16,7 @@ v0.1.0 is.
 
 `ap` is a single binary, with its own virtual machine monitor. It
 downloads the OS image and the harness the first time an agent needs them.
-This page lists what else your machine needs.
+This page walks through what else your machine needs.
 
 ## Hosts
 

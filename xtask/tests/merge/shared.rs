@@ -266,17 +266,21 @@ fn variant(name: &str, file: &str, from: &str, to: &str) -> PathBuf {
     if directory.exists() {
         fs::remove_dir_all(&directory).unwrap();
     }
+    let xtask = directory.join("xtask");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    copy_tree(&root.join("xtask/src"), &xtask.join("src"));
+    // The binary holds a script from there.
     copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &directory.join("src"),
+        &root.join("harness/sandbox"),
+        &directory.join("harness/sandbox"),
     );
-    let manifest = directory.join("Cargo.toml");
+    let manifest = xtask.join("Cargo.toml");
     fs::write(
         &manifest,
         "[package]\nname = \"xtask\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
     .unwrap();
-    let source = directory.join("src").join(file);
+    let source = xtask.join("src").join(file);
     let text = fs::read_to_string(&source).unwrap();
     assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
     fs::write(&source, text.replace(from, to)).unwrap();

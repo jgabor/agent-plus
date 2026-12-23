@@ -1912,6 +1912,14 @@ const GUEST: [(&str, &str); 3] = [
     ),
 ];
 
+/// The hash that the script pins for its download `what`.
+fn pin(what: &str) -> &'static str {
+    let name = format!("{what}_hash=");
+    VM.lines()
+        .find_map(|line| line.strip_prefix(&name))
+        .unwrap()
+}
+
 /// A [`Repo`] whose owner has a second machine.
 struct Machine {
     repo: Repo,
@@ -1937,8 +1945,10 @@ impl Machine {
             }
         }
         fs::create_dir_all(machine.files()).unwrap();
+        let pasta = machine.files().join(format!("pasta-{}", pin("pasta")));
+        fs::create_dir_all(&pasta).unwrap();
         common::write_tool(
-            &machine.files().join("pasta"),
+            &pasta.join("pasta"),
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
         );
         common::write(&machine.files(), "key", "");
@@ -2187,7 +2197,8 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
 
 #[test]
 fn a_vm_stops_when_its_command_is_stopped_however_it_is() {
-    let stops: [(&str, fn(u32)); 2] = [
+    type Stop = (&'static str, fn(u32));
+    let stops: [Stop; 2] = [
         ("killed", |pid| {
             let mut kill = Command::new("kill");
             let killed = kill.args(["-KILL", &pid.to_string()]).status().unwrap();
@@ -2228,8 +2239,7 @@ fn warm_makes_the_warm_disk_again_once_its_gate_passes() {
     common::each(&[0, 1], |&code| {
         let machine = Machine::new(&format!("vm-warm-{code}"));
         machine.set("status", &format!("{code}\n"));
-        let hash = VM.lines().find_map(|line| line.strip_prefix("image_hash="));
-        let image = format!("image-{}.img", hash.unwrap());
+        let image = format!("image-{}.img", pin("image"));
         common::write(&machine.files(), &image, "image\n");
         common::write(&machine.files(), "warm-0.qcow2", "older\n");
         let before = machine.warm();
@@ -2253,5 +2263,6 @@ fn warm_makes_the_warm_disk_again_once_its_gate_passes() {
             assert!(said.contains("the gate on main failed there"), "{said}");
         }
         machine.assert_gone();
+        assert!(!machine.files().join("build.qcow2").exists(), "{said}");
     });
 }

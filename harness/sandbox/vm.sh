@@ -125,22 +125,28 @@ start() {
 # so nothing in the guest can get around it.
 in_scope() {
   token=$2
-  local setup=$3 network
+  local setup=$3 pasta=pasta-$pasta_hash network old
   cd "$dir"
   # In case it was turned off as this started.
   [ ! -e off ] || refuse "checks are turned off there"
-  # What a build that was stopped left.
+  # What a build that was killed left, and downloads that were pinned before.
   rm -rf build.qcow2 seed ./*.part
+  for old in image-* pasta-*; do
+    [[ $old = *"$image_hash"* || $old = *"$pasta_hash"* ]] || rm -rf "$old"
+  done
   printf '%s\n' "$BASH_EXECUTION_STRING" >checks.part
   chmod +x checks.part
   mv checks.part checks
-  if [ ! -e pasta ]; then
+  if [ ! -e "$pasta" ]; then
     download "$pasta_url" "$pasta_hash" passt.tar.zst
-    # pasta runs the build for AVX2 that is beside it, where it can.
-    tar --extract --zstd --file passt.tar.zst --strip-components=2 \
-      usr/bin/passt.avx2 usr/bin/passt
-    mv passt.avx2 pasta.avx2
-    mv passt pasta
+    # passt is pasta under another name, and runs the build for AVX2 that is
+    # beside it, where it can.
+    mkdir "$pasta.part"
+    tar --extract --zstd --file passt.tar.zst --directory "$pasta.part" \
+      --strip-components=2 usr/bin/passt.avx2 usr/bin/passt
+    mv "$pasta.part/passt" "$pasta.part/pasta"
+    mv "$pasta.part/passt.avx2" "$pasta.part/pasta.avx2"
+    mv "$pasta.part" "$pasta"
     rm passt.tar.zst
   fi
   [ -e key ] || ssh-keygen -q -t ed25519 -N '' -C agent-plus-check -f key
@@ -155,7 +161,7 @@ in_scope() {
   done
   # The namespace has an address that no network uses, and no port of this
   # machine, or of the namespace, is open to the other.
-  exec ./pasta --quiet --ipv4-only --config-net --ns-ifname eth0 \
+  exec "$pasta/pasta" --quiet --ipv4-only --config-net --ns-ifname eth0 \
     --address 192.0.2.2 --netmask 30 --gateway 192.0.2.1 --no-map-gw \
     --tcp-ports none --udp-ports none --tcp-ns none --udp-ns none \
     -- bash -c "$BASH_EXECUTION_STRING" vm in-network "$closed" "$@"
@@ -236,7 +242,9 @@ in_network() {
   alive=$!
   work "$mode" "$command" "$qemu" 3<&- &
   work=$!
-  trap 'kill -KILL -- "-$qemu" "-$alive" "-$work" 2>/dev/null' EXIT
+  # A build's disk goes too, unless it has become the warm one.
+  trap 'kill -KILL -- "-$qemu" "-$alive" "-$work" 2>/dev/null || true
+    rm -rf build.qcow2 seed' EXIT
   wait -n "$alive" "$work" || status=$?
   cgroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
   say "used $(cat "$cgroup/memory.peak") $(awk '$1 == "usage_usec" { print $2 }' "$cgroup/cpu.stat")"

@@ -2283,10 +2283,10 @@ mod tests {
         };
         let fits = read(commit(most, &[]), None);
         let files = read(commit(most + 1, &[]), None);
-        // The last parent, which is read first, has the same tree.
-        let mut parents: Vec<Id> = (0..=most).map(id).collect();
-        parents.push(commit(1, &[]));
-        let parents = read(commit(1, &parents), Some(&BTreeSet::new()));
+        // The parent has the same tree, so only its own parents are too many.
+        let parents: Vec<Id> = (0..=most).map(id).collect();
+        let parent = commit(1, &parents);
+        let parents = read(commit(1, &[parent]), Some(&BTreeSet::new()));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(fits, Ok(most as usize + 2));
         let past = Err("the clone would take more than 1 MiB".to_string());

@@ -830,14 +830,18 @@ fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unrea
     fs::remove_file(root.join("agents/README")).unwrap();
 
     // When an unreadable valid-named sibling record exists, removing another
-    // agent still succeeds and conservatively skips freeing layers.
+    // agent still succeeds and conservatively skips freeing layers. It still
+    // removes what a killed writer left.
     let kept = layers(&root, &["kept"]);
     agents
         .record(&agent("b", "/work/b", kept.clone()), false)
         .unwrap();
     fs::write(root.join("agents/broken"), "BOGUS\n").unwrap();
+    let unfinished = root.join("zstd-layers/.layer.1.0");
+    fs::write(&unfinished, b"").unwrap();
 
     assert!(agents.remove("b").unwrap());
+    assert!(!unfinished.exists());
     assert_eq!(agents.get("b").unwrap(), None);
     assert!(has_layer(&root, &kept[0].digest));
 }

@@ -1,7 +1,8 @@
 #!/bin/sh
-# Readies a fresh boat.dev sandbox to run `cargo xtask gate` on a clone of this
-# repository in ~/agent-plus, as Worker in HARNESS.md says. It runs from a
-# file, as the sandbox's user, who can use sudo:
+# Readies a fresh boat.dev sandbox, or a VM on the second machine that vm.sh
+# boots from Ubuntu 24.04's cloud image, to run `cargo xtask gate` on a clone
+# of this repository in ~/agent-plus, as Worker in HARNESS.md says. It runs
+# from a file, as the user there, who can use sudo:
 #
 #     boat new --no-env --file /tmp/setup.sh=harness/sandbox/setup.sh ...
 #     boat ssh <sandbox> sh /tmp/setup.sh
@@ -12,18 +13,18 @@
 # A stop keeps the disk but not /tmp, /var/tmp, or ~/.cache, and a fork boots
 # that disk again, as a resume can. So nothing here goes in those three, and
 # each setting is written where a boot reads it, as well as set now.
-#
-# The sandbox's image holds rustup, a C linker, libxkbcommon, and XWayland.
 set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
 # git agree with. This PPA has git's newest stable release. The tests of
 # `ap apply` need strace. The gate needs the video tools: dav1d, ffmpeg with
-# ffprobe, and mkvinfo. Ubuntu has them all.
+# ffprobe, and mkvinfo. Ubuntu has them all. boat.dev's image already holds the
+# rest: a C linker, libxkbcommon, and XWayland.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
   apt-get install --yes --no-install-recommends \
-  git strace dav1d ffmpeg mkvtoolnix
+  git strace dav1d ffmpeg mkvtoolnix \
+  gcc libc6-dev libxkbcommon-dev xwayland libegl1
 sudo apt-get clean
 sudo rm -rf /var/lib/apt/lists/*
 
@@ -42,6 +43,23 @@ echo "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e  $archive
 sudo tar -xzf "$archive" -C /usr/bin --no-same-owner \
   --strip-components=1 "shellcheck-v$shellcheck/shellcheck"
 rm "$archive"
+
+# boat.dev's image holds rustup, and the cloud image doesn't. Ubuntu's own is
+# too old to install what rust-toolchain.toml pins. Its programs are linked
+# where a shell that reads no profile finds them.
+if ! command -v rustup >/dev/null; then
+  rustup=1.28.2
+  init="$HOME/rustup-init"
+  curl --proto '=https' --fail --silent --show-error --location --retry 3 \
+    --output "$init" \
+    "https://static.rust-lang.org/rustup/archive/$rustup/x86_64-unknown-linux-gnu/rustup-init"
+  echo "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  $init" |
+    sha256sum --check --quiet
+  chmod +x "$init"
+  "$init" -y --no-modify-path --profile minimal --default-toolchain none
+  rm "$init"
+  sudo ln -s "$HOME"/.cargo/bin/* /usr/bin/
+fi
 
 # Opens KVM to the user, for the VMM.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |

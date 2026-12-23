@@ -1,10 +1,13 @@
 //! `gate --sandbox` and `run --sandbox`, which run the gate, or `cargo xtask
-//! run <command>`, in a fork of the warm boat.dev sandbox, and the build of
-//! the warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md
-//! says. Nothing here takes a place, a lock, or a target directory. When no
-//! fork gives the command's exit status, the command runs here, as it would
+//! run <command>`, in a VM on the owner's second machine, or in a fork of the
+//! warm boat.dev sandbox when that gives no exit status, and the build of the
+//! warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md says.
+//! Nothing here takes a place, a lock, or a target directory. When no fork
+//! gives the command's exit status either, the command runs here, as it would
 //! without `--sandbox`, and later `--sandbox` commands in the repository skip
 //! boat.dev for 30 minutes.
+
+pub mod vm;
 
 use crate::group;
 use crate::json::{self, Json, quoted};
@@ -135,18 +138,33 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     sandboxed(&arguments, || lock::run(command))
 }
 
-/// `warm`, which builds the warm sandbox again at `origin/main`, once it is
-/// fetched, as the nightly job's `sandbox` step does, with the nightly
-/// limit, and without the rest of the job.
+/// `warm`, which builds the warm sandbox and the second machine's warm disk
+/// again at `origin/main`, once it is fetched, as the nightly job's `sandbox`
+/// and `vm` steps do, with the nightly limit, and without the rest of the job.
 pub fn make_warm() -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commit = merge::fetch_main(&root)?;
     let seconds = limit::seconds(nightly::SECONDS_OVERRIDE, nightly::SECONDS)?;
     let deadline = Deadline::after(seconds, 0);
-    build(&root, &commit, seconds, deadline)?.ok_or_else(|| {
+    let (built, vm) = thread::scope(|scope| {
+        let vm = scope.spawn(|| vm::build(&root, &commit, deadline));
+        let built = build(&root, &commit, seconds, deadline);
+        (
+            built,
+            vm.join().expect("the build of the warm disk panicked"),
+        )
+    });
+    if let Err(Problem(why)) = &vm {
+        say(why);
+    }
+    let built = built?.ok_or_else(|| {
         Problem(format!(
             "{commit} has no {SETUP}, so there is nothing to build"
         ))
+    })?;
+    Ok(match vm? {
+        Some(Verdict::Fail) => Verdict::Fail,
+        _ => built,
     })
 }
 
@@ -368,11 +386,12 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
     }
 }
 
-/// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
-/// exit status there, as a merge's supervisor ends as the merge does. If no
-/// fork gives its exit status, says why, records the fallback for 30 minutes
-/// unless `HEAD` alone caused it, and runs `here`. Either way, appends one
-/// JSON record to [`LOG_FILE`].
+/// Runs `cargo xtask <arguments>` in the second machine's VM, or else in a
+/// fork, at `HEAD`, and exits with its exit status there, as a merge's
+/// supervisor ends as the merge does. Says why the VM gave no exit status, if
+/// there is a second machine. If no fork gives one either, says why, records
+/// the fallback for 30 minutes unless `HEAD` alone caused it, and runs `here`.
+/// Either way, appends one JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
     here: impl FnOnce() -> Result<Verdict, Problem>,
@@ -382,21 +401,38 @@ fn sandboxed(
     let setup = setup_at(&root, "HEAD")?;
     let started = now_stamp();
     let started_at = Instant::now();
-    let log = |fork: Option<&str>, exit: i32, reason: Option<&str>| {
+    let host = vm::host(&root);
+    let in_vm = host.map(|host| vm::check(&host, &commits, setup.as_deref(), arguments));
+    // Why the VM gave no exit status, which is part of the reason for each
+    // place after it.
+    let passed_over = match &in_vm {
+        Some(Err(why)) => {
+            say(&format!("{why}, so the command goes on to boat.dev"));
+            Some(why.as_str())
+        }
+        _ => None,
+    };
+    let log = |on: Place, fork: Option<&str>, exit: i32, reason: Option<&str>| {
+        let reasons: Vec<&str> = passed_over.into_iter().chain(reason).collect();
+        let reason = (!reasons.is_empty()).then(|| reasons.join(", and "));
         record_run(
             &root,
             &RunRecord {
+                on,
                 fork,
                 command: arguments,
                 commit: &commits.head,
                 started: &started,
                 duration_ms: elapsed_ms(started_at),
                 exit,
-                fallback: reason.is_some(),
-                reason,
+                reason: reason.as_deref(),
             },
         );
     };
+    if let Some(Ok(code)) = in_vm {
+        log(Place::Vm, None, code, None);
+        process::exit(code);
+    }
     if let Some(active) = active_fallback(&root) {
         let reason = format!(
             "skipping boat.dev since {} ({})",
@@ -405,13 +441,13 @@ fn sandboxed(
         );
         say(&format!("{reason}, so the command runs here"));
         let result = here();
-        log(None, result_exit(&result), Some(&reason));
+        log(Place::Here, None, result_exit(&result), Some(&reason));
         return result;
     }
     match in_a_fork(&root, &commits, setup.as_deref(), arguments) {
         Ok((fork, code)) => {
             clear_fallback(&root);
-            log(Some(&fork), code, None);
+            log(Place::Boat, Some(&fork), code, None);
             process::exit(code);
         }
         Err(Unforked { fork, why, lasts }) => {
@@ -420,20 +456,36 @@ fn sandboxed(
             }
             say(&format!("{why}, so the command runs here"));
             let result = here();
-            log(fork.as_deref(), result_exit(&result), Some(&why));
+            log(
+                Place::Here,
+                fork.as_deref(),
+                result_exit(&result),
+                Some(&why),
+            );
             result
         }
     }
 }
 
+/// Where a `--sandbox` command ran.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// The VM on the second machine.
+    Vm,
+    /// A fork on boat.dev.
+    Boat,
+    Here,
+}
+
 struct RunRecord<'a> {
+    on: Place,
     fork: Option<&'a str>,
     command: &'a [&'a str],
     commit: &'a str,
     started: &'a str,
     duration_ms: u64,
     exit: i32,
-    fallback: bool,
+    /// Why it didn't run in a place before `on`, if one was tried.
     reason: Option<&'a str>,
 }
 
@@ -442,14 +494,19 @@ fn format_run_record(record: &RunRecord<'_>) -> String {
     let reason = record
         .reason
         .map_or_else(|| "null".to_string(), |why| quoted(&single_line(why)));
+    let on = match record.on {
+        Place::Vm => "vm",
+        Place::Boat => "boat.dev",
+        Place::Here => "here",
+    };
     format!(
-        "{{\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",
+        "{{\"on\":\"{on}\",\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",
         quoted_list(record.command),
         quoted(record.commit),
         quoted(record.started),
         record.duration_ms,
         record.exit,
-        record.fallback,
+        record.on == Place::Here,
     )
 }
 
@@ -1724,24 +1781,25 @@ impl Guard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fail, RunRecord, classify, format_run_record, has_code};
+    use super::{Fail, Place, RunRecord, classify, format_run_record, has_code};
     use crate::json::{self, Json};
 
     #[test]
     fn format_run_record_writes_single_line_json() {
         let line = format_run_record(&RunRecord {
+            on: Place::Here,
             fork: None,
             command: &["run", "sh", "-c", "echo \"hi\""],
             commit: "abc123",
             started: "2026-12-14T18:05:12Z",
             duration_ms: 42,
             exit: 1,
-            fallback: true,
             reason: Some("line 1\n  line \"2\""),
         });
         assert!(line.ends_with('\n'));
         assert_eq!(line.trim_end().lines().count(), 1);
         let parsed = json::parse(line.trim_end()).expect("valid JSON");
+        assert_eq!(parsed.get("on").and_then(Json::as_str), Some("here"));
         assert_eq!(parsed.get("fork"), Some(&Json::Null));
         assert_eq!(parsed.get("commit").and_then(Json::as_str), Some("abc123"));
         assert_eq!(parsed.get("duration_ms").and_then(Json::as_u64), Some(42));

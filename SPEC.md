@@ -283,7 +283,9 @@ Every ref resolves to a commit at build time and is recorded in the
 lockfile. <!-- waived: advice -->A local path is useful when you develop a
 plugin or skill and want to try it in a sandbox.
 
-`ap build` captures a local path as [`ADD`](#add) captures a directory.
+`ap build` captures a local path as [`ADD`](#add) captures a directory. In a
+`REPO`, a local path is a git repository, and `ap build` clones a commit of
+it instead (see [REPO](#repo)).
 
 `ap build` fetches a remote source, which is any form but a local path,
 with the `git` on your host. It allows `git` only the `https` and `ssh`
@@ -2424,6 +2426,34 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 - The clone's `origin` is the source's repository. When the ref names a
   branch, the clone is on that branch, and it tracks the branch on
   `origin`. Otherwise its `HEAD` is detached at the commit.
+- A local path is the top directory of a git repository on your host, or a
+  bare repository. Any other local path is an error that names it.
+- `REPO` clones the commit that a local repository's `HEAD` names when
+  `ap build` runs. What you haven't committed stays behind.
+- The clone of a local repository is on the branch that `HEAD` names there.
+  When `HEAD` names no branch, the clone's `HEAD` is detached at the commit.
+  The clone has no `origin`, because the agent can't reach a path on your
+  host.
+- The lockfile records nothing for a local repository, and each build reads
+  its `HEAD` again. A change in the repository makes a new layer only when
+  `HEAD` names another commit or another branch, or when a `REPO` with
+  `history` finds that a shallow repository has more or less of its history.
+- `ap build` reads a local repository the way it reads any repository an
+  agent wrote (see [SHARE](#share)), so it runs none of its hooks. In its git
+  directory, `ap build` follows no symlink. A local repository that keeps its
+  git directory elsewhere, as a linked worktree and a submodule do, is an
+  error. So is one without an object that the clone needs, such as one that
+  borrows objects from another repository. So is one whose object format isn't
+  SHA-1.
+- `ap build` fails with an error that names a local repository when it would
+  read more than 1 TiB of its objects in all, counted as [SHARE](#share)
+  counts an agent's.
+- With `history`, the clone of a shallow local repository has the history
+  that the repository has.
+- Without `<dest>`, a local repository is named after the last name in its
+  path, as the Agentfile writes it. `.` is named after the Agentfile's
+  directory. A path that ends in `..`, or that holds no name, needs a
+  destination.
 - The repository is image content. Changes the agent makes disappear when
   the run ends, unless `PERSIST home` keeps them. To keep work, have the
   agent push it (where `NETWORK` and a `SECRET` allow), or work in a `SHARE`

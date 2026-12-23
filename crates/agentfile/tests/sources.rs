@@ -383,7 +383,12 @@ fn a_trailing_dot_git_is_not_part_of_the_name() {
          REPO torvalds/linux@v6.12\n\
          REPO https://github.com/anthropics/skills/tree/main/skills\n\
          REPO ./vendor/lib.git\n\
-         REPO .\n",
+         REPO .\n\
+         REPO ../..\n\
+         REPO /\n\
+         REPO ~\n\
+         REPO ~/src/app/./\n\
+         REPO ./code/.git\n",
     );
     let names: Vec<_> = sources.repo.iter().map(Repo::name).collect();
     assert_eq!(
@@ -393,7 +398,12 @@ fn a_trailing_dot_git_is_not_part_of_the_name() {
             Some("widget"),
             Some("linux"),
             Some("skills"),
+            Some("lib"),
             None,
+            None,
+            None,
+            None,
+            Some("app"),
             None,
         ]
     );

@@ -7,34 +7,6 @@
 
 use std::io::{self, Read};
 
-/// IEEE 802.3 CRC-32 table (reversed polynomial `0xedb8_8320`) used by gzip.
-const GZIP_CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-            bit += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-};
-
-fn gzip_crc32(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        crc = GZIP_CRC_TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc
-}
-
 /// Streams a single RFC 1952 gzip member through `miniz_oxide`, verifying
 /// the header (including optional `FHCRC`), CRC-32, and ISIZE trailer.
 pub struct GzipReader<R> {
@@ -66,13 +38,13 @@ impl<R: Read> GzipReader<R> {
         if flags & 0xe0 != 0 {
             return Err(invalid("unknown gzip header flags"));
         }
-        let mut header_crc = gzip_crc32(!0, &header);
+        let mut header_crc = git::crc32(!0, &header);
         if flags & 0x04 != 0 {
             let mut len = [0u8; 2];
             inner
                 .read_exact(&mut len)
                 .map_err(|_| invalid("truncated gzip extra field"))?;
-            header_crc = gzip_crc32(header_crc, &len);
+            header_crc = git::crc32(header_crc, &len);
             let mut left = usize::from(u16::from_le_bytes(len));
             let mut chunk = [0u8; 256];
             while left > 0 {
@@ -80,7 +52,7 @@ impl<R: Read> GzipReader<R> {
                 inner
                     .read_exact(&mut chunk[..take])
                     .map_err(|_| invalid("truncated gzip extra field"))?;
-                header_crc = gzip_crc32(header_crc, &chunk[..take]);
+                header_crc = git::crc32(header_crc, &chunk[..take]);
                 left -= take;
             }
         }
@@ -91,7 +63,7 @@ impl<R: Read> GzipReader<R> {
                     inner
                         .read_exact(&mut byte)
                         .map_err(|_| invalid("truncated gzip header string"))?;
-                    header_crc = gzip_crc32(header_crc, &byte);
+                    header_crc = git::crc32(header_crc, &byte);
                     if byte[0] == 0 {
                         break;
                     }
@@ -170,7 +142,7 @@ impl<R: Read> Read for GzipReader<R> {
             );
             self.pos += result.bytes_consumed;
             if result.bytes_written > 0 {
-                self.crc = gzip_crc32(self.crc, &out[..result.bytes_written]);
+                self.crc = git::crc32(self.crc, &out[..result.bytes_written]);
                 self.isize = self.isize.wrapping_add(result.bytes_written as u32);
             }
             match result.status {
@@ -487,12 +459,12 @@ mod tests {
             out.push(0);
         }
         if with_fhcrc {
-            let crc16 = (!gzip_crc32(!0, &out) & 0xffff) as u16;
+            let crc16 = (!git::crc32(!0, &out) & 0xffff) as u16;
             out.extend_from_slice(&crc16.to_le_bytes());
         }
         let compressed = miniz_oxide::deflate::compress_to_vec(payload, 6);
         out.extend_from_slice(&compressed);
-        let crc = !gzip_crc32(!0, payload);
+        let crc = !git::crc32(!0, payload);
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         out

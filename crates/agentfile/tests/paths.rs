@@ -280,13 +280,39 @@ fn each_destination_reports_one_collision() {
     );
 }
 
+// spec(REPO): Without `<dest>`, a local repository is named after the last name in its path, as the Agentfile writes it.
+// spec(REPO): `.` is named after the Agentfile's directory.
 #[test]
-fn a_local_repository_without_a_destination_is_left_to_the_build() {
-    assert_eq!(
-        paths("REPO ./vendor/tool\nADD ./git\n"),
-        owned(&[(3, "/home/agent/git")])
-    );
+fn a_local_repository_lands_under_the_last_name_in_its_path() {
+    for (source, name) in [
+        ("./vendor/tool", "tool"),
+        ("../tool.git", "tool"),
+        ("~/src/tool/", "tool"),
+        ("/srv/tool/.", "tool"),
+        (".", DIRECTORY),
+        ("./", DIRECTORY),
+    ] {
+        let path = path_of(&format!("REPO {source}"));
+        assert_eq!(path, format!("/home/agent/git/{name}"), "{source}");
+    }
     assert_eq!(path_of("REPO ./vendor/tool ~/tool"), "/home/agent/tool");
+    // A name is one repository's, wherever it comes from.
+    let found = errors("REPO torvalds/linux\nREPO ./linux\n");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1.contains("destination"), "{found:?}");
+}
+
+// spec(REPO): A path that ends in `..`, or that holds no name, needs a destination.
+#[test]
+fn a_local_repository_without_a_name_needs_a_destination() {
+    for source in ["..", "./a/..", "/", "~", "~/"] {
+        let found = errors(&format!("REPO {source}\n"));
+        assert_eq!(found.len(), 1, "{source}");
+        let (_, message) = &found[0];
+        assert!(message.contains(&format!("`{source}`")), "{message}");
+        assert!(message.contains("destination"), "{message}");
+        assert_eq!(path_of(&format!("REPO {source} ~/up")), "/home/agent/up");
+    }
 }
 
 // spec(Paths): These guest paths are reserved.

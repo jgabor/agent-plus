@@ -752,7 +752,7 @@ fn remote_tree(
 /// `error` after the repository that it is about, unless a limited read stops
 /// with it, which [`past_size`] tells apart, and which names the repository
 /// itself.
-fn about(repository: &str, error: io::Error) -> io::Error {
+pub(crate) fn about(repository: &str, error: io::Error) -> io::Error {
     match past_size(&error) {
         Some(_) => error,
         None => source::named(repository, error),
@@ -2041,7 +2041,7 @@ fn read_link(dir: &File, name: &CStr, stat: &libc::stat) -> io::Result<Vec<u8>> 
 }
 
 /// The names in `dir`, without `.` and `..`.
-fn list(dir: &File) -> io::Result<Vec<std::ffi::CString>> {
+pub(crate) fn list(dir: &File) -> io::Result<Vec<std::ffi::CString>> {
     let copy = copy(dir)?;
     // SAFETY: `copy` is a directory's descriptor that nothing else owns.
     let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };

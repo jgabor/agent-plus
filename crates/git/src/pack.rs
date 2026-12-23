@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::stream::{CHUNK, Stream, Total, Why};
-use crate::{Error, Id, Kind, Object, corrupt};
+use crate::{Error, Id, Kind, Object, Reader, corrupt};
 
 /// The start of a version 2 index: a magic number, then the version.
-const INDEX_MAGIC: &[u8] = b"\xfftOc\0\0\0\x02";
+pub(crate) const INDEX_MAGIC: &[u8] = b"\xfftOc\0\0\0\x02";
 
 /// Where the ids start in an index, after the magic and 256 counts.
 const IDS: usize = 8 + 256 * 4;
@@ -32,6 +33,7 @@ pub(crate) struct Pack {
     count: usize,
     pub(crate) path: PathBuf,
     name: String,
+    reader: Arc<dyn Reader>,
 }
 
 /// A pack with its file open.
@@ -42,6 +44,16 @@ pub(crate) struct Opened<'a> {
     end: u64,
 }
 
+/// A delta as a pack holds it.
+pub(crate) struct Delta {
+    /// Where the entry of its base starts.
+    pub(crate) base: u64,
+    /// How many bytes `data` inflates to.
+    pub(crate) size: usize,
+    /// Its zlib stream, byte for byte.
+    pub(crate) data: Vec<u8>,
+}
+
 /// An entry in a pack: an object whole, or a delta against another entry.
 enum Entry {
     Whole(Kind),
@@ -50,9 +62,13 @@ enum Entry {
 
 impl Pack {
     /// The pack beside the index at `idx`, or `None` if there is no pack.
-    pub(crate) fn open(idx: &Path, limit: usize) -> Result<Option<Pack>, Error> {
+    pub(crate) fn open(
+        idx: &Path,
+        limit: usize,
+        reader: &Arc<dyn Reader>,
+    ) -> Result<Option<Pack>, Error> {
         let name = idx.display().to_string();
-        let Some(index) = crate::read(idx, limit)? else {
+        let Some(index) = crate::read(&**reader, idx, limit)? else {
             return Ok(None);
         };
         let bad = |why: &str| corrupt(format!("{name} {why}"));
@@ -83,6 +99,7 @@ impl Pack {
             count,
             path: idx.with_extension("pack"),
             name,
+            reader: reader.clone(),
         };
         Ok(pack.opened()?.is_some().then_some(pack))
     }
@@ -90,7 +107,7 @@ impl Pack {
     /// The pack with its file open, or `None` if it is gone. The file must
     /// be the one the index is of, each time it is opened.
     pub(crate) fn opened(&self) -> Result<Option<Opened<'_>>, Error> {
-        let Some((file, len)) = crate::open(&self.path)? else {
+        let Some((file, len)) = crate::open(&*self.reader, &self.path)? else {
             return Ok(None);
         };
         let bad = |why: &str| corrupt(format!("{} {why}", self.path.display()));
@@ -177,12 +194,38 @@ impl Opened<'_> {
     /// `total`, is refused before any is applied, or inflated past the start
     /// of a delta, which holds its sizes. The deltas are inflated and applied
     /// one at a time, from the base, so a long chain holds only one of them.
-    pub(crate) fn read(
+    pub(crate) fn read(&self, offset: u64, limit: usize, total: &Total) -> Result<Object, Error> {
+        Ok(self.read_through(offset, limit, total)?.0)
+    }
+
+    /// The object that [`Opened::read`] reads at `offset`, and the delta that
+    /// its entry is, if it is one.
+    pub(crate) fn read_stored(
+        &self,
+        offset: u64,
+        limit: usize,
+        total: &Total,
+    ) -> Result<(Object, Option<Delta>), Error> {
+        let (object, end) = self.read_through(offset, limit, total)?;
+        let (Entry::Delta { base }, size, at) = self.entry(offset)? else {
+            return Ok((object, None));
+        };
+        let len = end.checked_sub(at).filter(|len| *len <= limit as u64);
+        let len =
+            len.ok_or_else(|| self.bad(format!("has an entry at {offset} larger than the limit")))?;
+        let mut data = vec![0; len as usize];
+        self.file.read_exact_at(&mut data, at)?;
+        Ok((object, Some(Delta { base, size, data })))
+    }
+
+    /// The object that [`Opened::read`] reads at `offset`, and where the zlib
+    /// data of its own entry ends.
+    fn read_through(
         &self,
         mut offset: u64,
         limit: usize,
         total: &Total,
-    ) -> Result<Object, Error> {
+    ) -> Result<(Object, u64), Error> {
         let mut deltas = Vec::new();
         let (kind, size, data) = loop {
             // An offset delta's base comes before it, but a delta by id can
@@ -210,12 +253,13 @@ impl Opened<'_> {
                 }
             }
         };
-        let mut data = self.inflate(data, size, total)?;
+        let (mut data, mut end) = self.inflate(data, size, total)?;
         while let Some((size, at, result)) = deltas.pop() {
-            let delta = self.inflate(at, size, total)?;
+            let delta;
+            (delta, end) = self.inflate(at, size, total)?;
             data = self.apply(&data, &delta, result)?;
         }
-        Ok(Object { kind, data })
+        Ok((Object { kind, data }, end))
     }
 
     /// The type of the object whose entry starts at `offset`: its own, or
@@ -321,8 +365,9 @@ impl Opened<'_> {
         Ok((entry, size, offset + used as u64))
     }
 
-    /// Inflates the zlib stream at `at`, which must hold `size` bytes.
-    fn inflate(&self, at: u64, size: usize, total: &Total) -> Result<Vec<u8>, Error> {
+    /// Inflates the zlib stream at `at`, which must hold `size` bytes, and
+    /// returns where it ends too.
+    fn inflate(&self, at: u64, size: usize, total: &Total) -> Result<(Vec<u8>, u64), Error> {
         // The size bounds the output, but isn't trusted with an allocation.
         let mut out = Vec::with_capacity(size.min(1 << 20));
         // A small object needs small buffers. Zlib adds a few bytes to data
@@ -339,7 +384,7 @@ impl Opened<'_> {
             }
             out.extend_from_slice(&output[..written]);
             if ended && out.len() == size {
-                return Ok(out);
+                return Ok((out, stream.end()));
             }
             if ended {
                 return Err(self.bad("has an entry shorter than its header says"));

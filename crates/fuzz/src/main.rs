@@ -9152,7 +9152,8 @@ fn written_input(repo: &git::Repository, object: &git::Object, input: &str) {
 
 /// Writes the input and two blobs like it, which git can store as deltas
 /// against it, packs them with each kind of delta, and reads each blob from
-/// the pack as `crates/git` and as `git` do.
+/// the pack as `crates/git` and as `git` do. Then `crates/git` packs them
+/// again, and indexes a tree of them, which `git` must do the same.
 fn packed_input(root: &Path, input: &str) {
     let reversed: String = input.chars().rev().collect();
     let blobs = [
@@ -9202,6 +9203,7 @@ fn packed_input(root: &Path, input: &str) {
         }
         let show = String::from_utf8_lossy;
         assert_eq!(show(&ours), show(&theirs), "crates/git, {delta}: {input:?}");
+        repacked_input(root, &repo, &objects, &ids, &theirs, input);
         for entry in fs::read_dir(&pack).expect("the fuzz repository") {
             fs::remove_file(entry.expect("the fuzz repository").path())
                 .expect("the fuzz repository");
@@ -9212,6 +9214,52 @@ fn packed_input(root: &Path, input: &str) {
             written_input(&repo, object, input);
         }
     }
+}
+
+/// Panics unless `git` indexes the pack that `crates/git` makes of `objects`,
+/// which `repo` has packed, as `crates/git` does, and reads `ids` from it as
+/// `contents`, and writes the index of a tree of them the same.
+fn repacked_input(
+    root: &Path,
+    repo: &git::Repository,
+    objects: &[git::Object],
+    ids: &[u8],
+    contents: &[u8],
+    input: &str,
+) {
+    let entries = (objects.iter().enumerate()).map(|(n, object)| git::TreeEntry {
+        mode: 0o100644,
+        name: format!("{n}").into_bytes(),
+        id: object.id(),
+    });
+    let tree = repo.write(&git::Object::tree(entries.collect()));
+    let tree = tree.expect("crates/git writes the tree");
+    let index = root.join("index");
+    let output = format!("--index-output={}", index.display());
+    let hex = tree.to_string();
+    git_says(root, &["read-tree", &output, &hex]).expect("git read-tree");
+    let theirs = fs::read(&index).expect("the fuzz repository");
+    let ours = repo.tree_index(&tree).expect("crates/git indexes the tree");
+    let loose = root.join(".git/objects").join(&hex[..2]).join(&hex[2..]);
+    fs::remove_file(loose).expect("the fuzz repository");
+    assert!(ours == theirs, "the index of a tree: {input:?}");
+
+    let packed = (repo.pack(&objects.iter().map(git::Object::id).collect(), u64::MAX))
+        .expect("crates/git packs the objects")
+        .expect("no pack is longer than the most");
+    let pack = root.join(".git/objects/pack");
+    for entry in fs::read_dir(&pack).expect("the fuzz repository") {
+        fs::remove_file(entry.expect("the fuzz repository").path()).expect("the fuzz repository");
+    }
+    let path = pack.join(format!("pack-{}.pack", packed.checksum));
+    fs::write(&path, &packed.pack).expect("the fuzz repository");
+    let path = path.to_str().expect("a UTF-8 path");
+    let indexed = git_says(root, &["index-pack", "--strict", path]);
+    assert!(indexed.is_some(), "git index-pack: {input:?}");
+    let index = fs::read(Path::new(path).with_extension("idx")).expect("the pack's index");
+    assert!(index == packed.index, "the pack's index: {input:?}");
+    let read = git_fed(root, &["cat-file", "--batch"], ids).expect("git cat-file");
+    assert!(read == contents, "what git reads from the pack: {input:?}");
 }
 
 /// What `git` prints when fed `input`, or `None` if it fails.

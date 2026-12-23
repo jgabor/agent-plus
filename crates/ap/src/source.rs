@@ -1,5 +1,5 @@
 //! Reads a remote source, by SPEC.md's Sources section, and turns a `REPO`
-//! of one into a layer, by its `### REPO`.
+//! into a layer, by its `### REPO`.
 //!
 //! The `git` on your host does what touches the network. [`resolve`] asks
 //! the remote which commit a ref names with `git ls-remote`, and [`fetch`]
@@ -22,10 +22,15 @@
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
-//! the refs, and an index that the host's `git read-tree` writes. The
-//! clone is held in memory, so what the remote sends is bounded: it reads
-//! no object larger than [`MAX_OBJECT`], and a clone takes at most
-//! [`MAX_BLOCKS`] blocks.
+//! the refs, and the tree's index. The clone is held in memory, so what the
+//! remote sends is bounded: it reads no object larger than [`MAX_OBJECT`],
+//! and a clone takes at most [`MAX_BLOCKS`] blocks.
+//!
+//! A [`Local`] is a repository on your host. No `git` reads it, because
+//! what an agent wrote there can name programs for `git` to run. `crates/git`
+//! reads its `HEAD` and its objects through the directory's open handle, and
+//! follows no symlink in it. The clone has one pack, of the objects that the
+//! commit reaches and no other.
 //!
 //! [`Skills::read`] finds the skills that a `SKILL` with a remote source
 //! installs, in the commit's tree below its subdirectory, by SPEC.md's
@@ -48,8 +53,8 @@
 //! its part of the same [`Budget`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -58,13 +63,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agentfile::printable;
-use git::{Id, Kind, Repository};
+use git::{Id, Kind, Repository, Target};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::add::{Data, Entry};
+use crate::paths::{self, HostPath};
 
 /// The ref a source without one names: the remote's default branch.
 pub const DEFAULT: &str = "HEAD";
@@ -72,8 +79,18 @@ pub const DEFAULT: &str = "HEAD";
 /// How deep a tree may nest, as git's default `core.maxTreeDepth`.
 const MAX_DEPTH: usize = 2048;
 
-/// The largest object that `ap build` reads of a remote source, 512 MiB.
+/// The largest object that `ap build` reads of a remote source, or of a
+/// local `REPO`, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
+
+/// The most bytes of objects that a local `REPO` may take to read, 1 TiB, as
+/// [`Repository::with_total`] counts them. In December 2026, the history of
+/// python/cpython took 437 GiB, with 980,800 objects.
+const MAX_READ: u64 = 1 << 40;
+
+/// The least that an object takes in a clone: 28 bytes in the pack's index,
+/// and in the pack a byte before a zlib stream, which is at least 8.
+const LEAST_OBJECT: u64 = 28 + 1 + 8;
 
 /// A block of a layer, where each file, directory, and symlink takes whole
 /// blocks of its own.
@@ -591,7 +608,10 @@ fn read_failed_limited(error: git::Error, limit: Option<(usize, &str)>) -> io::E
         && why.contains("larger than the limit")
     {
         let message = if let Some(path) = why.strip_suffix(" is larger than the limit")
-            && path.ends_with(".idx")
+            // Alone, it is a file's path, and otherwise an object's name, or
+            // what a pack has. No file that git writes has a space in its name.
+            && path.starts_with('/')
+            && !path.rsplit('/').next().unwrap_or(path).contains(' ')
         {
             crate::add::over_limit(path, max)
         } else if why.ends_with(" are larger than the limit in all") {
@@ -607,43 +627,269 @@ fn read_failed_limited(error: git::Error, limit: Option<(usize, &str)>) -> io::E
     read_failed(error)
 }
 
+/// A repository on your host, which a `REPO` with a local path names.
+#[derive(Clone, Debug)]
+pub struct Local {
+    /// Its canonical path.
+    path: PathBuf,
+    /// The directory there, open since it was checked.
+    dir: Arc<fs::File>,
+    /// Where its git directory is: `.git`, or nothing for a bare repository.
+    git: &'static str,
+    /// For a clone with its history, the commits whose parents the
+    /// repository leaves out itself.
+    shallow: Option<BTreeSet<Id>>,
+}
+
+impl Local {
+    /// The repository at `host`, and what its `HEAD` names: the commit, and
+    /// the branch unless it is detached. A path that isn't the top of a
+    /// repository is an error, and so is a repository whose git directory is
+    /// elsewhere, or that isn't a SHA-1 one. `history` says whether the clone
+    /// has its history. No file longer than `limit` is read when it is set,
+    /// and one that is fails with [`crate::add::past_size`].
+    pub fn read(
+        host: &HostPath,
+        history: bool,
+        limit: Option<usize>,
+    ) -> io::Result<(Local, Resolved)> {
+        let (path, dir) = (host.path().to_path_buf(), Arc::new(host.open()?));
+        let shown = path.to_string_lossy().into_owned();
+        let read = || {
+            let mut local = Local::open(path, dir)?;
+            let head = (local.head(limit)).map_err(|error| match local.is_sha256() {
+                true => io::Error::other(
+                    "its object format is SHA-256, and `REPO` clones only a SHA-1 repository",
+                ),
+                false => error,
+            })?;
+            if history {
+                local.shallow = Some(local.boundary(limit)?);
+            }
+            Ok((local, head))
+        };
+        read().map_err(|error| crate::add::about(&shown, error))
+    }
+
+    fn open(path: PathBuf, dir: Arc<fs::File>) -> io::Result<Local> {
+        if !dir.metadata()?.is_dir() {
+            return Err(not_a_repository());
+        }
+        let git = match paths::symlink_beneath(&dir, Path::new(".git")) {
+            Some(_) => ".git",
+            None => match paths::open_beneath(&dir, Path::new(".git")) {
+                Ok(file) if file.metadata()?.is_dir() => ".git",
+                Ok(_) => {
+                    return Err(io::Error::other(
+                        "its git directory is elsewhere, because its `.git` is a file, as in a linked worktree or a submodule. Use a repository whose `.git` is a directory",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => "",
+                Err(error) => return Err(error),
+            },
+        };
+        let local = Local {
+            path,
+            dir,
+            git,
+            shallow: None,
+        };
+        let git_dir = local.git_dir();
+        for needed in ["objects", "refs"] {
+            match git::Reader::names(&local, &git_dir.join(needed)) {
+                Ok(_) => {}
+                Err(error) => match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                        return Err(not_a_repository());
+                    }
+                    _ => return Err(error),
+                },
+            }
+        }
+        Ok(local)
+    }
+
+    /// What `HEAD` names, as [`Local::read`] says.
+    fn head(&self, limit: Option<usize>) -> io::Result<Resolved> {
+        let shown = self.path.to_string_lossy();
+        let failed = |error| read_failed_limited(error, limit.map(|max| (max, &*shown)));
+        let repository = self.repository(limit.unwrap_or(MAX_OBJECT));
+        let head = repository.find_ref("HEAD").map_err(failed)?;
+        let (name, commit) = match head.ok_or_else(not_a_repository)? {
+            Target::Object(commit) => (None, Some(commit)),
+            Target::Symbolic(name) => {
+                let commit = repository.resolve(&name).map_err(failed)?;
+                (Some(name), commit)
+            }
+        };
+        let commit = commit.ok_or_else(|| io::Error::other("its `HEAD` names no commit"))?;
+        Ok(Resolved { name, commit })
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        self.path.join(self.git)
+    }
+
+    /// Its refs and objects, none larger than `limit`, and no more than
+    /// [`MAX_READ`] in all.
+    fn repository(&self, limit: usize) -> Repository {
+        Repository::at(self.git_dir())
+            .with_limit(limit)
+            .with_total(MAX_READ)
+            .read_by(Arc::new(self.clone()))
+    }
+
+    /// `path`, which is beneath its own, from there.
+    fn below<'a>(&self, path: &'a Path) -> io::Result<&'a Path> {
+        path.strip_prefix(&self.path).map_err(io::Error::other)
+    }
+
+    /// The start of the file `name` in its git directory, at most `most`
+    /// bytes of it, or nothing if there is none.
+    fn text(&self, name: &str, most: u64) -> io::Result<String> {
+        let mut text = Vec::new();
+        match git::Reader::open(self, &self.git_dir().join(name)) {
+            Ok(file) => file.take(most).read_to_end(&mut text)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    /// What its `shallow` lists. Longer than `limit`, it fails with
+    /// [`crate::add::past_size`], and otherwise longer than [`MAX_OBJECT`].
+    fn boundary(&self, limit: Option<usize>) -> io::Result<BTreeSet<Id>> {
+        let most = limit.unwrap_or(MAX_OBJECT);
+        let text = self.text("shallow", most as u64 + 1)?;
+        if text.len() > most {
+            let path = self.git_dir().join("shallow");
+            let why = format!("{} is larger than the limit", path.display());
+            let limit = limit.map(|max| (max, ""));
+            return Err(read_failed_limited(git::Error::Corrupt(why), limit));
+        }
+        Ok(text.lines().filter_map(Id::from_hex).collect())
+    }
+
+    /// Whether its configuration says that its objects have SHA-256 names,
+    /// which only explains why nothing here could read it.
+    fn is_sha256(&self) -> bool {
+        let config = self.text("config", 1 << 20).unwrap_or_default();
+        config.to_ascii_lowercase().lines().any(|line| {
+            let mut words = line.split(['=', ' ', '\t']).filter(|word| !word.is_empty());
+            words.next() == Some("objectformat") && words.next() == Some("sha256")
+        })
+    }
+}
+
+impl git::Reader for Local {
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        let below = self.below(path)?;
+        paths::open_beneath(&self.dir, below).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                return error;
+            }
+            let is_symlink = |at: &&Path| paths::symlink_beneath(&self.dir, at).is_some();
+            match below.ancestors().find(is_symlink) {
+                Some(at) => io::Error::other(format!(
+                    "its `{}` is a symlink, which `ap` doesn't follow in a repository",
+                    at.display()
+                )),
+                None => error,
+            }
+        })
+    }
+
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        let names = crate::add::list(&self.open(path)?)?;
+        Ok((names.into_iter())
+            .map(|name| OsString::from_vec(name.into_bytes()))
+            .collect())
+    }
+
+    fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let target = paths::symlink_beneath(&self.dir, self.below(path)?);
+        Ok(target.map(|target| target.into_os_string().into_vec()))
+    }
+}
+
+fn not_a_repository() -> io::Error {
+    io::Error::other("it isn't a git repository")
+}
+
+/// Where a `REPO` clones from.
+#[derive(Clone, Debug)]
+pub enum Upstream {
+    Remote {
+        /// The URL it was fetched from, which the clone's `origin` names.
+        url: String,
+        /// Whether fetching it needs your git credentials, which keeps its
+        /// layer apart from one that a fetch without them made.
+        credentials: bool,
+    },
+    Local(Local),
+}
+
+impl fmt::Display for Upstream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Upstream::Remote { url, .. } => f.write_str(url),
+            Upstream::Local(local) => local.path.display().fmt(f),
+        }
+    }
+}
+
 /// One `REPO` line, resolved, which [`Repo::image`] turns into a layer.
 #[derive(Clone, Debug)]
 pub struct Repo {
-    /// The URL it was fetched from, which the clone's `origin` names.
-    pub url: String,
+    pub upstream: Upstream,
     pub resolved: Resolved,
     /// The absolute guest path it lands at.
     pub guest: String,
     pub history: bool,
-    /// Whether fetching it needs your git credentials, which keeps its
-    /// layer apart from one that a fetch without them made.
-    pub credentials: bool,
 }
 
 impl Repo {
     /// The layer's key: the SHA-256 of everything the image is made from,
-    /// in lowercase hex.
+    /// in lowercase hex. A local repository counts by its path, so that
+    /// another one can't name its commit to get its layer, and with its
+    /// history by where that ends.
     pub fn key(&self) -> String {
+        let (kind, from, rest) = match &self.upstream {
+            Upstream::Remote { url, credentials } => {
+                (&b"REPO"[..], url.as_bytes(), vec![u8::from(*credentials)])
+            }
+            Upstream::Local(local) => {
+                let shallow = local.shallow.iter().flatten();
+                let path = local.path.as_os_str().as_bytes();
+                (
+                    &b"REPO local"[..],
+                    path,
+                    shallow.flat_map(|id| id.0).collect(),
+                )
+            }
+        };
         key([
-            &b"REPO"[..],
-            self.url.as_bytes(),
+            kind,
+            from,
             &self.resolved.commit.0,
             self.resolved.name.as_deref().unwrap_or("").as_bytes(),
             self.guest.as_bytes(),
             &[u8::from(self.history)],
-            &[u8::from(self.credentials)],
+            &rest,
         ])
     }
 
-    /// The layer as an uncompressed EROFS image, from the bare repository
-    /// `fetched`: the commit's tree at the guest path, with a `.git` beside
-    /// it, all owned by `agent`.
-    /// `cache` is the download cache, where `git` writes the index.
-    /// It reads no object larger than [`MAX_OBJECT`], and fails when the
-    /// clone would take more than [`MAX_BLOCKS`].
-    pub fn image(&self, fetched: &Path, cache: &Path) -> io::Result<Vec<u8>> {
-        let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
+    /// The layer as an uncompressed EROFS image: the commit's tree at the
+    /// guest path, with a `.git` beside it, all owned by `agent`. A remote
+    /// source is read from `fetched`, its bare repository, and a local one,
+    /// which has no fetch, from where it is. It reads no object larger than
+    /// [`MAX_OBJECT`], and fails when the clone would take more than
+    /// [`MAX_BLOCKS`].
+    pub fn image(&self, fetched: &Path) -> io::Result<Vec<u8>> {
+        let repository = match &self.upstream {
+            Upstream::Remote { .. } => Repository::at(fetched).with_limit(MAX_OBJECT),
+            Upstream::Local(local) => local.repository(MAX_OBJECT),
+        };
         let commit = self.resolved.commit;
         let tree = (repository.object(&commit).map_err(read_failed)?)
             .ok_or_else(|| missing(&commit))?
@@ -653,10 +899,29 @@ impl Repo {
         let mut layer = Layer::new(MAX_BLOCKS, "the clone would take");
         let mut root = worktree(&repository, &tree, 0, 0, &mut layer)?;
         layer.take(0)?;
-        root.entries.insert(
-            b".git".to_vec(),
-            erofs::Node::Dir(self.git_dir(fetched, cache, &mut layer)?),
-        );
+        // Taken before it is made, and then it takes its own size.
+        let most = layer.index;
+        layer.take(most)?;
+        let index = repository.tree_index(&tree).map_err(read_failed)?;
+        layer.left += blocks(most) - blocks(index.len() as u64);
+        let mut git = self.git_dir(&mut layer)?;
+        let (objects, shallow) = match &self.upstream {
+            Upstream::Remote { .. } => {
+                let shallow = match read(&fetched.join("shallow"), |len| layer.take(len)) {
+                    Ok(shallow) => Some(shallow),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
+                };
+                (objects(&fetched.join("objects"), 0, &mut layer)?, shallow)
+            }
+            Upstream::Local(local) => self.local_objects(local, &repository, &mut layer)?,
+        };
+        if let Some(shallow) = shallow {
+            (git.entries).insert(b"shallow".to_vec(), file(0o644, shallow));
+        }
+        (git.entries).insert(b"index".to_vec(), file(0o644, index));
+        (git.entries).insert(b"objects".to_vec(), erofs::Node::Dir(objects));
+        root.entries.insert(b".git".to_vec(), erofs::Node::Dir(git));
         if self.guest.split('/').all(str::is_empty) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -666,60 +931,49 @@ impl Repo {
         image_at(&self.guest, root)
     }
 
-    /// The clone's `.git`: `HEAD`, a branch for a branch and a detached
-    /// `HEAD` otherwise, `origin` at the URL, the fetched packs, `shallow`
-    /// as the fetch wrote it, and the commit's index.
-    fn git_dir(&self, fetched: &Path, cache: &Path, layer: &mut Layer) -> io::Result<erofs::Dir> {
+    /// The clone's `.git` without its index and its objects: `HEAD`, a branch
+    /// for a branch and a detached `HEAD` otherwise, and for a remote source
+    /// `origin` at the URL.
+    fn git_dir(&self, layer: &mut Layer) -> io::Result<erofs::Dir> {
         let commit = self.resolved.commit;
         let branch =
             (self.resolved.name.as_deref()).and_then(|name| name.strip_prefix("refs/heads/"));
         let mut config = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\
                           \tbare = false\n\tlogallrefupdates = true\n"
             .to_string();
-        config.push_str(&format!(
-            "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
-            quoted(&self.url)
-        ));
-        let (head, refs) = match branch {
-            Some(branch) => {
+        let mut refs = String::new();
+        if let Some(branch) = branch {
+            refs = format!(
+                "# pack-refs with: peeled fully-peeled sorted \n{commit} refs/heads/{branch}\n"
+            );
+        }
+        if let Upstream::Remote { url, .. } = &self.upstream {
+            config.push_str(&format!(
+                "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+                quoted(url)
+            ));
+            if let Some(branch) = branch {
                 config.push_str(&format!(
                     "[branch {}]\n\tremote = origin\n\tmerge = {}\n",
                     quoted(branch),
                     quoted(&format!("refs/heads/{branch}"))
                 ));
-                (
-                    format!("ref: refs/heads/{branch}\n"),
-                    format!(
-                        "# pack-refs with: peeled fully-peeled sorted \n\
-                         {commit} refs/heads/{branch}\n{commit} refs/remotes/origin/{branch}\n"
-                    ),
-                )
+                refs.push_str(&format!("{commit} refs/remotes/origin/{branch}\n"));
             }
-            None => (format!("{commit}\n"), String::new()),
+        }
+        let head = match branch {
+            Some(branch) => format!("ref: refs/heads/{branch}\n"),
+            None => format!("{commit}\n"),
         };
-        let mut files = vec![("HEAD", head.into_bytes()), ("config", config.into_bytes())];
+        let mut files = vec![("HEAD", head), ("config", config)];
         if !refs.is_empty() {
-            files.push(("packed-refs", refs.into_bytes()));
+            files.push(("packed-refs", refs));
         }
-        for (_, data) in &files {
-            layer.take(data.len() as u64)?;
-        }
-        match read(&fetched.join("shallow"), |len| layer.take(len)) {
-            Ok(shallow) => files.push(("shallow", shallow)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        // Taken before `git` writes it.
-        let most = layer.index;
-        layer.take(most)?;
-        let index = index(fetched, &commit, cache, most)?;
-        // What git wrote takes its own size.
-        layer.left += blocks(most) - blocks(index.len() as u64);
-        files.push(("index", index));
         let mut git = dir(BTreeMap::new());
         for (name, data) in files {
-            git.entries
-                .insert(name.as_bytes().to_vec(), file(0o644, data));
+            layer.take(data.len() as u64)?;
+            let data = file(0o644, data.into_bytes());
+            git.entries.insert(name.as_bytes().to_vec(), data);
         }
         // `refs`, `refs/heads`, `refs/tags`, and `objects`.
         for _ in 0..4 {
@@ -731,12 +985,81 @@ impl Repo {
         ]);
         git.entries
             .insert(b"refs".to_vec(), erofs::Node::Dir(dir(refs)));
-        git.entries.insert(
-            b"objects".to_vec(),
-            erofs::Node::Dir(objects(&fetched.join("objects"), 0, layer)?),
-        );
         Ok(git)
     }
+
+    /// The clone's `objects`, one pack of what the commit reaches in
+    /// `repository`, which is `local`'s, and its `shallow`, or `None` when
+    /// it has the whole history.
+    fn local_objects(
+        &self,
+        local: &Local,
+        repository: &Repository,
+        layer: &mut Layer,
+    ) -> io::Result<(erofs::Dir, Option<Vec<u8>>)> {
+        let commit = &self.resolved.commit;
+        let (ids, cut) = reachable(repository, commit, local.shallow.as_ref(), layer)?;
+        let cut: String = cut.iter().map(|id| format!("{id}\n")).collect();
+        let shallow = (!cut.is_empty()).then(|| cut.into_bytes());
+        if let Some(shallow) = &shallow {
+            layer.take(shallow.len() as u64)?;
+        }
+        // The directory of the packs.
+        layer.take(0)?;
+        let packed = (repository.pack(&ids, layer.left * BLOCK))
+            .map_err(read_failed)?
+            .ok_or_else(|| layer.past())?;
+        let mut pack = BTreeMap::new();
+        for (extension, data) in [("pack", packed.pack), ("idx", packed.index)] {
+            layer.take(data.len() as u64)?;
+            let name = format!("pack-{}.{extension}", packed.checksum);
+            pack.insert(name.into_bytes(), file(0o444, data));
+        }
+        let pack = erofs::Node::Dir(dir(pack));
+        Ok((dir(BTreeMap::from([(b"pack".to_vec(), pack)])), shallow))
+    }
+}
+
+/// The objects that a clone of `head` has, and the commits in it whose
+/// parents it leaves out. That is `head` alone without `shallow`, and
+/// otherwise the whole history, but for the parents of a commit in `shallow`,
+/// which `repository` leaves out too. It fails once there are more objects
+/// than what is left of `layer` can hold, whether or not they exist.
+fn reachable(
+    repository: &Repository,
+    head: &Id,
+    shallow: Option<&BTreeSet<Id>>,
+    layer: &Layer,
+) -> io::Result<(BTreeSet<Id>, BTreeSet<Id>)> {
+    let mut ids = BTreeSet::from([*head]);
+    let mut cut = BTreeSet::new();
+    let mut next = vec![(*head, Kind::Commit)];
+    while let Some((id, kind)) = next.pop() {
+        let object = (repository.object(&id).map_err(read_failed)?).ok_or_else(|| missing(&id))?;
+        if kind == Kind::Commit {
+            let commit = object.commit().map_err(read_failed)?;
+            if ids.insert(commit.tree) {
+                next.push((commit.tree, Kind::Tree));
+            }
+            if shallow.is_some_and(|shallow| !shallow.contains(&id)) {
+                let parents = commit.parents.into_iter().filter(|id| ids.insert(*id));
+                next.extend(parents.map(|id| (id, Kind::Commit)));
+            } else if !commit.parents.is_empty() {
+                cut.insert(id);
+            }
+        } else {
+            for entry in object.entries().map_err(read_failed)? {
+                // A submodule's commit is in another repository.
+                if entry.mode != 0o160000 && ids.insert(entry.id) && entry.mode == 0o40000 {
+                    next.push((entry.id, Kind::Tree));
+                }
+            }
+        }
+        if ids.len() as u64 > layer.left * BLOCK / LEAST_OBJECT {
+            return Err(layer.past());
+        }
+    }
+    Ok((ids, cut))
 }
 
 /// An uncompressed EROFS image that holds `content` at the absolute `guest`
@@ -1306,7 +1629,7 @@ impl Blobs {
 }
 
 /// `error` after the source that it is about.
-pub(crate) fn named(source: &str, error: io::Error) -> io::Error {
+pub fn named(source: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{source}: {error}"))
 }
 
@@ -1528,31 +1851,6 @@ fn too_deep() -> io::Error {
     )
 }
 
-/// The index of `commit`'s tree, as the host's `git read-tree` writes it
-/// from the bare repository `fetched`, in the download cache `cache`. It
-/// is refused when it is longer than `most`, which [`Layer::index`] says.
-fn index(fetched: &Path, commit: &Id, cache: &Path, most: u64) -> io::Result<Vec<u8>> {
-    let work = Work::new(cache)?;
-    let output = work.dir.join("index");
-    let mut command = work.git(Credentials::Off);
-    command
-        .arg("--git-dir")
-        .arg(fetched)
-        .arg("read-tree")
-        .arg(OsStr::from_bytes(
-            &[b"--index-output=", output.as_os_str().as_bytes()].concat(),
-        ))
-        .arg(commit.to_string());
-    run(command, "read-tree")?;
-    read(&output, |len| match len <= most {
-        true => Ok(()),
-        false => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "git wrote a longer index than the tree can have",
-        )),
-    })
-}
-
 /// The objects the fetch wrote under `dir`, its packs and any loose
 /// object, as git can't change them, once `layer` has taken each.
 fn objects(at: &Path, depth: usize, layer: &mut Layer) -> io::Result<erofs::Dir> {
@@ -1592,7 +1890,7 @@ struct Layer {
     /// What would take more blocks than are left, such as "the clone would
     /// take", which the error says before how many.
     exceeded: &'static str,
-    /// The most bytes git's index of the trees read so far can take. Each
+    /// The most bytes the index of the trees read so far can take. Each
     /// file, symlink, and submodule has an entry of 62 bytes, its path, and
     /// 1 to 8 NULs. Each tree has a line in the cache-tree extension: its
     /// name, a NUL, two counts of at most 20 digits with a space and a
@@ -1625,18 +1923,21 @@ impl Layer {
 
     /// Takes `blocks`, or fails when fewer are left.
     fn take_blocks(&mut self, blocks: u64) -> io::Result<()> {
-        let (exceeded, most) = (self.exceeded, self.most * BLOCK);
-        self.left = self.left.checked_sub(blocks).ok_or_else(|| {
-            let most = match most >> 30 {
-                0 => format!("{} MiB", most >> 20),
-                gib => format!("{gib} GiB"),
-            };
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{exceeded} more than {most}"),
-            )
-        })?;
+        self.left = (self.left.checked_sub(blocks)).ok_or_else(|| self.past())?;
         Ok(())
+    }
+
+    /// The error for more blocks than are left.
+    fn past(&self) -> io::Error {
+        let most = self.most * BLOCK;
+        let most = match most >> 30 {
+            0 => format!("{} MiB", most >> 20),
+            gib => format!("{gib} GiB"),
+        };
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} more than {most}", self.exceeded),
+        )
     }
 
     /// The bytes of the blob `id`, read once.
@@ -1676,7 +1977,7 @@ fn quoted(value: &str) -> String {
 fn missing(id: &Id) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("the fetched repository has no object {id}"),
+        format!("the repository has no object {id}"),
     )
 }
 
@@ -1914,12 +2215,12 @@ mod tests {
         );
     }
 
-    /// The host's `git read-tree` is the oracle: the index it writes of a
-    /// tree with a file, a script, a symlink, a submodule, and directories
-    /// with long names is no longer than [`Layer::index`] says, and longer
-    /// by no more than the NULs and digits that it allows for.
+    /// The index of a tree with a file, a script, a symlink, a submodule, and
+    /// directories with long names is no longer than [`Layer::index`] says,
+    /// and shorter by no more than the NULs and digits that it allows for.
+    /// `crates/git` checks that it is the one `git read-tree` writes.
     #[test]
-    fn git_writes_no_longer_an_index_than_the_layer_takes() {
+    fn an_index_is_no_longer_than_the_layer_takes() {
         let dir = bare("index");
         let repository = Repository::at(&dir);
         let data = repository.write(&blob_of(b"data\n".to_vec())).unwrap();
@@ -1938,12 +2239,10 @@ mod tests {
             ]);
             tree = repository.write(&id).unwrap();
         }
-        let commit = Object::new_commit(tree, &[], "A <a@example.com>", 0, "m\n");
-        let commit = repository.write(&commit).unwrap();
 
         let mut layer = Layer::new(MAX_BLOCKS, "the clone would take");
         worktree(&repository, &tree, 0, 0, &mut layer).unwrap();
-        let written = index(&dir, &commit, &dir, layer.index).map(|index| index.len());
+        let written = repository.tree_index(&tree).map(|index| index.len());
         fs::remove_dir_all(&dir).unwrap();
 
         // Seven entries, each with up to 7 NULs fewer than it allows, and
@@ -1957,8 +2256,45 @@ mod tests {
         );
     }
 
+    /// Past what a layer can hold, naming objects fails before any of them
+    /// is looked for, because a tree or a commit can name millions that
+    /// don't exist.
     #[test]
-    fn read_failed_limited_distinguishes_pack_indexes_from_objects() {
+    fn more_objects_than_a_layer_holds_are_refused_unread() {
+        let dir = bare("many");
+        let repository = Repository::at(&dir);
+        let id = |n: u32| {
+            let mut id = Id([1; 20]);
+            id.0[..4].copy_from_slice(&n.to_be_bytes());
+            id
+        };
+        let commit = |files: u32, parents: &[Id]| {
+            let entries = (0..files).map(|n| entry(0o100644, format!("{n}").as_bytes(), id(n)));
+            let tree = repository.write(&Object::tree(entries.collect())).unwrap();
+            let commit = Object::new_commit(tree, parents, "A <a@example.com>", 0, "m\n");
+            repository.write(&commit).unwrap()
+        };
+        let layer = Layer::new((1 << 20) / BLOCK, "the clone would take");
+        // The commit and its tree count too.
+        let most = ((1 << 20) / LEAST_OBJECT) as u32 - 2;
+        let read = |head: Id, shallow: Option<&BTreeSet<Id>>| {
+            let read = reachable(&repository, &head, shallow, &layer);
+            read.map(|(ids, _)| ids.len()).map_err(|e| e.to_string())
+        };
+        let fits = read(commit(most, &[]), None);
+        let files = read(commit(most + 1, &[]), None);
+        // The parent has the same tree, so only its own parents are too many.
+        let parents: Vec<Id> = (0..=most).map(id).collect();
+        let parent = commit(1, &parents);
+        let parents = read(commit(1, &[parent]), Some(&BTreeSet::new()));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fits, Ok(most as usize + 2));
+        let past = Err("the clone would take more than 1 MiB".to_string());
+        assert_eq!([files, parents], [past.clone(), past]);
+    }
+
+    #[test]
+    fn read_failed_limited_distinguishes_files_from_objects() {
         let limit = Some((1 << 20, "https://github.com/skillful/skills"));
         let check = |why: &str| {
             let error = read_failed_limited(git::Error::Corrupt(why.to_string()), limit);
@@ -1968,6 +2304,13 @@ mod tests {
             check("/cache/objects/pack/pack-1.idx is larger than the limit"),
             Some(
                 "/cache/objects/pack/pack-1.idx is over 1 MiB, the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check("/my notes/.git/packed-refs is larger than the limit"),
+            Some(
+                "/my notes/.git/packed-refs is over 1 MiB, the most that `ap lint` reads"
                     .to_string()
             )
         );

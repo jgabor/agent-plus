@@ -155,9 +155,12 @@ fn a_file_with_errors_is_not_changed() {
 fn a_file_with_errors_for_its_harness_is_not_changed() {
     let dir = scratch("harness-errors");
     let file = dir.join("Agentfile");
-    for source in [
-        "agent claude\nENV HOME /tmp\n",
-        "agent claude\nSECRET ANTHROPIC_API_KEY\n",
+    for (source, name) in [
+        ("agent claude\nENV HOME /tmp\n", "`HOME`"),
+        (
+            "agent claude\nSECRET ANTHROPIC_API_KEY\n",
+            "`ANTHROPIC_API_KEY`",
+        ),
     ] {
         fs::write(&file, source).unwrap();
         for args in [&["fmt"][..], &["fmt", "--check"][..]] {
@@ -165,6 +168,7 @@ fn a_file_with_errors_for_its_harness_is_not_changed() {
             assert_eq!(output.status.code(), Some(1), "{args:?}: {source}");
             let message = stderr(&output);
             assert!(message.contains("Agentfile:2: "), "{message}");
+            assert!(message.contains(name), "{message}");
             assert_eq!(fs::read_to_string(&file).unwrap(), source);
             assert_eq!(names(&dir), ["Agentfile"]);
         }

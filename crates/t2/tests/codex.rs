@@ -1524,7 +1524,8 @@ fn an_interactive_codex_signs_in_with_the_key() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
     build_with_key(&scratch, &upstream, proxy, "");
-    let mut run = scratch.ap_command(&["run", "-i", "codex", "-p", "Run the tool."]);
+    let mut run = scratch.run("codex");
+    run.args(["-i", "-p", "Run the tool."]);
     run.env("CODEX_API_KEY", FAKE_KEY);
     let mut run = Interactive::start(run);
     let name = listed(&scratch, &mut run);

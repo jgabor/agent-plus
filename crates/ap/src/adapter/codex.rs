@@ -5,7 +5,8 @@
 //! screen reader probe as done, as Codex does after its first start. Its
 //! command line sets the model, the effort, and the mode every time it starts
 //! the harness, with flags and `-c` overrides, so neither a project's
-//! configuration nor an earlier session can pick others.
+//! configuration nor an earlier session can pick others. With `AUTH key`,
+//! each run also gets a sign-in that holds the placeholder.
 //!
 //! What each version accepts was read from the published releases, by giving
 //! each an option or a value it refuses:
@@ -191,9 +192,9 @@ const HOME: &str = "CODEX_HOME";
 
 /// The variables the adapter keeps, besides the certificate variables.
 /// Every run sets [`HOME`]. The adapter writes [`CONFIGURATION`] and
-/// [`INSTRUCTIONS`] there, `AUTH login` keeps `~/.codex/auth.json`, and
-/// `PERSIST sessions` mounts [`SESSIONS`], so an Agentfile that moved it
-/// would lose them all. A run with `PERSIST sessions` sets [`SQLITE_HOME`].
+/// [`INSTRUCTIONS`] there, `AUTH key` writes [`SIGNED_IN`], where `AUTH login`
+/// keeps its sign-in, and `PERSIST sessions` mounts [`SESSIONS`], so an
+/// Agentfile that moved it would lose them all. A run with `PERSIST sessions` sets [`SQLITE_HOME`].
 pub const SET: &[&str] = &[HOME, SQLITE_HOME];
 
 /// The variables every run of Codex gets: [`HOME`].
@@ -207,8 +208,8 @@ pub const SIGN_IN: &[&str] = &["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_AP
 
 /// The variable that `AUTH key` reads on your host and sets in the guest.
 /// `codex exec` 0.169.0 sends it in `Authorization` to `api.openai.com`.
-/// Only `codex exec` reads it, in 0.137.0 and 0.171.0, so [`SIGNED_IN`] holds
-/// it for an interactive Codex and `codex app-server`.
+/// An interactive Codex and `codex app-server` don't read it, in 0.137.0 and
+/// 0.171.0, so [`SIGNED_IN`] holds it for them.
 pub const KEY: &str = "CODEX_API_KEY";
 /// The hosts the proxy swaps the key's value in on.
 pub const KEY_HOSTS: &[&str] = &["api.openai.com"];
@@ -731,7 +732,8 @@ pub(super) fn resume_arguments(id: &str) -> Vec<String> {
     vec!["resume".to_owned(), id.to_owned()]
 }
 
-/// Codex needs no extra per-run files, and leaves its prompt to the guest.
+/// Codex needs no extra per-run files beyond [`super::run_files`], and leaves
+/// its prompt to the guest.
 pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
     Ok(PreparedRun::with_prompt(prompt))
 }

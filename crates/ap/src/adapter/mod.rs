@@ -1166,8 +1166,8 @@ pub struct RunFiles {
 /// placeholder. That is [`claude::STATE`], or with `login`,
 /// [`claude::LOGIN_STATE`] in the agent's sign-in, written only when it is
 /// absent, as SPEC.md's `PERSIST` says. Where the agent keeps one, the guest
-/// adds to it what [`resolved_file`] gives. Codex's sign-in holds the
-/// placeholder.
+/// adds to it what [`resolved_file`] gives. Codex gets [`codex::SIGNED_IN`],
+/// only when there is a placeholder for it to hold.
 pub fn run_files(
     harness: Harness,
     directory: &str,

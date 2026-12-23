@@ -35,17 +35,17 @@ test -r /dev/kvm && test -w /dev/kvm && echo ok
 If it prints nothing, your distribution's documentation says how to get
 access. Often, it is by adding your user to the `kvm` group.
 
-A Mac needs macOS 15 or newer on Apple Silicon, and an `ap` whose code
-signature has the `com.apple.security.hypervisor` entitlement.
-[Host requirements](../reference/host-requirements.md#macos) says how to
-check both.
-
 On Linux, a run with a share or persisted state also needs Linux 5.19 or
 newer with Landlock on.
 [Host requirements](../reference/host-requirements.md) says how to check.
 
 On Linux, `ap run --gui`, which shows an agent's desktop in a window, also
 needs a Wayland session.
+
+A Mac needs macOS 15 or newer on Apple Silicon, and an `ap` whose code
+signature has the `com.apple.security.hypervisor` entitlement.
+[Host requirements](../reference/host-requirements.md#macos) says how to
+check both.
 
 ## CPU
 

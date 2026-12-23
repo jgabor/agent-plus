@@ -170,8 +170,9 @@ stops its VM. A headless run ends when the harness exits.
   suspended doesn't count, when the suspension lasts more than two seconds.
 - **A Mac's sleep.** When a Mac sleeps, its runs pause, and they go on where
   they were when it wakes. The time asleep doesn't count toward the 24
-  hours. The guest's clock agrees with your Mac's again within 5 seconds of
-  when it wakes. `ap` doesn't keep a Mac awake.
+  hours. Unless `ap run` is suspended, the guest's clock agrees with your
+  Mac's again within 5 seconds of when it wakes, to within a second. `ap`
+  doesn't keep a Mac awake.
   [Host requirements](../reference/host-requirements.md#macos) says how to
   keep yours from idling to sleep.
 - **Stopping.** `ap stop <run>` sends the harness `SIGTERM`, and powers the

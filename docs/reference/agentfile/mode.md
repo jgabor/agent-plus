@@ -28,13 +28,13 @@ The harness reads, and edits files in its workspace. The
 
 ## Modes
 
-| Mode | The harness | `claude` | `codex` | `antigravity` |
-|---|---|---|---|---|
-| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` |
-| `ask` | Reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | `default` |
-| `edit` | Also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex and Antigravity run commands in their sandbox, and ask before they leave it. In a session, Antigravity asks before each command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox |
-| `auto` | Runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits, for Claude Code, or beyond the sandbox, for Codex and Antigravity | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`, or `edit`'s settings where the locked version refuses `auto` with the `AUTH` method |
-| `full` | Skips permission prompts and the harness's checks, except the few actions the harness never approves on its own. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` |
+| Mode | The harness | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|---|
+| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In OpenCode, which has no sandbox, approving any command does | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+| `ask` | Reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+| `edit` | Also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex and Antigravity run commands in their sandbox, and ask before they leave it. In a session, Antigravity asks before each command. OpenCode always does | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+| `auto` | Runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits, for Claude Code, or beyond the sandbox, for Codex and Antigravity. OpenCode has no reviewer and no sandbox, so its `auto` is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`, or `edit`'s settings where the locked version refuses `auto` with the `AUTH` method | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+| `full` | Skips permission prompts and the harness's checks, except the few actions the harness never approves on its own. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
 
 ## How the adapter sets the mode
 
@@ -45,11 +45,11 @@ neither a project's settings nor an earlier session can pick another mode.
 
 - The harness's workspace is its working directory, and every `SHARE` and
   `REPO`. The adapter adds them on the command line, with `--add-dir` or
-  a configuration override. For a shared file, it adds the file's
-  directory, unless that is the home directory. With `read` and `ask`,
-  the Codex adapter adds no directory with `--add-dir`, because Codex's
-  `read-only` sandbox reads every file, and an interactive Codex refuses
-  `--add-dir` with it.
+  a configuration override, or for OpenCode, as rules in the settings file
+  it writes. For a shared file, it adds the file's directory, unless that is
+  the home directory. With `read` and `ask`, the Codex adapter adds no
+  directory with `--add-dir`, because Codex's `read-only` sandbox reads every
+  file, and an interactive Codex refuses `--add-dir` with it.
 - `auto` depends on the harness. Claude Code needs a recent model for it,
   an administrator can turn it off, and its classifier's calls count
   toward token use on the API and Enterprise plans. When `auto` isn't
@@ -104,6 +104,34 @@ With Antigravity:
 - The tools of `ap`'s own MCP server ask too, with `read`, `ask`, and
   `edit`. With `auto`, they stay under Antigravity's reviewer, and with
   `full`, they run without asking.
+
+With OpenCode:
+
+- OpenCode has no reviewer and no sandbox. So `auto` runs almost everything
+  without asking or checking, and a command that you approve with `read`,
+  `ask`, or `edit` runs with everything that the agent can reach.
+- The adapter writes the mode's permission rules into
+  `/etc/opencode/opencode.json`, which wins over a project's configuration.
+  They cover each of OpenCode's own agents, `build`, `plan`, `general`, and
+  `explore`, which a project can't turn off.
+- An agent that a project defines, in its `opencode.json` or
+  `.opencode/agents`, has rules of its own, and OpenCode applies them after
+  the adapter's. So a project's subagent can run with a looser mode than the
+  agent's. With `read`, `ask`, and `edit`, starting a subagent asks first,
+  and with `read`, no project's rule can allow an edit.
+- In a git repository, the workspace is the whole repository, and not only
+  the working directory.
+- With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its
+  workspace without asking. With `auto`, it asks.
+- With `edit`, OpenCode still asks before it edits its own configuration,
+  such as an `opencode.json` or a file in `.opencode`, and before it edits
+  `.git` or a file in it. It doesn't ask before it edits another file in its
+  workspace that its configuration names, such as a formatter's script.
+- In a headless run with any mode but `full`, OpenCode refuses a request that
+  asks, tells the model so, and goes on.
+- When you answer a request with `allow_always`, OpenCode saves a rule in its
+  database. `AUTH login` keeps that database, so the rule holds in later runs
+  too.
 
 ## Who the harness asks
 

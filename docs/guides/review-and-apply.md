@@ -15,7 +15,7 @@ repository.
 You need:
 
 - an agent, such as the `coder` agent from
-  [Run Claude Code, Codex, or Antigravity on a
+  [Run Claude Code, Codex, Antigravity, or OpenCode on a
   repository](run-on-a-repository.md)
 - `git` on your host, to bring changes back as a branch
 

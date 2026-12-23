@@ -129,14 +129,18 @@ A secret is hidden. These well-known names have default bound hosts, so
 - a bound host that is one of the harness's own hosts. Use
   [`AUTH`](auth.md) for those.
 - a `<name>` that the harness reads to sign in, such as
-  `ANTHROPIC_API_KEY` with `AGENT claude`. Use `AUTH` for those too.
+  `ANTHROPIC_API_KEY` with `AGENT claude`, or with `AGENT opencode`, the
+  variable of [the provider that `MODEL` names](auth.md#opencodes-providers).
+  Use `AUTH` for those too.
 - a name that `ap` or the adapter sets, as for an [`ENV`](env.md) key,
   such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate
   variables above, because the run would replace its value
 
 A name the harness reads only to reach a model through another provider
 can be a `SECRET`, as it can be an `ENV` key. Claude Code's
-`ANTHROPIC_CUSTOM_HEADERS` can't.
+`ANTHROPIC_CUSTOM_HEADERS` can't. With OpenCode, the key of any provider but
+the one that `MODEL` names can, bound to that provider's host, as in
+`SECRET OPENROUTER_API_KEY @openrouter.ai`.
 
 At run time:
 

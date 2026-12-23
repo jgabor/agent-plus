@@ -9,7 +9,7 @@ params:
 
 Agent+ runs coding agents in isolated, disposable machines. You describe an
 agent in a text file, its Agentfile: which harness it runs, such as Claude
-Code, Codex, or Antigravity, what it knows, and what it may reach.
+Code, Codex, Antigravity, or OpenCode, what it knows, and what it may reach.
 `ap build` turns the Agentfile into an image, and `ap run` starts that image
 in a Linux microVM of its own.
 
@@ -40,7 +40,9 @@ means learning a second format.
   agent changed, and bring it back when you choose.
 - **Any harness.** An Agentfile describes intent, and an adapter for each
   harness writes it into that harness's own files. To try the same agent in
-  another harness, you change one line.
+  another harness, you change one line. With OpenCode, `AUTH key` also needs
+  a `MODEL` line, which names the model's provider. So does a closed network,
+  unless a rule allows the model's host.
 
 ## An Agentfile
 
@@ -56,10 +58,12 @@ POLICY -
 ```
 
 - `AGENT claude` runs Claude Code, at its latest version. `AGENT codex`
-  would run Codex, and `AGENT antigravity` would run Antigravity.
+  would run Codex, `AGENT antigravity` would run Antigravity, and
+  `AGENT opencode` would run OpenCode.
 - `SYSTEM` sets the harness's global instructions. For Claude Code, the
   adapter writes them to `~/.claude/CLAUDE.md` in the guest, for Codex to
-  `~/.codex/AGENTS.md`, and for Antigravity to `~/.gemini/AGENTS.md`.
+  `~/.codex/AGENTS.md`, for Antigravity to `~/.gemini/AGENTS.md`, and for
+  OpenCode to `~/.config/opencode/AGENTS.md`.
 - `PLUGIN` installs a plugin from GitHub, translated for the harness that
   `AGENT` names.
 - `NETWORK -` denies every destination that no rule allows, and

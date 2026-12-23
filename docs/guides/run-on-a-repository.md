@@ -1,22 +1,23 @@
 ---
-title: Run Claude Code, Codex, or Antigravity on a repository
+title: Run Claude Code, Codex, Antigravity, or OpenCode on a repository
 description: Make one agent for your projects, and run it on any repository.
 weight: 1
 params:
   spec: [grants, build, run, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop,
-    agent, os, prompt, mode, repo, auth, share, persist, network, policy,
-    harnesses]
+    agent, os, prompt, model, mode, repo, auth, share, persist, network,
+    policy, harnesses]
 ---
 
 This guide makes one agent that you can run on any of your repositories,
-with Claude Code, Codex, or Antigravity. Each run shares the repository with
-the agent, so it works on your code, and its changes wait for you to review
-them.
+with Claude Code, Codex, Antigravity, or OpenCode. Each run shares the
+repository with the agent, so it works on your code, and its changes wait for
+you to review them.
 
 You need:
 
 - `ap`, on a host that [Install ap](../get-started/install.md) lists
-- an account that Claude Code, Codex, or Antigravity can sign in with
+- an account that Claude Code, Codex, Antigravity, or OpenCode can sign in
+  with
 - a repository to work on
 
 [Your first agent](../get-started/first-agent.md) covers the basics that
@@ -43,8 +44,8 @@ POLICY -
 ```
 
 - `AGENT claude` runs Claude Code, at its latest version.
-  [Use Codex or Antigravity instead](#use-codex-or-antigravity-instead)
-  shows the one line to change.
+  [Use another harness instead](#use-another-harness-instead) shows what to
+  change for Codex, Antigravity, or OpenCode.
 - `OS standard` gives the agent the toolchains most projects build with:
   git, a C toolchain, Rust, Go, Python, and Node.js. The default tier,
   `desktop`, adds a desktop that this agent doesn't need.
@@ -87,8 +88,8 @@ there.
 
 Harnesses read a project's instructions and settings from their working
 directory, so the harness sees the repository as it would on your machine.
-That includes the repository's hooks and MCP servers, which run inside the
-VM, with the agent's grants.
+That includes the repository's MCP servers, and its hooks, or for OpenCode,
+its OpenCode plugins. They run inside the VM, with the agent's grants.
 
 ## Give it a task
 
@@ -147,6 +148,10 @@ It fails if the directory has no session yet, or if another run of the
 agent is active in it. Add `-p` to send a prompt, which makes the resumed
 run headless unless you also add `-i`.
 
+OpenCode keeps one history for all of the agent's directories, and resumes
+the latest session of the directory in the guest. So two repositories that
+both appear as `~/my-project` share their sessions there.
+
 ## Choose how much it does without asking
 
 `MODE` sets how much the harness does in the VM before it asks you. Add a
@@ -154,10 +159,10 @@ line such as `MODE edit` to the Agentfile, and build again.
 
 | `MODE` | The harness |
 |---|---|
-| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit |
+| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit, and so does approving any command in OpenCode |
 | `ask` | Reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp` |
-| `edit` | Also edits files in its workspace. Claude Code asks before most commands, and Codex and Antigravity before they leave their sandbox |
-| `auto` | The default. Runs without routine prompts, and the harness's own reviewer checks the rest. Where Antigravity refuses it with your `AUTH` method, the build warns, and the agent runs as with `edit` |
+| `edit` | Also edits files in its workspace. Claude Code asks before most commands, OpenCode before every command, and Codex and Antigravity before they leave their sandbox |
+| `auto` | The default. Runs without routine prompts, and the harness's own reviewer checks the rest. Where Antigravity refuses it with your `AUTH` method, the build warns, and the agent runs as with `edit`. OpenCode has no reviewer and no sandbox, so there, it is close to `full` |
 | `full` | Skips permission prompts and the harness's own checks, except the few actions it never approves on its own. The VM is the boundary |
 
 When the harness asks, it asks you, in the terminal of `ap run`. `MODE`
@@ -165,7 +170,7 @@ governs the harness's own tools, not hooks or MCP servers. Whatever the
 mode, a copy-on-write share keeps the agent's changes apart until you
 apply them.
 
-## Use Codex or Antigravity instead
+## Use another harness instead
 
 Change the `AGENT` line, and build again. For Codex:
 
@@ -178,12 +183,24 @@ NETWORK -
 POLICY -
 ```
 
-For Antigravity, the line is `AGENT antigravity`.
+For Antigravity, the line is `AGENT antigravity`. OpenCode works with many
+providers, so give it a `MODEL` line too, which names the provider and the
+model:
+
+```
+AGENT opencode
+OS standard
+MODEL anthropic/claude-haiku-5-5
+AUTH login
+PERSIST sessions
+NETWORK -
+POLICY -
+```
 
 The rest of the Agentfile stays as it is. The adapter maps `AUTH login`,
-`PERSIST`, and `MODE` to the harness's own files and settings. Each harness
-needs other hosts for its model and sign-in, so under `NETWORK -`, the build
-asks you again, and names the hosts that the new harness adds. To keep both
+`PERSIST`, and `MODE` to the harness's own files and settings. A harness can
+need other hosts for its model and sign-in, so under `NETWORK -`, the build
+asks you again when the new harness adds hosts, and names them. To keep both
 agents, give the new one a directory of its own.
 
 Three things differ with Codex:
@@ -212,6 +229,20 @@ Three things differ with Antigravity:
 - In a headless run, a tool call that needs your approval is denied, and the
   run exits 0 with no answer. So pick a `MODE` that lets the agent do the
   task without asking.
+
+Four things differ with OpenCode:
+
+- Under `NETWORK -`, the hosts that stay allowed are those of the provider
+  that `MODEL` names. Without a `MODEL`, or with a provider that `ap` doesn't
+  [know](../reference/agentfile/auth.md#opencodes-providers), there are none,
+  so OpenCode reaches a model only where a rule allows it.
+- OpenCode keeps its sign-in and its conversation history in one database. So
+  `AUTH login` keeps the history too, and `PERSIST` without `AUTH login` is a
+  build error.
+- With `AUTH login`, only one run of the agent can be active at a time, on
+  any repository. A second run fails.
+- OpenCode has no reviewer for `MODE auto`, and no sandbox. In the default
+  mode, it asks only before it reads a `.env` file, so the VM is the boundary.
 
 ## Work on a clone instead
 

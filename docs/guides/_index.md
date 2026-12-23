@@ -11,7 +11,7 @@ Agentfile and the commands it uses. They build on
 [Your first agent](../get-started/first-agent.md), so start there if you
 haven't built an agent yet.
 
-1. [Run Claude Code, Codex, or Antigravity on a
+1. [Run Claude Code, Codex, Antigravity, or OpenCode on a
    repository](run-on-a-repository.md): make one agent for your projects,
    and run it on any repository.
 2. [Review and apply an agent's changes](review-and-apply.md): see what an

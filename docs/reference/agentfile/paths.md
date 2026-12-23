@@ -84,6 +84,7 @@ path:
   - the system directories `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`,
     `/proc`, `/run`, `/sbin`, `/sys`, and `/usr`
   - the harness's configuration directories, such as `~/.claude`,
-    `~/.codex`, and `~/.gemini`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and
-    `PERSIST` to put things there.
+    `~/.codex`, `~/.gemini`, and `~/.config/opencode`. Use `PLUGIN`, `SKILL`,
+    `MCP`, `AUTH`, and `PERSIST` to put things there.
+  - `~/.local/share/opencode`, where OpenCode keeps its database
   - `~/.claude.json`, where Claude Code keeps its first-launch state

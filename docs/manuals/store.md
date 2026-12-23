@@ -60,10 +60,10 @@ AUTH login
 PERSIST sessions
 ```
 
-| Name | Keeps | Claude Code | Codex | Antigravity |
-|---|---|---|---|---|
-| `sessions` | The conversation history, so that runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
-| `home` | The agent's whole home directory, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` |
+| Name | Keeps | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| `sessions` | The conversation history, so that runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+| `home` | The agent's whole home directory, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 
 [`AUTH`](../reference/agentfile/_index.md) `login` keeps the harness's
 sign-in the same way, and for Claude Code, the record that you finished its
@@ -72,13 +72,19 @@ else the harness writes in the home, such as the prompts you typed. Only
 `AUTH login` keeps a sign-in, so without it, `PERSIST home` leaves out the
 harness's login files.
 
+OpenCode keeps its sign-in and its history in one database. So under
+OpenCode, `AUTH login` keeps the history too, and `PERSIST` without
+`AUTH login` is a build error.
+
 - Persisted state lives in the store, under the agent's name, and survives
   rebuilds. `ap reset` deletes it.
 - The adapter maps each name to the harness's own files, so a `PERSIST` line
-  keeps working when you change [`AGENT`](../reference/agentfile/_index.md).
+  keeps working when you change [`AGENT`](../reference/agentfile/_index.md),
+  though with OpenCode, only beside `AUTH login`.
 - The history is kept for each directory on your host. Two directories with
   the same name both appear as `~/<name>` in the guest, and `ap` puts the
-  right history in place when the run starts.
+  right history in place when the run starts. Under OpenCode, one database
+  holds the history of every directory, so those two share it.
 - Everything in the guest can read persisted state.
 
 With either name, [`ap run`](../reference/cli/_index.md) `--resume` takes up
@@ -100,6 +106,11 @@ conversation index don't carry over to later runs.
 Antigravity keeps its history in databases that can't be shared between VMs
 either. So under Antigravity, only one run of the agent can be active in a
 history at a time, and a second run in the same one fails.
+
+OpenCode's database can't be shared between VMs either, and it holds the
+sign-in too. So under OpenCode with `AUTH login`, only one run of the agent
+can be active at a time, whatever directory it works in. For runs in
+parallel, use `AUTH key`, and no `PERSIST`.
 
 ### A persisted home
 

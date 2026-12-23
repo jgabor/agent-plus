@@ -17,7 +17,7 @@ read. Every `SECRET` and `SEAL` is a grant, and so are `AUTH key` and
 |---|---|
 | `SECRET <name> [@<host>...] [visible]` | Reads a credential from your host at every run |
 | `SEAL <name> [@<host>...] [visible]` | Encrypts a credential into the image at build time, for handing a working agent to someone |
-| `AUTH key` | Signs the harness in with its API key from your host |
+| `AUTH key` | Signs the harness in with its API key, or for OpenCode, its provider's, from your host |
 | `AUTH token` | Signs Claude Code in with a subscription token from your host |
 
 ```
@@ -101,9 +101,11 @@ registry.
 
 With `AUTH key`, `ap` reads the harness's API key, `ANTHROPIC_API_KEY` for
 Claude Code, `CODEX_API_KEY` for Codex, or `GEMINI_API_KEY` for Antigravity,
-as it reads a secret. The agent sees only a placeholder, and the proxy puts
-the key in on the hosts the adapter lists for it. On those hosts, the proxy
-allows only requests that carry the key's placeholder.
+as it reads a secret. For OpenCode, it reads the key of
+[the provider that `MODEL` names](../reference/agentfile/auth.md#opencodes-providers).
+The agent sees only a placeholder, and the proxy puts the key in on the hosts
+the adapter lists for it. On those hosts, the proxy allows only requests that
+carry the key's placeholder.
 
 With `AUTH token`, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN` and passes it
 through as it is. The agent can read the token, and any code in the VM can
@@ -113,13 +115,15 @@ send it anywhere the agent can reach.
 
 The list names each secret: whether it is a `SECRET` or a `SEAL`, its
 bound hosts, and whether it is `visible`. It names `AUTH key` or
-`AUTH token` too.
+`AUTH token` too, and with OpenCode, the provider whose key `AUTH key` reads.
 
 A later build asks again for:
 
 - a new secret, or a new bound host for one
 - a secret that becomes `visible`, or moves from `SECRET` to `SEAL`
 - adding `AUTH key` or `AUTH token`, or changing one to the other
+- with `AUTH key`, a change of `MODEL`, or of `AGENT` to or from OpenCode,
+  that makes it read another variable
 
 These are build errors, which no approval gets past:
 

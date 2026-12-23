@@ -83,7 +83,9 @@ configuration, hooks, and rules. Codex runs a hook from the share that is
 its working directory without asking you to review it, outside Codex's own
 sandbox. The Antigravity adapter marks the working directory as trusted, and
 Antigravity runs the hooks in its `.agents/hooks.json`, and the MCP servers
-in its `.agents/mcp_config.json`, without asking you to trust them.
+in its `.agents/mcp_config.json`, without asking you to trust them. OpenCode
+asks to trust no directory. It loads a project's configuration, agents,
+commands, and skills from the working directory and every directory above it.
 
 ## `--share`
 
@@ -119,7 +121,8 @@ sessions` or `PERSIST home` in the Agentfile.
 - It fails if the directory has no session, or if another run of the agent
   is active in it.
 - With Antigravity, it takes the latest conversation in the directory's
-  history, as [`PERSIST`](../agentfile/persist.md#resuming) says.
+  history, and with OpenCode, the session that OpenCode updated last there,
+  as [`PERSIST`](../agentfile/persist.md#resuming) says.
 - It doesn't send the Agentfile's `PROMPT` again.
 - With a `-p` that isn't empty, it sends that prompt, and the run is
   headless, unless you add `-i`. Without one, the run is interactive.

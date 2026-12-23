@@ -29,22 +29,23 @@ the latest one for the working directory with `ap run --resume <agent>`.
 
 ## What each name keeps
 
-| Name | Keeps | Claude Code | Codex | Antigravity |
-|---|---|---|---|---|
-| `sessions` | The conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
-| `home` | The agent's whole home directory, `sessions` included, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` |
+| Name | Keeps | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| `sessions` | The conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+| `home` | The agent's whole home directory, `sessions` included, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 
 The adapter maps each name to that harness's own files, so a `PERSIST`
-line still works after you change `AGENT`.
+line still works after you change `AGENT`. With OpenCode, it also needs
+`AUTH login` (see [With OpenCode](#with-opencode)).
 
 Each harness keeps its sign-in, its first-launch state, and its
 conversation history in files of its own:
 
-| State | Kept by | Claude Code | Codex | Antigravity |
-|---|---|---|---|---|
-| Sign-in | `AUTH login` | `~/.claude/.credentials.json` | `~/.codex/auth.json`, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json` | None, because `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks the first launch as done there, and trusts its working directory |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/` | A file for each session in `~/.codex/sessions/<year>/<month>/<day>/` | A SQLite database for each conversation, `<id>.db`, in `~/.gemini/antigravity-cli/conversations/` |
+| State | Kept by | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| Sign-in | `AUTH login` | `~/.claude/.credentials.json` | `~/.codex/auth.json`, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, with its write-ahead log beside it |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json` | None, because `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks the first launch as done there, and trusts its working directory | None, because OpenCode asks nothing at its first launch |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/` | A file for each session in `~/.codex/sessions/<year>/<month>/<day>/` | A SQLite database for each conversation, `<id>.db`, in `~/.gemini/antigravity-cli/conversations/` | The same database as the sign-in, so `AUTH login` keeps it too |
 
 - With `AUTH login`, Claude Code writes these files in the directory that
   `CLAUDE_CONFIG_DIR` names, in place of `~/.claude` and `~`. `PERSIST
@@ -52,7 +53,8 @@ conversation history in files of its own:
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and
   `~/.codex/history.jsonl`), and Claude Code's file snapshots for
-  rewinding.
+  rewinding. With OpenCode, `AUTH login` also keeps the permission rules that
+  you saved when you [answered a request](mode.md#how-the-adapter-sets-the-mode).
 
 ## Where the state lives
 
@@ -60,11 +62,12 @@ conversation history in files of its own:
   `AUTH login`. An image with no local Agentfile, such as one you pulled,
   keeps it under its digest instead.
 - It survives rebuilds. `ap reset <agent>` deletes it.
-- Both names keep one history for each directory on your host. Two
-  directories with the same name both appear as `~/<name>` in the guest,
-  and `ap` puts the right history in place when the run starts. A working
-  directory inside a directory share uses that share's history. A run
-  whose working directory isn't a share uses one history for the agent.
+- Both names keep one history for each directory on your host, except with
+  OpenCode, which has [one for the agent](#with-opencode). Two directories
+  with the same name both appear as `~/<name>` in the guest, and `ap` puts
+  the right history in place when the run starts. A working directory inside
+  a directory share uses that share's history. A run whose working directory
+  isn't a share uses one history for the agent.
 - Everything in the guest can read the persisted state.
 
 ## Sign-in and PERSIST home
@@ -77,10 +80,25 @@ conversation history in files of its own:
   the sign-in from before. Removing `AUTH login` deletes the sign-in from
   the home, and the rest of the home stays.
 
+## With OpenCode
+
+OpenCode keeps its sign-in and its conversation history in one database,
+`~/.local/share/opencode/opencode.db`. So these differ:
+
+- `AUTH login` keeps the history too, with or without `PERSIST`.
+- `PERSIST sessions` or `PERSIST home` without `AUTH login` is a build error,
+  because only `AUTH login` keeps a sign-in.
+- The database holds the history of every directory. So two directories on
+  your host that both appear as `~/<name>` in the guest share their history.
+- With `AUTH login`, only one run of the agent can be active at a time,
+  because VMs can't share the database. A second run fails, and the error
+  names the active one. For parallel runs, use `AUTH key`, and no `PERSIST`.
+
 ## Concurrent runs
 
-Runs of the same agent share the sign-in and the sessions. File locks
-pass through to your host, so a harness's own locks work across runs.
+Except with OpenCode, runs of the same agent share the sign-in and the
+sessions. File locks pass through to your host, so a harness's own locks
+work across runs.
 
 - Two runs can still race when they refresh a token. OpenAI says not to
   share one `auth.json` across concurrent jobs, and a lost race can sign
@@ -114,11 +132,16 @@ behind for every later run.
 ## Resuming
 
 `ap run --resume <agent>` resumes the harness's latest session for the
-working directory: the one whose session file changed last.
+working directory. With Claude Code and Codex, that is the one whose session
+file changed last.
 
 - It needs `PERSIST sessions` or `PERSIST home`.
 - With Antigravity, the latest session is the latest in the history,
   whatever directory in it the conversation ran in.
+- With OpenCode, the latest session is the one that OpenCode updated last in
+  the run's working directory, as the guest names it. Archived sessions don't
+  count. The session goes on with the agent's `MODEL`, `EFFORT`, and `MODE`,
+  or with no `MODEL`, with the model it had.
 - `PROMPT` isn't submitted again. A non-empty `-p` is, and the run is
   headless unless you add `-i`. Without `-p`, the run is interactive.
 - The session continues on the agent's current image, even after a
@@ -128,12 +151,14 @@ working directory: the one whose session file changed last.
 
 Without `PERSIST`, a run keeps no conversation history and no home. Three
 things outlast every run: the sign-in from `AUTH login`, a share's changes
-that you haven't applied, and the run's log.
+that you haven't applied, and the run's log. With OpenCode, `AUTH login`
+keeps the history too.
 
 ## Errors
 
-- with `PERSIST home`, a second run while one is active, which fails, and
-  the error names the active run
+- with OpenCode, `PERSIST` without `AUTH login`, which fails the build
+- with `PERSIST home`, or with OpenCode and `AUTH login`, a second run while
+  one is active, which fails, and the error names the active run
 - with `PERSIST home`, a home with a symlink on the way to a share's
   destination or to a file the adapter manages, or a file above one,
   which fails the run, and the error names the path

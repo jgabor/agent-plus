@@ -4,7 +4,8 @@ description: What keeps an agent apart from your host, and what crosses.
 weight: 1
 params:
   spec: [text-values, grants, build, run, mode, add, repo, env, secret, auth,
-    share, persist, permissions, port, network, policy, guest-environment]
+    share, persist, permissions, port, network, policy, guest-environment,
+    harnesses]
 ---
 
 Every agent runs in its own VM, and anything that reaches your host from
@@ -97,9 +98,11 @@ script the agent runs, can:
 `MODE` sets how much the harness's own tools do without asking. The
 default, `auto`, keeps the harness's own reviewer on, and `full` turns it
 off, so that the VM is the boundary. Where Antigravity refuses `auto` with
-your `AUTH` method, the agent runs as with `edit`, which has no reviewer. No
-mode binds hooks, MCP servers, or other code that runs outside the harness's
-tools. Narrow what any of them can reach with the grants, `SHARE` modes, and
+your `AUTH` method, the agent runs as with `edit`, which has no reviewer.
+OpenCode has no reviewer and no sandbox, so with `auto`, it runs almost
+everything without asking or checking, and the VM is the boundary. No mode
+binds hooks, MCP servers, or other code that runs outside the harness's tools.
+Narrow what any of them can reach with the grants, `SHARE` modes, and
 `PERMISSIONS`.
 
 The [network policy](network.md#what-it-lets-through) page lists what
@@ -110,7 +113,9 @@ The [network policy](network.md#what-it-lets-through) page lists what
 Two grants are closed when an Agentfile doesn't mention them:
 
 - Without a `NETWORK` line, the agent reaches only the hosts its harness
-  needs for its model and sign-in. `NETWORK +` opens the network, including
+  needs for its model and sign-in. OpenCode has such hosts only for
+  [the providers `ap` knows](../reference/agentfile/auth.md#opencodes-providers).
+  `NETWORK +` opens the network, including
   your local network, services on your host's network addresses, and cloud
   metadata endpoints when your host runs in a cloud.
 - Without a `POLICY` line, the agent may call no other agent. `POLICY +`

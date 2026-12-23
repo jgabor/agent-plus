@@ -48,7 +48,7 @@ installs two plugins, `context7` and `github`, from a marketplace.
 
 - A plugin with several manifests is read from the one native to the
   harness, then from Agent Plugins 1.0, then from the others in the
-  table's order.
+  table's order. No format here is native to OpenCode.
 - Without names, a source with no plugin manifest and no marketplace
   manifest is read as a Claude Code plugin, from Claude Code's default
   locations, and is named after its directory.
@@ -71,38 +71,41 @@ installs two plugins, `context7` and `github`, from a marketplace.
 `ap` reads the plugin into a neutral model with five kinds of components:
 skills, commands, subagents, hooks, and MCP servers. It then writes the
 model as a plugin in the harness's own format, for the harness version in
-the lockfile.
+the lockfile. OpenCode has no such format, so there, `ap` writes each
+component where OpenCode reads that kind of file.
 
-| Component | `claude` | `codex` | `antigravity` |
-|---|---|---|---|
-| Skills | `skills/` | `skills/` | `skills/` |
-| Commands | `commands/` | none | none |
-| Subagents | `agents/` | none | `agents/` |
-| Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` |
-| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` |
+| Component | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|
+| Skills | `skills/` | `skills/` | `skills/` | `~/.config/opencode/skills/<plugin>/` |
+| Commands | `commands/` | none | none | `~/.config/opencode/commands/<plugin>/` |
+| Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/`, as subagents |
+| Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` | none |
+| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` | `/etc/opencode/opencode.json`, the adapter's file |
 
 - Claude Code gets `.claude-plugin/plugin.json`, and Antigravity gets
   `.antigravity-plugin/plugin.json`. Codex gets a root `plugin.json` in
   the Agent Plugins 1.0 format, unless the plugin has a hook on an event
   Codex fires. Then Codex gets `.codex-plugin/plugin.json`, because Codex
-  loads no hooks from a root `plugin.json`.
+  loads no hooks from a root `plugin.json`. OpenCode gets no manifest.
 - A component with no equivalent in the harness, such as a command for
-  Codex or Antigravity, a subagent for Codex, or a hook on an event the
-  harness never fires, gets a build warning that names it.
+  Codex or Antigravity, a subagent for Codex, any hook for OpenCode, or a
+  hook on an event the harness never fires, gets a build warning that names
+  it.
 - For Codex and Antigravity, a hook handler of a type the harness doesn't
   have, such as Claude Code's `http`, is left out with a warning that names
   it. A hook left with no handler is left out too.
 - A plugin that `ap` translates keeps its other files, so a script that a
   server or a hook runs is still there. `ap` replaces only the files and
   folders the harness reads components from.
-- `ap` writes each component's own settings as the plugin sets them, such
-  as a command's model and allowed tools, or an MCP server's `env`.
+- Except as this section says for Antigravity and OpenCode, `ap` writes each
+  component's own settings as the plugin sets them, such as a command's model
+  and allowed tools, or an MCP server's `env`.
   `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them.
 - In an MCP server, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}`
   become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex and Antigravity,
   and the other way around for Claude Code. A `${VAR}` in a server resolves
-  as [`MCP`](mcp.md) says, apart from what this section says about Codex
-  and Antigravity.
+  as [`MCP`](mcp.md) says, apart from what this section says about Codex,
+  Antigravity, and OpenCode.
 - Codex starts a plugin's stdio server only by a bare command or a path
   in the plugin. A server with another command gets a warning, and isn't
   installed. A server with a `${VAR}` that Codex doesn't set gets a
@@ -135,7 +138,38 @@ With Antigravity:
   or `cwd`.
 
 Antigravity runs a hook's command in its plugin's folder. So a hook from an
-Antigravity plugin runs there under Claude Code and Codex too.
+Antigravity plugin runs there under Claude Code and Codex too. OpenCode runs
+no hooks of this kind.
+
+With OpenCode:
+
+- The plugin's other files stay in a directory of the plugin's own. An MCP
+  server gets that directory's path in the guest in place of
+  `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`. In place of
+  `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`, it gets the plugin's data
+  directory, `~/.local/share/ap/plugins/<plugin>`.
+- A command keeps its `description` and `model`, and a subagent its
+  `description`, `model`, `tools`, and `disallowedTools`. A field that
+  OpenCode can't take, such as a `model` with no provider or a command's
+  allowed tools, is left out with a warning that names the file and the
+  field. A `model` of `inherit` gets no warning.
+- A skill's folder is installed as it is. A field of its `SKILL.md` that
+  Claude Code acts on and OpenCode ignores, such as its allowed tools, gets a
+  warning.
+- A subagent's tools become permission rules, which the adapter writes with
+  those of [`MODE`](mode.md). So a tool that the plugin allows still asks, or
+  is refused, as the mode says.
+- One permission covers every tool that edits files. So a subagent that may
+  use one of them may use each, and one that may not use one of them may use
+  none.
+- A tool in `tools` that OpenCode doesn't have is left out with a warning. In
+  `tools` and `disallowedTools`, so are `mcp__*` and a tool of another
+  plugin's MCP server.
+- A shell command in a plugin's command, `!` and then text in backticks, runs
+  without asking in any mode. With `MODE read`, `ask`, or `edit`, it gets a
+  warning.
+- A command or a subagent whose name can't be a file's, such as one with a
+  `/`, is left out with a warning that names it.
 
 ## Names
 
@@ -145,15 +179,19 @@ the same name:
 
 - a plugin's skill, and one with its name from another plugin or from
   `SKILL`, because the harness shows it as `<plugin>:<name>`. With
-  `AGENT claude`, the same goes for a plugin's command or subagent.
+  `AGENT claude`, the same goes for a plugin's command or subagent. With
+  `AGENT opencode`, two skills with one name are an error, because OpenCode
+  shows a skill by its name alone. It shows a command as `/<plugin>/<name>`
+  and a subagent as `<plugin>/<name>`, so those don't collide with another
+  plugin's.
 - with `AGENT claude` or `AGENT antigravity`, a plugin's MCP server and one
   with its name from another plugin or from `MCP`. Claude Code shows it as
   `plugin:<plugin>:<name>`, and Antigravity as `<plugin>_<name>`.
   Antigravity writes a `_` for each character of the plugin's name but an
   ASCII letter or digit, `_`, and `-`, so the server `x` of a plugin `a.b`
-  does collide with the server `x` of a plugin `a_b`. With `AGENT codex`, two
-  servers with one name are an error, because Codex shows a server by its
-  name alone.
+  does collide with the server `x` of a plugin `a_b`. With `AGENT codex` or
+  `AGENT opencode`, two servers with one name are an error, because the
+  harness shows a server by its name alone.
 - a subagent, or an MCP server, and a component of another kind, because
   subagents and MCP servers each have names of their own. A skill and a
   command with one name do collide, because Claude Code runs both as
@@ -193,8 +231,12 @@ read as a Claude Code plugin.
   such a folder. The error names it. A symlink inside a skill's folder is
   a file of the skill, and is fine.
 - two components with one name, as [Names](#names) says
-- with `AGENT codex`, a plugin's MCP server named `ap`, in any tier,
-  because `ap`'s own server has that name. The error names the server,
+- with `AGENT opencode`, a [`SKILL`](skill.md) with the name of a plugin that
+  has skills, because its folder would hide that plugin's skills
+- with `AGENT opencode`, a plugin whose folder OpenCode wouldn't read, such as
+  one named `.tools` or `node_modules`. The error names it.
+- with `AGENT codex` or `AGENT opencode`, a plugin's MCP server named `ap`, in
+  any tier, because `ap`'s own server has that name. The error names the server,
   its plugin, and its line. With `AGENT claude` or `AGENT antigravity`, the
   server is installed, because the harness shows it with its plugin's name.
 - an MCP server in both `.mcp.json` and a Claude Code manifest's

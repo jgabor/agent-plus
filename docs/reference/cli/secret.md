@@ -56,8 +56,10 @@ A secret comes from a `SECRET` line, or from `AUTH key` or `AUTH token`.
 At run time, `ap run` reads its value from a host environment variable:
 the secret's name for `SECRET`, `ANTHROPIC_API_KEY`, `CODEX_API_KEY`, or
 `GEMINI_API_KEY` for `AUTH key`, and `CLAUDE_CODE_OAUTH_TOKEN` for
-`AUTH token`. When that variable is unset, `ap run` runs the command that
-`ap secret set` kept for its name:
+`AUTH token`. With OpenCode, `AUTH key` reads the variable of
+[the provider that `MODEL` names](../agentfile/auth.md#opencodes-providers).
+When that variable is unset, `ap run` runs the command that `ap secret set`
+kept for its name:
 
 - once per run, with `sh -c` on your host, before any VM starts
 - with its standard input and standard error on your terminal, so a

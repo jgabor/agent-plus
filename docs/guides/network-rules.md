@@ -3,7 +3,7 @@ title: Write network rules
 description: Start an agent closed, and allow only what it needs.
 weight: 3
 params:
-  spec: [grants, build, run, ap-inspect, ap-logs, network, policy]
+  spec: [grants, build, run, ap-inspect, ap-logs, network, policy, harnesses]
 ---
 
 `NETWORK` decides which destinations an agent can reach. This guide starts
@@ -11,7 +11,7 @@ an agent with the network closed, finds out what it reaches for, and allows
 only what it needs.
 
 You need an agent to work with, such as the `coder` agent from
-[Run Claude Code, Codex, or Antigravity on a
+[Run Claude Code, Codex, Antigravity, or OpenCode on a
 repository](run-on-a-repository.md).
 
 ## Start closed
@@ -28,6 +28,12 @@ POLICY -
 `NETWORK -` denies every destination that no rule allows. The hosts the
 harness needs for its model and sign-in stay allowed, so the agent never
 loses its own model.
+
+OpenCode works with many providers, so for it, those hosts follow from the
+provider that `MODEL` names, as in `MODEL anthropic/claude-haiku-5-5`. With no
+`MODEL`, or with a provider that
+[`AUTH key`](../reference/agentfile/auth.md#opencodes-providers) doesn't
+know, none stay allowed, so add a rule for each host that its model needs.
 
 Without any `NETWORK` line, the default is `-` too. A bare `NETWORK +`
 allows every destination: your local network, services on your host's

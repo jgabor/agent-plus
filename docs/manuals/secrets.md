@@ -3,7 +3,7 @@ title: Secrets and sign-in
 description: How the harness signs in, and how an agent uses secrets.
 weight: 5
 params:
-  spec: [variables, grants, run, ap-init, ap-secret, sessions, mcp, env,
+  spec: [variables, grants, run, ap-init, ap-secret, sessions, model, mcp, env,
     secret, seal, auth, persist, agents-calling-agents, harnesses, example]
 ---
 
@@ -31,7 +31,9 @@ AUTH login
 
 The adapter maps `login` to the harness's own sign-in files, and `key` to
 its own API key, so those lines keep working when you change
-[`AGENT`](../reference/agentfile/_index.md). `token` under any harness but
+[`AGENT`](../reference/agentfile/_index.md). For OpenCode, `key` maps to the
+key of the provider that [`MODEL`](../reference/agentfile/_index.md) names,
+so it also needs a `MODEL` of that provider. `token` under any harness but
 Claude Code is a build error.
 
 **`AUTH login`** signs in to your subscription, such as Claude Max or
@@ -41,11 +43,17 @@ the agent's persisted state, so later runs start signed in. `ap` never reads
 or sends that file. [`ap init`](../reference/cli/_index.md) writes
 `AUTH login` into the Agentfiles it creates.
 
+In OpenCode, you choose the provider that you sign in to. OpenCode keeps the
+sign-in in its database, which holds the conversation history too, so
+`AUTH login` keeps both.
+
 **`AUTH key`** signs in with an API key from your host's environment:
 `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and
-`GEMINI_API_KEY` for Antigravity. The agent sees only a placeholder, and the
-proxy puts the real key in on the key's own hosts, as it does for a hidden
-secret.
+`GEMINI_API_KEY` for Antigravity. For OpenCode, the variable is the one of the
+provider that `MODEL` names, such as `OPENROUTER_API_KEY` for `openrouter`,
+and the [reference](../reference/agentfile/auth.md#opencodes-providers) lists
+them. The agent sees only a placeholder, and the proxy puts the real key in
+on the key's own hosts, as it does for a hidden secret.
 
 **`AUTH token`** signs Claude Code in with `CLAUDE_CODE_OAUTH_TOKEN` from
 your host, such as a token from `claude setup-token`. The agent gets the
@@ -62,6 +70,10 @@ clears it:
 ap run reviewer -p ""
 ```
 
+OpenCode with no `MODEL` is the exception. When no provider is signed in, it
+uses a free model of its own provider, at `opencode.ai`, which needs no
+sign-in. Under `NETWORK -`, that host needs a rule.
+
 In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
 
 ### What the agent can do with a sign-in
@@ -76,7 +88,8 @@ anywhere an agent it may call can reach. Under `NETWORK +`, it is anywhere.
 Runs of one agent at the same time share its sign-in, and two runs can race
 to refresh it. OpenAI says not to share one Codex sign-in across jobs that
 run at once, and a lost race can sign Codex out. For Codex runs in parallel,
-use `AUTH key`.
+use `AUTH key`. Do the same for OpenCode, because with `AUTH login`, only one
+run of an OpenCode agent can be active at a time.
 
 ## The sign-in page
 
@@ -266,8 +279,9 @@ its session.
 Every `SECRET` and `SEAL` is a grant, and so are `AUTH key` and
 `AUTH token`. A build asks again when the Agentfile adds a secret or a bound
 host, makes a secret `visible`, moves one from `SECRET` to `SEAL`, or adds
-or switches `AUTH key` and `AUTH token`. [Security](../security/_index.md)
-explains each grant.
+or switches `AUTH key` and `AUTH token`. With OpenCode, it also asks when
+`AUTH key` reads another variable. [Security](../security/_index.md) explains
+each grant.
 
 ## Related
 

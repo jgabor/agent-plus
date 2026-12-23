@@ -3,7 +3,7 @@ title: NETWORK
 description: Allow or deny the network destinations the agent can reach.
 weight: 26
 params:
-  spec: [grants, build, run, ap-init, ap-inspect, network]
+  spec: [grants, build, run, ap-init, ap-inspect, network, harnesses]
 ---
 
 ```
@@ -35,7 +35,7 @@ NETWORK +https://codeberg.org/forgejo/forgejo
 | `https://codeberg.org/forgejo/forgejo/issues` | allow | the URL rule |
 | `https://codeberg.org/other/repo` | deny | the default, `-` |
 | `https://api.anthropic.com/v1/messages` | allow | a harness host |
-| `https://api.openai.com/v1/responses` | deny | the default, `-`, because it is a harness host only for `codex` |
+| `https://api.openai.com/v1/responses` | deny | the default, `-`, because it is no harness host for `claude` |
 
 ## The default
 
@@ -111,6 +111,17 @@ The hosts the harness needs for its model and sign-in stay allowed under
 `NETWORK -`, so an agent never loses its own model. An explicit `-` rule
 for such a host still wins. The hosts follow from `AGENT`, so the grants
 you approve name the harness, not its hosts.
+
+With OpenCode, the hosts follow from the provider that `MODEL` names too, so
+the grants name the harness and the provider:
+
+- The hosts are the bound host and the sign-in hosts of that provider, from
+  [`AUTH`'s table](auth.md#opencodes-providers).
+- With no `MODEL`, or with a provider that isn't in the table, OpenCode has no
+  harness host. So under `NETWORK -`, it can lose its own model, unless a rule
+  allows the model's host.
+- OpenCode's other calls, such as to `models.opencode.ai` for its catalog of
+  models, get no harness host. A turn works without them.
 
 These hosts are a way out for data: code in the agent can send data to
 them with a key it brought itself. With `AUTH key`, the proxy allows on
@@ -202,7 +213,7 @@ For enforcement in depth, see the [Manuals](../../manuals/_index.md).
 
 Without a bare rule, the default is `-`: every destination that no rule
 allows is denied. So an agent whose Agentfile has no `NETWORK` line reaches
-only its harness's hosts.
+only its harness's hosts, if it has any.
 
 ## Errors
 
@@ -228,4 +239,5 @@ harness that adds hosts. The build names those hosts, and leaves out a
 host that your approved rules already allow on every connection, so with
 `+api.openai.com` approved, a change to `AGENT codex` names only
 `auth.openai.com` and `chatgpt.com`. When your approved rules allow every
-host the new harness adds, the build doesn't ask.
+host the new harness adds, the build doesn't ask. With OpenCode, a `MODEL` of
+another provider asks again in the same way.

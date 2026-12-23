@@ -379,6 +379,7 @@ impl Work {
     /// base, and its delta at once, beside a cache of 96 MiB.
     fn git(&self, credentials: Credentials) -> Command {
         let mut command = Command::new("git");
+        crate::unblock_signals(&mut command);
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_bytes();
             if bytes.starts_with(b"GIT_") && bytes != b"GIT_SSL_CAINFO" {

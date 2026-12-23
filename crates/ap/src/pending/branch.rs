@@ -666,6 +666,7 @@ fn read_failed(error: git::Error) -> io::Error {
 /// that would point it elsewhere.
 fn your_git(root: &Path) -> Command {
     let mut command = Command::new("git");
+    crate::unblock_signals(&mut command);
     for (name, _) in std::env::vars_os() {
         if name.as_bytes().starts_with(b"GIT_") {
             command.env_remove(name);

@@ -638,7 +638,12 @@ fn a_failed_hand_back_does_not_say_that_the_issue_is_free() {
 fn a_handed_over_pr_whose_rebase_ends_its_conflict_merges() {
     let repo = Repo::new("handed-stacked");
     repo.change_branch(JOURNEY_READS, "y\n");
+    // So that `main` has the same change in a commit of its own.
+    repo.advance_main("later.txt", "x\n");
     repo.advance_main(JOURNEY_READS, "x\n");
+    let merge = ["merge-tree", "--write-tree", "main", BRANCH];
+    let merge = repo.command(real("git")).args(merge).output().unwrap();
+    assert_eq!(merge.status.code(), Some(1), "{}", stdout(&merge));
     repo.waits(&[NINE], &[]);
     let before = repo.main();
     let output = repo.refreshed_once();

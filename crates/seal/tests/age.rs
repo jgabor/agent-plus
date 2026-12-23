@@ -37,7 +37,8 @@ fn reference(name: &str) -> Vec<u8> {
     fs::read(data(&format!("reference/{name}"))).unwrap()
 }
 
-// spec(SEAL): A private key works in OpenSSH's own format, with no encryption or `aes256-ctr`, and an `ssh-rsa` one also in the `PEM` format of `ssh-keygen -m`, unencrypted.
+// spec(SEAL): A private key works in OpenSSH's own format, with no encryption or a cipher that age reads, such as `aes256-ctr`, the default of `ssh-keygen`.
+// spec(SEAL): An `ssh-rsa` one also works in an unencrypted `PEM` file.
 #[test]
 fn a_private_key_opens_what_the_reference_tool_sealed_to_it() {
     for (name, passphrase) in [
@@ -109,7 +110,7 @@ fn a_value_that_changed_since_it_was_sealed_is_damaged() {
 }
 
 // spec(SEAL): The SSH keys that work are `ssh-ed25519` ones, and `ssh-rsa` ones of 2048 to 8192 bits.
-// spec(SEAL): For any other key, the error names its kind and the kinds that work, or the size that an `ssh-rsa` key needs.
+// spec(SEAL): For another kind of key, the error names it and the kinds that work, and for an `ssh-rsa` key of another size, the size that it needs.
 #[test]
 fn an_ssh_key_that_does_not_work_is_named_by_its_kind() {
     for (name, kind) in [
@@ -127,6 +128,14 @@ fn an_ssh_key_that_does_not_work_is_named_by_its_kind() {
     for name in ["ecdsa", "ecdsa_locked"] {
         let kind = "ecdsa-sha2-nistp256".to_string();
         assert_eq!(private(name, None).err(), Some(BadKey::Kind(kind)));
+    }
+    // Only the first line of a `PEM` file says its kind.
+    for (header, kind) in [("EC", "ecdsa"), ("DSA", "ssh-dss")] {
+        let file = format!("-----BEGIN {header} PRIVATE KEY-----\n");
+        assert_eq!(
+            PrivateKey::parse(&file, None).err(),
+            Some(BadKey::Kind(kind.to_string()))
+        );
     }
     for (name, size) in [
         ("rsa_1024", "an `ssh-rsa` key needs at least 2048 bits"),
@@ -149,7 +158,7 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
-// spec(SEAL): For a format that doesn't work, the error says that `ssh-keygen -p` rewrites it.
+// spec(SEAL): For a PKCS#8 file, an encrypted `ssh-rsa` `PEM` one, or another cipher, the error says instead that `ssh-keygen -p` rewrites the file.
 #[test]
 fn a_private_key_in_a_format_that_does_not_work_can_be_rewritten() {
     for name in ["ed25519_chacha", "rsa_pem_locked", "rsa_pkcs8"] {

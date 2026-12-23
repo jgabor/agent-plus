@@ -1084,7 +1084,7 @@ fn stand_in(path: &str, root: &str, limit: Option<usize>) -> Vec<u8> {
 /// What the trees that one `PLUGIN` or `MCP` line reads may still take.
 pub(crate) struct Budget {
     /// What listing the files may still read of the trees.
-    finding: RefCell<Layer>,
+    listing: RefCell<Layer>,
     /// What the manifests and components may still take.
     components: RefCell<Layer>,
     /// What the pack indexes may still take.
@@ -1094,7 +1094,7 @@ pub(crate) struct Budget {
 impl Budget {
     pub(crate) fn new() -> Rc<Budget> {
         Rc::new(Budget {
-            finding: RefCell::new(Layer::new(MAX_TREE, LISTING)),
+            listing: RefCell::new(Layer::new(MAX_TREE, LISTING)),
             components: RefCell::new(Layer::new(
                 MAX_COMPONENTS,
                 "the manifests and components would take",
@@ -1177,9 +1177,9 @@ impl Tree {
             return Err(too_deep());
         }
         let read = {
-            let mut finding = self.budget.finding.borrow_mut();
+            let mut listing = self.budget.listing.borrow_mut();
             let repository = &self.fetched.repository;
-            read_tree(repository, id, rel, &mut finding, self.bounded())?
+            read_tree(repository, id, rel, &mut listing, self.bounded())?
         };
         let blob = |id| Data::Blob(self.fetched.clone(), id);
         let mut placed = BTreeMap::new();
@@ -1261,7 +1261,7 @@ impl Tree {
     /// Takes the path of an entry, `len` bytes long, before it is listed
     /// where the plugins put it.
     pub(crate) fn finds(&self, len: usize) -> io::Result<()> {
-        self.budget.finding.borrow_mut().take(len as u64)
+        self.budget.listing.borrow_mut().take(len as u64)
     }
 }
 

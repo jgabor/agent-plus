@@ -3073,9 +3073,9 @@ fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
 /// is `whole`. A source the lock doesn't pin resolves, and its commit is
 /// fetched into the download cache `cache`, with your git credentials if
 /// `approving` approves them. So is the commit of each `SKILL`, `PLUGIN`, and
-/// `MCP` that the cache doesn't hold, with your credentials when the source needs
-/// them. An error comes with its line, and a refusal of your credentials with
-/// none.
+/// `MCP` that the cache doesn't hold, with your credentials when the source
+/// needs them. An error comes with its line, and a refusal of your credentials
+/// with none.
 fn settle_sources(
     remotes: Vec<RemoteLine>,
     elsewhere: &[RemoteLine],

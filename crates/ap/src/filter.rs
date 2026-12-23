@@ -10,7 +10,8 @@
 //! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
 //! `ESC % G`, because some of them select another coding system, and every OSC
-//! 701 except a query, because mintty and rxvt-unicode take a locale from it.
+//! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
+//! take a locale from it.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor

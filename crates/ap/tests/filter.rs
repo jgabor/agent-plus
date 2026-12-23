@@ -513,12 +513,13 @@ fn the_streams_together_bring_nothing_past_the_filter() {
 }
 
 #[test]
-fn one_stream_cannot_finish_the_others_locale() {
-    for end in [&b""[..], b"\x1b", b"\x9c", b"\xc2\x9c"] {
-        let mut stdout = Filter::default();
-        let start = stdout.push(&[b"\x1b]701;?", end].concat());
-        assert!(!start.starts_with(b"\x1b]701"), "{end:?} gave {start:?}");
-    }
+fn a_stream_cannot_make_the_others_query_a_locale() {
+    let mut stdout = Filter::default();
+    let mut stderr = Filter::default();
+    let mut terminal = stdout.push(b"\x1b]701;?");
+    terminal.extend(stderr.push(b".ISO-8859-1\x07"));
+    terminal.extend(stdout.push(b"\x07"));
+    assert_eq!(terminal, b".ISO-8859-1\x07\x1b]701;?\x07");
 }
 
 // spec(Run): A UTF-8 character that another byte cuts short becomes U+FFFD, the replacement character, which is what your terminal would show for it.
@@ -551,11 +552,13 @@ fn an_escape_before_a_character_past_ascii_is_removed() {
     assert_filters("a\x1b]52;c;aGk=\x1béb".as_bytes(), "aéb".as_bytes());
 }
 
+/// A clipboard write for a terminal that reads Latin-1, where the second byte
+/// of U+015D is the 8-bit OSC.
+const HIDDEN: &[u8] = "ŝ52;c;aGk=\x07".as_bytes();
+
 // spec(Run): Any `ESC %` sequence except `ESC % G`, which selects UTF-8, is removed, with any control characters inside it, because some of these sequences switch your terminal to an encoding in which part of a character starts a sequence.
 #[test]
 fn a_switch_out_of_utf8_is_removed() {
-    // In Latin-1, the second byte of U+015D is the 8-bit OSC.
-    let hidden = "ŝ52;c;aGk=\x07".as_bytes();
     for (switch, rest) in [
         (&b"\x1b%@"[..], &b""[..]),
         // kitty 0.32 and older drop the raw 0x85, and join what is around it.
@@ -573,8 +576,8 @@ fn a_switch_out_of_utf8_is_removed() {
         (b"\x1b]52;c;aGk=\x1b%@", b""),
         (b"\x1b]0;a\x1b%@", b"\x1b]0;a\x1b\\"),
     ] {
-        let expected = [rest, hidden].concat();
-        assert_filters(&[switch, hidden].concat(), &expected);
+        let expected = [rest, HIDDEN].concat();
+        assert_filters(&[switch, HIDDEN].concat(), &expected);
         assert_eq!(kitty_obeys(&expected), [""; 0], "{expected:?}");
     }
     assert_eq!(kitty_obeys(b"\x1b%@"), ["%@"]);
@@ -585,8 +588,6 @@ fn a_switch_out_of_utf8_is_removed() {
 // spec(Run): Any OSC 701 is removed too, except the query `701;?` that BEL or `ESC \` ends, because the locale it sets can switch your terminal to such an encoding.
 #[test]
 fn a_locale_that_could_leave_utf8_is_removed() {
-    // In Latin-1, the second byte of U+015D is the 8-bit OSC.
-    let hidden = "ŝ52;c;aGk=\x07".as_bytes();
     for (switch, rest) in [
         (&b"\x1b]701;en_US.ISO-8859-1\x07"[..], &b""[..]),
         (b"\x1b]701;en_US.ISO-8859-1\x1b\\", b""),
@@ -619,7 +620,7 @@ fn a_locale_that_could_leave_utf8_is_removed() {
         (b"\x1b]701\n;C\x07", b""),
         (b"\x1b]0;a\x1b]701;C\x07", b"\x1b]0;a\x1b\\"),
     ] {
-        assert_filters(&[switch, hidden].concat(), &[rest, hidden].concat());
+        assert_filters(&[switch, HIDDEN].concat(), &[rest, HIDDEN].concat());
     }
 }
 

@@ -826,7 +826,7 @@ fn no_rule_binds_the_init_in_kept_state_until_another_process_asks() {
         rules(cow_root(&tree.root, &tree.base.join("pending"))),
     ];
     let mut guest = Guest::made(move || Server::new(shares).unwrap());
-    let mut mkdir = |guest: &mut Guest, pid, share, name: &[u8]| {
+    let mkdir = |guest: &mut Guest, pid, share, name: &[u8]| {
         guest.pid = pid;
         let body = [&0o755u32.to_le_bytes()[..], &[0; 4], &named(name)].concat();
         guest.call_share(share, MKDIR, 1, &body).0

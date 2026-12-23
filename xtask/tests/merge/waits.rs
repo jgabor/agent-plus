@@ -43,6 +43,40 @@ fn a_pr_that_rewrites_a_spec_sentence_waits() {
     );
 }
 
+/// A marked sentence isn't a promise, and changing or removing it waits too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_rewrites_a_marked_spec_sentence_waits() {
+    let base = "# A\n\nOne.\n\n**Planned.** Two.\n";
+    for (case, spec) in [
+        ("changes", "# A\n\nOne.\n\n**Planned.** Three.\n"),
+        ("removes", "# A\n\nOne.\n"),
+    ] {
+        let repo = changing(
+            &format!("waits-marked-{case}"),
+            &[("SPEC.md", base)],
+            &[("SPEC.md", spec)],
+        );
+        assert_waits(
+            &repo,
+            "it changes or removes this sentence of SPEC.md under `A`: **Planned.** Two.",
+        );
+    }
+}
+
+/// A marker covers its whole paragraph, so adding one beside a promise takes
+/// the promise away and leaves its text as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_marks_a_promise_waits() {
+    let spec = "# A\n\nOne. Two. **Planned.** Three.\n";
+    let repo = changing("waits-marks", &[], &[("SPEC.md", spec)]);
+    assert_waits(
+        &repo,
+        "it changes or removes this sentence of SPEC.md under `A`: Two.",
+    );
+}
+
 /// A waiver leaves its sentence's text as it was, so only this reason names
 /// it. A new sentence that comes waived waits too, and one that was waived
 /// already doesn't, whatever its kind.

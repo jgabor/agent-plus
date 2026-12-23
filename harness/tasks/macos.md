@@ -24,13 +24,22 @@ result from that run. Never run them again.
    If it fails, reply with its error and stop. File nothing, and never run
    it again, inside the sandbox or out.
 
-2. Run `mkdir -p target`. Then start this as a background command, with an
-   outer command timeout of at least 3660000 milliseconds (at least 60 seconds
-   past Perl's 3600-second alarm), or no timeout, if the harness takes a
-   command timeout. The `perl` wrapper enforces the 60-minute Mac check limit
-   on every harness by putting the test run in its own process group, stopping
-   that group with `SIGTERM`, a 5-second wait, `SIGKILL`, and `waitpid` on
-   both `ALRM` and `TERM`, and omitting the `exit` line on timeout:
+2. Delete what the last run compiled, so that this checkout doesn't grow from
+   one run to the next. Do it once, before you start the tests, and never
+   while they run. Delete nothing else in `target`, because the last run's
+   `target/macos.log` stays until the tests replace it:
+
+   ```sh
+   rm -rf target/debug && mkdir -p target
+   ```
+
+   Then start this as a background command, with an outer command timeout of at
+   least 3660000 milliseconds (at least 60 seconds past Perl's 3600-second
+   alarm), or no timeout, if the harness takes a command timeout. The `perl`
+   wrapper enforces the 60-minute Mac check limit on every harness by putting
+   the test run in its own process group, stopping that group with `SIGTERM`, a
+   5-second wait, `SIGKILL`, and `waitpid` on both `ALRM` and `TERM`, and
+   omitting the `exit` line on timeout:
 
    ```sh
    perl -e '

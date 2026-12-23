@@ -2,6 +2,7 @@
 //! stack, answers the guest's queries, and opens a connection of its own
 //! for each flow the rules allow, on one thread.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
@@ -27,6 +28,9 @@ use super::lookup::Asker;
 /// How long a connection waits for its lookup, and then for each address.
 const LOOKUP_WAIT: Duration = Duration::from_secs(15);
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
+/// How long after it started on one address a connection starts on the next,
+/// which is what RFC 8305 recommends.
+const NEXT_ADDRESS_WAIT: Duration = Duration::from_millis(250);
 /// How long an open connection waits for the guest to finish its handshake.
 const ACCEPT_WAIT: Duration = Duration::from_secs(30);
 /// How long a connection that a name decided waits for the guest to send
@@ -97,14 +101,95 @@ impl Guard for Checked {
 enum Step {
     /// Waits for the answer with this id.
     Asking(u32),
-    /// Waits for `socket` to connect to `address`, with `rest` to try
-    /// after it.
-    Connecting {
-        socket: OwnedFd,
-        address: IpAddr,
-        rest: Vec<IpAddr>,
-        since: Instant,
-    },
+    /// Waits for one of its addresses to answer.
+    Connecting(Race),
+}
+
+/// The addresses that a connection tries, of which the first to answer
+/// wins.
+struct Race {
+    /// Those that may still answer, in the order they started.
+    attempts: Vec<Attempt>,
+    /// Those to start on next, in order.
+    rest: VecDeque<IpAddr>,
+    port: u16,
+}
+
+/// A `socket` that connects to `address`.
+struct Attempt {
+    socket: OwnedFd,
+    address: IpAddr,
+    since: Instant,
+}
+
+impl Race {
+    /// Starts on the first of `addresses` that takes a connect to `port`,
+    /// or returns `None` if none does. IPv6 and IPv4 addresses take turns,
+    /// so that a family that doesn't answer holds the other up only once.
+    fn new(addresses: Vec<IpAddr>, port: u16, now: Instant) -> Option<Race> {
+        let mut race = Race {
+            attempts: Vec::new(),
+            rest: in_turn(addresses),
+            port,
+        };
+        race.start_next(now);
+        (!race.attempts.is_empty()).then_some(race)
+    }
+
+    /// Starts on the next address that takes a connect.
+    fn start_next(&mut self, now: Instant) {
+        while let Some(address) = self.rest.pop_front() {
+            if let Ok(socket) = open(SocketAddr::new(address, self.port), libc::SOCK_STREAM) {
+                self.attempts.push(Attempt {
+                    socket,
+                    address,
+                    since: now,
+                });
+                return;
+            }
+        }
+    }
+
+    /// The attempt that connected, by the sockets that are `ready`. Without
+    /// one, it drops those that failed or waited too long, and starts on the
+    /// next address when that is due. The race is lost once it has no
+    /// attempts.
+    fn winner(&mut self, ready: &[i32], now: Instant) -> Option<Attempt> {
+        let mut at = 0;
+        while let Some(attempt) = self.attempts.get(at) {
+            let fd = attempt.socket.as_raw_fd();
+            let done = ready.contains(&fd);
+            if !done && now.duration_since(attempt.since) < CONNECT_WAIT {
+                at += 1;
+                continue;
+            }
+            let attempt = self.attempts.remove(at);
+            if done && socket_error(fd).is_ok_and(|error| error == 0) {
+                return Some(attempt);
+            }
+        }
+        let due = |last: &Attempt| now.duration_since(last.since) >= NEXT_ADDRESS_WAIT;
+        if self.attempts.last().is_none_or(due) {
+            self.start_next(now);
+        }
+        None
+    }
+}
+
+/// `addresses` with the IPv6 and IPv4 ones in turn, from the first's family,
+/// and each family in its own order.
+fn in_turn(addresses: Vec<IpAddr>) -> VecDeque<IpAddr> {
+    let ipv6 = addresses.first().is_some_and(IpAddr::is_ipv6);
+    let (first, other): (Vec<_>, Vec<_>) =
+        (addresses.into_iter()).partition(|address| address.is_ipv6() == ipv6);
+    let mut other = other.into_iter();
+    let mut ordered = VecDeque::new();
+    for address in first {
+        ordered.push_back(address);
+        ordered.extend(other.next());
+    }
+    ordered.extend(other);
+    ordered
 }
 
 /// A connection open to its destination, which waits for the stack to
@@ -339,8 +424,10 @@ impl Proxy {
         }
         let connecting = fds.len();
         for opening in &self.opening {
-            if let Step::Connecting { socket, .. } = &opening.step {
-                fds.push(event(socket.as_raw_fd(), libc::POLLOUT));
+            if let Step::Connecting(race) = &opening.step {
+                for attempt in &race.attempts {
+                    fds.push(event(attempt.socket.as_raw_fd(), libc::POLLOUT));
+                }
             }
         }
         let mut watch = |fd: i32, read: bool, write: bool| {
@@ -489,8 +576,8 @@ impl Proxy {
         if tcp {
             let (step, decrypts) = match step {
                 Ok(id) => (Step::Asking(id), None),
-                Err((addresses, decrypts)) => match connecting(addresses, port, now) {
-                    Some(step) => (step, decrypts),
+                Err((addresses, decrypts)) => match Race::new(addresses, port, now) {
+                    Some(race) => (Step::Connecting(race), decrypts),
                     None => return Verdict::Refuse,
                 },
             };
@@ -569,8 +656,8 @@ impl Proxy {
                     self.checking.push(checking);
                     continue;
                 }
-                match connecting(allowed, port, now) {
-                    Some(step) => opening.step = step,
+                match Race::new(allowed, port, now) {
+                    Some(race) => opening.step = Step::Connecting(race),
                     None => {
                         let opening = self.opening.remove(at);
                         stack.release(opening.flow, false, now);
@@ -631,66 +718,41 @@ impl Proxy {
         Ok(())
     }
 
-    /// Moves on each connection whose socket is `ready`, or that has waited
-    /// too long.
+    /// Moves on each connection with a socket that is `ready`, or that has
+    /// waited long enough for its next address, or too long.
     fn connects(&mut self, stack: &mut Stack, ready: &[i32], now: Instant) {
         let mut at = 0;
         while at < self.opening.len() {
-            let opening = &mut self.opening[at];
-            let Step::Connecting {
-                socket,
-                rest,
-                since,
-                ..
-            } = &mut opening.step
-            else {
+            let Step::Connecting(race) = &mut self.opening[at].step else {
                 at += 1;
                 continue;
             };
-            let fd = socket.as_raw_fd();
-            let done = ready.contains(&fd);
-            if !done && now.duration_since(*since) < CONNECT_WAIT {
-                at += 1;
-                continue;
-            }
-            let connected = done.then(|| socket_error(fd)).and_then(Result::ok) == Some(0);
-            if connected {
-                let opening = self.opening.remove(at);
-                let Step::Connecting {
-                    socket, address, ..
-                } = opening.step
-                else {
-                    unreachable!()
-                };
-                let upstream = TcpStream::from(socket);
-                match opening.guest {
-                    Guest::Held => {
-                        stack.release(opening.flow, true, now);
-                        self.waiting.push(Waiting {
-                            flow: opening.flow,
-                            upstream,
-                            since: now,
-                            decrypts: (opening.name)
-                                .zip(opening.decrypts)
-                                .map(|(name, reads)| (name, address, reads)),
-                        });
-                    }
-                    Guest::Taken(id, check, passed) => {
-                        let guard = Box::new(Checked(check));
-                        self.pipes.push(Pipe::guarded(id, upstream, passed, guard));
-                    }
-                }
-                continue;
-            }
-            let port = flow_destination(&opening.flow).port();
-            match connecting(std::mem::take(rest), port, now) {
-                Some(step) => {
-                    opening.step = step;
-                    at += 1;
-                }
-                None => {
+            let Some(attempt) = race.winner(ready, now) else {
+                if race.attempts.is_empty() {
                     let opening = self.opening.remove(at);
                     refuse(stack, opening, now);
+                } else {
+                    at += 1;
+                }
+                continue;
+            };
+            let opening = self.opening.remove(at);
+            let upstream = TcpStream::from(attempt.socket);
+            match opening.guest {
+                Guest::Held => {
+                    stack.release(opening.flow, true, now);
+                    self.waiting.push(Waiting {
+                        flow: opening.flow,
+                        upstream,
+                        since: now,
+                        decrypts: (opening.name)
+                            .zip(opening.decrypts)
+                            .map(|(name, reads)| (name, attempt.address, reads)),
+                    });
+                }
+                Guest::Taken(id, check, passed) => {
+                    let guard = Box::new(Checked(check));
+                    self.pipes.push(Pipe::guarded(id, upstream, passed, guard));
                 }
             }
         }
@@ -794,12 +856,12 @@ impl Proxy {
             let checking = self.checking.remove(at);
             let port = flow_destination(&checking.flow).port();
             let guest = Guest::Taken(id, checking.check, checking.passed);
-            match connecting(checking.addresses, port, now) {
-                Some(step) => self.opening.push(Opening {
+            match Race::new(checking.addresses, port, now) {
+                Some(race) => self.opening.push(Opening {
                     flow: checking.flow,
                     name: None,
                     since: now,
-                    step,
+                    step: Step::Connecting(race),
                     guest,
                     decrypts: None,
                 }),
@@ -1020,23 +1082,6 @@ fn decide_request(
         _ => {}
     }
     allows
-}
-
-/// Starts connecting to the first of `addresses` that takes a connect, and
-/// keeps the rest to try after it.
-fn connecting(mut addresses: Vec<IpAddr>, port: u16, now: Instant) -> Option<Step> {
-    while !addresses.is_empty() {
-        let address = addresses.remove(0);
-        if let Ok(socket) = open(SocketAddr::new(address, port), libc::SOCK_STREAM) {
-            return Some(Step::Connecting {
-                socket,
-                address,
-                rest: addresses,
-                since: now,
-            });
-        }
-    }
-    None
 }
 
 /// A UDP socket connected to the first of `addresses` that takes one.
@@ -1368,6 +1413,25 @@ mod tests {
         assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
     }
 
+    // spec(NETWORK): It tries them in the order your host's resolver gives, but with IPv6 and IPv4 addresses in turn.
+    #[test]
+    fn a_name_s_addresses_are_tried_with_the_families_in_turn() {
+        let ordered = |addresses: &[&str]| -> Vec<String> {
+            let addresses = addresses.iter().map(|address| address.parse().unwrap());
+            (in_turn(addresses.collect()).iter())
+                .map(IpAddr::to_string)
+                .collect()
+        };
+        assert_eq!(
+            ordered(&["::1", "::2", "::3", "1.1.1.1", "1.1.1.2"]),
+            ["::1", "1.1.1.1", "::2", "1.1.1.2", "::3"]
+        );
+        assert_eq!(
+            ordered(&["1.1.1.1", "::1", "::2", "::3"]),
+            ["1.1.1.1", "::1", "::2", "::3"]
+        );
+    }
+
     /// `ap run` holds the other end of the socket the proxy asks for
     /// lookups on, so it ending ends the run, and the proxy with it. The
     /// network process says something only when its proxy fails.
@@ -1390,8 +1454,6 @@ mod tests {
     /// returns the connection `stack` accepted.
     #[cfg(target_os = "linux")]
     fn accepted_connection(stack: &mut Stack) -> ConnectionId {
-        use std::collections::VecDeque;
-
         use smoltcp::iface::{Config as IfaceConfig, Interface, SocketSet};
         use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
         use smoltcp::socket::tcp;

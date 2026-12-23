@@ -2448,7 +2448,7 @@ fn start_image(
     }
     // SPEC.md's SECRET: each value comes from the host environment variable
     // of the secret's name, or else from its command, once for each name,
-    // and a run without one fails before it asks anything else.
+    // and a built agent's run without one fails before it asks anything.
     let secrets = Secrets::read(&instructions).map_err(unreadable)?;
     let mut given = Vec::new();
     let mut hidden = Vec::new();
@@ -3940,12 +3940,21 @@ mod tests {
                 fs::write(&file, grants).unwrap();
                 args.push(OsString::from(format!("--approve={}", file.display())));
             }
-            let args = parse(&args).unwrap();
+            self.start_with(&parse(&args).unwrap(), image, from)
+        }
+
+        /// Starts `image` from the directory `from` as `args` say.
+        fn start_with(
+            &self,
+            args: &Args,
+            image: &::store::Agent,
+            from: &Path,
+        ) -> Result<Prepared, String> {
             let find = || {
                 let image = Image::elsewhere(image.clone(), from).map_err(Error::Failed)?;
                 Ok((self.places.clone(), image))
             };
-            start_image(&args, find).map_err(|error| error.to_string())
+            start_image(args, find).map_err(|error| error.to_string())
         }
 
         fn approved(&self, subject: ::store::Subject) -> Option<String> {
@@ -4023,13 +4032,18 @@ mod tests {
         let image = host.image(&format!(
             "AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nNETWORK +example.com\nPOLICY -\n"
         ));
+        let here = host.directory("here");
 
-        let asked = host.start(&image, &host.directory("here"), None);
+        let asked = host.start(&image, &here, None).err().unwrap();
 
         // Not that the secret has no value.
-        let asked = asked.err().unwrap();
         assert!(asked.contains(" asks for these grants:\n"), "{asked}");
         assert!(asked.contains(&format!("\n  SECRET {secret} ")), "{asked}");
+        // A session doesn't read it either.
+        let mut args = parse(&["image".into(), "-p".into(), "hi".into()]).unwrap();
+        args.session = true;
+        let refused = host.start_with(&args, &image, &here).err().unwrap();
+        assert!(refused.starts_with("you didn't approve "), "{refused}");
     }
 
     // spec(Grants): Images that weren't built from a local Agentfile (pulled or exported) have no build context.

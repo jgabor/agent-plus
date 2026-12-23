@@ -604,3 +604,81 @@ impl Rules {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+
+    /// Rules for a share, each a [`Rule::argument`] and a path beneath its
+    /// root.
+    fn rules(rules: &[(&str, &str)]) -> Rules {
+        let rules = (rules.iter())
+            .map(|(argument, path)| Rule::read(argument, CString::new(*path).unwrap()).unwrap())
+            .collect();
+        let root = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+        Rules::new(rules, root.as_fd(), None, None)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Learns that the share answered an `MKDIR` of `name` in `parent` with
+    /// the node `given`.
+    fn mkdir(rules: &mut Rules, parent: u64, name: &[u8], given: u64) {
+        let body = [&[0; 8], name, b"\0"].concat();
+        let request = Request {
+            opcode: MKDIR,
+            unique: 1,
+            node: parent,
+            pid: 2,
+            body: &body,
+        };
+        rules.learn(&request, Some(&Ok(given.to_le_bytes().to_vec())));
+    }
+
+    #[test]
+    fn the_paths_of_nested_directories_take_memory_linear_in_their_number() {
+        let mut rules = rules(&[("-read:3", ".env")]);
+        for depth in 0..64 {
+            mkdir(&mut rules, ROOT + depth, &[b'd'; 255], ROOT + depth + 1);
+        }
+        assert_eq!(rules.paths.len(), 65);
+        let held: usize = rules.paths.values().map(|(path, _)| path.capacity()).sum();
+        assert!(held <= 64 * 300, "{held} bytes");
+    }
+
+    #[test]
+    fn a_node_s_path_decides_as_its_full_path_does_however_deep_it_is() {
+        let mut rules = rules(&[
+            ("-read:1", "a"),
+            ("+read:3", "a/b/a"),
+            ("-write:2", "b/a"),
+            ("-write:3", "b/b/b"),
+        ]);
+        let mut nodes = vec![(ROOT, Vec::new())];
+        let mut at = 0;
+        while nodes.len() < 127 {
+            let (parent, path) = nodes[at].clone();
+            at += 1;
+            for name in [b"a", b"b"] {
+                let given = ROOT + nodes.len() as u64;
+                mkdir(&mut rules, parent, name, given);
+                nodes.push((given, join(&path, name)));
+            }
+        }
+        for (node, full) in &nodes {
+            let decide = |path: &[u8]| {
+                let read = rules.check(path, true, false);
+                let write = rules.check(path, false, true);
+                (read, write, rules.check_tree(path))
+            };
+            let kept = rules.path(*node).unwrap();
+            let name = String::from_utf8_lossy(full);
+            assert_eq!(decide(kept), decide(full), "{name}");
+            for entry in [b"a", b"b"] {
+                let (kept, full) = (join(kept, entry), join(full, entry));
+                assert_eq!(decide(&kept), decide(&full), "an entry of {name}");
+            }
+        }
+    }
+}

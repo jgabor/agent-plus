@@ -1384,7 +1384,8 @@ that issue as a sub-issue, with the parent's label, if it has no sub-issues of
 its own, and its definition of done names checks and not a decision of the
 owner's. An adopted issue counts as a filed one. The planner files none if the
 issues that workers hold and those `cargo xtask next` lists already fill the
-worker slots on Linux, or if `next` names none because of handed-over PRs. It also keeps a parent to at most 5 open sub-issues
+worker slots on Linux, or if `next` names none because of handed-over PRs. It
+also keeps a parent to at most 5 open sub-issues
 without `land-needed`, whether they are blocked or not, because a sub-issue
 filed far ahead is written before the work it builds on exists. A prepared PR
 waiting for the owner doesn't count.

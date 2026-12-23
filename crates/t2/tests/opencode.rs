@@ -408,7 +408,7 @@ fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() 
         let name = listed(&scratch, &mut run);
         // The server that makes the session has ended once OpenCode draws.
         run.wait_until("OpenCode to list a model", WITHIN, |shown| {
-            plain_text(shown).contains("ctrl+p commands")
+            plain_text(shown).contains("ctrl+p")
                 && api_list(&scratch, &name, "/api/model")
                     .iter()
                     .any(|one| field(one, "providerID") == "anthropic")

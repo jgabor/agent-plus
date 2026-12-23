@@ -30,7 +30,7 @@
 //! status to the run's record, so `ap attach` then exits with that
 //! status, as `ap ps -a` shows it, or with 125 if there is none. An `ap
 //! attach` that falls too far behind the run's output is cut off, and exits
-//! with 125.
+//! with 125. One whose own output loses its reader ends as `ap exec` does.
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ap::output;
 use ap::runs::{self, End, FromRun};
 
+use super::exec::pass_on;
 use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals};
 
 /// Set once you have typed the key that leaves.
@@ -173,9 +174,13 @@ fn attach(args: &Args) -> Result<u8, String> {
     // SPEC.md's `ap attach`: ending `ap attach` closes its window.
     close_window(window);
     drop(raw);
-    if let Some((status, reason)) = end {
-        output::eprintln(format_args!("ap: {reason}"));
-        return Ok(status);
+    match end {
+        Some(End::Exited(status)) => return Ok(status),
+        Some(End::Failed(status, reason)) => {
+            output::eprintln(format_args!("ap: {reason}"));
+            return Ok(status);
+        }
+        None => {}
     }
     if LEFT.load(Ordering::Relaxed) {
         return Ok(0);
@@ -241,13 +246,13 @@ fn put_back(drawn: Option<&Drawn>) {
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and
-/// returns how `ap attach` failed if `ap run` cut it off first. With
-/// `drawn`, it is drawn there too, and once your terminal has been put back,
-/// a signal is ending `ap attach`, and the rest is dropped.
-/// Write errors are ignored, as `ap run`'s are.
-fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<(u8, String)> {
+/// returns how `ap attach` ends if `ap run` cut it off first, or if what
+/// reads the output went away. With `drawn`, it is drawn there too, and once
+/// your terminal has been put back, a signal is ending `ap attach`, and the
+/// rest is dropped.
+fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<End> {
     loop {
-        match runs::read_from_run(stream) {
+        let ended = match runs::read_from_run(stream) {
             Ok(Some(FromRun::Stdout(bytes))) => {
                 let mut drawn =
                     drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
@@ -257,15 +262,14 @@ fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<(u8, String)>
                     };
                     terminal.process(&bytes);
                 }
-                let mut stdout = output::stdout();
-                let _ = stdout.write_all(&bytes);
-                let _ = stdout.flush();
+                pass_on(output::stdout(), &bytes)
             }
-            Ok(Some(FromRun::Stderr(bytes))) => {
-                let _ = output::stderr().write_all(&bytes);
-            }
-            Ok(Some(FromRun::End(End::Failed(status, reason)))) => return Some((status, reason)),
+            Ok(Some(FromRun::Stderr(bytes))) => pass_on(output::stderr(), &bytes),
+            Ok(Some(FromRun::End(end))) => Some(end),
             _ => return None,
+        };
+        if ended.is_some() {
+            return ended;
         }
     }
 }

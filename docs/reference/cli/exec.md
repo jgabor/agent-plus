@@ -38,6 +38,10 @@ ap exec <run> <command> [<arg>...]
 `ap exec` passes the command's output through. That output isn't part of
 the run's log, so [`ap logs`](logs.md) doesn't show it.
 
+In a pipeline, such as `ap exec <run> yes | head -1`, `ap exec` ends at the
+command's next output once `head` has gone. The command then ends too when
+it writes again, as it would in a pipeline on your host.
+
 ## Exit status
 
 | Status | When |
@@ -46,6 +50,7 @@ the run's log, so [`ap logs`](logs.md) doesn't show it.
 | 125 | The run has finished or doesn't exist, or the run ended while the command ran |
 | 126 | The command can't be run |
 | 127 | The command isn't found |
+| 141 | What reads the output of `ap exec` went away, as `head` does once it has its lines |
 
 When the run has finished or doesn't exist, `ap exec` says so on standard
 error.

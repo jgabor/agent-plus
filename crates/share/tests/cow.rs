@@ -1120,6 +1120,27 @@ fn an_fsync_of_the_directory_of_a_renamed_file_finds_the_copy_synced() {
     );
 }
 
+// The records say that the copy is at its new name once the rename has
+// moved it, though it failed to sync that name.
+#[test]
+fn an_fsync_syncs_the_directory_that_a_rename_failed_to() {
+    let host = Tree::new("cow-rename-unsynced");
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    let made = guest.mkdir(1, b"made").unwrap();
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    // A directory that can't be read still takes a name.
+    let dir = pending.join("tree/made");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    assert_eq!(guest.rename(1, b"hello.txt", made, b"moved", 0), EACCES);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(dir.join("moved").exists());
+    log.take();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(log.take(), ["sync tree/z", "sync tree/made"]);
+}
+
 // The records are one file, so a sync for one path makes the records of
 // every other path last. Each of those counts on its copy's name, and a copy
 // of your file on what it holds, which the guest thinks was on disk before.

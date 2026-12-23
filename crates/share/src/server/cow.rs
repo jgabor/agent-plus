@@ -363,7 +363,7 @@ pub(super) struct Cow {
     /// copy it made of your file, unless it was synced since. The records
     /// rely on them, and the guest can't know to sync them all. A share of
     /// kept state has none, because it has no copy of your files, and a
-    /// record there of a file the tree lacks shows nothing.
+    /// record there of a file the tree lacks shows the guest nothing.
     unsynced: BTreeSet<Vec<u8>>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
@@ -1640,7 +1640,8 @@ impl Cow {
         if !self.is_shared(path) {
             return Ok(());
         }
-        // If this sync fails, the next one of the records tries it again.
+        // If this fails in a share of your files, the next sync of the
+        // records tries it again.
         self.named_upper(path);
         self.sync_upper(split(path).0)
     }

@@ -422,6 +422,55 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
     )
 }
 
+/// What Claude Code showed of a prompt that the fake upstream answered.
+struct Answered {
+    status: Option<i32>,
+    /// The event it starts with, which names its mode and lists its tools.
+    init: String,
+    output: String,
+    /// The output, and then what it said on standard error.
+    shown: String,
+}
+
+/// Starts Claude Code headless in the run `name` with `prompt` and
+/// `arguments`, and the fake upstream on `port` as its model. The command
+/// `within` starts it, unless that is empty.
+fn answered(
+    scratch: &Scratch,
+    name: &str,
+    port: u16,
+    within: &[&str],
+    prompt: &str,
+    arguments: &[&str],
+) -> Answered {
+    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
+    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
+    let mut args = vec!["exec", name];
+    args.extend(within);
+    args.extend(["env", &base, &key, "/usr/local/bin/claude", "-p", prompt]);
+    args.extend(["--output-format", "stream-json", "--verbose"]);
+    args.extend(arguments);
+    let ran = scratch.ap(&args);
+    let output = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let init = (output.lines()).find(|line| line.contains(r#""subtype":"init""#));
+    Answered {
+        status: ran.status.code(),
+        init: init.unwrap_or_default().to_owned(),
+        shown: format!("{output}{}", String::from_utf8_lossy(&ran.stderr)),
+        output,
+    }
+}
+
+/// Whether `file` is in the guest of the run `name`.
+fn exists(scratch: &Scratch, name: &str, file: &str) -> bool {
+    let tested = scratch.ap(&["exec", name, "test", "-e", file]);
+    match tested.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => panic!("{tested:?}"),
+    }
+}
+
 // The fake upstream answers as a fake model on Anthropic's Messages API:
 // a call of Claude Code's `Bash` tool, and then the message `done`. The real
 // Claude Code reads what the fake writes, so this is the fake's oracle.
@@ -444,42 +493,29 @@ fn claude_code_runs_a_tool_in_the_guest() {
         &pin.lock,
     );
     let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
-    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
-    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
     let mut arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
     arguments.extend(ap::adapter::claude::plugin_arguments(1));
     // What a run with `prompt` and `more` arguments showed, and the event it
     // starts with, which lists its tools.
     let run = |prompt: &str, more: &[&str]| {
-        let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
-        args.extend(["-p", prompt, "--output-format", "stream-json"]);
-        args.push("--verbose");
-        args.extend(
-            arguments
-                .iter()
-                .map(String::as_str)
-                .chain(more.iter().copied()),
-        );
-        let ran = scratch.ap(&args);
-        let output = String::from_utf8_lossy(&ran.stdout);
-        let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
-        assert_eq!(ran.status.code(), Some(0), "{shown}");
+        let mut arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        arguments.extend(more);
+        let answered = answered(&scratch, &name, port, &[], prompt, &arguments);
+        let Answered {
+            status,
+            init,
+            output,
+            shown,
+        } = answered;
+        assert_eq!(status, Some(0), "{shown}");
         // The run's output ends with the model's message.
         let result = output.lines().last().unwrap_or_default();
         assert!(result.contains(r#""type":"result""#), "{shown}");
         assert!(result.contains(r#""result":"done""#), "{shown}");
-        let init = (output.lines())
-            .find(|line| line.contains(r#""subtype":"init""#))
-            .unwrap_or_default();
-        (init.to_owned(), shown)
+        (init, shown)
     };
-    let hooked = |file| {
-        scratch
-            .ap(&["exec", &name, "test", "-e", file])
-            .status
-            .code()
-    };
-    assert_eq!(hooked(NATIVE_TOOL_HOOKED), Some(1));
+    let hooked = |file| exists(&scratch, &name, file);
+    assert!(!hooked(NATIVE_TOOL_HOOKED));
     let (init, shown) = run("Run the tool.", &[]);
     // The tool ran in the guest, in Claude Code's working directory.
     let wrote = scratch.ap(&["exec", &name, "cat", "tool-ran"]);
@@ -493,7 +529,7 @@ fn claude_code_runs_a_tool_in_the_guest() {
     assert!(!init.contains(r#""Grep""#), "{shown}");
     assert!(!init.contains(r#""Glob""#), "{shown}");
     // The Antigravity plugin's hook on `run_command` ran.
-    assert_eq!(hooked(NATIVE_TOOL_HOOKED), Some(0), "{shown}");
+    assert!(hooked(NATIVE_TOOL_HOOKED), "{shown}");
     // The fake upstream kept the request that gave the model the tool's
     // result.
     let kept = requests(&upstream);
@@ -504,13 +540,13 @@ fn claude_code_runs_a_tool_in_the_guest() {
     assert_eq!(results.len(), 1, "{shown}{kept:?}");
 
     // Without `Bash`, it has both, and the plugin's hook on `grep_search` runs.
-    assert_eq!(hooked(NATIVE_SEARCH_HOOKED), Some(1), "{shown}");
+    assert!(!hooked(NATIVE_SEARCH_HOOKED), "{shown}");
     let search = r#"calls: [{"name": "Grep", "input": {"pattern": "ran"}}]"#;
     let (init, shown) = run(search, &["--disallowedTools", "Bash"]);
     assert!(!init.contains(r#""Bash""#), "{shown}");
     assert!(init.contains(r#""Grep""#), "{shown}");
     assert!(init.contains(r#""Glob""#), "{shown}");
-    assert_eq!(hooked(NATIVE_SEARCH_HOOKED), Some(0), "{shown}");
+    assert!(hooked(NATIVE_SEARCH_HOOKED), "{shown}");
 }
 
 // The fake model calls `Bash` once in each run here. Each run is in a
@@ -540,34 +576,31 @@ fn claude_code_asks_as_its_mode_the_project_and_an_active_skill_say() {
     );
     scratch.build("claude", &agentfile, &pin.lock);
     let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
-    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
-    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
     // Runs `prompt` in `mode`, in the new project `project` with `settings`.
     // Returns the mode Claude Code says it started in, whether the tool ran,
     // whether the plugin's hook did, and all it showed.
     let run = |project: &str, settings: &str, mode, prompt: &str| {
         let script = "rm -f \"$1\" && mkdir -p \"$2/.claude\" && cd \"$2\" \
-                      && printf %s \"$3\" > .claude/settings.json && shift 3 && exec env \"$@\"";
-        let mut args = vec!["exec", &name, "sh", "-c", script, "sh", NATIVE_TOOL_HOOKED];
-        args.extend([project, settings, &base, &key, "/usr/local/bin/claude"]);
-        args.extend(["-p", prompt, "--output-format", "stream-json", "--verbose"]);
+                      && printf %s \"$3\" > .claude/settings.json && shift 3 && exec \"$@\"";
+        let within = [
+            "sh",
+            "-c",
+            script,
+            "sh",
+            NATIVE_TOOL_HOOKED,
+            project,
+            settings,
+        ];
         let mut mode = ap::adapter::claude::arguments(pin.version, None, None, mode);
         mode.extend(ap::adapter::claude::plugin_arguments(1));
-        args.extend(mode.iter().map(String::as_str));
-        let ran = scratch.ap(&args);
-        let output = String::from_utf8_lossy(&ran.stdout);
-        let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
-        let init = (output.lines())
-            .find(|line| line.contains(r#""subtype":"init""#))
-            .and_then(json::parse)
-            .unwrap_or_else(|| panic!("no init event: {shown}"));
-        let left = |file: &str| {
-            let there = scratch.ap(&["exec", &name, "test", "-e", file]);
-            there.status.code() == Some(0)
-        };
+        let mode: Vec<&str> = mode.iter().map(String::as_str).collect();
+        let answered = answered(&scratch, &name, port, &within, prompt, &mode);
+        let Answered { init, shown, .. } = answered;
+        let init = json::parse(&init).unwrap_or_else(|| panic!("no init event: {shown}"));
         let started = at(&init, &["permissionMode"]).unwrap_or_default();
-        let tool = left(&format!("{project}/tool-ran"));
-        (started, tool, left(NATIVE_TOOL_HOOKED), shown)
+        let tool = exists(&scratch, &name, &format!("{project}/tool-ran"));
+        let hooked = exists(&scratch, &name, NATIVE_TOOL_HOOKED);
+        (started, tool, hooked, shown)
     };
     let auto_off = r#"{"disableAutoMode":"disable"}"#;
     let full_off = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;

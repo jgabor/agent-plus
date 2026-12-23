@@ -661,7 +661,6 @@ fn claude_code_starts_with_its_adapters_configuration() {
 
 // spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
-// spec(AGENT): `AGENT` sets the harness, the coding agent that runs inside the VM, and its version.
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {
     let scratch = scratch("codex-home");
@@ -1602,7 +1601,6 @@ fn a_headless_run_denies_a_called_run_s_question() {
 }
 
 // spec(MODE): When the harness needs an approval, the request goes to whoever started the run: your terminal for `ap run`, or the control API client.
-// spec(MODE): `MODE` sets how much the harness does inside the VM without asking.
 #[test]
 fn an_interactive_run_s_harness_asks_you_on_your_terminal() {
     let scratch = scratch("asks-you");
@@ -1673,8 +1671,8 @@ else
 fi
 "#;
 
-// In T2, real Claude Code holds its own tool to its mode, and runs a hook in
-// spite of it, as real Codex does outside its sandbox. This checks that
+// In T2, real Claude Code holds its own tool to its mode and still runs a
+// hook, and real Codex runs a hook outside its sandbox. This checks that
 // nothing `ap` does for a mode binds such code, and that the lines the last
 // sentence names do.
 // spec(MODE): `MODE` governs the harness's own tools.
@@ -5350,14 +5348,13 @@ fn without_auth_the_harness_signs_in_on_each_run() {
     scratch.build("unsigned", &fake(""));
     let mut run = Interactive::start(&scratch, &["unsigned"], size(24, 80));
     run.wait_for_report();
-    let rows = scratch.ps();
-    let name = rows[0].split_whitespace().next().unwrap();
+    let name = only_run(&scratch);
     run.type_line("sign-in token");
     run.type_line("signed-in");
     run.wait_for("signed in as token");
     // The guest can read the harness's credential file while the run lasts.
     let path = "/home/agent/.claude/.credentials.json";
-    printed(&scratch.exec(name, &["cat", path], b""), "token\n");
+    printed(&scratch.exec(&name, &["cat", path], b""), "token\n");
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
 
@@ -5381,9 +5378,8 @@ fn auth_login_keeps_a_server_that_an_earlier_run_added() {
     ]);
     let mut run = Interactive::start(&scratch, &["signed"], size(24, 80));
     run.wait_for_report();
-    let rows = scratch.ps();
-    let name = rows[0].split_whitespace().next().unwrap();
-    let state = scratch.exec(name, &["cat", "/home/agent/.claude/.claude.json"], b"");
+    let name = only_run(&scratch);
+    let state = scratch.exec(&name, &["cat", "/home/agent/.claude/.claude.json"], b"");
     let state = String::from_utf8(state.stdout).unwrap();
     let listed = json::parse(&state).unwrap_or_else(|| panic!("{state}"));
     let given = json::parse(servers).unwrap();

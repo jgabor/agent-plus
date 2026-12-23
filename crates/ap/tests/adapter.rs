@@ -393,11 +393,10 @@ fn neither_harness_gets_its_plan_tool() {
 
 // Real Claude Code follows each in T2. This checks the adapter's part: a run
 // gets its mode and nothing that keeps a project's settings from turning the
-// mode off, or that takes a skill's tools away. Before 2.1.71, no Claude Code
-// has `auto`, so the adapter starts the manual mode in its place.
+// mode off. Before 2.1.71, no Claude Code has `auto`, so the adapter starts
+// the manual mode in its place.
 // spec(MODE under Claude Code): A project's Claude Code settings can still turn a mode off: `disableAutoMode` makes `auto` start in manual mode, and `permissions.disableBypassPermissionsMode` makes Claude Code reject `full`.
 // spec(MODE under Claude Code): When `auto` isn't available, Claude Code starts in its manual mode instead, so the run behaves like `ask`.
-// spec(MODE under Claude Code): With Claude Code, the tools that a command or skill allows (`allowed-tools`) run without asking while it is active.
 #[test]
 fn claude_code_gets_its_mode_and_nothing_that_overrides_a_projects_settings() {
     let started = |version: &str, mode: Mode, taking: Taking| {
@@ -418,7 +417,11 @@ fn claude_code_gets_its_mode_and_nothing_that_overrides_a_projects_settings() {
         assert_eq!(started("2.1.323", mode, Taking::Interactive), expected);
         let headless = started("2.1.323", mode, Taking::Headless);
         assert_eq!(headless, [&["-p"], &expected[..]].concat());
-        // Nor do the settings it writes for the user name a mode or a rule.
+        // Nor do the settings it writes for the user name a mode or a rule,
+        // and it writes no others.
+        let files = claude::files(&[], mode);
+        let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+        assert_eq!(paths, [claude::SETTINGS, claude::STATE], "{mode:?}");
         let settings = file(&[], mode, claude::SETTINGS).unwrap();
         let settings = json::parse(std::str::from_utf8(&settings).unwrap()).unwrap();
         for key in ["permissions", "disableAutoMode"] {
@@ -3497,10 +3500,12 @@ fn each_harness_has_an_adapter_that_defines_what_spec_md_lists() {
         // `PERSIST` name are kept.
         let configuration = adapter::files(harness, &[b"Be brief.".to_vec()], Mode::Auto);
         assert!(!configuration.is_empty(), "{harness:?}");
+        // OpenCode's one database needs `AUTH login` for each.
+        let login = harness == Harness::OpenCode;
         for (login, sessions, home) in [
             (true, false, false),
-            (true, true, false),
-            (true, false, true),
+            (login, true, false),
+            (login, false, true),
         ] {
             let (kept, _) = adapter::persisted(harness, login, sessions, home);
             assert!(!kept.is_empty(), "{harness:?} {login} {sessions} {home}");

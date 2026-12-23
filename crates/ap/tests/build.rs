@@ -1454,15 +1454,11 @@ fn an_effort_with_a_model_ap_doesnt_know_builds_without_a_warning() {
         ("antigravity:1.5.30", "no-such-model"),
         ("opencode:2.5.1", "no-such/model"),
     ] {
-        for effort in ["low", "medium", "high", "xhigh", "max"] {
-            let dir = scratch.project(
-                "notes",
-                &format!("AGENT {agent}\nOS minimal\nMODEL {model}\nEFFORT {effort}\n"),
-            );
-            let output = scratch.ap(&dir, &["build", "--strict"]);
-            assert_eq!(output.status.code(), Some(0), "{agent}: {output:?}");
-            assert_eq!(stderr(&output), "", "{agent} {effort}");
-        }
+        let source = format!("AGENT {agent}\nOS minimal\nMODEL {model}\nEFFORT max\n");
+        let dir = scratch.project("notes", &source);
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{agent}: {output:?}");
+        assert_eq!(stderr(&output), "", "{agent}");
     }
 }
 

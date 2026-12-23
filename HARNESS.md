@@ -1147,6 +1147,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
 | `cargo xtask next` | Prints claimable issues as JSON |
+| `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
 | `cargo xtask status <issue> --thread <link>` | Replaces the holder's status comment with stdin, sets its `Thread` and renews its `Lease until`, and exits 1 for any other thread |
 | `cargo xtask record --issue <n> --pr <n>` | Writes the ledger record for the current head |
@@ -2498,6 +2499,15 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Boat RPC limit | 30 seconds (4 minutes for `fork --wait` and `new`) |
 | Sandbox silence before probe | 3 minutes |
 | Sandbox fallback window | 30 minutes, shared across the repository's worktrees |
+
+The owner can change the worker slots of a machine for a while with `cargo
+xtask workers`, such as `cargo xtask workers 20 --until 2026-11-09T14:00Z`. An
+agent sets them only on the owner's word. The number can be lower than the usual
+one, and 0 starts no worker, but a worker that already runs goes on. The setting
+is a file in the shared `xtask` directory, so it holds for every worktree of the
+repository on that machine, and a later one replaces it. When its time is over,
+or it can't be read, the number is the one in the table. `next` and `workers`
+say on stderr when they can't read it.
 
 The time limit on an issue is the same for every issue, so none carries an
 estimate. Active time runs from the worker's claim, while the issue holds

@@ -70,6 +70,9 @@ commands:
                    print the roadmap, or the owner's view of it
   next [--exclude <issue>...]
                    print the issues that can be claimed, as JSON
+  workers [<count> --until <time>]
+                   print how many workers run on this machine, and until when,
+                   or set it first, until a time such as 2026-11-09T14:00Z
   claim <issue> [--thread <link>]
                    claim an issue for the current branch
   status <issue> --thread <link>
@@ -157,6 +160,11 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
             }
             work::run_next(&excluded)
         }
+        ["workers"] => work::run_workers(None),
+        ["workers", count, "--until", until] => work::run_workers(Some((count, until))),
+        ["workers", ..] => Err(Problem(format!(
+            "`workers` takes `[<count> --until <time>]`\n\n{USAGE}"
+        ))),
         ["claim", issue] => work::run_claim(issue, None),
         ["claim", issue, "--thread", thread] => work::run_claim(issue, Some(thread)),
         ["claim", ..] => Err(Problem(format!(

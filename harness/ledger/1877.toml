@@ -1,0 +1,42 @@
+issue = 1877
+pr = 3236
+commit = "10775d12e003c58e0c909587e79496196ec5f95e"
+base = "c3ec10a7de52587e1c3298b24d17bc2714de4a74"
+batch = { top = "560c7035470c936bb4fa0b5ed2482632ae312b77", prs = [3236, 3249] }
+date = "2026-12-23"
+host = "linux-x86_64"
+spec = { proven = 2268, promises = 2364, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 13673456
+boot_ms = 121.73
+desktop_idle_mib = 0.14
+idle_mib = 59.58
+kernel_bytes = 15655304
+noop_build_ms = 1.42
+os_bytes = 183574528
+run_ms = 150.27
+spec_general = 1974
+spec_general_unproven = 95
+spec_promises = 2364
+spec_unproven = 96
+version_ms = 0.27
+
+[seconds]
+slot = 3940.1
+place = 0.0
+activity_lock = 0.0
+handoff = 34.3
+start = 47.8
+lint = 38.8
+tests = 263.0
+journey = 223.5
+bench = 71.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 17.0, 6 = 0.1, 7 = 0.5, 8 = 30.9, 9 = 0.8, 10 = 5.0, 11 = 1.6, 14 = 17.4, 15 = 3.5, 16 = 6.3, 17 = 13.9, 18 = 2.6, 19 = 7.8, 20 = 11.1, 22 = 31.9, 24 = 0.2, 25 = 3.1, 26 = 6.5, 27 = 38.6, 28 = 0.0 }
+programs = [{ package = "guest", name = "tests/linux.rs", seconds = 110.3, tests = 7, longest = { name = "a_refused_power_off_is_an_error", seconds = 110.3 }, sum = 110.5 }, { package = "t1", name = "tests/acp.rs", seconds = 55.6, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 55.6 }, sum = 97.4 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 48.7 }, { package = "ap", name = "tests/apply.rs", seconds = 42.3, tests = 105, longest = { name = "nested_trees_that_name_one_missing_file_many_times_stay_pending", seconds = 37.3 }, sum = 196.6 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 40.7, tests = 3, longest = { name = "ap_boot_boots_a_machine_that_holds_no_agent", seconds = 40.6 }, sum = 120.3 }, { package = "t1", name = "tests/api.rs", seconds = 39.9, tests = 3, longest = { name = "a_client_takes_turns_in_a_session_on_ap_api_s_socket", seconds = 39.9 }, sum = 118.3 }, { package = "t1", name = "tests/ap_boot.rs", seconds = 39.8, tests = 3, longest = { name = "a_guest_that_powers_off_without_reporting_ready_is_a_failure", seconds = 39.8 }, sum = 109.8 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 32.5, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 32.5 }, sum = 32.5 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 30.9, tests = 15, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 30.8 }, sum = 312.8 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 41, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.1 }, sum = 66.1 }]
+
+[downloads]
+layers = 1
+files = 8

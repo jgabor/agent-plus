@@ -11,5 +11,8 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 [dev-dependencies]
 png = "0.18.1"
 
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
+applevisor-sys = { version = "1.0.0", default-features = false, features = ["macos-15-0"] }
+
 [lints]
 workspace = true

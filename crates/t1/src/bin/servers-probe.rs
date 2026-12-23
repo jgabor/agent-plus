@@ -24,7 +24,8 @@ fn main() {
     let shown = r#"{"mcpServers": {"shown": {"command": "x"}}}"#;
     let hidden = r#"{"mcpServers": {"hidden": {"command": "x"}}}"#;
     write("/srv/open.json", shown, 0o644);
-    write("/srv/root.json", hidden, 0o600);
+    // Root's group can read it too, so the agent's group has to count.
+    write("/srv/root.json", hidden, 0o640);
     // Only the directory above this plugin keeps the agent out of it.
     write("/srv/private/plugin/plugin.json", "{}", 0o644);
     write("/srv/private/plugin/mcp_config.json", hidden, 0o644);
@@ -48,11 +49,10 @@ fn main() {
         config: "/srv/config".to_owned(),
         started: "/srv/started".to_owned(),
     };
-    let added = agent::add_project_servers(&servers, Path::new("/srv/project")).unwrap();
+    agent::add_project_servers(&servers, Path::new("/srv/project")).unwrap();
     let listed = fs::read("/srv/config/mcp_config.json").unwrap_or_default();
     println!(
         "listed={}",
         guest::session::server_names(&listed, None).join(" ")
     );
-    added.unwrap().take_out().unwrap();
 }

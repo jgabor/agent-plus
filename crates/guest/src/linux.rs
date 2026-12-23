@@ -917,8 +917,11 @@ pub fn open_files_as(id: u32) -> io::Result<()> {
         // SAFETY: neither call takes a pointer.
         unsafe { syscall(call, id) }
     };
-    if set(SETFSUID, u32::MAX) != 0 {
-        return Ok(());
+    match set(SETFSUID, u32::MAX) {
+        0 => {}
+        // The number is another call's, as on arm64.
+        ..0 => return Err(io::Error::last_os_error()),
+        _ => return Ok(()),
     }
     for call in [SETFSGID, SETFSUID] {
         set(call, id);

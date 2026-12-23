@@ -3850,10 +3850,8 @@ mod tests {
             let null = File::open("/dev/null").unwrap();
             // SAFETY: both descriptors are open, and no test here reads
             // standard input.
-            assert_ne!(
-                unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) },
-                -1
-            );
+            let replaced = unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) };
+            assert_ne!(replaced, -1);
             let name = format!("ap-run-image-{test}-{}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = fs::remove_dir_all(&dir);

@@ -288,7 +288,7 @@ pub enum FromRun {
     /// run, one that the guest read in the harness's session file.
     Acp(Vec<u8>),
     /// The guest left out something of that file, because it doesn't know
-    /// what it is.
+    /// what it is or can't read it.
     LeftOut,
     /// A program in the guest calls an agent, as the call with this id,
     /// whose answer [`send_answer`] sends. The guest chose every byte of

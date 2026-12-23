@@ -63,7 +63,7 @@ pub enum TranscriptMark {
     /// It reached its size limit, and takes no more messages.
     Limited,
     /// What reads the harness's own files left out something that it doesn't
-    /// know.
+    /// know or can't read.
     LeftOut,
 }
 

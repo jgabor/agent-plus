@@ -1489,6 +1489,8 @@ fn init(body: &[u8]) -> Answer {
     }
     out.extend(minor.min(MINOR).to_le_bytes());
     out.extend(readahead.to_le_bytes());
+    // Asynchronous reads stay off: their late releases come from the kernel's
+    // own threads, which would end the init's exemption from the rules early.
     let taken = AUTO_INVAL_DATA | POSIX_LOCKS | FLOCK_LOCKS;
     out.extend((offered & taken).to_le_bytes());
     // `max_background` and `congestion_threshold`, then `max_write` and

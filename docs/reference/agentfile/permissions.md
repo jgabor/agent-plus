@@ -76,9 +76,9 @@ The agent can change the project, except what is in `.husky` and
 - A rule can stop the harness from writing its own state, such as its
   sessions. The run still starts, and what the harness does then is up to
   the harness.
-- A `-read` rule for the harness's session files keeps `ap` from reading
-  them too, so the run's transcript leaves out what is there, and
-  `ap trace` says so.
+- In a headless or an interactive run, a `-read` rule for the harness's
+  session files keeps `ap` from reading them too, so the run's transcript
+  leaves out what is there, and `ap trace` says so.
 
 ## Defaults
 

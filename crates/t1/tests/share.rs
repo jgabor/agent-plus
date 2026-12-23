@@ -273,7 +273,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
         "file",
         &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes/read.txt /srv/read.txt ro\nSHARE ./work.txt rw\n"),
     );
-    let (_run, report, name) = scratch.start("file");
+    let (run, report, name) = scratch.start("file");
     let name = name.as_str();
     // A file share is no directory to start in.
     assert_eq!(string(&report, &["directory"]), "/home/agent", "{report}");
@@ -313,8 +313,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
     fs::write(dir.join("replacement"), "replaced\n").unwrap();
     fs::rename(dir.join("replacement"), dir.join("work.txt")).unwrap();
     failed(&scratch.sh(name, "cat ~/work.txt"), "Stale file handle");
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    stop(&scratch, run, name);
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
@@ -715,7 +714,7 @@ fn a_run_starts_with_permissions_rules_that_deny_all_its_persisted_state() {
     }
 }
 
-// spec(ap trace): Where a `PERMISSIONS` rule denies reading the harness's session files, the transcript leaves out what is there, and `ap trace` says so on standard error.
+// spec(ap trace): In a headless or an interactive run, where a `PERMISSIONS` rule denies reading the harness's session files, the transcript leaves out what is there, and `ap trace` says so on standard error.
 #[test]
 fn a_trace_says_that_a_permissions_rule_hid_the_run_s_sessions() {
     let scratch = scratch("permissions-trace");

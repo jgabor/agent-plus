@@ -1244,9 +1244,9 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   so on standard error and exits 1.
 - Where the adapter's reader left out something that the harness kept,
   because it doesn't know what it is, `ap trace` says so on standard error.
-- Where a `PERMISSIONS` rule denies reading the harness's session files, the
-  transcript leaves out what is there, and `ap trace` says so on standard
-  error.
+- In a headless or an interactive run, where a `PERMISSIONS` rule denies
+  reading the harness's session files, the transcript leaves out what is
+  there, and `ap trace` says so on standard error.
 
 A run's transcript holds its turns as the Agent Client Protocol's (ACP)
 messages, as a session of [`ap api`](#ap-api) has them.

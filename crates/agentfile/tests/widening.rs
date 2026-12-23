@@ -259,9 +259,29 @@ fn changing_auth_key_to_token_or_back_widens() {
 
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
-fn dropping_auth_key_or_token_narrows() {
-    assert_eq!(widened("AUTH key\n", "AUTH login\n"), []);
+fn dropping_auth_token_narrows() {
+    assert_eq!(widened("AUTH token\n", "AUTH login\n"), []);
     assert_eq!(widened("AUTH token\n", ""), []);
+}
+
+// spec(Grants): removing `AUTH key`, or changing it to `AUTH login`, because the agent can then send data to the key's hosts with a key it brought itself
+#[test]
+fn dropping_auth_key_widens() {
+    for network in ["NETWORK -\n", "NETWORK +\n"] {
+        let key = format!("{network}AUTH key\n");
+        for now in [network.to_string(), format!("{network}AUTH login\n")] {
+            let lines: Vec<String> = widened(&key, &now)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(
+                lines,
+                ["AUTH key is gone, so the agent may use a key of its own"],
+                "{now}"
+            );
+        }
+        assert_eq!(widened(&key, &key), []);
+    }
 }
 
 #[test]

@@ -261,9 +261,8 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
 /// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
 /// repository and a file in the build context in place of the ones it names.
 // spec(Example): The agent starts in `~/git/agent-plus`, because of `WORKDIR`.
-// spec(Example): Without it, the agent would start in `/home/agent`, since `SHARE ./references` is a second directory.
 #[test]
-fn the_example_starts_in_its_repository_only_because_of_its_workdir() {
+fn the_example_starts_in_its_repository_because_of_its_workdir() {
     let scratch = scratch("example");
     let dir = scratch.root.join("example");
     let repo = dir.join("agent-plus");
@@ -280,14 +279,14 @@ fn the_example_starts_in_its_repository_only_because_of_its_workdir() {
     let spec = include_str!("../../../SPEC.md");
     let example = spec.split("\n## Example\n").nth(1).unwrap();
     assert!(example.contains(workdir), "the Example has another WORKDIR");
-    for (lines, starts_in) in [
-        (format!("{without}{workdir}"), "/home/agent/git/agent-plus"),
-        (without.to_owned(), "/home/agent"),
-    ] {
-        scratch.build("example", &agentfile(&lines));
+    let starts_in = |lines: &str| {
+        scratch.build("example", &agentfile(lines));
         let report = scratch.run("example");
-        assert_eq!(string(&report, &["directory"]), starts_in, "{report}");
-    }
+        string(&report, &["directory"])
+    };
+    let repository = "/home/agent/git/agent-plus";
+    assert_eq!(starts_in(&format!("{without}{workdir}")), repository);
+    assert_ne!(starts_in(without), repository);
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.

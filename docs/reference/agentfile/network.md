@@ -189,7 +189,9 @@ connection against the rules.
 - `ap` looks each name up as your host is set up at that moment. On Linux,
   it reads `/etc/hosts` and asks the servers in `/etc/resolv.conf`, so a
   name that your host gets another way, such as a `.local` name through
-  mDNS, has no address in a run. `ap logs` says when a name got none.
+  mDNS, has no address in a run. On a Mac, a name gets the addresses that
+  other programs there get, and a `.local` name works. `ap logs` says when a
+  name got none.
 - UDP follows the same rules. ICMP isn't carried, so `ping` gets no reply.
 
 For enforcement in depth, see the [Manuals](../../manuals/_index.md).

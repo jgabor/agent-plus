@@ -431,8 +431,11 @@ impl Work {
                     // setting says. So it gets an empty ticket cache, and an
                     // empty keytab, which could otherwise fill the cache. A
                     // proxy that asks for a ticket gets none either, because
-                    // one cache serves both.
+                    // one cache serves both. On macOS, a principal that
+                    // `KRB5CCPRINCIPAL` names is found in your other caches,
+                    // whatever cache `KRB5CCNAME` names.
                     .args(["-c", "http.emptyAuth=false"])
+                    .env_remove("KRB5CCPRINCIPAL")
                     .env("KRB5CCNAME", "MEMORY:none")
                     .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
                     .env_remove("SSH_AUTH_SOCK")
@@ -2113,8 +2116,9 @@ mod tests {
     }
 
     /// A fetch without credentials drops the variables that name your
-    /// configuration directory and your netrc file, and names an empty
-    /// Kerberos ticket cache and keytab. One with yours keeps them all.
+    /// configuration directory, your netrc file, and your Kerberos principal,
+    /// and names an empty Kerberos ticket cache and keytab. One with yours
+    /// keeps them all.
     // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
@@ -2126,6 +2130,7 @@ mod tests {
             [
                 "XDG_CONFIG_HOME",
                 "NETRC",
+                "KRB5CCPRINCIPAL",
                 "KRB5CCNAME",
                 "KRB5_CLIENT_KTNAME",
             ]
@@ -2145,11 +2150,12 @@ mod tests {
             [
                 Some(None),
                 Some(None),
+                Some(None),
                 named("MEMORY:none"),
                 named("FILE:/dev/null"),
             ]
         );
-        assert_eq!(yours, [None, None, None, None]);
+        assert_eq!(yours, [None, None, None, None, None]);
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

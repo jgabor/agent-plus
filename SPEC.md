@@ -1574,7 +1574,7 @@ specifies `ap reset <digest>`.
   that have them on standard error, newest first, and exits 1 (see
   [SHARE](#share)).
 - `ap reset <digest>` does the same for an image with no local Agentfile,
-  with the same messages and exit statuses, and keeps the image's approval.
+  with the same exit statuses, and keeps the image's approval.
 - If the store has no approval, state, or run under the digest, it says so on
   standard error and exits 1.
 

@@ -520,11 +520,11 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     lock().try_lock().unwrap();
     assert_eq!(agents.get("a").unwrap(), Some(a.clone()));
     assert!(has_layer(&root, &a.layers[0].digest));
-    // With no such agent, it calls nothing.
     // No record names an image with no local Agentfile, so `then` finds out
     // what the store has of it.
     let image = agents.keep_then(&sha256(b"image"), || Ok(7)).unwrap();
     assert_eq!(image, Some(7));
+    // With no such agent, it calls nothing.
     let none = agents.keep_then("b", || -> std::io::Result<()> { panic!("called") });
     assert_eq!(none.unwrap(), None);
 }

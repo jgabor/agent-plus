@@ -1295,16 +1295,17 @@ fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, 
 }
 
 /// What each `ap attach --gui` gets of the run's `screens`: a screen for
-/// its window. With none, it is told why: the agent `agent` has the tier
-/// `os`, which has no desktop.
-fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
+/// its window. With none, it is told why: the image that `name` names has the
+/// tier `os`, which has no desktop.
+fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
     let Some(screens) = screens else {
         let refused = match os {
             // No window opens on macOS yet.
             Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
             Os::Minimal | Os::Standard => format!(
-                "`ap attach --gui` needs `OS {}`, and agent {agent} has `OS {}`",
+                "`ap attach --gui` needs `OS {}`, and {} has `OS {}`",
                 Os::Desktop.name(),
+                called(name),
                 os.name()
             ),
         };
@@ -2323,6 +2324,7 @@ fn failed_with_prefix(message: String) -> Error {
 }
 
 /// Your home, if `HOME` gives one, and the store's root.
+#[derive(Clone)]
 struct Places {
     home: Option<PathBuf>,
     root: PathBuf,
@@ -2348,8 +2350,11 @@ impl Places {
 /// Everything the run of the agent that `args` names needs before its VM
 /// starts.
 fn start(args: &Args) -> Result<Prepared, Error> {
-    let places = Places::read()?;
-    start_image(args, &places, || local(args, &places))
+    start_image(args, || {
+        let places = Places::read()?;
+        let image = local(args, &places)?;
+        Ok((places, image))
+    })
 }
 
 /// The image of the agent that `args` names. SPEC.md's Run: a path is built
@@ -2388,13 +2393,12 @@ fn local(args: &Args, Places { home, root }: &Places) -> Result<Image, Error> {
         .ok_or_else(missing)
 }
 
-/// Everything a run of the image that `image` finds needs before its VM
+/// Everything a run of the image that `find` finds needs before its VM
 /// starts. It finds the image only once `args` can start a run, because that
 /// can take a build. The store must already hold the image's layers.
 fn start_image(
     args: &Args,
-    Places { home, root }: &Places,
-    image: impl FnOnce() -> Result<Image, Error>,
+    find: impl FnOnce() -> Result<(Places, Image), Error>,
 ) -> Result<Prepared, Error> {
     let fail = |message: String| Error::Failed(message);
     if let Some(flag) = args.not_built {
@@ -2415,7 +2419,7 @@ fn start_image(
             return Err(fail("`ap run --share` can appear only once".to_owned()));
         }
     };
-    let image = image()?;
+    let (Places { home, root }, image) = &find()?;
     let record = &image.record;
     let name = &record.name;
     let agent = called(name);
@@ -2424,6 +2428,24 @@ fn start_image(
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
         fail(format!("{agent} can't run: {}", messages.join("; ")))
     };
+    let files = Files::read(&instructions).map_err(unreadable)?;
+    let home_dir = home.clone().unwrap_or_default();
+    let check = || {
+        let approver = approval::Approver::from(args.approve.as_deref());
+        let by = (approver, args.session);
+        check_shares(root, image, &instructions, &files.share, &home_dir, by)
+    };
+    // No build here approved the secrets of an image with no local Agentfile,
+    // so you do before `ap` reads one, which can run its command.
+    let approved = match image.is_elsewhere() {
+        true => Some(check()?),
+        false => None,
+    };
+    // Its session would have to wait for its client here, which no command
+    // needs yet.
+    if let Some((_, Some(pending))) = &approved {
+        return Err(fail(pending.refused()));
+    }
     // SPEC.md's SECRET: each value comes from the host environment variable
     // of the secret's name, or else from its command, once for each name,
     // and a run without one fails before it asks anything else.
@@ -2482,7 +2504,6 @@ fn start_image(
             }
         }
     }
-    let files = Files::read(&instructions).map_err(unreadable)?;
     let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
     let (sessions, keeps_home) = (kept(State::Sessions), kept(State::Home));
     if args.resume && !sessions && !keeps_home {
@@ -2490,16 +2511,10 @@ fn start_image(
             "{agent} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
         )));
     }
-    let home_dir = home.clone().unwrap_or_default();
-    let approver = approval::Approver::from(args.approve.as_deref());
-    let (checked, pending) = check_shares(
-        root,
-        &image,
-        &instructions,
-        &files.share,
-        &home_dir,
-        (approver, args.session),
-    )?;
+    let (checked, pending) = match approved {
+        Some(approved) => approved,
+        None => check()?,
+    };
     let mut roots = Vec::new();
     for (share, (host, directory)) in files.share.iter().zip(&checked) {
         let shown = format!("`SHARE {}`", agentfile::print_argument(&share.source));
@@ -3036,7 +3051,12 @@ fn start_image(
     let network = ap::network::arguments(reserved.hosts, &merged);
     let injection = Injection::new(settings.agent.harness, hidden);
     let model_lock = ModelLock {
-        directory: PathBuf::from(&record.directory),
+        // An image with no local Agentfile has no lockfile here, even if its
+        // builder's directory is one here too.
+        directory: match image.is_elsewhere() {
+            true => PathBuf::new(),
+            false => PathBuf::from(&record.directory),
+        },
         harness: settings.agent.harness,
         configured: settings.model.clone(),
     };
@@ -3921,8 +3941,11 @@ mod tests {
                 args.push(OsString::from(format!("--approve={}", file.display())));
             }
             let args = parse(&args).unwrap();
-            let image = || Image::elsewhere(image.clone(), from).map_err(Error::Failed);
-            start_image(&args, &self.places, image).map_err(|error| error.to_string())
+            let find = || {
+                let image = Image::elsewhere(image.clone(), from).map_err(Error::Failed)?;
+                Ok((self.places.clone(), image))
+            };
+            start_image(&args, find).map_err(|error| error.to_string())
         }
 
         fn approved(&self, subject: ::store::Subject) -> Option<String> {
@@ -3953,7 +3976,7 @@ mod tests {
         // Nothing that the build read is here.
         let image = host.image(
             "AGENT claude\nADD ~/builder/notes.txt /srv/notes.txt\n\
-             REPO ../tools /srv/tools\nPLUGIN ~/builder/plugin\nSKILL ../skill\n\
+             REPO ../tools /srv/tools\nPLUGIN ~/builder/plugin\nSKILL ../skill\nMCP ../server\n\
              ENV EDITOR ${EDITOR:-vi}\nSHARE ./data\nNETWORK -\nPOLICY -\n",
         );
         let here = host.directory("here");
@@ -3990,6 +4013,29 @@ mod tests {
         let asked = host.start(&newer, &here, None).err().unwrap();
         assert!(asked.contains(&digest(&newer)), "{asked}");
         assert_eq!(host.approved(by_path), Some(grants));
+    }
+
+    // spec(Grants): `ap` asks you to approve them before it uses them.
+    #[test]
+    fn an_image_s_first_run_asks_before_it_reads_a_secret() {
+        let host = Host::new("secret");
+        let secret = "AP_TEST_SECRET_WITH_NO_VALUE";
+        let image = host.image(&format!(
+            "AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nPOLICY -\n"
+        ));
+        let here = host.directory("here");
+        let grants = format!("AGENT claude\nSECRET {secret} @example.com\nNETWORK -\nPOLICY -\n");
+
+        let asked = host.start(&image, &here, None).err().unwrap();
+
+        assert!(asked.contains(" asks for these grants:\n"), "{asked}");
+        assert!(asked.contains(&format!("\n  SECRET {secret} ")), "{asked}");
+        // Once you approve it, the run looks for its value.
+        let missing = host.start(&image, &here, Some(&grants)).err().unwrap();
+        assert!(
+            missing.starts_with(&format!("`SECRET {secret}` has no value.")),
+            "{missing}"
+        );
     }
 
     // spec(Grants): Images that weren't built from a local Agentfile (pulled or exported) have no build context.
@@ -4069,6 +4115,8 @@ mod tests {
                 let prepared = host.start(image, &here, Some(grants)).unwrap();
                 let (name, shares) = (prepared.0, prepared.3);
                 assert_eq!(name, digest);
+                // A session doesn't write the lockfile where it was built.
+                assert_eq!(prepared.10.directory, Path::new(""));
                 let hosts: Vec<&Path> = shares.iter().map(|opened| opened.host.as_path()).collect();
                 assert_eq!(
                     hosts,

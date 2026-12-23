@@ -126,10 +126,20 @@ fn where_an_image_was_built_changes_its_digest_only_in_a_guest_path() {
     assert_eq!(digest(&here), digest(&there));
 
     // Without a destination, `.` has the name of the directory.
-    let lines = "AGENT claude\nSHARE .\n";
-    let here = agent("/home/me/notes", lines);
-    assert_eq!(digest(&here), digest(&agent("/srv/notes", lines)));
-    assert_ne!(digest(&here), digest(&agent("/srv/other", lines)));
+    for line in ["SHARE .", "ADD .", "REPO ."] {
+        let lines = format!("AGENT claude\n{line}\n");
+        let here = agent("/home/me/notes", &lines);
+        assert_eq!(
+            digest(&here),
+            digest(&agent("/srv/notes", &lines)),
+            "{line}"
+        );
+        assert_ne!(
+            digest(&here),
+            digest(&agent("/srv/other", &lines)),
+            "{line}"
+        );
+    }
 }
 
 #[test]

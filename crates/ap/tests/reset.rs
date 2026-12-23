@@ -469,7 +469,7 @@ fn reset_takes_one_agent() {
 }
 
 // spec(Grants): `ap reset` also takes a digest, so you can delete an old version's state.
-// spec(ap reset): `ap reset <digest>` does the same for an image with no local Agentfile, with the same messages and exit statuses, and keeps the image's approval.
+// spec(ap reset): `ap reset <digest>` does the same for an image with no local Agentfile, with the same exit statuses, and keeps the image's approval.
 #[test]
 fn reset_takes_a_digest_and_keeps_the_image_s_approval() {
     let scratch = Scratch::new("digest");

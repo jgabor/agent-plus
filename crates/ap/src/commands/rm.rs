@@ -37,8 +37,8 @@ use ap::output;
 use super::discard::hold_pending;
 
 /// Reads the arguments of `ap rm` and `ap reset`: an optional `--force`,
-/// then one agent's name, or an image's digest, and returns the name and whether `--force` was
-/// given. Anything else is bad usage.
+/// then one agent's name, or an image's digest, and returns the name and
+/// whether `--force` was given. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<(String, bool)> {
     let (force, args) = match args {
         [flag, rest @ ..] if flag == "--force" => (true, rest),

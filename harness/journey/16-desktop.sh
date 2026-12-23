@@ -27,8 +27,8 @@ printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 # the screen finds it under Chromium's own bar. Pressing it counts, and
 # moves the keyboard to the field. The title says both. The script in the
 # head listens before the button exists. Chromium drops a click that comes
-# before the page's first frame, so the button gets its name after that
-# frame, and the agent waits for the name.
+# before the first frame with content, so the button says `Loading` in that
+# frame, and `Press` in the next, which is the name the agent waits for.
 cat >desk/page.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">
@@ -58,7 +58,7 @@ cat >desk/page.html <<'EOF'
     }));
   });
 </script>
-<button id="press"></button>
+<button id="press">Loading</button>
 <input id="field" aria-label="Field">
 EOF
 cat >desk/Agentfile <<'EOF'

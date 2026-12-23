@@ -1645,6 +1645,21 @@ mod tests {
         );
     }
 
+    /// `ap` carries the pins of what it boots, so a new pin can move a budget
+    /// with no change under `crates/`.
+    #[test]
+    fn a_file_that_a_benched_package_includes_can_change_a_budget() {
+        let root = crate::workspace::root().unwrap();
+        let included = crate::journey::tests::included_by(&root, affects_a_budget);
+        assert!(
+            included.contains(&"guest/os/pin.toml".to_string()),
+            "{included:?}"
+        );
+        for path in included.iter().filter(|path| !path.starts_with("crates/")) {
+            assert!(affects_a_budget(path), "{path}");
+        }
+    }
+
     #[test]
     fn a_path_on_the_untested_list_is_one_of_them_or_under_one() {
         for path in [

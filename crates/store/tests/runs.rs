@@ -145,6 +145,80 @@ fn each_run_gets_a_pending_directory_of_its_own() {
     assert!(runs.create_pending("../escape").is_err());
 }
 
+/// Run by `a_share_s_pending_directory_is_on_disk_before_its_run_starts`, in
+/// a child process: makes a run's pending directory, with two shares.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a helper that the test of what is synced runs in a child process"]
+fn make_a_pending_directory_with_two_shares() {
+    let root = std::env::var_os("RUNS_TEST_ROOT").expect("RUNS_TEST_ROOT");
+    let runs = Runs::new(root);
+    runs.create_pending("k3x9q2mf").unwrap();
+    for share in ["/work/one", "/work/two"] {
+        runs.create_pending_share("k3x9q2mf", Path::new(share))
+            .unwrap();
+    }
+}
+
+// The share server syncs what the agent's fsync needs in the share's own
+// directory, and nothing above it. So a power loss could lose the directory,
+// or leave its `root` empty, unless both were on disk before the run starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_share_s_pending_directory_is_on_disk_before_its_run_starts() {
+    use std::process::Command;
+    let root = store_root("pending-synced");
+    let home = root.ancestors().nth(3).unwrap();
+    let test = home.parent().unwrap();
+    fs::create_dir_all(test).unwrap();
+    let trace = test.join("trace");
+    let output = Command::new("strace")
+        .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
+        .arg("trace=?mkdir,mkdirat,openat,write,fsync,fdatasync")
+        .arg("-o")
+        .arg(&trace)
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "make_a_pending_directory_with_two_shares"])
+        .args(["--ignored", "--test-threads", "1", "--quiet"])
+        .env("RUNS_TEST_ROOT", &root)
+        .output()
+        .expect("this test runs itself under strace, which must be on PATH");
+    assert!(output.status.success(), "{output:?}");
+
+    let trace = fs::read_to_string(trace).unwrap();
+    let steps: Vec<_> = trace.lines().filter_map(changed_or_synced).collect();
+    for share in ["1", "2"] {
+        let file = root.join("pending/k3x9q2mf").join(share).join("root");
+        for path in file.ancestors().take_while(|path| path.starts_with(home)) {
+            let last = |synced| steps.iter().rposition(|step| *step == (synced, path));
+            let changed = last(false);
+            assert!(changed.is_some(), "{} never changed", path.display());
+            assert!(
+                last(true) > changed,
+                "{} isn't synced after its last change:\n{trace}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// The file or directory that a line of `strace -y`'s output syncs, with
+/// `true`, or whose contents it changes, with `false`. A new name changes
+/// the directory that holds it.
+#[cfg(target_os = "linux")]
+fn changed_or_synced(line: &str) -> Option<(bool, &Path)> {
+    let (call, arguments) = line.split_once('(')?;
+    let open = || Some(Path::new(arguments.split_once('<')?.1.split_once('>')?.0));
+    let named = || Path::new(arguments.split('"').nth(1)?).parent();
+    // With `-f`, each line starts with the id of the process that called.
+    match call.split_whitespace().last()? {
+        "fsync" | "fdatasync" => Some((true, open()?)),
+        "write" => Some((false, open()?)),
+        "openat" if !arguments.contains("O_CREAT") => None,
+        _ => Some((false, named()?)),
+    }
+}
+
 // spec(SHARE): `ap` never gives a run the name of an agent in the store.
 #[test]
 fn a_run_never_takes_an_agent_s_name() {

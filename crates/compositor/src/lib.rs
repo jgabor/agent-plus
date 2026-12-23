@@ -2830,7 +2830,7 @@ impl XdgShellHandler for State {
 #[derive(Clone, Debug, PartialEq)]
 enum Focus {
     Window(Window),
-    Menu(PopupKind),
+    Menu(Box<PopupKind>),
 }
 
 impl Focus {
@@ -2866,7 +2866,7 @@ impl WaylandFocus for Focus {
 
 impl From<PopupKind> for Focus {
     fn from(popup: PopupKind) -> Self {
-        Self::Menu(popup)
+        Self::Menu(Box::new(popup))
     }
 }
 

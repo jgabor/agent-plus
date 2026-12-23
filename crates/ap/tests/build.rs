@@ -528,15 +528,27 @@ fn instruction_order_matters_only_for_text() {
         );
         scratch.build(&scratch.root.join("notes"), &[]);
         let agent = scratch.agent("notes");
-        let mut layers: Vec<(String, String)> = (agent.layers.into_iter())
-            .map(|layer| (layer.instruction, layer.digest))
+        // The last layer is the configuration, whose content comes below.
+        let (_, own) = agent.layers.split_last().unwrap();
+        let mut layers: Vec<(String, String)> = (own.iter())
+            .map(|layer| (layer.instruction.clone(), layer.digest.clone()))
             .collect();
         layers.sort();
         let mut declared: Vec<(String, Vec<String>)> = (agent.declared.into_iter())
             .map(|line| (line.name, line.arguments))
             .collect();
         declared.sort();
-        (layers, declared)
+        // The servers of two `MCP` lines come in file order, and each is an
+        // entry with a name of its own, so the file's lines are compared,
+        // and not their order.
+        let (mut files, _) = common::erofs::read_image(&scratch.configuration("notes"));
+        files.remove(CLAUDE_MCP);
+        let mut servers: Vec<String> = (configured(&scratch, "notes", CLAUDE_MCP).unwrap())
+            .lines()
+            .map(|line| line.trim_end_matches(',').to_string())
+            .collect();
+        servers.sort();
+        (layers, declared, files, servers)
     };
     let dir = scratch.project("notes", "AGENT claude\n");
     for file in ["a", "b"] {
@@ -583,56 +595,6 @@ fn instruction_order_matters_only_for_text() {
     lines.swap(end - 1, end - 2);
     build(&lines);
     assert!(system().contains("Two.\n\nOne."), "{}", system());
-}
-
-/// `ap build` refuses a CPU without a feature that graviola needs, and
-/// builds on one without any of those that only make graviola faster. A
-/// debug build of graviola takes a feature's absence from a variable.
-///
-/// graviola looks for no BMI2 or SSSE3, and no variable hides AVX, because
-/// each comes with one that it looks for: every CPU with ADX has BMI2, and
-/// AVX2 includes AVX, which includes SSSE3.
-// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
-// spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
-#[cfg(all(target_arch = "x86_64", debug_assertions))]
-#[test]
-fn a_cpu_below_the_floor_of_graviola_builds_nothing() {
-    let scratch = Scratch::new("cpu-floor");
-    let dir = scratch.project("notes", SIMPLE);
-    fs::write(dir.join("data"), "one").unwrap();
-    let without = |features: &[&str]| {
-        let hidden: Vec<String> = (features.iter())
-            .map(|feature| format!("GRAVIOLA_CPU_DISABLE_{feature}"))
-            .collect();
-        let set: Vec<(&str, &Path)> = (hidden.iter())
-            .map(|name| (name.as_str(), Path::new("1")))
-            .collect();
-        scratch.ap_with(&dir, &["build"], &set)
-    };
-    for feature in ["aes", "pclmulqdq", "adx", "avx2"] {
-        let output = without(&[feature]);
-        assert!(!output.status.success(), "{feature}");
-        let message = stderr(&output);
-        assert!(
-            message.contains("graviola requires"),
-            "{feature}: {message}"
-        );
-        let agents = scratch.agents().list().unwrap().agents;
-        assert!(agents.is_empty(), "{feature}: {agents:?}");
-    }
-    let optional = [
-        "vaes",
-        "vpclmulqdq",
-        "avx512f",
-        "avx512bw",
-        "avx512vl",
-        "avx512vbmi",
-        "avx512vbmi2",
-        "sha",
-    ];
-    let output = without(&optional);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(scratch.agent("notes").directory, dir.to_str().unwrap());
 }
 
 // spec(Build): `ap build [path]` reads the Agentfile in `path` (default: the current directory) and writes an image into the local store.

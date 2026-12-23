@@ -620,3 +620,65 @@ fn a_store_nobody_can_write_to_fails_instead_of_retrying() {
         "{error}"
     );
 }
+
+/// Tells [`a_cpu_below_the_floor_of_graviola_makes_no_tls_connection`] that
+/// it is the download it starts, and where that has its store.
+const DOWNLOAD: &str = "AP_STORE_CPU_DOWNLOAD";
+
+/// A download fails on a CPU without a feature that graviola needs, and
+/// works on one that has only those. A debug build of graviola takes it
+/// that a CPU lacks each feature that a variable names, and a process of its
+/// own keeps those variables from the other tests.
+///
+/// No variable hides BMI2, AVX, or SSSE3 in the check that graviola makes,
+/// because a CPU without one of them lacks another that it checks: each CPU
+/// with ADX has BMI2, and each with AVX2 has AVX, and so SSSE3.
+// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
+// spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
+#[cfg(all(target_arch = "x86_64", debug_assertions))]
+#[test]
+fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
+    if let Some(root) = std::env::var_os(DOWNLOAD) {
+        let server = Server::start(|_| vec![("/vmlinux", ok(BODY))]);
+        let pin = Pin {
+            url: &server.url("/vmlinux"),
+            sha256: BODY_SHA256,
+        };
+        fetch::fetch(&Store::new(Path::new(&root)), &trusting_client(), &pin).unwrap();
+        return;
+    }
+    let without = |features: &[&str]| {
+        let root = empty_root(&format!("cpu-without-{}", features[0]));
+        let hidden = features
+            .iter()
+            .map(|it| format!("GRAVIOLA_CPU_DISABLE_{it}"));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("a_cpu_below_the_floor_of_graviola_makes_no_tls_connection")
+            .env(DOWNLOAD, &root)
+            .envs(hidden.map(|name| (name, "1")))
+            .output()
+            .unwrap();
+        (output, files(&root).len())
+    };
+    for feature in ["aes", "pclmulqdq", "adx", "avx2"] {
+        let (output, stored) = without(&[feature]);
+        assert!(!output.status.success(), "{feature}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("graviola requires"), "{feature}: {said}");
+        assert_eq!(stored, 0, "{feature}");
+    }
+    let faster = [
+        "vaes",
+        "vpclmulqdq",
+        "avx512f",
+        "avx512bw",
+        "avx512vl",
+        "avx512vbmi",
+        "avx512vbmi2",
+        "sha",
+    ];
+    let (output, stored) = without(&faster);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(stored, 1);
+}

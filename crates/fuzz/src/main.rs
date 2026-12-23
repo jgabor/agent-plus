@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 53] = [
+const TARGETS: [Target; 54] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2206,28 +2206,12 @@ const TARGETS: [Target; 53] = [
                 "\n~\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
             ),
-            // A question and a request for a file, each too long to pass on,
-            // an update that is too long too, and the update after them.
-            concat!(
-                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
-                "\n",
-                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
-                "\n",
-                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","title":"%"},"options":[]}}"#,
-                "\n",
-                r#"{"params":{"path":"/it","content":"%"},"method":"fs/write_text_file","id":2,"jsonrpc":"2.0"}"#,
-                "\n",
-                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%"}}}}"#,
-                "\n",
-                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
-            ),
         ],
         words: &[
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
             "@servers\n",
             "~",
-            "%",
             ">",
             ">!",
             "{",
@@ -3475,6 +3459,48 @@ const TARGETS: [Target; 53] = [
             "\u{202e}",
             "\u{2066}",
             "\0",
+        ],
+    },
+    // The same driver with lines too long to pass on, apart from its other
+    // lines, because each takes as long as thousands of those.
+    Target {
+        name: "pass-through-long",
+        check: |input| {
+            pass_through_input(input);
+        },
+        corpus: &[
+            // A question, and the update after it.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","title":"%"},"options":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+            ),
+            // A request whose ID and method come last, and an update.
+            r#"{"params":{"path":"/it","content":"%"},"method":"fs/write_text_file","id":2,"jsonrpc":"2.0"}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%"}}}}"#,
+        ],
+        words: &[
+            "%",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\\"",
+            "\\u0069",
+            "null",
+            "\"id\":3,",
+            "\"id\":\"q\",",
+            "\"jsonrpc\":\"2.0\",",
+            "\"method\":\"session/request_permission\",",
+            "\"method\":\"terminal/create\",",
+            "\"result\":{}",
         ],
     },
 ];
@@ -10566,9 +10592,19 @@ mod tests {
                 (1, false),
                 (1, true),
                 (1, false),
-                (1, false),
             ]
         );
+    }
+
+    #[test]
+    fn the_long_pass_through_corpus_reaches_the_host_only_with_the_short_update() {
+        let target = (TARGETS.iter())
+            .find(|t| t.name == "pass-through-long")
+            .unwrap();
+        let passed: Vec<_> = (target.corpus.iter())
+            .map(|input| pass_through_input(input))
+            .collect();
+        assert_eq!(passed, [(1, false), (0, false), (0, false)]);
     }
 
     #[test]

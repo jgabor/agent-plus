@@ -1784,18 +1784,18 @@ fn listening(address: Ipv4Addr) -> TcpListener {
 
 /// A listener as [`listening`]'s that answers no connection until the one
 /// it holds is accepted, and that one.
-fn silent(address: Ipv4Addr) -> (TcpListener, TcpStream) {
+fn full(address: Ipv4Addr) -> (TcpListener, TcpStream) {
     let listener = listening(address);
     // SAFETY: a plain call on a socket that `listener` owns.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
     let held = TcpStream::connect((address, PORT)).unwrap();
-    let mut full = libc::pollfd {
+    let mut queue = libc::pollfd {
         fd: listener.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `full` is one valid `pollfd` that outlives the call.
-    let ready = unsafe { libc::poll(&raw mut full, 1, WAIT.as_millis() as i32) };
+    // SAFETY: `queue` is one valid `pollfd` that outlives the call.
+    let ready = unsafe { libc::poll(&raw mut queue, 1, WAIT.as_millis() as i32) };
     assert_eq!(ready, 1, "{}", io::Error::last_os_error());
     (listener, held)
 }
@@ -1820,7 +1820,7 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
 
     // The first address doesn't answer, so the second gets its turn after
     // 250 milliseconds.
-    let first = silent(FIRST);
+    let first = full(FIRST);
     let second = listening(SECOND);
     let mut raced = Raced::new();
     raced.clock.advance(Duration::from_millis(249));
@@ -1833,8 +1833,8 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
 
     // Neither answers at first. The first then does, when the kernel next
     // asks it, which is a second later.
-    let (first, _held) = silent(FIRST);
-    let second = silent(SECOND);
+    let (first, _held) = full(FIRST);
+    let second = full(SECOND);
     let mut raced = Raced::new();
     raced.clock.advance(Duration::from_millis(250));
     first.accept().unwrap();

@@ -1871,7 +1871,7 @@ HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
 
 /// The second machine's programs. `systemd-run` and `pasta` run what follows
 /// `--`, and the scope is the session. `systemctl` finds it active while there
-/// is a file `busy`, and its stop kills the session.
+/// is a file `busy`, and its stop ends the session.
 const MACHINE: [(&str, &str); 10] = [
     (
         "systemd-run",
@@ -1879,7 +1879,7 @@ const MACHINE: [(&str, &str); 10] = [
     ),
     (
         "systemctl",
-        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -KILL -s \"$(cat \"$d/scope.pid\")\" ;;\nesac",
+        "case \"$*\" in\n*DelegateControllers*) echo \"DelegateControllers=$(cat \"$d/controllers\")\" ;;\n*is-active*) [ -e \"$d/busy\" ] ;;\n*stop*) pkill -TERM -s \"$(cat \"$d/scope.pid\")\" ;;\nesac",
     ),
     (
         "free",
@@ -1897,7 +1897,7 @@ const MACHINE: [(&str, &str); 10] = [
     ("qemu-img", "exit 0"),
     ("zstd", "echo unexpected >&2; exit 3"),
     // Only the page that names the router's address is asked for.
-    ("curl", "echo ip=198.51.100.9"),
+    ("curl", "cat \"$d/router\""),
     ("ssh-keygen", "echo unexpected >&2; exit 3"),
 ];
 
@@ -1962,6 +1962,7 @@ impl Machine {
             ("memory", "10\n"),
             ("disk", "100\n"),
             ("controllers", "cpu io memory pids\n"),
+            ("router", "ip=198.51.100.9\n"),
             ("out", "pass floors\nfail lint\n"),
             ("err", "lint: it said \"no\"\n"),
             ("status", "0\n"),
@@ -2129,7 +2130,7 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
 #[test]
 fn a_machine_that_cant_take_the_command_sends_it_on_to_boat() {
     type Case = (&'static str, fn(&Machine), &'static str);
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         (
             "off",
             |m| common::write(&m.files(), "off", ""),
@@ -2142,6 +2143,12 @@ fn a_machine_that_cant_take_the_command_sends_it_on_to_boat() {
             "controllers",
             |m| m.set("controllers", "cpu memory pids\n"),
             "limit the use of the disk",
+        ),
+        // Without the router's address, it can't be closed to the VM.
+        (
+            "router",
+            |m| m.set("router", ""),
+            "the internet can't be reached there",
         ),
         (
             "setup",
@@ -2203,7 +2210,7 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
     err.read_to_string(&mut said).unwrap();
     // The command went on to boat.dev, and passed there.
     assert_eq!(status.code(), Some(0), "{said}");
-    machine.assert_ran("boat.dev", "was lost before its command ended", &said);
+    machine.assert_ran("boat.dev", "checks were turned off there", &said);
     machine.assert_gone();
 
     fs::remove_file(machine.dir.join("hold")).unwrap();
@@ -2212,6 +2219,23 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
     machine.turn("on");
     let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
     machine.assert_ran("vm", "", &stderr(&output));
+}
+
+#[test]
+fn a_vm_lost_halfway_sends_the_command_on_to_boat() {
+    let machine = Machine::new("vm-lost");
+    let mut xtask = machine.hold(&["gate", "--sandbox"]);
+    let session = machine.read("scope.pid");
+    let mut kill = Command::new("pkill");
+    let killed = kill.args(["-KILL", "-s", session.trim()]).status().unwrap();
+    assert!(killed.success());
+    let status = xtask.0.wait().unwrap();
+    let mut said = String::new();
+    let mut err = xtask.0.stderr.take().unwrap();
+    err.read_to_string(&mut said).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
+    machine.assert_ran("boat.dev", "was lost before its command ended", &said);
+    machine.assert_gone();
 }
 
 /// Nothing in `xtask` can act on a kill, so the script notices that the

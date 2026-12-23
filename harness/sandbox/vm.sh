@@ -146,6 +146,11 @@ in_scope() {
   printf '%s\n' "$BASH_EXECUTION_STRING" >checks.part
   chmod +x checks.part
   mv checks.part checks
+  # The router can serve its own pages at its address on the internet too.
+  router=$(curl --silent --show-error --max-time 10 \
+    https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p') && [ -n "$router" ] ||
+    refuse "the internet can't be reached there"
+  closed="$closed $router"
   if [ ! -e "$pasta" ]; then
     download "$pasta_url" "$pasta_hash" passt.tar.zst
     # passt is pasta under another name, and runs the build for AVX2 that is
@@ -165,12 +170,9 @@ in_scope() {
     qemu-img resize --quiet build.qcow2 "$disk_size"
     seed
   fi
-  # The router can serve its own pages at its address on the internet too.
-  router=$(curl --silent --show-error --max-time 10 \
-    https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p') && [ -n "$router" ] ||
-    refuse "the internet can't be reached there"
-  closed="$closed $router"
-  for network in $(ip -4 route show | awk '$1 ~ /^[0-9]/ { print $1 }') \
+  # A VPN can route the whole internet as two halves, which stay open.
+  for network in $(ip -4 route show |
+    awk '$1 ~ /^[0-9]/ && $1 !~ /\/1$/ { print $1 }') \
     $(ip -4 -oneline address show | awk '{ sub("/.*", "", $4); print $4 }'); do
     closed="$closed $network"
   done
@@ -259,7 +261,8 @@ in_network() {
   work=$!
   # A build's disk goes too, unless it has become the warm one.
   trap 'kill -KILL -- "-$qemu" "-$alive" "-$work" 2>/dev/null || true
-    clear_build' EXIT
+    clear_build
+    [ ! -e off ] || say "refused checks were turned off there"' EXIT
   wait -n "$alive" "$work" || status=$?
   cgroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
   say "used $(cat "$cgroup/memory.peak") $(awk '$1 == "usage_usec" { print $2 }' "$cgroup/cpu.stat")"

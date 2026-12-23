@@ -52,7 +52,12 @@
 //!   sync can still be lost, as on any disk.
 //!
 //!   A removal is recorded before the copy goes from the tree, so a record
-//!   never names a copy that a server removed before it stopped.
+//!   never names a copy that a server removed before it stopped. The
+//!   removal's record is synced before anything else is, because a sync of
+//!   any file can put the removal on disk. In a share of your files, a new
+//!   name waits for that too, because the records need it synced first. So
+//!   a removal alone syncs no record, and an agent can remove many files
+//!   fast.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -365,6 +370,14 @@ pub(super) struct Cow {
     /// kept state has none, because it has no copy of your files, and a
     /// record there of a file the tree lacks shows the guest nothing.
     unsynced: BTreeSet<Vec<u8>>,
+    /// Each path recorded since the records were last synced, and not there
+    /// before, so no record on disk names its copy. A share of kept state
+    /// has none, because another server can sync the records.
+    made: BTreeSet<Vec<u8>>,
+    /// Whether a copy that a record on disk may name has left the tree since
+    /// the records were last synced. In a share of your files, `unsynced`
+    /// is then empty, so the records can be synced before all else.
+    removed: bool,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
     paths: BTreeMap<Vec<u8>, u64>,
@@ -1311,6 +1324,9 @@ impl Cow {
             xattrs: kept.xattrs,
             based: BTreeSet::new(),
             unsynced: BTreeSet::new(),
+            made: BTreeSet::new(),
+            // An earlier server may not have synced a removal.
+            removed: kept.len > 0,
             nodes: BTreeMap::from([(
                 ROOT,
                 Node {
@@ -1412,7 +1428,10 @@ impl Cow {
         let shared = self.shared();
         let read = kept.read(shared.records.as_fd(), shared.tree.as_fd(), &ours);
         (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
-        self.shared().recorded.set(kept.len);
+        if self.shared().recorded.replace(kept.len) != kept.len {
+            // The other server may have removed something.
+            self.removed = true;
+        }
         match read {
             Ok(deleted) => {
                 for path in deleted {
@@ -1621,6 +1640,7 @@ impl Cow {
         if !self.is_shared(to) {
             return Ok(());
         }
+        self.sync_removals()?;
         match self.open_copy(path, READ_FLAGS) {
             Ok(copy) => {
                 sync(copy.as_fd(), false)?;
@@ -1670,7 +1690,10 @@ impl Cow {
     /// Records that `path` is now `entry`, which isn't a deletion.
     fn set(&mut self, path: &[u8], entry: Entry) -> Result<(), i32> {
         self.record(path, line(path, &entry))?;
-        self.entries.insert(path.to_vec(), entry);
+        let before = self.entries.insert(path.to_vec(), entry);
+        if matches!(before, None | Some(Entry::Deleted)) && !self.kept() {
+            self.made.insert(path.to_vec());
+        }
         Ok(())
     }
 
@@ -1718,6 +1741,7 @@ impl Cow {
 
     /// Makes `path`'s directory in the tree.
     fn mkdir_upper(&mut self, path: &[u8]) -> Result<(), i32> {
+        self.ready_name()?;
         let (dir, name) = self.upper_parent(path)?;
         sys::mkdirat(dir.as_fd(), &c(name), DIR_MODE).map_err(errno)?;
         self.named_upper(path);
@@ -1726,11 +1750,21 @@ impl Cow {
 
     /// Makes `path` a regular file in the tree, open with `flags`.
     fn create_upper(&mut self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
+        self.ready_name()?;
         let flags = flags | libc::O_EXCL | libc::O_NOFOLLOW;
         let tree = self.store(path).tree.as_fd();
         let made = sys::create_beneath(tree, &c(path), flags, FILE_MODE).map_err(errno)?;
         self.named_upper(path);
         Ok(made)
+    }
+
+    /// Gets the tree ready for a new name, which is synced before the
+    /// records, by syncing the removals that the records are synced before.
+    fn ready_name(&mut self) -> Result<(), i32> {
+        match self.kept() {
+            true => Ok(()),
+            false => self.sync_removals(),
+        }
     }
 
     /// Notes that the directory that holds `path` in the tree has a name to
@@ -2384,6 +2418,11 @@ impl Cow {
             _ => {}
         }
         self.base(&path, None)?;
+        // Whether a record on disk may name the copy.
+        let on_disk = view.entry.is_some() && self.is_shared(&path) && !self.made.contains(&path);
+        if on_disk {
+            self.sync_names()?;
+        }
         // Recorded first, so that each record names a copy that is there.
         let recorded = self.store(&path).recorded.get();
         self.record(&path, line(&path, &Entry::Deleted))?;
@@ -2395,6 +2434,7 @@ impl Cow {
             self.take_back(&path, recorded);
             return Err(error);
         }
+        self.removed |= on_disk;
         step();
         self.clear(&path);
         self.entries.insert(path.clone(), Entry::Deleted);
@@ -2515,6 +2555,7 @@ impl Cow {
         if !together {
             // The other store holds it no more.
             self.record(&from, left.join(&b'\n'))?;
+            self.removed |= self.is_shared(&from);
             step();
         }
         if whiteout {
@@ -2883,6 +2924,7 @@ impl Cow {
             Err(libc::ENOENT) => None,
             Err(error) => return Err(error),
         };
+        self.sync_removals()?;
         match (self.file(body), &path) {
             (Ok((fd, _)), path) => {
                 sync(fd.as_fd(), data_only)?;
@@ -2902,10 +2944,28 @@ impl Cow {
 
     /// Syncs what the records rely on in the tree, and then the records.
     fn sync_records(&mut self) -> Result<(), i32> {
+        self.sync_names()?;
+        self.shared().sync_records()?;
+        self.made.clear();
+        self.removed = false;
+        Ok(())
+    }
+
+    /// Syncs the records if a removal isn't on disk yet, before a sync of
+    /// anything else can put the copy's removal there without them.
+    fn sync_removals(&mut self) -> Result<(), i32> {
+        match self.removed {
+            true => self.sync_records(),
+            false => Ok(()),
+        }
+    }
+
+    /// Syncs what the records rely on in the tree.
+    fn sync_names(&mut self) -> Result<(), i32> {
         while let Some(path) = self.unsynced.first().cloned() {
             self.sync_upper(&path)?;
         }
-        self.shared().sync_records()
+        Ok(())
     }
 
     /// Syncs the directory or the copy at `path` in the tree, if the tree

@@ -332,7 +332,7 @@ impl Refresh<'_> {
             // proves a PR that waits for the owner. It keeps the budgets that a
             // record at the tip of the branch measured. A PR that waits has no
             // record, because the worker's `prepare` didn't prove it, so its
-            // bench runs.
+            // bench runs, if it can change a budget.
             drop(slot);
             let args = ["prepare", &number.to_string(), "--keep-budgets"];
             let prepared = self.prove(&args, number, &turn, row);

@@ -3526,6 +3526,12 @@ those can run commands.
     throws the run's changes away removes the copy too, if it is still
     there. One that can't remove the copy says why, exits 1, and keeps the
     run's changes pending.
+  - When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply`
+    of the run reports a file it applied as changed on your side, unless you
+    changed it since. A file of yours that it was about to apply, and that
+    is the same as the agent's, counts as one it applied. So does one you
+    can't read that took the place of what you had, with the agent's
+    permission bits and size.
 - `ap apply` and `ap discard` fail while the run is active. After `ap apply`,
   the only changes still pending are files it couldn't apply, because they
   changed on your side too or a write failed, and `ap discard` removes them.

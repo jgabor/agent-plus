@@ -13,7 +13,9 @@ mod plant;
 
 use common::repo;
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -98,6 +100,37 @@ impl Scratch {
         }
         let output = self.strace(&options, args);
         assert!(!output.status.success(), "no kill at call {nth}");
+    }
+
+    /// Runs `ap` with `args` until the `nth` time it makes the system call
+    /// `call`, where the host loses power. What it did to your files stays,
+    /// and of `journal`, only what it had synced, before a garbled record.
+    /// Says whether it got there.
+    fn loses_power(&self, args: &[&str], call: &str, nth: usize, journal: &Path) -> bool {
+        let trace = format!("trace=pwrite64,fsync,{call}");
+        let inject = format!("inject={call}:signal=KILL:when={nth}");
+        let options = ["-y", "-s", "0", "-e", &trace, "-e", &inject];
+        if self.strace(&options, args).status.success() {
+            return false;
+        }
+        let text = fs::read_to_string(self.root.join("trace")).unwrap();
+        let name = format!("<{}>", journal.display());
+        let (mut written, mut synced) = (0, 0);
+        for line in text.lines().filter(|line| line.contains(&name)) {
+            let (call, result) = line.rsplit_once(" = ").unwrap();
+            match result.parse::<u64>() {
+                Ok(len) if call.contains("pwrite64(") => written += len,
+                Ok(_) if call.contains("fsync(") => synced = written,
+                _ => {}
+            }
+        }
+        if synced == 0 {
+            let _ = fs::remove_file(journal);
+        } else if let Ok(mut journal) = fs::OpenOptions::new().append(true).open(journal) {
+            journal.set_len(synced).unwrap();
+            journal.write_all(b"\0\0\0\n").unwrap();
+        }
+        true
     }
 
     /// Runs `ap` with `args` under `strace` with `options`, which writes to
@@ -234,7 +267,6 @@ fn link(pending: &Path, path: &str, target: &str) {
 /// Adds a line to a share's records, in one append, as the share server
 /// does.
 fn record(pending: &Path, line: &str) {
-    use std::io::Write;
     let mut records = fs::OpenOptions::new()
         .append(true)
         .open(pending.join("records"))
@@ -2444,6 +2476,9 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     let text = scratch.traced(&["apply", &run]);
 
     let expected = [
+        // What it is about to land, before it changes anything.
+        "sync pending landed",
+        "sync pending",
         "remove yours/gone",
         "remove old/gone",
         "remove old",
@@ -2480,7 +2515,10 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     fs::create_dir(share.join("made")).unwrap();
     fs::write(share.join("made/a"), "a\n").unwrap();
     fs::write(share.join("partial/.ap-1"), "").unwrap();
-    let journal = format!("{}\nTEMP \"partial/.ap-1\"\n", base(share, "made/a"));
+    let journal = format!(
+        "{}\nTEMP \"partial/file\" \"partial/.ap-1\"\n",
+        base(share, "made/a")
+    );
     fs::write(pending.join("landed"), journal).unwrap();
 
     let text = scratch.traced(&["apply", &run]);
@@ -2588,7 +2626,9 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
             "pending".to_owned()
         } else if path.starts_with(pending.join("tree")) {
             "the pending tree".to_owned()
-        } else if path.parent() == Some(pending) && verb == "rename" {
+        } else if path.parent() == Some(pending)
+            && (verb == "rename" || verb == "sync" && path.ends_with("landed"))
+        {
             format!("pending {}", path.file_name()?.display())
         } else if path == share {
             "the share".to_owned()
@@ -2812,6 +2852,164 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #2746: a power loss at any step of an `ap apply` can keep what it
+/// did to your files, and lose what it never synced of its journal. The
+/// next one still finds each file that landed the agent's, even one the
+/// agent left so that you can't read it, and removes each partial copy.
+// spec(SHARE): When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply` of the run reports a file it applied as changed on your side, unless you changed it since.
+// spec(SHARE): So does one you can't read that took the place of what you had, with the agent's permission bits and size.
+#[test]
+fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
+    let files = [
+        ("a", 0o644, "a\n"),
+        ("locked", 0o000, "locked\n"),
+        ("made/new", 0o755, "new\n"),
+    ];
+    let mut landed = BTreeSet::new();
+    let calls = "?mkdir mkdirat ?rename ?renameat renameat2 ?unlink unlinkat ?rmdir fsync";
+    for call in calls.split(' ') {
+        for nth in 1.. {
+            let scratch = Scratch::new("power-loss");
+            let share = &scratch.share;
+            for name in ["a", "gone", "link", "locked"] {
+                fs::write(share.join(name), "yours\n").unwrap();
+            }
+            let (run, pending) = scratch.run("notes", 1);
+            delete(share, &pending, "gone");
+            record(&pending, &base(share, "link"));
+            link(&pending, "link", "a");
+            for (path, mode, data) in files {
+                change(share, &pending, path, mode, data.as_bytes());
+            }
+            if !scratch.loses_power(&["apply", &run], call, nth, &pending.join("landed")) {
+                break;
+            }
+            let there = |(path, bits, _): &&(&str, u32, &str)| {
+                scratch.exists(path) && mode(&share.join(path)) == *bits
+            };
+            // Mode bits tell yours from the agent's, but for `a`.
+            landed.insert(files[1..].iter().filter(there).count());
+
+            // With no records left, nothing is pending.
+            let step = format!("{call} {nth}");
+            if fs::read(pending.join("records")).is_ok_and(|records| !records.is_empty()) {
+                let output = scratch.ap(&["diff", &run]);
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+                let shown = stdout(&output);
+                assert!(!shown.contains("skipped"), "{step}: {shown}");
+                assert!(!shown.contains(".ap-"), "{step}: {shown}");
+                let output = scratch.ap(&["apply", &run]);
+                assert_eq!(stdout(&output), "", "{step}");
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            }
+            assert_eq!(scratch.names(""), ["a", "link", "locked", "made"], "{step}");
+            assert_eq!(scratch.names("made"), ["new"], "{step}");
+            assert_eq!(fs::read_link(share.join("link")).unwrap(), Path::new("a"));
+            for (path, bits, data) in files {
+                assert_eq!(mode(&share.join(path)), bits, "{step}: {path}");
+                fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(scratch.read(path), data, "{step}: {path}");
+            }
+        }
+    }
+    // It lost power before, between, and after the files landed.
+    assert_eq!(landed, BTreeSet::from([0, 1, 2]));
+}
+
+/// A file you can't read, with the agent's mode and size, counts as one a
+/// stopped `ap apply` landed only if it isn't the one you had before, and
+/// you didn't change it since it landed. None of them stops the rest of
+/// the share, and neither does one of yours in place of the agent's symlink,
+/// or a pending copy that is gone.
+// spec(SHARE): So does one you can't read that took the place of what you had, with the agent's permission bits and size.
+#[test]
+fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
+    let scratch = Scratch::new("unreadable-landed");
+    let share = &scratch.share;
+    // Writes a file that you can't read, and returns it open.
+    let lock = |name: &str, data: &str| {
+        fs::write(share.join(name), data).unwrap();
+        let file = fs::File::open(share.join(name)).unwrap();
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o000)).unwrap();
+        file
+    };
+    lock("before", "yours\n");
+    lock("link", "yours\n");
+    fs::write(share.join("lost"), "yours\n").unwrap();
+    fs::create_dir(share.join("landed")).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    for name in ["before", "landed", "since"] {
+        change(share, &pending, name, 0o000, b"agent\n");
+    }
+    record(&pending, &base(share, "link"));
+    link(&pending, "link", "z");
+    change(share, &pending, "lost", 0o644, b"agent\n");
+    fs::remove_file(pending.join("tree/lost")).unwrap();
+    write(&pending, "z", 0o644, b"z\n");
+    // The stopped `ap apply` landed two of them, one in place of your
+    // directory, and you changed the other since.
+    // Held open, so that the file can't get its inode, as on ext4 (#3188).
+    let yours = fs::File::open(share.join("landed")).unwrap();
+    fs::remove_dir(share.join("landed")).unwrap();
+    lock("landed", "agent\n");
+    drop(yours);
+    let since = lock("since", "agent\n");
+    let mut journal: String = ["before", "landed", "link", "lost", "since", "z"]
+        .map(|name| format!("TEMP \"{name}\" \".ap-{name}\"\n"))
+        .concat();
+    journal += &format!("BASE \"landed\" none\n{}\n", base(share, "since"));
+    fs::write(pending.join("landed"), journal).unwrap();
+    since.set_modified(std::time::UNIX_EPOCH).unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "failed before: Permission denied (os error 13)\n",
+            "failed link: Permission denied (os error 13)\n",
+            "failed lost: No such file or directory (os error 2)\n",
+            "skipped since: it changed on your side after the agent first changed it\n",
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(scratch.read("z"), "z\n");
+}
+
+/// Only a file that a stopped `ap apply` was about to land is taken as one
+/// it landed, and not one that it left for you, though you made that the
+/// same as the agent's too.
+// spec(SHARE): A file of yours that it was about to apply, and that is the same as the agent's, counts as one it applied.
+#[test]
+fn a_file_you_made_the_agent_s_counts_as_landed_only_if_it_was_about_to() {
+    let scratch = Scratch::new("made-the-same");
+    let share = &scratch.share;
+    for name in ["about-to", "left"] {
+        fs::write(share.join(name), "old\n").unwrap();
+        // The agent's mode, whatever the umask is.
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "about-to", 0o644, b"the agent's\n");
+    change(share, &pending, "left", 0o644, b"the agent's\n");
+    fs::write(share.join("left"), "the agent's\n").unwrap();
+    scratch.killed(&["apply", &run], "renameat", 1, &[]);
+    assert_eq!(scratch.read("about-to"), "old\n");
+    fs::write(share.join("about-to"), "the agent's\n").unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(
+        stdout(&output),
+        "skipped left: it changed on your side after the agent first changed it\n"
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(scratch.read("about-to"), "the agent's\n");
+    assert_eq!(scratch.names(""), ["about-to", "left"]);
+}
+
 /// The commands that throw away the changes of the run `run` of `notes`.
 fn throwing_away(run: &str) -> [Vec<&str>; 3] {
     [
@@ -2828,7 +3026,11 @@ fn partial_copy(share: &Path, pending: &Path) {
     write(pending, "partial/file", 0o644, b"the agent's\n");
     fs::create_dir(share.join("partial")).unwrap();
     fs::write(share.join("partial/.ap-1"), "").unwrap();
-    fs::write(pending.join("landed"), "bad\nTEMP \"partial/.ap-1\"\n").unwrap();
+    fs::write(
+        pending.join("landed"),
+        "bad\nTEMP \"partial/file\" \"partial/.ap-1\"\n",
+    )
+    .unwrap();
 }
 
 // spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.

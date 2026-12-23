@@ -1360,7 +1360,10 @@ fn an_fsync_after_a_rename_that_failed_syncs_the_records() {
     fs::create_dir(&copy).unwrap();
     log.take();
     assert_eq!(guest.rename(1, b"a", 1, b"b", 0), EISDIR);
-    assert_eq!(log.take().last().unwrap(), "sync records");
+    assert!(
+        log.take()
+            .ends_with(&["sync records", "sync "].map(String::from))
+    );
     assert_eq!(records(), before);
 
     let ino = fs::metadata(dir.join("tree/a")).unwrap().ino();

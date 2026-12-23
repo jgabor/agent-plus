@@ -57,11 +57,12 @@
 //!   record before it syncs anything else. In a share of your files, a new
 //!   name waits for that too, because it is synced before the records. A
 //!   regular file that replaces a removed file doesn't, and isn't synced
-//!   before them, because the disk has a copy there either way, unless the
-//!   removed one was just renamed there. So an agent can remove or replace
-//!   many files with no sync. What the share didn't sync itself can still
-//!   reach the disk out of order, as when another process syncs the same
-//!   filesystem.
+//!   before them, because the disk has a copy there either way. One that
+//!   replaces a file just renamed there does wait, because the rename counts
+//!   only while the file it moved is there. So an agent can remove or
+//!   replace many files with no sync. What the share didn't sync itself can
+//!   still reach the disk out of order, as when another process syncs the
+//!   same filesystem.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -333,7 +334,8 @@ impl Store {
 
     /// Syncs `records`, unless nothing was recorded since it last was. The
     /// first time, it then syncs the pending directory too, which holds the
-    /// names `records` and `tree`.
+    /// names `records` and `tree`. The records go first, because those on
+    /// disk may lack a removal that an earlier server made.
     fn sync_records(&self) -> Result<(), i32> {
         let recorded = self.recorded.get();
         if self.synced.get() != recorded {

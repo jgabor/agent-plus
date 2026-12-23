@@ -2498,11 +2498,9 @@ fn antigravity_replays_offline_with_a_key_and_without_one() {
     fs::write(upstream.join("command"), "echo ok").unwrap();
     let args = ["run", "agy", "-p", "Run the tool."];
     answered(&scratch, &upstream, "agy", &args, &mut Vec::new());
-    let sessions = scratch
+    let kept = scratch
         .root
-        .join("home/.local/share/ap/state/agy/sessions/antigravity");
-    let mut sessions = fs::read_dir(sessions).unwrap().map(|kept| kept.unwrap());
-    let kept = sessions.next().unwrap().path().join("tree");
+        .join("home/.local/share/ap/state/agy/sessions/antigravity/agent/tree");
 
     // Antigravity takes no turn without a sign-in, so each run gets that
     // session while it goes on, as if it had taken the turn itself.

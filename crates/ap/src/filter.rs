@@ -138,9 +138,6 @@ impl Filter {
     /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
-        if control == C1_ST && self.is_locale_query() {
-            self.pass(out);
-        }
         self.discard();
         match control {
             C1_CSI => self.begin(State::Csi, raw),
@@ -177,7 +174,7 @@ impl Filter {
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
-            } else if self.is_locale_query() {
+            } else if self.state == State::Locale && self.held.ends_with(b"?") {
                 self.state = State::LocaleEscape;
             } else {
                 self.discard();
@@ -328,8 +325,8 @@ impl Filter {
         }
     }
 
-    /// Passes only a query, once it is whole, because more after the `?` would
-    /// make it a locale.
+    /// Passes only a query, once BEL or `ESC \` ends it, because more after the
+    /// `?` would make it a locale. mintty reads on past an 8-bit ST.
     fn locale(&mut self, byte: u8, out: &mut Vec<u8>) {
         match (self.held.last(), byte) {
             (Some(b'1'), b';') | (Some(b';'), b'?') => self.held.push(byte),
@@ -339,10 +336,6 @@ impl Filter {
             }
             _ => self.remove_from(byte, out),
         }
-    }
-
-    fn is_locale_query(&self) -> bool {
-        self.state == State::Locale && self.held.ends_with(b"?")
     }
 
     /// The Linux console ends the sequence at its seventh digit, or at the

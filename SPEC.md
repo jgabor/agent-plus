@@ -3859,9 +3859,10 @@ hold a second key. The proxy also refuses a chunked request with trailers there,
 because they can hold a key of their own. The server can get what came before
 the last chunk of such a request, but never that chunk or the trailers. Under
 Antigravity, the proxy also refuses a request to the key's host whose query has
-a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, or
-`$key`, percent-encoded or not, and even after a byte order mark, because Google
-reads a credential from each. The other harness hosts stay an exfiltration path.
+a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`,
+`$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.
+It refuses one whose name is percent-encoded, or comes after a byte order mark,
+too. The other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

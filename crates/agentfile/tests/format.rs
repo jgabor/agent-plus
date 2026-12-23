@@ -1,6 +1,6 @@
 //! The line rules of an Agentfile, from SPEC.md's Format section.
 
-use agentfile::{Error, Instruction, Phase, Text, parse};
+use agentfile::{Error, Instruction, Phase, Reserved, Text, parse};
 
 fn names(source: &str) -> Vec<(usize, String)> {
     parse(source)
@@ -352,7 +352,8 @@ fn unknown_instructions_return_structured_kind_without_ap_version() {
     assert!(!found[2].message.contains("ap "), "{}", found[2].message);
 
     // `format` preserves the same structured error kinds.
-    let fmt_errors = agentfile::format("AGENT claude\nFUTURE arg\n").unwrap_err();
+    let fmt_errors =
+        agentfile::format("AGENT claude\nFUTURE arg\n", |_, _| Reserved::default()).unwrap_err();
     assert_eq!(fmt_errors.len(), 1);
     assert_eq!(fmt_errors[0].kind, agentfile::ErrorKind::UnknownInstruction);
 }

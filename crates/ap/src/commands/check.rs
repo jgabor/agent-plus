@@ -40,7 +40,7 @@ pub fn run(args: &Args) -> u8 {
             return 1;
         }
     };
-    let formatted = match agentfile::format(&located.source) {
+    let formatted = match agentfile::format(&located.source, ap::adapter::reserved) {
         Ok(formatted) => formatted,
         Err(errors) => {
             for error in &errors {

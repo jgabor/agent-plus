@@ -4656,9 +4656,10 @@ fn the_network_rules_bind_a_server_that_the_harness_finds_in_a_project() {
         format!(r#"{{"mcpServers":{{{servers}}}}}"#),
     )
     .unwrap();
+    // The server from `MCP` has `ap` point the harness at its own file too.
     let lines = format!(
-        "SHARE ./project\nWORKDIR ~/project\nNETWORK +host.ap.internal\n\
-         NETWORK -host.ap.internal:{}\n",
+        "MCP desk http://host.ap.internal/mcp\nSHARE ./project\nWORKDIR ~/project\n\
+         NETWORK +host.ap.internal\nNETWORK -host.ap.internal:{}\n",
         shut.port
     );
     scratch.build("found", &fake(&lines));

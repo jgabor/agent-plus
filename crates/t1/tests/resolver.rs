@@ -3,9 +3,11 @@
 //! under `NETWORK -`, and looks names up from inside the guest with
 //! `ap exec`.
 //!
-//! It runs in a user and network namespace of its own, where the host has
-//! only a loopback interface, so that it can listen on the loopback's DNS
-//! port, and so that no answer can come from anywhere but `ap`.
+//! It runs in a user, network, and mount namespace of its own, where the
+//! host has only a loopback interface, and its resolver configuration names
+//! the loopback's DNS port, where the check listens. So a name that `ap`
+//! looks up through the host's resolver reaches the check on any host, and
+//! no answer can come from anywhere but `ap`.
 //!
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
@@ -70,7 +72,7 @@ fn the_guest_s_only_resolver_is_ap() {
     // The namespace can't build `ap`, so it runs this copy.
     fs::copy(guest_binary::ap(), scratch.root.join("ap")).unwrap();
     let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net"])
+        .args(["--user", "--map-root-user", "--net", "--mount"])
         .arg(env::current_exe().unwrap())
         .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
         .env(INSIDE_VARIABLE, &scratch.root)
@@ -92,6 +94,14 @@ fn inside(scratch: &Scratch) {
         .status()
         .unwrap();
     assert!(up.success(), "{up:?}");
+    let resolv = scratch.root.join("resolv.conf");
+    fs::write(&resolv, "nameserver 127.0.0.1\nnameserver ::1\n").unwrap();
+    let mounted = Command::new("mount")
+        .arg("--bind")
+        .args([resolv.as_path(), Path::new("/etc/resolv.conf")])
+        .status()
+        .unwrap();
+    assert!(mounted.success(), "{mounted:?}");
     // The host's loopback listens for DNS, on both families and both
     // transports, as a resolver on the host would.
     let udp = [
@@ -158,6 +168,12 @@ fn inside(scratch: &Scratch) {
         "{stdout}"
     );
 
+    // `ap run` looks names up on threads of its own, which `getent` doesn't
+    // wait for, so the run ends before the check reads what they asked.
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+
     // Nothing asked the host's loopback.
     let mut buffer = [0; 512];
     for socket in &udp {
@@ -174,8 +190,4 @@ fn inside(scratch: &Scratch) {
             "the host's resolver got a connection: {got:?}"
         );
     }
-
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
 }

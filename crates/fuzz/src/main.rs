@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 53] = [
+const TARGETS: [Target; 54] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -3461,6 +3461,50 @@ const TARGETS: [Target; 53] = [
             "\0",
         ],
     },
+    // The same driver with lines too long to pass on, apart from its other
+    // lines, because each takes as long as hundreds of those.
+    Target {
+        name: "pass-through-long",
+        check: |input| {
+            pass_through_input(input);
+        },
+        corpus: &[
+            // A question, and the update after it.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","title":"%"},"options":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+            ),
+            // A request whose ID and method come last, and an update.
+            r#"{"params":{"path":"/it","content":"%"},"method":"fs/write_text_file","id":2,"jsonrpc":"2.0"}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%"}}}}"#,
+            // A request whose ID leaves an answer no room.
+            r#"{"jsonrpc":"2.0","id":"%","method":"terminal/create"}"#,
+        ],
+        words: &[
+            "%",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\\"",
+            "\\u0069",
+            "null",
+            "\"id\":3,",
+            "\"id\":\"q\",",
+            "\"jsonrpc\":\"2.0\",",
+            "\"method\":\"session/request_permission\",",
+            "\"method\":\"terminal/create\",",
+            "\"result\":{}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -4775,8 +4819,9 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
 /// A line that is just `~` ends the wait for the harness's servers. Any
 /// other line that starts with `>` is a message from the host, which
 /// sends none once its input ends, and any other line is the harness's
-/// output, which comes in two parts. Returns how many messages reached the
-/// host, and whether the session failed.
+/// output, which comes in two parts, and is too long for a message if it has
+/// a `%`, as [`pass_through_long`] says. Returns how many messages reached
+/// the host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let mut lines = input.split('\n').peekable();
     let config = match lines.peek().and_then(|line| line.strip_prefix('@')) {
@@ -4806,6 +4851,10 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 passed.host_sends(message);
                 driver.host_message(message.as_bytes())
             }
+            None if line.contains('%') => {
+                pass_through_long(&mut driver, line);
+                continue;
+            }
             None => {
                 passed.harness_says(line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
@@ -4822,6 +4871,42 @@ fn pass_through_input(input: &str) -> (usize, bool) {
     }
     assert!(passed.ended || !passed.opened, "{input:?}");
     (passed.reached, passed.failed)
+}
+
+/// Gives the pass-through driver `line` from the harness, with as many
+/// spaces as a message may have bytes for its first `%`. Only the harness
+/// gets anything for it: the one answer to a request, a no to a permission
+/// request and an error to any other, unless its ID leaves an answer no
+/// room, and nothing for any other message. The driver doesn't check that
+/// all of a line this long is JSON, so one that isn't may get an answer too.
+fn pass_through_long(driver: &mut guest::session::PassThrough, line: &str) {
+    let long = line.replacen('%', &" ".repeat(acp::MAX_MESSAGE), 1);
+    let (first, second) = long.as_bytes().split_at(long.len() / 2);
+    let mut sent = driver.harness_output(first);
+    sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+    let answers: Vec<_> = (sent.iter())
+        .map(|out| match out {
+            guest::session::Out::Harness(answer) => match acp::read(answer.trim_ascii_end()) {
+                Ok(acp::Message::Response { id, result }) => (id, result.is_ok()),
+                other => panic!("the harness got {other:?} for {line:?}"),
+            },
+            other => panic!("{other:?} for {line:?}"),
+        })
+        .collect();
+    let has_room = |id: &acp::Id| match id {
+        acp::Id::String(id) => id.len() < acp::MAX_MESSAGE,
+        acp::Id::Null | acp::Id::Number(_) => true,
+    };
+    // A reader with no limit says what the line is.
+    let message = extensions::json::object(long.as_bytes(), usize::MAX).ok();
+    match message.and_then(|message| acp::Envelope::read(message).ok()) {
+        Some(acp::Envelope::Request { id, method, .. }) if has_room(&id) => {
+            let asked = method == acp::Method::RequestPermission.name();
+            assert_eq!(answers, [(id, asked)], "{line:?}");
+        }
+        Some(_) => assert_eq!(answers, [], "{line:?}"),
+        None => assert!(answers.len() <= 1, "{line:?}"),
+    }
 }
 
 /// What each side sent the pass-through driver, and what it passed on.
@@ -10511,6 +10596,17 @@ mod tests {
                 (1, false),
             ]
         );
+    }
+
+    #[test]
+    fn the_long_pass_through_corpus_reaches_the_host_only_with_the_short_update() {
+        let target = (TARGETS.iter())
+            .find(|t| t.name == "pass-through-long")
+            .unwrap();
+        let passed: Vec<_> = (target.corpus.iter())
+            .map(|input| pass_through_input(input))
+            .collect();
+        assert_eq!(passed, [(1, false), (0, false), (0, false), (0, false)]);
     }
 
     #[test]

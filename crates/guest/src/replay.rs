@@ -662,8 +662,8 @@ impl Replayer {
                 break;
             }
             match item {
-                Some(line) => out.extend(self.message(&line, emit)),
-                None => match &self.stage {
+                Ok(line) => out.extend(self.message(&line, emit)),
+                Err(_) => match &self.stage {
                     Stage::Loading { target, .. } => {
                         self.seen_updates += 1;
                         if matches!(self.mode, Mode::Replay { .. })

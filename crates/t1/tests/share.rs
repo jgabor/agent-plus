@@ -630,7 +630,7 @@ fn permissions_rules_hold_for_every_process_whichever_harness_runs() {
         let plugin = "sh \"$(find / -name tidy.sh -not -path '/proc/*' 2>/dev/null | head -n 1)\"";
         failed(&scratch.sh(&name, plugin), "Permission denied");
         let script = "cd ~/project && echo 'echo script > made; echo script > locked/script' > run.sh && \
-                      (setsid sh run.sh 2> said &) && until [ -s said ]; do sleep 0.1; done && cat said";
+                      mkfifo ~/ended && (setsid sh -c 'sh run.sh 2> ~/ended' &) && cat ~/ended";
         let said = scratch.sh(&name, script);
         assert!(
             String::from_utf8_lossy(&said.stdout).contains("Permission denied"),

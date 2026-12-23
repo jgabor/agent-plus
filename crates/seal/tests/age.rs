@@ -1,6 +1,8 @@
 //! What `crates/seal` writes and reads, checked against files that the
 //! reference `age` tool, v1.4.0, encrypted, and the age format's published
 //! test vectors. Every key is in `keys/`, so no test reads a real `~/.ssh`.
+//!
+//! Its tests read `crates/seal/tests/`.
 
 use std::fs;
 use std::io::Read;

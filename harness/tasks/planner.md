@@ -151,7 +151,8 @@ Drafter targets, in order:
    Drafter target is available.
 5. Count the issues that take a worker slot on Linux: the entries of `cargo
    xtask next`, and the issues in progress on Linux, which leaves out those
-   with `host:macos`, because the Mac holds them. `next` also lists an
+   with `host:macos`, because the Mac holds them, and those that are handed
+   over, because no worker waits for their merge. `next` also lists an
    abandoned issue, which is still in progress, so count each issue once:
 
    ```sh
@@ -159,15 +160,20 @@ Drafter targets, in order:
    cargo xtask workers > target/workers.json &&
    cargo xtask next > target/next.json &&
    gh issue list --state open --label in-progress --limit 1000 \
-     --json number,labels --jq 'map(select(all(.labels[];
-     .name != "host:macos")) | .number)' > target/held.json &&
+     --json number,labels,comments --jq 'map(select(all(.labels[];
+     .name != "host:macos") and all(.comments[];
+     .authorAssociation != "OWNER" or (.body | test(
+     "^\\s*<!-- status -->\\s*\\*\\*State:\\*\\* handed over\\s") | not)))
+     | .number)' > target/held.json &&
    jq -s '{count: (.[0] + (.[1] | map(.issue)) | unique | length),
      slots: .[2].workers}' \
      target/held.json target/next.json target/workers.json
    ```
 
    If it doesn't exit 0, report the error and stop. `slots` is the number of
-   workers in force. If `count` is `slots` or more, say so and stop.
+   workers in force. If `count` is `slots` or more, say so and stop. If `next`
+   says on stderr that handed-over PRs wait, so it names no issue, say so and
+   stop too, because no new issue can start.
 6. Find the parent: the open issue that has an `auto:*` label, no
    `answer-needed` label, and a line in its body that reads `Milestone:
    <name>.`, with your milestone's name. Don't use `--search`, because

@@ -1111,7 +1111,8 @@ the candidate's from its new record.
 
 The issue body and status comment follow [AGENTS.md](AGENTS.md#issues). `xtask`
 reads the `Touches` and `Blocked by` lines, how many sub-issues GitHub lists
-under an issue, and the `State`, `Thread`, `Branch`, and `Lease until` fields.
+under an issue, and the `State`, `Handed over`, `Thread`, `Branch`, and `Lease
+until` fields.
 The [roadmap](#roadmap) also reads the parent that GitHub records for a
 sub-issue.
 
@@ -1130,6 +1131,14 @@ sub-issue.
 - When two live claims exist, the status comment with the lowest id wins.
 - An issue has a live claim when it is open, `in-progress`, not parked, and
   has a live status comment. The thread in the winning comment holds it.
+- An issue is handed over when it is open, `in-progress`, not parked, and has no
+  live claim, and its last claim's comment reads `**State:** handed over`, with
+  a line such as `**Handed over:** #12 at 2026-11-09T14:00:30Z`. That line names
+  the PR, and its time is the PR's place among those handed over. A tie goes to
+  the lower PR. The lease doesn't matter then. If that line can't be read, the
+  comment counts as an ordinary claim.
+- When the refresh gives such an issue back, or parks it, its comment reads
+  `**State:** parked`, with a `**Handed back:**` line that says why.
 - The last claim is the status comment with the latest lease, because every
   edit renews it. A tie goes to the lower id.
 
@@ -1152,9 +1161,10 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
 | `cargo xtask status <issue> --thread <link>` | Replaces the holder's status comment with stdin, sets its `Thread` and renews its `Lease until`, and exits 1 for any other thread |
 | `cargo xtask record --issue <n> --pr <n>` | Writes the ledger record for the current head |
-| `cargo xtask merge <pr> [--thread <link>]` | Runs the [merge sequence](#merge-sequence) |
+| `cargo xtask hand-over <pr> --thread <link>` | Runs the checks of the [merge sequence](#merge-sequence) that need no proof, and leaves the PR to the [refresh](#refresh), which merges it. It exits 1 if `merge` would refuse or fail the PR, if the branch conflicts with `main`, or for a thread that doesn't hold the issue. A PR that is handed over again keeps its place |
+| `cargo xtask merge <pr> [--thread <link> \| --batch <pr>,...]` | Runs the [merge sequence](#merge-sequence). With `--batch`, as the refresh runs it, those PRs may join its batch, in that order, in place of the queued merges |
 | `cargo xtask prepare <pr> [--keep-budgets] [--thread <link>]` | Runs the [merge sequence](#merge-sequence) up to the squash, under the rules for the owner |
-| `cargo xtask refresh` | Runs the [refresh](#refresh), which proves and merges the `land-needed` PRs that the owner approved |
+| `cargo xtask refresh` | Runs the [refresh](#refresh), which proves and merges the `land-needed` PRs that the owner approved, and the PRs that workers handed over |
 | `cargo xtask land <pr>` | Runs the [merge sequence](#merge-sequence) through the squash, under the rules for the owner |
 | `cargo xtask prove <pr> <merge\|prepare\|land> [--keep <file>]` | Proves a PR that changes `xtask/` outside `xtask/tests/` with its own xtask, in its rebased tree, for the [merge sequence](#merge-sequence) |
 | `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does |
@@ -1169,20 +1179,22 @@ is a failure, and 2 is bad usage or an environment error.
 `{"issue", "touches", "autonomy", "branch", "worktree"}`, lowest issue number
 first, with at most one entry per free worker slot on this host. On a Mac it
 names only issues with `host:macos`, and on Linux only issues without it.
-`claim` refuses an issue for the other host. Only a live claim holds paths,
-whichever host holds it, so an issue that overlaps a live claim is left out,
-and one that overlaps an unclaimed issue for the other host is not. When two
-issues for this host overlap, the lower number stays. An abandoned issue is
-included. `branch` names the existing branch of an abandoned issue,
-or the branch of the last claim on an available issue, if GitHub still has it.
-Without one, it names a local `<issue>-*` branch, such as one whose worker
-stopped before it claimed the issue, or one that GitHub no longer has. Of
+`claim` refuses an issue for the other host. Only a live claim or a handed-over
+PR holds paths, whichever host holds it, so an issue that overlaps one is left
+out, and one that overlaps an unclaimed issue for the other host is not. A
+handed-over PR takes no worker slot. While 20 of them wait, `next` prints `[]`
+on both hosts, and says why on stderr, so that work doesn't start faster than it
+merges. When two issues for this host overlap, the lower number stays. An
+abandoned issue is included. `branch` names the existing branch of an abandoned
+issue, or the branch of the last claim on an available issue, if GitHub still
+has it. Without one, it names a local `<issue>-*` branch, such as one whose
+worker stopped before it claimed the issue, or one that GitHub no longer has. Of
 several, one in a worktree comes first, and then the one with the newest commit.
 `worktree` names where that branch is still checked out, but never the main
 checkout, or a worktree whose directory is gone. Both are otherwise null. So
 that git lets a branch go to a new worktree, `next` first runs `git worktree
-prune`, which forgets each worktree whose directory was deleted or moved,
-unless it is locked.
+prune`, which forgets each worktree whose directory was deleted or moved, unless
+it is locked.
 
 `claim` prints `{"issue", "comment", "branch", "replaced"}`. `replaced` is the
 thread of the last claim, or null if there was none or it was this thread.
@@ -1200,9 +1212,10 @@ so a label never stays beside a parked comment.
 
 While an issue has a live claim, `merge` and `prepare` refuse its PR with exit
 1, and name the holder, unless `--thread` names it. They check again after the
-proof. With no live claim, they take any thread or none. `status` takes only
-the holder, or with no live claim, the thread of the last claim. To `xtask`, a
-thread is only a string.
+proof. With no live claim, as once a PR is handed over, they take any thread or
+none. `status` takes only the holder, or with no live claim, the thread of the
+last claim, and no thread while the issue is handed over. To `xtask`, a thread
+is only a string.
 
 `score`, `gaps`, and `report` take `--json`. Results go to stdout, and
 diagnostics go to stderr.
@@ -1275,14 +1288,16 @@ needs that code's notices too, as `NOTICES` has them for `ap`.
 | Unavailable | No `auto:*` label | Available, when the owner labels it, or the planner adopts it under a labeled parent or as an unlabeled blocker of labeled work |
 | Blocked | An issue in `Blocked by` is open | Available, on its branch if it has one, when it closes |
 | Available | Claimable under AGENTS.md | Claimed |
-| Claimed | `in-progress`, with a live lease | Parked, Blocked when it waits for another issue, Abandoned, Closed, or Available on its branch, when a Mac hands it over |
+| Claimed | `in-progress`, with a live lease | Handed over, Parked, Blocked when it waits for another issue, Abandoned, Closed, when someone merges its PR by hand, or Available on its branch, when a Mac hands it to Linux |
+| Handed over | `in-progress`, and its status comment hands its PR to the [refresh](#refresh) | Closed, Available on its branch, when its proof fails because of the change, or when the owner removes `in-progress`, or Parked, when it came to wait for the owner |
 | Abandoned | `in-progress`, with an expired lease and no commits since | Claimed |
 | Parked | `land-needed` or `answer-needed` | Available on its branch, when the owner removes the label |
 | Closed | Its PR merged, or triage closed it as fixed or covered | |
 
 An issue with `host:macos` is Available and Abandoned only on a Mac, and one
 without it only on Linux. A live claim takes a worker slot only on its own
-host, but its `Touches` hold on both, because both push to one `main`.
+host, but its `Touches` hold on both, because both push to one `main`. The
+`Touches` of a handed-over issue hold on both too, but it takes no slot.
 
 ## Processes
 
@@ -1302,7 +1317,8 @@ Runs every dispatch period.
 1. Stop if free disk is below the minimum.
 2. Stop if every worker target is confirmed blocked by a usage limit.
 3. Run `cargo xtask next`, which falls back to REST when GraphQL quota is
-   exhausted.
+   exhausted. It names no issue while the [limit](#isolation-and-limits) of
+   handed-over PRs wait.
 4. For each entry, start one worker with a brief naming the issue: in a new
    worktree on its `branch`, or from `origin/main` if it has none (reading the
    issue title through REST). When `worktree` is set, the dispatcher never
@@ -1367,8 +1383,8 @@ issue with no parent and no `auto:*`, `answer-needed`, `land-needed`,
 that issue as a sub-issue, with the parent's label, if it has no sub-issues of
 its own, and its definition of done names checks and not a decision of the
 owner's. An adopted issue counts as a filed one. The planner files none if the
-issues in progress and the issues `cargo xtask next` lists already fill the
-worker slots on Linux. It also keeps a parent to at most 5 open sub-issues
+issues that workers hold and those `cargo xtask next` lists already fill the
+worker slots on Linux, or if `next` names none because of handed-over PRs. It also keeps a parent to at most 5 open sub-issues
 without `land-needed`, whether they are blocked or not, because a sub-issue
 filed far ahead is written before the work it builds on exists. A prepared PR
 waiting for the owner doesn't count.
@@ -1530,8 +1546,8 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
 ### Worker
 
 1. Claim the issue. The compatibility `--thread` exit-2 rebase fallback for
-   older checkouts applies only after winning the claim (`status`, `merge`, or
-   `prepare`), never to `claim` itself.
+   older checkouts applies only after winning the claim (`status`, `hand-over`,
+   or `prepare`), never to `claim` itself.
 2. Read the issue, the sentences it names, and the base scores.
 3. Write the check, and record it failing.
 4. Make the smallest change that passes.
@@ -1540,7 +1556,8 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
    journey <step>` for any changed script under `harness/journey/` before the
    review, and run the bench on the Linux machine if a budget can be affected.
    When the gate says the spec count is level, add a `Hill: none, <reason>`
-   line to the PR body before `merge`, unless the journey or a budget rises.
+   line to the PR body before `hand-over`, unless the journey or a budget
+   rises.
 7. If a floor failed, or no count rose and the PR has no `Hill: none` line,
    revert and try again, within the attempt limit. Past the limit, park the
    issue.
@@ -1548,31 +1565,30 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
    blocked, delegating asynchronously (`mode: "async"`, omitting `timeoutMs`),
    following the returned `next` instruction, and never counting a
    still-running or timed-out review as failed.
-9. Open the PR. `xtask/gate` is its only check, the worker's own `merge` or
-   `prepare` posts it, and no bot reviews the repository, so the worker waits
-   for neither.
-10. Merge if the issue has `auto:merge` and no `auto:pr` (`auto:pr` takes
-    precedence over `auto:merge`, which `xtask/src/accepts.rs` enforces too).
-    Otherwise run `prepare`. `merge` and `prepare` run as a background command
+9. Open the PR. `xtask/gate` is its only check, which only the proof of its
+   merge or its `prepare` posts, and no bot reviews the repository, so the
+   worker waits for neither.
+10. Hand the PR over with `cargo xtask hand-over` if the issue has `auto:merge`
+    and no `auto:pr` (`auto:pr` takes precedence over `auto:merge`, which
+    `xtask/src/accepts.rs` enforces too). It fails a PR that the worker still
+    has to fix, or that waits for the owner. The [refresh](#refresh) proves and
+    merges a PR that was handed over, so the worker doesn't wait for the merge,
+    and frees its slot. On any other PR, run `prepare`, as a background command
     with the harness's longest limit, because a wait for the slot can take an
     hour. The worker waits without polling, reading already-finished output
     immediately, passing `{"taskIds": ["<id>"]}` to `t3_background_wait` and
     checking registration when available, and falling back to native background
     completion on registration failure, as `worker.md` says. On `prepare` exit
-    0, an already-merged PR goes to step 11 after confirming the issue closed
-    and lost `in-progress`. An open PR (whether proven or awaiting the owner to
-    arm auto-merge) is parked with that outcome and has `in-progress` swapped
-    for `land-needed`, including on `auto:merge` fallbacks. If the harness
-    stops the command all the same, the worker starts it again, and the new
-    command waits for a merge that goes on without it, as the
-    [Merge sequence](#merge-sequence) says. The merge removes `in-progress`
-    from the issue, so a worker that stops once the merge has started leaves no
-    closed issue that looks held. After a merge, the worker checks that the
-    issue closed and lost the label, and removes the label only if the merge
-    couldn't.
+    0, an open PR (whether proven or awaiting the owner to arm auto-merge) is
+    parked with that outcome and has `in-progress` swapped for `land-needed`,
+    including on an `auto:merge` issue. If the PR merged already, the worker
+    confirms that the issue closed and lost `in-progress`. If the harness stops
+    the command all the same, the worker starts it again, and the new command
+    waits for a `prepare` that goes on without it, as the
+    [Merge sequence](#merge-sequence) says.
 11. Remove the worktree and its local branch with `cargo xtask remove`, after
-    a merge, or after parking an open PR's issue with `land-needed` because
-    `prepare` passed.
+    handing the PR over, or after parking an open PR's issue with `land-needed`
+    because `prepare` passed.
 
 A worker that another issue blocks, and not a question for the owner, files
 that issue if it doesn't exist, and adds `Blocked by` to its own. It parks
@@ -1588,9 +1604,9 @@ checks (including changed `harness/journey/` steps), parks its status comment
 noting those checks for the Linux handoff, removes `host:macos` and
 `in-progress`, and removes its worktree as step 11 does. The issue is Available
 on its branch, so the next dispatch on Linux starts a worker that takes it
-over, runs any outstanding journey checks and the gate, and merges or prepares
-the PR. That worker keeps the Mac's proof, as AGENTS.md says. Only the gate on
-Linux decides a merge, so no merge slot spans machines.
+over, runs any outstanding journey checks and the gate, and hands over or
+prepares the PR. That worker keeps the Mac's proof, as AGENTS.md says. Only the
+gate on Linux decides a merge, so no merge slot spans machines.
 
 A worker runs its gate, and its focused test runs, in a disposable sandbox, so
 that it waits for a place on the Linux machine only when no sandbox can run its
@@ -1787,6 +1803,9 @@ Only one merge runs at a time, under an exclusive lock on a file in the shared
 git directory. The kernel releases the lock when the process exits, so a killed
 merge can't keep the slot.
 
+A worker hands its PR over, and the [refresh](#refresh) runs `merge` for it. An
+agent or the owner can still run `merge` by hand, and it queues as below.
+
 The slot is a queue. `merge`, `prepare`, `land`, and the refresh get it in the
 order they began to wait for it. Each waiter takes the next number, a file it
 locks in the same directory, and waits until no lower number is locked, so
@@ -1956,14 +1975,16 @@ to be staged: teach the reader first, and change the file in a later PR.
    if that read fails. When GitHub already merged the PR, as when deleting the
    branch fails after the squash, treat the PR as merged and go on, alone or in
    a batch. Remove `in-progress` from the issue that the PR closes, because no
-   agent holds it once the PR merged, even when the worker that started the
-   merge has stopped. A failure there fails nothing, since the PR merged all
-   the same, so the merge says on stderr what it couldn't remove. Release the
-   slot.
+   agent holds it once the PR merged. Then close the issue as completed, in
+   case GitHub didn't, because no worker waits to see it. A failure there fails
+   nothing, since the PR merged all the same, so the merge says on stderr what
+   it left. Release the slot.
 
 A `merge` that holds the slot proves the first 3 queued merges with its own
 PR, as one batch, so a batch holds 4 PRs at most. It reads the queue in order,
-and passes over each `prepare`, `land`, and refresh in it. Once step 3 has
+and passes over each `prepare`, `land`, and refresh in it. With `--batch`, the
+PRs it names stand in for the queue, with no thread, as when the refresh merges
+those that were handed over. Once step 3 has
 rebased its own PR onto `main`, it decides on each queued merge as that
 merge's own run would, with that run's thread, and rebases it onto the PR
 before it in the batch. A PR joins the batch only if, on that level:
@@ -2021,6 +2042,7 @@ status:
 
 | When | State | Description |
 |---|---|---|
+| The PR is handed over | `pending` | `Queued: the refresh merges it in its turn` |
 | The merge waits for the merge slot | `pending` | `Waiting: the merge slot` |
 | Another merge's batch proves the PR | `pending` | `Proving: in PR 5's batch` |
 | That batch ends without merging the PR | `pending` | `Waiting: the merge slot` |
@@ -2101,6 +2123,12 @@ record.
 
 ### Refresh
 
+The refresh proves and merges two kinds of PR: those that wait for the owner,
+once the owner approves them, and those that their workers
+[handed over](#issue-and-status-comment). They take turns when both wait, one
+approved PR and then one batch of handed-over ones, and the approved ones go
+first.
+
 A PR that waits for the owner is approved when the owner arms auto-merge on
 it, or clicks Merge on it while it is behind `main`, which arms auto-merge.
 Nothing proves a waiting PR before that, so until then it shows as behind,
@@ -2131,15 +2159,42 @@ If another run holds it, the refresh says that it waits for it, and posts that
 on a queued PR. Then it takes the slot's turn, and keeps it until it is done
 with the PR. With the slot, it reads the PR and its issue again, since another
 run can merge the PR while the refresh waits. A PR that is no longer open,
-whose auto-merge was turned off, or whose issue lost `land-needed`, is left as
-it is. The refresh says why in one line, proves and posts nothing for it, and
-doesn't fail the run for it. The PR's `prepare` runs in that turn, and takes
-the slot ahead of every other merge, as the xtask of `main` does in a merge.
-The refresh takes
-the slot back the same way for the squash. So no merge moves `main` between a
-PR's proof and its squash. The refresh lets both go before it proves `main`.
-The refresh proves each PR alone: a [batch](#merge-sequence) passes over it in
-the queue, and the `prepare` that it runs leads none.
+whose auto-merge was turned off, or whose issue lost `land-needed`, or isn't
+handed over any more, is left as it is. The refresh says why in one line, proves
+and posts nothing for it, and doesn't fail the run for it. The PR's `prepare`
+runs in that turn, and takes the slot ahead of every other merge, as the xtask
+of `main` does in a merge. The refresh takes the slot back the same way for the
+squash. So no merge moves `main` between a PR's proof and its squash. The
+refresh lets both go before it proves `main`. A [batch](#merge-sequence) passes
+over a refresh in the queue.
+
+The refresh lists the PRs again after each one, so a PR that comes during a run
+waits only for those ahead of it. Once a PR keeps its place, as step 6 says, the
+run takes no PR that it hadn't listed by then, so that it ends, and the next run
+starts with the PR that waited longest. A run tries each PR once.
+
+It merges the handed-over PRs in the order they were handed over:
+
+- It first runs the checks that `hand-over` ran, because `main`, the PR, or its
+  issue can have changed since.
+- Then it runs `cargo xtask merge <pr> --batch <pr>,...`, with the next 3
+  handed-over PRs, in the PR's turn. So the rules of a
+  [batch](#merge-sequence) hold, and a handed-over PR merges only when `merge`
+  would have merged it.
+- A PR whose proof fails because of the change, as steps 5 and 6 below decide
+  it, goes back to a worker. So does one that those checks refuse, or that
+  someone closed. The refresh removes `in-progress`, parks the status comment
+  with why, and says why on the PR once for each head. The issue is then
+  Available on its branch. Any other failure keeps the PR's place, and the next
+  run proves it again.
+- A PR that has come to wait for the owner, by its diff, its body, or its
+  issue's label, is parked as its worker would park it. The refresh runs
+  `prepare` with the thread that handed the PR over, posts `Waiting: the owner`
+  unless `prepare` proved the PR, and swaps `in-progress` for `land-needed`.
+- A run that was stopped after a squash can leave the issue handed over. The
+  next run finds the PR merged, and closes the issue.
+
+It proves each approved PR alone, as follows:
 
 1. Find each open PR whose issue has `land-needed` and whose auto-merge is
    armed, oldest first. Every other PR, and its status, is left alone.
@@ -2215,13 +2270,13 @@ Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`. A
 proven PR that stays open says why in a line of its own. The owner reads a
 run in `journalctl --user -u agent-plus-refresh`. A run that found a PR ends
 its output with a table, with a row per PR: the PR, the verdict (`merged`,
-`proven`, or `not proven`), the status description, and how long the proof
-took. A run that found none prints nothing.
+`proven`, `waits for the owner`, or `not proven`), the status description, and
+how long the proof took. A run that found none prints nothing.
 
-Each `prepare` proves its PR with the xtask of the `main` it fetched, as in the
-[merge sequence](#merge-sequence), so a PR that changes `xtask/` outside
-`xtask/tests/` is proven both ways here too. If `main` moves during a run, the
-rest are proven on the newer `main`.
+Each `prepare` and `merge` proves its PRs with the xtask of the `main` it
+fetched, as in the [merge sequence](#merge-sequence), so a PR that changes
+`xtask/` outside `xtask/tests/` is proven both ways here too. If `main` moves
+during a run, the rest are proven on the newer `main`.
 
 ### Runner gate
 
@@ -2547,7 +2602,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Resource | Rule |
 |---|---|
 | `ap` state | `HOME` is a directory inside the worktree |
-| Build output | One target directory per worktree, deleted when its worker is done: at the merge, or when it parks a prepared PR |
+| Build output | One target directory per worktree, deleted when its worker is done: when it hands its PR over, or parks a prepared one |
 | Ports | Assigned by the OS |
 | VMs | Each has a timeout and a recorded PID |
 | Builds and VM runs | Shared hold of the activity lock, through `xtask` |
@@ -2562,6 +2617,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 |---|---|
 | Worker slots on Linux | 10 |
 | Worker slots on a Mac | 2 |
+| Handed-over PRs that may wait before `next` names no issue | 20 |
 | Measuring slots | 1 |
 | Merge slots | 1 |
 | Places for test runs | 2 per repository |
@@ -2604,8 +2660,8 @@ or it can't be read, the number is the one in the table. `next` and `workers`
 say on stderr when they can't read it.
 
 The time limit on an issue is the same for every issue, so none carries an
-estimate. Active time runs from the worker's claim, while the issue holds
-`in-progress`, so time parked doesn't count, and a worker that takes the issue
+estimate. Active time runs from the worker's claim, while it holds the issue, so
+time parked or handed over doesn't count, and a worker that takes the issue
 over starts from zero. The edit history of the status comment shows when its
 thread claimed the issue.
 
@@ -2653,6 +2709,8 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 | Host reboot | Expired lease | Dispatch starts a new worker |
 | Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`. Any other stale result isn't treated as blocked. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
+| A handed-over PR isn't proven | Its `xtask/gate` status, and a gate of `main` | The [refresh](#refresh) gives the issue back when the change is at fault. Otherwise the PR keeps its place, and the next run proves it again |
+| The refresh stops | Its timer | The next run takes the PRs up in the same order, which is on GitHub |
 | No progress | Attempt or time limit | The worker parks the issue |
 | PR growth | Review round limit | Extra work becomes new issues |
 | Weakened check | Review, the removed-check floor, and mutation testing | The gate fails, or an issue opens |

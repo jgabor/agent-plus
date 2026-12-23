@@ -2,10 +2,14 @@
 //! the arguments, and the refusals. The formatting rules themselves are the
 //! `agentfile` crate's, and its tests check them.
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use common::linted::{Scratch, lines, printed};
 
 const MESSY: &str = "agent  claude   \n\n\n\nshare\t./out rw\n";
 const TIDY: &str = "AGENT claude\n\nSHARE ./out rw\n";
@@ -172,6 +176,103 @@ fn a_file_with_errors_for_its_harness_is_not_changed() {
             assert_eq!(fs::read_to_string(&file).unwrap(), source);
             assert_eq!(names(&dir), ["Agentfile"]);
         }
+    }
+}
+
+/// The Agentfile's line that each of `errors` names.
+fn lines_of(errors: &[String]) -> Vec<usize> {
+    (errors.iter())
+        .map(|error| {
+            let rest = error.strip_prefix("Agentfile:").expect(error);
+            rest.split(':').next().unwrap().parse().expect(error)
+        })
+        .collect()
+}
+
+// spec(ap fmt): A file with errors isn't changed: `ap fmt` prints the errors and exits 1.
+#[test]
+fn a_file_with_errors_that_build_finds_in_it_is_not_changed() {
+    let scratch = Scratch::new("build-errors");
+    let file = scratch.agent().join("Agentfile");
+    // Each Agentfile, with the lines of its errors.
+    for (source, expected) in [
+        ("agent opencode\nEFFORT high\n", &[2][..]),
+        ("agent opencode\nMODEL big\n", &[2]),
+        ("agent opencode\nPERSIST sessions\n", &[2]),
+        ("agent claude\nREPO a/tools\nREPO b/tools\n", &[3]),
+        ("agent claude\nREPO a/tools/part\n", &[2]),
+        ("agent claude\nADD ./data /etc/data\n", &[2]),
+        ("agent claude\nMCP ap https://example.com/mcp\n", &[2]),
+        (
+            "agent antigravity\nMODEL gemini-3.8-flash-low\nEFFORT high\n",
+            &[3],
+        ),
+        // With errors that parsing finds.
+        (
+            "agent claude\nNOPE x\nADD ./data /etc/data\nREPO a/tools\nREPO b/tools\nMODE\n",
+            &[2, 3, 5, 6],
+        ),
+    ] {
+        fs::write(&file, source).unwrap();
+        let errors = printed(&scratch.ap(&["fmt"]), 1);
+        assert_eq!(lines_of(&errors), expected, "{source}{errors:?}");
+        for command in [&["fmt", "--check"][..], &["build"], &["lint"], &["check"]] {
+            let output = scratch.ap(command);
+            assert_eq!(printed(&output, 1), errors, "{command:?}: {source}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        assert_eq!(names(&scratch.agent()), ["Agentfile"]);
+    }
+}
+
+// spec(ap fmt): `ap fmt` reads no file but the Agentfile, so it reports no error that depends on another file.
+#[test]
+fn an_error_that_depends_on_another_file_is_not_reported() {
+    let scratch = Scratch::new("other-files");
+    scratch.write(&[
+        (
+            "Agentfile",
+            "agent claude\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n",
+        ),
+        ("Agentfile.lock", "not a lockfile\n"),
+        ("broken/SKILL.md", "# No front matter\n"),
+    ]);
+    assert_eq!(scratch.ap(&["build"]).status.code(), Some(1));
+    assert_eq!(printed(&scratch.ap(&["fmt"]), 0), Vec::<String>::new());
+    assert_eq!(
+        fs::read_to_string(scratch.agent().join("Agentfile")).unwrap(),
+        "AGENT claude\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n"
+    );
+}
+
+/// `ADD .` lands in a directory with the name of the one that the Agentfile
+/// is in, wherever a link to it or an argument is.
+#[test]
+fn the_directory_of_the_agentfile_names_the_destination_of_dot() {
+    let scratch = Scratch::new("dot");
+    let source = "agent claude\nADD .\n";
+    let reserved = scratch.root.join(".codex");
+    fs::create_dir(&reserved).unwrap();
+    fs::write(reserved.join("Agentfile"), source).unwrap();
+    std::os::unix::fs::symlink("../.codex/Agentfile", scratch.agent().join("Agentfile")).unwrap();
+    for (dir, args, shown) in [
+        (&reserved, &["fmt"][..], "Agentfile"),
+        (&reserved, &["fmt", "."], "./Agentfile"),
+        (&scratch.root, &["fmt", ".codex"], ".codex/Agentfile"),
+        (&scratch.agent(), &["fmt"], "Agentfile"),
+    ] {
+        let errors = printed(&scratch.ap_in(dir, args), 1);
+        assert_eq!(errors.len(), 1, "{args:?}: {errors:?}");
+        let start = format!("{shown}:2: the destination `/home/agent/.codex` is reserved");
+        assert!(errors[0].starts_with(&start), "{args:?}: {errors:?}");
+        for command in ["lint", "check"] {
+            let args = [&[command], &args[1..]].concat();
+            assert_eq!(lines(&scratch.ap_in(dir, &args)), errors, "{args:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(reserved.join("Agentfile")).unwrap(),
+            source
+        );
     }
 }
 

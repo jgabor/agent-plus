@@ -857,10 +857,11 @@ Formatting makes these changes:
 
 `ap fmt` never changes an argument, a quote, a text value, the content of a
 fenced block, a comment's text, or the order of lines. A file with errors
-isn't changed: `ap fmt` prints the errors and exits 1. Formatting a formatted
-file changes nothing. Errors from `ap fmt` escape control characters and
-bidirectional overrides in text that the Agentfile names, as approval prompts
-do.
+isn't changed: `ap fmt` prints the errors and exits 1. `ap fmt` reads no file
+but the Agentfile, so it reports no error that depends on another file.
+Formatting a formatted file changes nothing. Errors from `ap fmt` escape
+control characters and bidirectional overrides in text that the Agentfile
+names, as approval prompts do.
 
 ### ap lint
 

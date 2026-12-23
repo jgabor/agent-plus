@@ -1960,10 +1960,10 @@ fn changed_beneath(
 }
 
 /// Why a symlink at `path` with this target would leave the share, if it
-/// would, or could. The target is read as your host would read it once applied, and
-/// a symlink on the way, yours or the agent's, could lead anywhere. One of
-/// yours counts even where the agent changed it, because that change may
-/// be skipped.
+/// would, or could. The target is read as your host would read it once
+/// applied, and a symlink on the way, yours or the agent's, could lead
+/// anywhere. One of yours counts even where the agent changed it, because
+/// that change may be skipped.
 fn leaves(
     records: &Records,
     host: &Host,

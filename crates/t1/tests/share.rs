@@ -98,6 +98,13 @@ fn failed(output: &Output, says: &str) {
     assert!(stderr.contains(says), "{output:?}");
 }
 
+/// Stops the run `name`, which `run` holds.
+fn stop(scratch: &Scratch, run: Started, name: &str) {
+    let stopped = scratch.ap(&["stop", name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    drop(run);
+}
+
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
 // spec(SHARE): Without `<dest>`, the [mirror rule](#paths) decides the guest path.
 // spec(SHARE): In `rw` shares, the files your host acts on are read-only to the agent.
@@ -208,9 +215,7 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
         fs::read_to_string(dir.join("site/Agentfile")).unwrap(),
         "keep\n"
     );
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, name);
     let applied = scratch.ap(&["apply", name]);
     assert_eq!(applied.status.code(), Some(0), "{applied:?}");
     assert_eq!(
@@ -396,9 +401,7 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
     assert_eq!(read, "your stale.txt\n", "{ended:?}");
     assert_eq!(ended.status.code(), Some(0), "{ended:?}");
     fs::write(dir.join("both.txt"), "yours, again\n").unwrap();
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, name);
 
     let diff = scratch.ap(&["diff", name]);
     assert_eq!(diff.status.code(), Some(0), "{diff:?}");
@@ -501,9 +504,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     printed(&scratch.sh(name, "cat /srv/todo.md"), "todo\n");
     printed(&scratch.sh(name, "echo agent > src/main.rs"), "");
     printed(&scratch.sh(name, "touch /srv/notes/free"), "");
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, name);
     for (path, text) in [
         ("project/.husky/pre-commit", "hook\n"),
         ("project/src/main.rs", "agent\n"),
@@ -525,13 +526,6 @@ fn denied(scratch: &Scratch, name: &str, scripts: &[&str]) {
     for script in scripts {
         failed(&scratch.sh(name, script), "Permission denied");
     }
-}
-
-/// Stops the run `name`, which `run` holds.
-fn stop(scratch: &Scratch, run: Started, name: &str) {
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
 }
 
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
@@ -604,7 +598,7 @@ fn a_run_s_permissions_rules_hold_beside_its_persisted_sign_in() {
 }
 
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
-// spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide what comes from the image until the agent changes it.
+// spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide a file that comes from the image until the agent changes it.
 // spec(PERMISSIONS): No rule covers the files the adapter manages there, which come from the image on every run (see [PERSIST](#persist)).
 #[test]
 fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
@@ -676,7 +670,7 @@ fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
     stop(&scratch, run, &name);
 }
 
-// spec(PERMISSIONS): The rules bind what runs in the guest, not how `ap` sets the run up, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
+// spec(PERMISSIONS): In persisted state, the rules don't bind how `ap` sets the run up before the harness starts, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
 #[test]
 fn a_run_starts_with_permissions_rules_that_deny_all_its_persisted_state() {
     let scratch = scratch("permissions-closed");
@@ -718,6 +712,36 @@ fn a_run_starts_with_permissions_rules_that_deny_all_its_persisted_state() {
             );
         }
         stop(&scratch, run, &name);
+    }
+}
+
+// spec(ap trace): Where a `PERMISSIONS` rule denies reading the harness's session files, the transcript leaves out what is there, and `ap trace` says so on standard error.
+#[test]
+fn a_trace_says_that_a_permissions_rule_hid_the_run_s_sessions() {
+    let scratch = scratch("permissions-trace");
+    let session = "~/.claude/projects/-home-agent/0d95c9ee-15f1-4030-880b-c01d47f4a154.jsonl";
+    for (rule, says) in [
+        ("", false),
+        ("PERMISSIONS -read:~/.claude/projects\n", true),
+    ] {
+        scratch.build(
+            "traced",
+            &agentfile(&format!(
+                "ENV FAKE_HARNESS_SLEEP 300\nPERSIST sessions\n{rule}"
+            )),
+        );
+        let (run, _, name) = scratch.start("traced");
+        // Claude Code keeps entries of this kind for itself.
+        let line = r#"{"type":"agent-name"}"#;
+        printed(
+            &scratch.sh(&name, &format!("echo '{line}' >> {session}")),
+            "",
+        );
+        stop(&scratch, run, &name);
+        let trace = scratch.ap(&["trace", &name]);
+        assert_eq!(trace.status.code(), Some(0), "{trace:?}");
+        let stderr = String::from_utf8_lossy(&trace.stderr);
+        assert_eq!(stderr.contains("leaves out something"), says, "{trace:?}");
     }
 }
 
@@ -802,9 +826,7 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     assert_eq!(yours("change.txt").as_deref(), Some("change\n"));
     assert_eq!(yours("gone.txt").as_deref(), Some("gone\n"));
     assert_eq!(yours("new.txt"), None);
-    let stopped = scratch.ap(&["stop", first]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, first);
 
     // The changes outlast the run.
     let diff = scratch.ap(&["diff", first]);
@@ -821,9 +843,7 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
         &scratch.sh(&second, "cd ~/project && cat change.txt && ls"),
         "change\nchange.txt\ngone.txt\nkeep.txt\n",
     );
-    let stopped = scratch.ap(&["stop", &second]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, &second);
 
     // By the agent's name, `ap diff` finds the one run with changes.
     let by_agent = scratch.ap(&["diff", "cow"]);
@@ -882,9 +902,7 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
     printed(&scratch.sh(&name, "ls -A ~/work"), "");
     // Your directory stays as it was.
     assert!(!project.join("new.txt").exists());
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, &name);
 
     let diff = scratch.ap(&["diff", &name]);
     assert_eq!(diff.status.code(), Some(0), "{diff:?}");
@@ -898,9 +916,7 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
         "/home/agent/work",
         "{report}"
     );
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, &name);
 }
 
 /// Runs `git` in `dir` with none of your configuration, and returns what it
@@ -978,9 +994,7 @@ fn a_linked_worktree_gets_files_and_the_main_working_tree_a_branch() {
         ),
         "",
     );
-    let stopped = scratch.ap(&["stop", name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    drop(run);
+    stop(&scratch, run, name);
 
     let applied = (scratch.command(&["apply", name]))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())

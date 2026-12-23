@@ -1244,6 +1244,9 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   so on standard error and exits 1.
 - Where the adapter's reader left out something that the harness kept,
   because it doesn't know what it is, `ap trace` says so on standard error.
+- Where a `PERMISSIONS` rule denies reading the harness's session files, the
+  transcript leaves out what is there, and `ap trace` says so on standard
+  error.
 
 A run's transcript holds its turns as the Agent Client Protocol's (ACP)
 messages, as a session of [`ap api`](#ap-api) has them.
@@ -1690,6 +1693,9 @@ it, and stay commands.
   the harness starts in that share.
 - A `cwd` inside a directory that the Agentfile shares is shared already, and
   the harness starts at its place in the innermost such share.
+- Wherever a session's `cwd` moves the working directory, a relative
+  `PERMISSIONS` rule applies in both places, as with `ap run --share` (see
+  [PERMISSIONS](#permissions)).
 - `ap/share` set to false in the `_meta` of `session/new` leaves `cwd`
   unshared, and then the Agentfile's shares alone decide, as with `ap run`
   and no `--share`.
@@ -3675,12 +3681,13 @@ PERMISSIONS -read:.env
   and persisted state holds none of your files, so it adds nothing to the
   rule. A `+` rule doesn't follow symlinks, so a symlink the agent made
   can't widen what it allows.
-- In persisted state, a `-read` rule doesn't hide what comes from the image
-  until the agent changes it. No rule covers the files the adapter manages
-  there, which come from the image on every run (see [PERSIST](#persist)).
-- The rules bind what runs in the guest, not how `ap` sets the run up, so a
-  rule that stops the harness from writing its own state doesn't stop the
-  run from starting.
+- In persisted state, a `-read` rule doesn't hide a file that comes from the
+  image until the agent changes it. No rule covers the files the adapter
+  manages there, which come from the image on every run (see
+  [PERSIST](#persist)).
+- In persisted state, the rules don't bind how `ap` sets the run up before
+  the harness starts, so a rule that stops the harness from writing its own
+  state doesn't stop the run from starting.
 - Paths in a share match the way your host's filesystem does, so on macOS,
   `-read:.env` also covers `.ENV`.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make

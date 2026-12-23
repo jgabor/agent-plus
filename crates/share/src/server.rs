@@ -380,7 +380,8 @@ struct Request<'a> {
     opcode: u32,
     unique: u64,
     node: u64,
-    /// The guest's process that asks, or 0 when the kernel does.
+    /// The guest's thread that asks, or 0 for a request with none, such as
+    /// a `FORGET`.
     pid: u32,
     body: &'a [u8],
 }

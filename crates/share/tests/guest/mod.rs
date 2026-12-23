@@ -182,7 +182,7 @@ fn writable(path: &Path) {
 pub struct Guest {
     pub relay: Relay,
     pub unique: u64,
-    /// The process in the guest that asks, or 0 for its kernel.
+    /// The thread in the guest that asks, or 0 for a request with none.
     pub pid: u32,
     pub server: Option<JoinHandle<()>>,
 }

@@ -812,7 +812,7 @@ fn a_node_that_overlayfs_moves_has_the_rules_of_its_new_path() {
     assert_eq!(overlay.guest.walk("work/#3").unwrap(), old);
 }
 
-// spec(PERMISSIONS): The rules bind what runs in the guest, not how `ap` sets the run up, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
+// spec(PERMISSIONS): In persisted state, the rules don't bind how `ap` sets the run up before the harness starts, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
 #[test]
 fn no_rule_binds_the_init_in_kept_state_until_another_process_asks() {
     let dir = state("permissions-init");
@@ -834,7 +834,7 @@ fn no_rule_binds_the_init_in_kept_state_until_another_process_asks() {
     assert_eq!(mkdir(&mut guest, 1, 0, b"set-up"), 0);
     // Your own files are never the init's to change.
     assert_eq!(mkdir(&mut guest, 1, 1, b"set-up"), EACCES);
-    // The kernel's own requests name no process, and end nothing.
+    // A request that names no process ends nothing.
     assert_eq!(mkdir(&mut guest, 0, 0, b"kernel"), EACCES);
     assert_eq!(mkdir(&mut guest, 1, 0, b"more"), 0);
     // Another process, in any share, ends it for good.

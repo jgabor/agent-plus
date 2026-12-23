@@ -373,9 +373,14 @@ impl Follower {
                 self.left = self.left.saturating_sub(PART as u64);
                 Followed::new(0, reader(name_of(path), self.format))
             });
-            // A file that is gone, or can't be read, has no more turns.
-            if let Ok(opened) = opened {
-                file.read(opened, &mut self.left, &mut self.next_id, taker)?;
+            match opened {
+                Ok(opened) => file.read(opened, &mut self.left, &mut self.next_id, taker)?,
+                // A `PERMISSIONS` rule denies it to every process here.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    taker.left_out()?;
+                }
+                // A file that is gone has no more turns.
+                Err(_) => {}
             }
             if self.left == 0 {
                 taker.left_out()?;

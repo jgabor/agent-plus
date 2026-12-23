@@ -19,7 +19,9 @@
 //! file renamed or linked, or the path made. So a file can't leave its rule
 //! behind, and no other file can take its place. Whatever a rename moves,
 //! then, the rules allow everything at its old path and at its new one, so
-//! a node can keep the path it was given.
+//! a node can keep the path it was given. The guest looks each name up
+//! again before it uses it, so one that its init moved while no rule bound
+//! it gets its new path then.
 //!
 //! In a [`Mode::Overlay`](crate::Mode::Overlay) share, the guest's overlayfs
 //! makes what it adds to its upper layer in a directory of its own, and

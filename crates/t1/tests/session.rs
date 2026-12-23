@@ -515,6 +515,35 @@ fn a_session_in_a_directory_that_the_agentfile_shares_starts_in_that_share() {
     assert_eq!(unshared.status.code(), Some(0), "{unshared:?}");
 }
 
+// spec(Sessions): Wherever a session's `cwd` moves the working directory, a relative `PERMISSIONS` rule applies in both places, as with `ap run --share` (see [PERMISSIONS](#permissions)).
+#[test]
+fn a_session_applies_a_relative_permissions_rule_where_it_starts_and_where_the_agentfile_does() {
+    let scratch = scratch("ruled");
+    let project = scratch.root.join("project");
+    let inside = project.join("src");
+    let elsewhere = scratch.root.join("elsewhere");
+    for dir in [&project, &inside, &elsewhere] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(".env"), "secret\n").unwrap();
+    }
+    scratch.build(
+        "ruled",
+        "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE ../project /work rw\nPERMISSIONS -read:.env\n",
+    );
+    let mut client = Client::start(&scratch);
+    for (cwd, starts) in [
+        (&inside, "/work/src"),
+        (&elsewhere, "/home/agent/elsewhere"),
+    ] {
+        let session = client.session("ruled", cwd);
+        for denied in [format!("{starts}/.env"), "/work/.env".to_owned()] {
+            let read = scratch.ap(&["exec", &session, "cat", &denied]);
+            let stderr = String::from_utf8_lossy(&read.stderr);
+            assert!(stderr.contains("Permission denied"), "{denied}: {read:?}");
+        }
+    }
+}
+
 /// An agent on the fake harness that shares `data`, a directory in its build
 /// context, which reaches nothing that a session's rules don't allow.
 const SHARING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE data /data\n";

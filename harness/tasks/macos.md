@@ -33,6 +33,8 @@ result from that run. Never run them again.
    rm -rf target/debug && mkdir -p target
    ```
 
+   If it fails, reply with its error and stop. File nothing.
+
    Then start this as a background command, with an outer command timeout of at
    least 3660000 milliseconds (at least 60 seconds past Perl's 3600-second
    alarm), or no timeout, if the harness takes a command timeout. The `perl`

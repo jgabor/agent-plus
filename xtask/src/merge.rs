@@ -148,6 +148,8 @@ pub enum Checked {
     Owner(String),
     /// `merge` would prove it, at this head.
     Goes(String),
+    /// As `Goes`, but only if the rebase drops what conflicts with `main`.
+    Conflicts(String),
 }
 
 /// Runs the checks of `merge` that need no proof, and so no slot. It writes
@@ -177,9 +179,7 @@ pub fn check(root: &Path, gh: &Gh, number: u64, thread: Option<&str>) -> Result<
             Checked::Owner(format!("merging it accepts {}", waiting.join("; ")))
         }
         Before::Fails { failed, .. } => Checked::Fails(failing(&failed)),
-        Before::Conflicts => {
-            Checked::Fails("the branch conflicts with `main`. Rebase it, and push it".to_string())
-        }
+        Before::Conflicts => Checked::Conflicts(fetched.branch.clone()),
         Before::Goes { .. } => Checked::Goes(fetched.branch.clone()),
     })
 }
@@ -200,6 +200,9 @@ pub fn hand_over(pr: &str, thread: &str) -> Result<Verdict, Problem> {
     let head = match check(&root, &gh, number, Some(thread))? {
         Checked::Merged => return refused(&format!("PR {number} is merged already")),
         Checked::Fails(why) | Checked::Owner(why) => return refused(&why),
+        Checked::Conflicts(_) => {
+            return refused("the branch conflicts with `main`. Rebase it, and push it");
+        }
         Checked::Goes(head) => head,
     };
     let [issue] = gh.pull_request(number)?.closing_issues[..] else {

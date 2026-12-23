@@ -45,8 +45,8 @@ pub fn run() -> Result<Verdict, Problem> {
         main_proof: None,
     };
     let mut handed_first = false;
+    refresh.relisted(&waiting);
     loop {
-        refresh.forget(&waiting);
         waiting.retain(|one| refresh.takes(one.number()));
         let mut order = in_turns(waiting, handed_first);
         refresh.announce(&mut order);
@@ -59,7 +59,10 @@ pub fn run() -> Result<Verdict, Problem> {
         // Read again, so that a PR which comes during the run waits only for
         // those ahead of it.
         waiting = match list(&gh) {
-            Ok(waiting) => waiting,
+            Ok(waiting) => {
+                refresh.relisted(&waiting);
+                waiting
+            }
             Err(Problem(message)) => {
                 eprintln!("refresh: the run goes on with the PRs it listed before: {message}");
                 order
@@ -182,14 +185,39 @@ struct Ended {
     ceilings: u64,
 }
 
+impl Ended {
+    /// Whether the proof was stopped before it said what it found.
+    fn stopped(&self) -> bool {
+        match &self.result {
+            Ok(Some((state, said))) if state == "failure" => {
+                [merge::STOPPED_AT_THE_TIMEOUT, STOPPED_BY_AN_ERROR].contains(&said.as_str())
+            }
+            Ok(Some((state, _))) => state != "success",
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+}
+
 impl Refresh<'_> {
     /// Forgets each PR that isn't in a new list. One that comes back, as when
-    /// a worker fixed it and handed it over again, then gets a turn again.
-    fn forget(&mut self, waiting: &[Waiting]) {
+    /// a worker fixed it and handed it over again, then gets a turn again. One
+    /// that had its turn and still waits keeps its place for the next run.
+    fn relisted(&mut self, waiting: &[Waiting]) {
         let listed: BTreeSet<u64> = waiting.iter().map(Waiting::number).collect();
         self.seen.retain(|number| listed.contains(number));
         self.done.retain(|number| listed.contains(number));
         self.queued.retain(|number, _| listed.contains(number));
+        self.kept |= waiting.iter().any(|one| {
+            let number = one.number();
+            let row = self.rows.iter().rfind(|row| row.number == number);
+            // GitHub can still list a PR that merged. One that is handed over
+            // and isn't open waits for the end of its hand-over.
+            self.done.contains(&number)
+                && row.is_some_and(|row| {
+                    row.verdict != MERGED || matches!(one, Waiting::HandedOver(_, None))
+                })
+        });
     }
 
     fn takes(&self, number: u64) -> bool {
@@ -382,7 +410,18 @@ impl Refresh<'_> {
                 return Ok(());
             }
         };
-        self.forget(&waiting);
+        if !waiting
+            .iter()
+            .any(|one| matches!(one, Waiting::HandedOver(now, _) if now == handed))
+        {
+            // If it was handed over again, it has another place.
+            self.done.remove(&number);
+            println!(
+                "refresh: PR {number} is left as it is, because this hand-over of it was taken back"
+            );
+            return Ok(());
+        }
+        self.relisted(&waiting);
         let mut pr = None;
         let mut batch = Vec::new();
         for one in &waiting {
@@ -397,18 +436,9 @@ impl Refresh<'_> {
             }
         }
         batch.truncate(merge::JOINING);
-        let pr = match pr {
-            Some(Some(pr)) => pr,
-            Some(None) => {
-                drop((slot, turn));
-                return self.take_closed(handed, row);
-            }
-            None => {
-                println!(
-                    "refresh: PR {number} is left as it is, because its issue isn't handed over any more"
-                );
-                return Ok(());
-            }
+        let Some(pr) = pr.flatten() else {
+            drop((slot, turn));
+            return self.take_closed(handed, row);
         };
         let checked = if pr.closing_issues.contains(&handed.issue) {
             merge::check(self.root, self.gh, number, None)
@@ -417,7 +447,8 @@ impl Refresh<'_> {
             Ok(Checked::Fails(why))
         };
         let seen = match checked {
-            Ok(Checked::Goes(head)) => head,
+            // `merge` rebases it, which can drop what `main` has already.
+            Ok(Checked::Goes(head) | Checked::Conflicts(head)) => head,
             Ok(Checked::Owner(why)) => {
                 drop(slot);
                 return self.park(handed, pr, &why, &turn, row);
@@ -450,11 +481,19 @@ impl Refresh<'_> {
             args.extend(["--batch".to_string(), batch.join(",")]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let passed = self.prove(&args, number, &turn, row)?;
+        let mut passed = self.prove(&args, number, &turn, row)?;
+        let mut ended = self.ended(pr, seen, ceilings);
+        if !passed && !batch.is_empty() && ended.stopped() {
+            // Only a proof that ends splits its batch, so this one says
+            // nothing about which PR stopped it.
+            println!("refresh: the batch of PR {number} was stopped, so the PR is proven alone");
+            let (alone, ceilings) = (number.to_string(), limit::ceilings_reached());
+            passed = self.prove(&["merge", &alone, "--batch", &alone], number, &turn, row)?;
+            ended = self.ended(pr, ended.head, ceilings);
+        }
         // Nothing after this merges.
         drop(turn);
         let merged = passed || self.gh.armed(number).is_ok_and(|now| now.state == "MERGED");
-        let ended = self.ended(pr, seen, ceilings);
         if let Ok(Some((_, said))) = &ended.result {
             row.said.clone_from(said);
         }
@@ -491,10 +530,17 @@ impl Refresh<'_> {
     fn take_closed(&mut self, handed: &HandOver, row: &mut Row) -> Result<(), Problem> {
         let number = handed.pr;
         match self.gh.armed(number) {
-            Ok(now) if now.state == "MERGED" => {
-                row.verdict = MERGED;
-                merge::release(self.gh, "refresh", number, handed.issue);
-            }
+            Ok(now) if now.state == "MERGED" => match self.gh.pull_request(number) {
+                Ok(pr) if pr.closing_issues.contains(&handed.issue) => {
+                    row.verdict = MERGED;
+                    merge::release(self.gh, "refresh", number, handed.issue);
+                }
+                Ok(_) => {
+                    let why = format!("it merged, but it doesn't close #{}", handed.issue);
+                    self.give_back(handed, &now.head, &why);
+                }
+                Err(Problem(message)) => self.stopped(row, message),
+            },
             Ok(now) if now.state == "CLOSED" => {
                 row.said = "Closed".to_string();
                 self.give_back(handed, &now.head, "it was closed");
@@ -588,7 +634,7 @@ impl Refresh<'_> {
         );
         let started = Instant::now();
         let passed = in_turn(self.root, args, turn);
-        row.took = Some(started.elapsed());
+        row.took = Some(row.took.unwrap_or_default() + started.elapsed());
         passed
     }
 
@@ -626,7 +672,6 @@ impl Refresh<'_> {
         };
         row.said.clone_from(&why);
         if why == merge::MAIN_MOVED {
-            self.kept = true;
             println!(
                 "refresh: `main` moved during the proof of PR {number}, so the next run proves it again"
             );
@@ -658,7 +703,6 @@ impl Refresh<'_> {
             let root = self.root;
             let main = self.main_proof.get_or_insert_with(|| prove_main(root));
             if main.is_err() {
-                self.kept = true;
                 println!(
                     "refresh: PR {number} keeps {place}, because `main` can't be proven on this machine either"
                 );
@@ -670,7 +714,6 @@ impl Refresh<'_> {
 
     fn keeps(&mut self, number: u64, place: &str, because: &str) -> Option<String> {
         self.verdict = Verdict::Fail;
-        self.kept = true;
         println!(
             "refresh: PR {number} keeps {place}, because {because}, so the next run proves it again"
         );
@@ -682,7 +725,6 @@ impl Refresh<'_> {
         eprintln!("refresh: PR {}: {message}", row.number);
         row.said = message;
         self.verdict = Verdict::Fail;
-        self.kept = true;
     }
 }
 
@@ -821,6 +863,7 @@ fn say_once(gh: &Gh, number: u64, head: &str, text: &str) -> Result<(), Problem>
 }
 
 const NOT_PROVEN: &str = "Not proven";
+const STOPPED_BY_AN_ERROR: &str = "Stopped by an error";
 /// What a PR that a refresh parked for the owner shows until it is proven.
 const OWNER_WAIT: &str = "Waiting: the owner";
 /// What a handed-over PR keeps when the next run proves it again.
@@ -869,7 +912,7 @@ fn read_result_with(
 fn machine_could_cause(why: &str) -> bool {
     why.starts_with("Failed: ")
         || why.starts_with("Failed in its own xtask: ")
-        || why == "Stopped by an error"
+        || why == STOPPED_BY_AN_ERROR
         || why == merge::STOPPED_AT_THE_TIMEOUT
         || why == NOT_PROVEN
 }

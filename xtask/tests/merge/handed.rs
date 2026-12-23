@@ -428,6 +428,59 @@ fn a_merge_that_waits_behind_the_refresh_joins_its_batch() {
     assert_eq!(repo.proofs(&refresh), 1, "{}", repo.calls());
 }
 
+/// A proof that is killed splits no batch, so the first PR is proven alone
+/// before anything is taken as its fault.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_batch_whose_proof_is_stopped_blames_no_pr() {
+    let repo = Repo::new("handed-stopped");
+    let ten = repo.passing(10, "8-y", 8);
+    repo.waits(&[NINE, ten], &[]);
+    let before = repo.main();
+    let output = repo.refreshed("cargo fmt --all", "kill -9 \"$PPID\"; exit 9");
+    assert_code(&output, 0);
+    let alone = "refresh: the batch of PR 9 was stopped, so the PR is proven alone";
+    assert!(stdout(&output).contains(alone), "{}", stdout(&output));
+    assert_eq!(repo.squashed(&before), [9, 10]);
+    assert_eq!(mains(&output), 0);
+    assert_eq!(repo.proofs(&output), 3, "{}", repo.calls());
+}
+
+/// PR 9's issue refuses to lose its label, so the PR still waits. A PR that
+/// comes later isn't taken before it, so that the run ends.
+#[test]
+fn a_run_whose_hand_back_failed_takes_no_later_pr() {
+    let repo = Repo::new("handed-back-keeps");
+    let ten = repo.passing(10, "8-y", 8);
+    repo.waits(&[NINE], &[]);
+    repo.waits_in("-later", &[NINE, ten], &[]);
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    fs::write(repo.bin.join("refuse-label-7"), "").unwrap();
+    let output = repo.refreshed("labels/in-progress", &repo.lists("-later"));
+    assert_code(&output, 1);
+    assert_eq!(repo.proofs(&output), 0);
+    assert_keeps_its_place(&repo, ten);
+}
+
+/// PR 9 is handed over again while the run waits for the slot with it, so it
+/// goes after PR 10 now, in the same run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_handed_over_again_before_the_slot_is_free_gets_its_new_turn() {
+    let repo = Repo::new("handed-moved");
+    let ten = repo.passing(10, "8-y", 8);
+    repo.waits(&[NINE, ten], &[]);
+    let issue = repo.bin.join("issue-7.json");
+    let again = format!("sed -i 's/00:00:00Z/00:00:09Z/' '{}'", issue.display());
+    let before = repo.main();
+    let output = repo.refreshed("state=pending", &again);
+    assert_code(&output, 0);
+    assert_eq!(repo.squashed(&before), [10, 9]);
+}
+
 /// The next run starts with a PR that keeps its place, so this one takes no
 /// PR that came after it, which would then go first.
 #[cfg(target_os = "linux")]
@@ -653,7 +706,7 @@ fn a_pr_whose_issue_is_not_handed_over_any_more_is_left_as_it_is() {
     // It posts the PR's place after it lists it, and before its turn.
     let output = repo.refreshed("state=pending", &back);
     assert_code(&output, 0);
-    let left = "refresh: PR 9 is left as it is, because its issue isn't handed over any more";
+    let left = "refresh: PR 9 is left as it is, because this hand-over of it was taken back";
     assert!(stdout(&output).contains(left), "{}", stdout(&output));
     assert_keeps_its_place(&repo, NINE);
     assert_eq!(repo.proofs(&output), 0);

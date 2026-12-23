@@ -2171,10 +2171,11 @@ over a refresh in the queue.
 
 The refresh lists the PRs again after each one, so a PR that comes during a run
 waits only for those ahead of it, and a run goes on for as long as PRs come. If
-it can't list them, it goes on with the PRs it knows. Once a PR keeps its place,
-as step 6 says, the run takes no PR that it hadn't listed by then, so that it
-ends, and the next run starts with the PR that waited longest. A run tries each
-PR once, unless the PR went back, or was parked, and came to wait again.
+it can't list them, it goes on with the PRs it knows. Once a PR had its turn and
+still waits, as when it keeps its place by step 6, the run takes no PR that it
+hadn't listed by then, so that it ends, and the next run starts with the PR that
+waited longest. A run tries each PR once, unless the PR stopped waiting, and
+then came to wait again.
 
 It merges the handed-over PRs in the order they were handed over:
 
@@ -2188,6 +2189,9 @@ It merges the handed-over PRs in the order they were handed over:
   `--batch`, so that queued merges can join. So the rules of a
   [batch](#merge-sequence) hold, and a handed-over PR merges only when `merge`
   would have merged it.
+- If the proof of a batch is stopped, as at the timeout, before it can split the
+  batch, the refresh proves the first PR alone in the same turn, because any of
+  them can be at fault.
 - A PR whose proof fails because of the change, as steps 5 and 6 below decide
   it, goes back to a worker. So does one that those checks refuse, that no
   longer closes the issue that handed it over, or that someone closed. The

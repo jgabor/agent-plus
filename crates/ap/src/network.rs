@@ -587,7 +587,7 @@ mod tests {
     }
 
     /// The injection is far larger than a socket's buffer, so the send waits
-    /// for a process that never reads them.
+    /// for a process that never reads it.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_that_exits_before_the_secrets_fails_the_start() {

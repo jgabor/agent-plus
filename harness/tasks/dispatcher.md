@@ -180,8 +180,10 @@ quota there.
    - Otherwise, if `branch` is set and `git rev-parse -q --verify
      refs/heads/<branch>` finds it, first check `git worktree list
      --porcelain` for `branch refs/heads/<branch>`. If it is already
-     registered (such as a stale or prunable registration), report the stale
-     registration without deleting it and skip the entry. Otherwise sync
+     registered (such as in the main checkout, or by a locked worktree whose
+     directory is gone), report that registration without deleting it and
+     skip the entry. `cargo xtask next` has already pruned any other
+     worktree whose directory was deleted. Otherwise sync
      `<branch>` against `origin/<branch>` as above. Pick an unused path next
      to this checkout: start with `../<dir>` (where `<dir>` is `<branch>`
      with any `/` replaced by `-`), and append `-2`, `-3`, and so on until

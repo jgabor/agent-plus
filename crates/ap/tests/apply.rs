@@ -2624,7 +2624,9 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
             "pending".to_owned()
         } else if path.starts_with(pending.join("tree")) {
             "the pending tree".to_owned()
-        } else if path.parent() == Some(pending) && (verb == "rename" || path.ends_with("landed")) {
+        } else if path.parent() == Some(pending)
+            && (verb == "rename" || verb == "sync" && path.ends_with("landed"))
+        {
             format!("pending {}", path.file_name()?.display())
         } else if path == share {
             "the share".to_owned()

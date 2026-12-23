@@ -142,7 +142,8 @@ export default {
       if (!active || id !== sessionID) return
       active = false
       const its = await session.get({ sessionID })
-      const named = its.model ?? (await agent.get({ agentID: its.agent })).data.model
+      const own = !its.model && its.agent && (await agent.get({ agentID: its.agent })).data
+      const named = its.model ?? own?.model
       const offered = (await model.list()).data.find(
         (one) => one.providerID === named?.providerID && one.id === named?.id,
       )
@@ -197,7 +198,8 @@ export default {
 /// A server slash command runs as a command, and an unavailable variant is
 /// cleared on the session before the turn, as OpenCode's interface does. A
 /// session with no model of its own gets its agent's from OpenCode, so the
-/// variant can be that one's.
+/// variant can be that one's. A session that a headless run made can lack an
+/// agent too.
 pub fn session_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     let file = json::string(PROMPT_SESSION);

@@ -64,7 +64,9 @@ fn build_with_provider(scratch: &Scratch, port: u16, provider: &str, lines: &str
 /// `prompt` as a message, and its tools, as it does for a turn but not for a
 /// session's title. Each of them holds `system` too.
 fn turns(upstream: &Path, prompt: &str, system: &str) -> Vec<(String, Option<String>)> {
-    let text = format!("\"text\":{}", json::string(prompt));
+    // OpenCode writes a line end in JSON as `\n`.
+    let text = json::string(prompt).replace("\\u000a", "\\n");
+    let text = format!("\"text\":{text}");
     (requests(upstream).iter())
         .filter(|request| request.contains(&text))
         .filter_map(|request| {
@@ -397,7 +399,8 @@ fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() 
         port,
         "fake",
         "ADD ./wait.js ~/.opencode/plugins/wait.js\n\
-         ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n\
+         ADD ./own.md ~/.opencode/commands/own.md\n\
+         MODEL fake/fake#no-such-variant\n\
          ENV ANTHROPIC_API_KEY made-up\n",
     );
     for (prompt, expected) in [("/own", "the command's own words"), ("/exit", "/exit")] {

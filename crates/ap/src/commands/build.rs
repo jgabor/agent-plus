@@ -1974,7 +1974,9 @@ fn plan(
                 let Some(host) = resolved.read(path, line) else {
                     continue;
                 };
-                match host.and_then(|host| source::Local::read(&host, resolved.limit())) {
+                match host
+                    .and_then(|host| source::Local::read(&host, repo.history, resolved.limit()))
+                {
                     Ok((local, head)) => Some((Upstream::Local(local), head)),
                     Err(error) => {
                         if !resolved.past_size(line, &error) {

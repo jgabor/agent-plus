@@ -83,6 +83,15 @@ const MAX_DEPTH: usize = 2048;
 /// local `REPO`, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
 
+/// The most bytes of objects that a local `REPO` may take to read, 256 GiB,
+/// as [`Repository::with_total`] counts them. The history of this repository,
+/// with 21,569 objects in one pack in December 2026, takes under 8 GiB.
+const MAX_READ: u64 = 256 << 30;
+
+/// The least that an object takes in a clone: 28 bytes in the pack's index,
+/// and in the pack a byte before a zlib stream, which is at least 8.
+const LEAST_OBJECT: u64 = 28 + 1 + 8;
+
 /// A block of a layer, where each file, directory, and symlink takes whole
 /// blocks of its own.
 const BLOCK: u64 = 4096;
@@ -627,20 +636,39 @@ pub struct Local {
     dir: Arc<fs::File>,
     /// Where its git directory is: `.git`, or nothing for a bare repository.
     git: &'static str,
+    /// For a clone with its history, the commits whose parents the
+    /// repository leaves out itself.
+    shallow: Option<BTreeSet<Id>>,
 }
 
 impl Local {
     /// The repository at `host`, and what its `HEAD` names: the commit, and
     /// the branch unless it is detached. A path that isn't the top of a
     /// repository is an error, and so is a repository whose git directory is
-    /// elsewhere. No file longer than `limit` is read when it is set, and one
-    /// that is fails with [`crate::add::past_size`].
-    pub fn read(host: &HostPath, limit: Option<usize>) -> io::Result<(Local, Resolved)> {
+    /// elsewhere, or that isn't a SHA-1 one. `history` says whether the clone
+    /// has its history. No file longer than `limit` is read when it is set,
+    /// and one that is fails with [`crate::add::past_size`].
+    pub fn read(
+        host: &HostPath,
+        history: bool,
+        limit: Option<usize>,
+    ) -> io::Result<(Local, Resolved)> {
         let (path, dir) = (host.path().to_path_buf(), Arc::new(host.open()?));
         let shown = path.to_string_lossy().into_owned();
-        Local::open(path, dir)
-            .and_then(|local| local.head(limit).map(|head| (local, head)))
-            .map_err(|error| crate::add::about(&shown, error))
+        let read = || {
+            let mut local = Local::open(path, dir)?;
+            let head = (local.head(limit)).map_err(|error| match local.is_sha256() {
+                true => io::Error::other(
+                    "its object format is SHA-256, and `REPO` clones only a SHA-1 repository",
+                ),
+                false => error,
+            })?;
+            if history {
+                local.shallow = Some(local.boundary(limit)?);
+            }
+            Ok((local, head))
+        };
+        read().map_err(|error| crate::add::about(&shown, error))
     }
 
     fn open(path: PathBuf, dir: Arc<fs::File>) -> io::Result<Local> {
@@ -660,7 +688,12 @@ impl Local {
                 Err(error) => return Err(error),
             },
         };
-        let local = Local { path, dir, git };
+        let local = Local {
+            path,
+            dir,
+            git,
+            shallow: None,
+        };
         let git_dir = local.git_dir();
         for needed in ["objects", "refs"] {
             match git::Reader::names(&local, &git_dir.join(needed)) {
@@ -697,10 +730,12 @@ impl Local {
         self.path.join(self.git)
     }
 
-    /// Its refs and objects, none larger than `limit`.
+    /// Its refs and objects, none larger than `limit`, and no more than
+    /// [`MAX_READ`] in all.
     fn repository(&self, limit: usize) -> Repository {
         Repository::at(self.git_dir())
             .with_limit(limit)
+            .with_total(MAX_READ)
             .read_by(Arc::new(self.clone()))
     }
 
@@ -709,15 +744,40 @@ impl Local {
         path.strip_prefix(&self.path).map_err(io::Error::other)
     }
 
-    /// The commits whose parents the repository leaves out itself.
-    fn shallow(&self) -> io::Result<BTreeSet<Id>> {
-        let mut text = String::new();
-        match git::Reader::open(self, &self.git_dir().join("shallow")) {
-            Ok(file) => file.take(MAX_OBJECT as u64).read_to_string(&mut text)?,
+    /// The start of the file `name` in its git directory, at most `most`
+    /// bytes of it, or nothing if there is none.
+    fn text(&self, name: &str, most: u64) -> io::Result<String> {
+        let mut text = Vec::new();
+        match git::Reader::open(self, &self.git_dir().join(name)) {
+            Ok(file) => file.take(most).read_to_end(&mut text)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
             Err(error) => return Err(error),
         };
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    /// What its `shallow` lists. Longer than `limit`, it fails with
+    /// [`crate::add::past_size`], and otherwise longer than [`MAX_OBJECT`].
+    fn boundary(&self, limit: Option<usize>) -> io::Result<BTreeSet<Id>> {
+        let most = limit.unwrap_or(MAX_OBJECT);
+        let text = self.text("shallow", most as u64 + 1)?;
+        if text.len() > most {
+            let path = self.git_dir().join("shallow");
+            let why = format!("{} is larger than the limit", path.display());
+            let limit = limit.map(|max| (max, ""));
+            return Err(read_failed_limited(git::Error::Corrupt(why), limit));
+        }
         Ok(text.lines().filter_map(Id::from_hex).collect())
+    }
+
+    /// Whether its configuration says that its objects have SHA-256 names,
+    /// which only explains why nothing here could read it.
+    fn is_sha256(&self) -> bool {
+        let config = self.text("config", 1 << 20).unwrap_or_default();
+        config.to_ascii_lowercase().lines().any(|line| {
+            let mut words = line.split(['=', ' ', '\t']).filter(|word| !word.is_empty());
+            words.next() == Some("objectformat") && words.next() == Some("sha256")
+        })
     }
 }
 
@@ -791,24 +851,32 @@ pub struct Repo {
 impl Repo {
     /// The layer's key: the SHA-256 of everything the image is made from,
     /// in lowercase hex. A local repository counts by its path, so that
-    /// another one can't name its commit to get its layer.
+    /// another one can't name its commit to get its layer, and with its
+    /// history by where that ends.
     pub fn key(&self) -> String {
-        let (kind, from, credentials) = match &self.upstream {
+        let (kind, from, rest) = match &self.upstream {
             Upstream::Remote { url, credentials } => {
-                (&b"REPO"[..], url.as_bytes(), Some(*credentials))
+                (&b"REPO"[..], url.as_bytes(), vec![u8::from(*credentials)])
             }
-            Upstream::Local(local) => (&b"REPO local"[..], local.path.as_os_str().as_bytes(), None),
+            Upstream::Local(local) => {
+                let shallow = local.shallow.iter().flatten();
+                let path = local.path.as_os_str().as_bytes();
+                (
+                    &b"REPO local"[..],
+                    path,
+                    shallow.flat_map(|id| id.0).collect(),
+                )
+            }
         };
-        let credentials = credentials.map(u8::from);
-        let fields = [
+        key([
             kind,
             from,
             &self.resolved.commit.0,
             self.resolved.name.as_deref().unwrap_or("").as_bytes(),
             self.guest.as_bytes(),
             &[u8::from(self.history)],
-        ];
-        key((fields.into_iter()).chain(credentials.as_ref().map(std::slice::from_ref)))
+            &rest,
+        ])
     }
 
     /// The layer as an uncompressed EROFS image: the commit's tree at the
@@ -929,11 +997,8 @@ impl Repo {
         repository: &Repository,
         layer: &mut Layer,
     ) -> io::Result<(erofs::Dir, Option<Vec<u8>>)> {
-        let shallow = match self.history {
-            true => Some(local.shallow()?),
-            false => None,
-        };
-        let (ids, cut) = reachable(repository, &self.resolved.commit, shallow.as_ref())?;
+        let commit = &self.resolved.commit;
+        let (ids, cut) = reachable(repository, commit, local.shallow.as_ref(), layer)?;
         let cut: String = cut.iter().map(|id| format!("{id}\n")).collect();
         let shallow = (!cut.is_empty()).then(|| cut.into_bytes());
         if let Some(shallow) = &shallow {
@@ -958,11 +1023,13 @@ impl Repo {
 /// The objects that a clone of `head` has, and the commits in it whose
 /// parents it leaves out. That is `head` alone without `shallow`, and
 /// otherwise the whole history, but for the parents of a commit in `shallow`,
-/// which `repository` leaves out too.
+/// which `repository` leaves out too. It fails once there are more objects
+/// than what is left of `layer` can hold, whether or not they exist.
 fn reachable(
     repository: &Repository,
     head: &Id,
     shallow: Option<&BTreeSet<Id>>,
+    layer: &Layer,
 ) -> io::Result<(BTreeSet<Id>, BTreeSet<Id>)> {
     let object = |id: &Id| (repository.object(id).map_err(read_failed)?).ok_or_else(|| missing(id));
     let mut ids = BTreeSet::from([*head]);
@@ -987,6 +1054,9 @@ fn reachable(
                 if entry.mode != 0o160000 && ids.insert(entry.id) && entry.mode == 0o40000 {
                     trees.push(entry.id);
                 }
+            }
+            if ids.len() as u64 > layer.left * BLOCK / LEAST_OBJECT {
+                return Err(layer.past());
             }
         }
     }
@@ -2184,6 +2254,38 @@ mod tests {
             layer.index - written <= 7 * 7 + 4 * 38,
             "{written}, {}",
             layer.index
+        );
+    }
+
+    /// Past what a layer can hold, naming objects fails before any of them
+    /// is looked for, because a tree can name millions that don't exist.
+    #[test]
+    fn more_objects_than_a_layer_holds_are_refused_unread() {
+        let dir = bare("many");
+        let repository = Repository::at(&dir);
+        let names = |count: u32| {
+            let entries = (0..count).map(|n| {
+                let mut id = Id([1; 20]);
+                id.0[..4].copy_from_slice(&n.to_be_bytes());
+                entry(0o100644, format!("{n}").as_bytes(), id)
+            });
+            let tree = repository.write(&Object::tree(entries.collect())).unwrap();
+            let commit = Object::new_commit(tree, &[], "A <a@example.com>", 0, "m\n");
+            repository.write(&commit).unwrap()
+        };
+        let layer = Layer::new((1 << 20) / BLOCK, "the clone would take");
+        // The commit and its tree count too.
+        let most = ((1 << 20) / LEAST_OBJECT) as u32 - 2;
+        let read = |count| {
+            let read = reachable(&repository, &names(count), None, &layer);
+            read.map(|(ids, _)| ids.len()).map_err(|e| e.to_string())
+        };
+        let (fits, past) = (read(most), read(most + 1));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fits, Ok(most as usize + 2));
+        assert_eq!(
+            past,
+            Err("the clone would take more than 1 MiB".to_string())
         );
     }
 

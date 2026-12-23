@@ -2434,15 +2434,20 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   When `HEAD` names no branch, the clone's `HEAD` is detached at the commit.
   The clone has no `origin`, because the agent can't reach a path on your
   host.
-- The lockfile records nothing for a local repository. Each build reads its
-  `HEAD` again, and makes a new layer only when `HEAD` names another commit or
-  another branch.
+- The lockfile records nothing for a local repository, and each build reads
+  its `HEAD` again. A change in the repository makes a new layer only when
+  `HEAD` names another commit or another branch, or when a `REPO` with
+  `history` finds that a shallow repository has more or less of its history.
 - `ap build` reads a local repository the way it reads any repository an
   agent wrote (see [SHARE](#share)), so it runs none of its hooks. In its git
   directory, `ap build` follows no symlink. A local repository that keeps its
   git directory elsewhere, as a linked worktree and a submodule do, is an
   error. So is one without an object that the clone needs, such as one that
-  borrows objects from another repository.
+  borrows objects from another repository. So is one whose object format isn't
+  SHA-1.
+- `ap build` fails with an error that names a local repository when it would
+  read more than 256 GiB of its objects in all, counted as [SHARE](#share)
+  counts an agent's.
 - With `history`, the clone of a shallow local repository has the history
   that the repository has.
 - Without `<dest>`, a local repository is named after the last name in its

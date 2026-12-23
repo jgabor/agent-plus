@@ -3,6 +3,10 @@
 //! is `ap::add`'s, and its tests check it.
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only packs")]
+mod plant;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1462,7 +1466,7 @@ fn a_destination_error_does_not_hide_other_errors() {
     let scratch = Scratch::new("destination-and-more");
     let dir = scratch.project(
         "notes",
-        "AGENT claude\nOS minimal\nADD ./data /etc/data\nREPO ./local\nSYSTEM ./missing.md\n",
+        "AGENT claude\nOS minimal\nADD ./data /etc/data\nREPO jgabor/tools/part\nSYSTEM ./missing.md\n",
     );
     fs::write(dir.join("data"), "one").unwrap();
     let output = scratch.ap(&dir, &["build"]);
@@ -5323,6 +5327,7 @@ fn a_local_repo_is_the_commit_its_head_names() {
 /// objects are loose or packed, and nothing that `HEAD` doesn't reach.
 // spec(REPO): `history` stores the full history.
 // spec(REPO): With `history`, the clone of a shallow local repository has the history that the repository has.
+// spec(REPO): A change in the repository makes a new layer only when `HEAD` names another commit or another branch, or when a `REPO` with `history` finds that a shallow repository has more or less of its history.
 #[test]
 fn a_local_repo_with_history_has_the_history_its_repository_has() {
     let scratch = Scratch::new("local-history");
@@ -5355,7 +5360,6 @@ fn a_local_repo_with_history_has_the_history_its_repository_has() {
     git(&["checkout", "-q", "-b", "packed"]);
     clone("22");
 
-    git(&["checkout", "-q", "-b", "shallow"]);
     let deep = scratch.root.join("deep");
     fs::rename(&work, &deep).unwrap();
     let url = format!("file://{}", deep.display());
@@ -5368,10 +5372,13 @@ fn a_local_repo_with_history_has_the_history_its_repository_has() {
         fs::read_to_string(repo.join(".git/shallow")).unwrap(),
         fs::read_to_string(work.join(".git/shallow")).unwrap()
     );
+    git(&["fetch", "-q", "--unshallow"]);
+    let repo = clone("22");
+    assert!(!repo.join(".git/shallow").exists());
 }
 
-// spec(REPO): The lockfile records nothing for a local repository.
-// spec(REPO): Each build reads its `HEAD` again, and makes a new layer only when `HEAD` names another commit or another branch.
+// spec(REPO): The lockfile records nothing for a local repository, and each build reads its `HEAD` again.
+// spec(REPO): A change in the repository makes a new layer only when `HEAD` names another commit or another branch, or when a `REPO` with `history` finds that a shallow repository has more or less of its history.
 #[test]
 fn only_what_head_names_makes_a_local_repo_s_layer_again() {
     let scratch = Scratch::new("local-rebuild");
@@ -5496,6 +5503,7 @@ fn a_local_repo_can_be_bare_or_keep_its_refs_in_reftable() {
 // spec(REPO): In its git directory, `ap build` follows no symlink.
 // spec(REPO): A local repository that keeps its git directory elsewhere, as a linked worktree and a submodule do, is an error.
 // spec(REPO): So is one without an object that the clone needs, such as one that borrows objects from another repository.
+// spec(REPO): So is one whose object format isn't SHA-1.
 #[test]
 fn a_local_repo_that_is_not_whole_in_its_directory_fails() {
     let scratch = Scratch::new("local-not-whole");
@@ -5526,6 +5534,8 @@ fn a_local_repo_that_is_not_whole_in_its_directory_fails() {
     fs::remove_file(&loose).unwrap();
     symlink(work.join(".git").join(&object), &loose).unwrap();
     git(&["clone", "-q", "--shared", from, "shared"]);
+    git(&["init", "-q", "--object-format=sha256", "sha256"]);
+    common::repo::commit(&dir.join("sha256"), "file", "file\n", "file");
 
     for (name, why) in [
         ("absent", "No such file"),
@@ -5538,6 +5548,7 @@ fn a_local_repo_that_is_not_whole_in_its_directory_fails() {
         ("objects", "is a symlink"),
         ("loose", "is a symlink"),
         ("shared", "has no object"),
+        ("sha256", "its object format is SHA-256"),
     ] {
         scratch.write_agentfile(&dir, &with_repo(&format!("REPO ./{name}\n")));
         let output = scratch.ap(&dir, &["build"]);
@@ -5605,6 +5616,48 @@ fn a_local_repo_with_an_object_or_a_pack_index_larger_than_512_mib_fails() {
     common::repo::run(&work, &["repack", "-q", "-a", "-d"]);
     grow_pack_indexes(&work.join(".git/objects/pack"), (512 << 20) + 1);
     fails();
+}
+
+/// The repository's file is at the end of a chain of 513 deltas that each
+/// make 512 MiB, in a pack of a few hundred KiB. `ap build` refuses it for
+/// the sizes the deltas say, and the CPU limit only stops a hang.
+// spec(REPO): `ap build` fails with an error that names a local repository when it would read more than 256 GiB of its objects in all, counted as [SHARE](#share) counts an agent's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_local_repo_that_takes_more_than_256_gib_to_read_fails() {
+    const BASE: usize = 64 << 10;
+    const RESULT: usize = 512 << 20;
+    let scratch = Scratch::new("local-chain");
+    let dir = scratch.project("notes", &with_repo("REPO ./tools\n"));
+    let work = dir.join("tools");
+    local_repo(&work);
+    let id = |n: u32| {
+        let mut id = [1; 20];
+        id[16..].copy_from_slice(&n.to_be_bytes());
+        git::Id(id)
+    };
+    let mut entries = vec![(id(0), plant::whole(3, &[0; BASE]))];
+    let copies = vec![0x80; RESULT / BASE];
+    for n in 1..=513 {
+        let from = if n == 1 { BASE } else { RESULT };
+        let delta = [plant::delta_header(from, RESULT), copies.clone()].concat();
+        entries.push((id(n), plant::ref_delta(&id(n - 1), &delta)));
+    }
+    plant::plant_pack(&work, &entries);
+    let root = format!("100644 blob {}\tbig\n", id(513));
+    let root = common::repo::run_with(&work, &["mktree", "--missing"], root.as_bytes());
+    let commit = common::repo::run(&work, &["commit-tree", &root, "-m", "big"]);
+    common::repo::run(&work, &["update-ref", "HEAD", &commit]);
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_cpu(&mut command, 60);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    let path = work.display();
+    let why = "the objects take more than the limit in all to read";
+    assert_eq!(message, format!("Agentfile:3: {path}: {why}\n"));
 }
 
 /// From #1057: the remote's tree names one tree from 62 entries, which

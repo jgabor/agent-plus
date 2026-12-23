@@ -222,6 +222,21 @@ esac
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
     }
 
+    fn commit(&self) {
+        let identity = ["-c", "user.name=x", "-c", "user.email=x@x"];
+        self.git(&[&identity[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
+    }
+
+    /// A new worktree beside the main checkout, on the new branch `name`.
+    fn add_worktree(&self, name: &str) -> PathBuf {
+        self.commit();
+        let path = fs::canonicalize(self.root.parent().unwrap())
+            .unwrap()
+            .join(name);
+        self.git(&["worktree", "add", "-q", "-b", name, path.to_str().unwrap()]);
+        path
+    }
+
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
@@ -485,20 +500,62 @@ fn an_abandoned_issue_is_listed_with_its_branch() {
     );
 }
 
+/// The issue, on its branch, and in the worktree at `path` if there is one.
+fn on_branch(path: Option<&Path>) -> String {
+    let worktree = path.map_or("null".to_string(), |path| quoted(path.to_str().unwrap()));
+    format!(
+        "[{{\"issue\":7,\"touches\":[\"crates/a\"],\"autonomy\":\"auto:merge\",\"branch\":\"7-x\",\"worktree\":{worktree}}}]\n"
+    )
+}
+
 #[test]
 fn an_abandoned_issue_names_the_worktree_holding_its_branch() {
     let repo = Repo::new("worktree", &[abandoned(7, "7-x")]);
     repo.set_branch("7-x", BEFORE_EXPIRY);
+    let worktree = repo.add_worktree("7-x");
+    assert_eq!(repo.next(), on_branch(Some(&worktree)));
+}
+
+/// AGENTS.md says never to work in the main checkout.
+#[test]
+fn the_main_checkout_is_never_named_as_a_worktree() {
+    let repo = Repo::new("main-checkout", &[abandoned(7, "7-x")]);
+    repo.set_branch("7-x", BEFORE_EXPIRY);
+    repo.commit();
     repo.git(&["checkout", "-q", "-b", "7-x"]);
-    let identity = ["-c", "user.name=x", "-c", "user.email=x@x"];
-    repo.git(&[&identity[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
-    let root = fs::canonicalize(&repo.root).unwrap();
-    assert!(
-        repo.next()
-            .contains(&format!("\"worktree\":\"{}\"", root.display())),
-        "{}",
-        repo.next()
-    );
+    assert_eq!(repo.next(), on_branch(None));
+
+    repo.set_issues(&[open(7, &["auto:merge"], T)]);
+    assert_eq!(repo.next(), on_branch(None));
+}
+
+#[test]
+fn an_issue_whose_worktree_was_deleted_can_be_launched_again() {
+    let repo = Repo::new("deleted", &[abandoned(7, "7-x")]);
+    repo.set_branch("7-x", BEFORE_EXPIRY);
+    let worktree = repo.add_worktree("7-x");
+    fs::remove_dir_all(&worktree).unwrap();
+    assert_eq!(repo.next(), on_branch(None));
+
+    // The dispatcher picks another path, and git must let the branch go there.
+    repo.git(&["worktree", "add", "-q", "../again", "7-x"]);
+    let again = worktree.with_file_name("again");
+    assert_eq!(repo.next(), on_branch(Some(&again)));
+}
+
+/// A lock says that the directory is coming back, so git keeps the worktree.
+#[test]
+fn a_locked_worktree_whose_directory_is_gone_is_kept_but_not_named() {
+    let repo = Repo::new("locked", &[abandoned(7, "7-x")]);
+    repo.set_branch("7-x", BEFORE_EXPIRY);
+    let worktree = repo.add_worktree("7-x");
+    repo.git(&["worktree", "lock", "../7-x"]);
+    let away = worktree.with_file_name("away");
+    fs::rename(&worktree, &away).unwrap();
+    assert_eq!(repo.next(), on_branch(None));
+
+    fs::rename(&away, &worktree).unwrap();
+    assert_eq!(repo.next(), on_branch(Some(&worktree)));
 }
 
 #[test]

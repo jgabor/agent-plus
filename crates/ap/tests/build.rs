@@ -1776,6 +1776,73 @@ fn a_destination_error_does_not_hide_other_errors() {
     }
 }
 
+// spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+#[test]
+fn no_error_in_the_agentfile_hides_another() {
+    let scratch = Scratch::new("every-error-together");
+    // Each Agentfile, with the lines of its errors.
+    for (agentfile, lines) in [
+        // A line that can't be read, a reserved destination, and a name used
+        // twice.
+        (
+            "AGENT claude\nOS minimal\nNOPE x\nADD ./data /etc/data\nREPO a/tools\nREPO b/tools\n",
+            &[3, 4, 6][..],
+        ),
+        // A destination, and the name of `ap`'s own MCP server.
+        (
+            "AGENT claude\nOS minimal\nADD ./data /etc/data\nMCP ap https://example.com/mcp\n",
+            &[3, 4],
+        ),
+        // Lines that can't be read, with each check of a destination or a
+        // source.
+        (
+            "AGENT claude\nOS huge\nADD\nADD ../data\nSHARE ./data ~/a\nADD ./data ~/a/b\n\
+             REPO a/tools/part\nMCP ap https://example.com/mcp\n\
+             MCP docs https://example.com/mcp\nMCP docs https://example.com/mcp\n",
+            &[2, 3, 4, 6, 7, 8, 10],
+        ),
+        // A name used twice, and a source that names a subdirectory.
+        (
+            "AGENT claude\nOS minimal\nREPO a/tools\nREPO b/tools\nREPO c/other/part\n",
+            &[4, 5],
+        ),
+        // `EFFORT` against `MODEL`, whatever the other settings are.
+        (
+            "AGENT antigravity\nOS huge\nMODEL gemini-3.8-flash-low\nEFFORT high\n",
+            &[2, 4],
+        ),
+        (
+            "AGENT opencode\nOS minimal\nNOPE x\nMODEL opus\nPERSIST home\n",
+            &[3, 4, 5],
+        ),
+        // No line gets an error only because another can't be read.
+        (
+            "AGENT opencode\nOS minimal\nMODEL \"a/b\nEFFORT high\nAUTH \"login\nPERSIST home\n",
+            &[3, 5],
+        ),
+        (
+            "AGENT claude\nNETWORK \"+api.example.com\nSECRET TOKEN @api.example.com\n",
+            &[2],
+        ),
+        // The first line has two.
+        ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
+    ] {
+        let dir = scratch.project("notes", agentfile);
+        fs::write(dir.join("data"), "one").unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{agentfile}");
+        let message = stderr(&output);
+        let found: Vec<usize> = (message.lines())
+            .map(|line| {
+                let rest = line.strip_prefix("Agentfile:").expect(&message);
+                rest.split(':').next().unwrap().parse().unwrap()
+            })
+            .collect();
+        assert_eq!(found, lines, "{agentfile}{message}");
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
 #[test]
 fn a_layer_that_can_not_be_made_writes_nothing() {
     let scratch = Scratch::new("bad-image");

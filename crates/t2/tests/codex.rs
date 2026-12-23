@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -28,7 +29,8 @@ mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
     TracedTurn, UPSTREAM_LINES, extensions, listed, native_hook, next_run, padded_system, pin,
-    plugin, rendered, requests, run_with_upstream, start_proxy_upstream, start_upstream,
+    plugin, prompt_end_turn, rendered, requests, run_with_upstream, start_proxy_upstream,
+    start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -1429,6 +1431,109 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
 /// Not a key. The fake upstream takes any.
 const FAKE_KEY: &str = "sk-not-a-real-key-5c0e";
 
+/// Builds a Codex agent with `AUTH key`, `MODE full`, and the instructions
+/// `lines`, whose model is the fake upstream in `upstream`, at `proxy`.
+///
+/// Codex takes the address of OpenAI's API from nothing that an Agentfile
+/// sets, so its proxy is the fake upstream, which answers as that API. An
+/// address rule lets Codex ask for the tunnel, and the image holds the
+/// authority that signs the fake's certificate for the API's name.
+fn build_with_key(scratch: &Scratch, upstream: &Path, proxy: SocketAddr, lines: &str) {
+    let pin = pin("codex");
+    let context = scratch.root.join("codex");
+    fs::create_dir_all(&context).unwrap();
+    fs::copy(upstream.join("ca.pem"), context.join("ca.pem")).unwrap();
+    scratch.build(
+        "codex",
+        &format!(
+            "AGENT codex:{}\nOS minimal\nMODE full\nAUTH key\nNETWORK -\nNETWORK +{}\n\
+             ADD ./ca.pem /opt/ca.pem\nENV HTTPS_PROXY http://{proxy}\n\
+             ENV CODEX_CA_CERTIFICATE /opt/ca.pem\n{lines}",
+            pin.version,
+            proxy.ip(),
+        ),
+        &pin.lock,
+    );
+}
+
+/// The `Authorization` header of each request to the model that the fake
+/// upstream in `upstream` kept, or `None` for one without it.
+fn authorizations(upstream: &Path) -> Vec<Option<String>> {
+    (requests(upstream).iter())
+        .filter(|request| (request.lines().next()).is_some_and(|line| line.contains("/responses")))
+        .map(|request| {
+            let head = request.split("\r\n\r\n").next().unwrap();
+            head.lines().find_map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                (name.eq_ignore_ascii_case("Authorization")).then(|| value.to_owned())
+            })
+        })
+        .collect()
+}
+
+/// Fails unless the run `name` holds a placeholder for [`FAKE_KEY`], also in
+/// Codex's sign-in, and each request to the model in `upstream` carries it.
+/// The run's proxy swaps the placeholder on `api.openai.com` alone, and Codex
+/// reaches the fake upstream through a tunnel to its address, so the fake
+/// gets what Codex sent.
+fn signed_in_with_the_placeholder(scratch: &Scratch, name: &str, upstream: &Path) {
+    let read = |command: &[&str]| {
+        let ran = scratch.ap(&[&["exec", name], command].concat());
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let placeholder = read(&["printenv", "CODEX_API_KEY"]);
+    let placeholder = placeholder.trim_end();
+    assert!(!placeholder.is_empty() && placeholder != FAKE_KEY);
+    let sent = authorizations(upstream);
+    let bearer = Some(format!("Bearer {placeholder}"));
+    assert!(
+        !sent.is_empty() && sent.iter().all(|value| *value == bearer),
+        "expected {bearer:?} in each of {sent:?}"
+    );
+    let stored = read(&["cat", "/home/agent/.codex/auth.json"]);
+    assert!(stored.contains(placeholder), "{stored}");
+}
+
+// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH under Codex): With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`, because an interactive Codex and `codex app-server` don't read `CODEX_API_KEY`.
+#[test]
+fn a_codex_session_signs_in_with_the_key() {
+    let scratch = Scratch::new("codex-session-key");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_with_key(&scratch, &upstream, proxy, "");
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut acp = scratch.ap_command(&["acp", "codex"]);
+    acp.env("CODEX_API_KEY", FAKE_KEY);
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("codex", &project);
+    prompt_end_turn(&mut client, &session, "Run the tool.");
+    signed_in_with_the_placeholder(&scratch, &session, &upstream);
+    client.hang_up();
+}
+
+// Without a sign-in, an interactive Codex shows its sign-in screen, and
+// sends the model nothing.
+// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH under Codex): With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`, because an interactive Codex and `codex app-server` don't read `CODEX_API_KEY`.
+#[test]
+fn an_interactive_codex_signs_in_with_the_key() {
+    let scratch = Scratch::new("codex-interactive-key");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_with_key(&scratch, &upstream, proxy, "");
+    let mut run = scratch.ap_command(&["run", "-i", "codex", "-p", "Run the tool."]);
+    run.env("CODEX_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(run);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("the model to get a tool's output", ANSWERS_WITHIN, |_| {
+        !tool_outputs(&upstream).is_empty()
+    });
+    signed_in_with_the_placeholder(&scratch, &name, &upstream);
+}
+
 // spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 #[test]
@@ -1437,25 +1542,8 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
     let scratch = Scratch::new("codex-trace");
     let upstream = scratch.root.join("upstream");
     let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
-    // Codex takes the address of OpenAI's API from nothing that an Agentfile
-    // sets, so its proxy is the fake upstream, which answers as that API. An
-    // address rule lets Codex ask for the tunnel, and the image holds the
-    // authority that signs the fake's certificate for the API's name.
-    let pin = pin("codex");
-    let context = scratch.root.join("codex");
-    fs::create_dir_all(&context).unwrap();
-    fs::copy(upstream.join("ca.pem"), context.join("ca.pem")).unwrap();
-    scratch.build(
-        "codex",
-        &format!(
-            "AGENT codex:{}\nOS minimal\nMODEL {MODEL}\nMODE full\nPERSIST sessions\nAUTH key\n\
-             NETWORK -\nNETWORK +{}\nADD ./ca.pem /opt/ca.pem\n\
-             ENV HTTPS_PROXY http://{proxy}\nENV CODEX_CA_CERTIFICATE /opt/ca.pem\n",
-            pin.version,
-            proxy.ip(),
-        ),
-        &pin.lock,
-    );
+    let lines = format!("MODEL {MODEL}\nPERSIST sessions\n");
+    build_with_key(&scratch, &upstream, proxy, &lines);
     let mut seen = Vec::new();
     let mut run_headless = |arguments: &[&str]| -> String {
         let ran = (scratch.ap_command(arguments))

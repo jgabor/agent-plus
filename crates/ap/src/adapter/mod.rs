@@ -1166,7 +1166,8 @@ pub struct RunFiles {
 /// placeholder. That is [`claude::STATE`], or with `login`,
 /// [`claude::LOGIN_STATE`] in the agent's sign-in, written only when it is
 /// absent, as SPEC.md's `PERSIST` says. Where the agent keeps one, the guest
-/// adds to it what [`resolved_file`] gives.
+/// adds to it what [`resolved_file`] gives. Codex's sign-in holds the
+/// placeholder.
 pub fn run_files(
     harness: Harness,
     directory: &str,
@@ -1182,7 +1183,13 @@ pub fn run_files(
             written: Vec::new(),
             absent: vec![(claude::LOGIN_STATE, claude::state(directory, placeholder))],
         },
-        (Harness::Codex | Harness::OpenCode, _) => RunFiles::default(),
+        (Harness::Codex, _) => RunFiles {
+            written: (placeholder.iter())
+                .map(|key| (codex::SIGNED_IN, codex::signed_in(key)))
+                .collect(),
+            absent: Vec::new(),
+        },
+        (Harness::OpenCode, _) => RunFiles::default(),
         (Harness::Antigravity, false) => RunFiles {
             written: vec![(
                 antigravity::SETTINGS,

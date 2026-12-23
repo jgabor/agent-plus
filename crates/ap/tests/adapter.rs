@@ -1626,8 +1626,15 @@ fn a_keyed_runs_state_approves_its_placeholder_alone() {
     let paths: Vec<&str> = files.written.iter().map(|(path, _)| *path).collect();
     assert_eq!(paths, [claude::STATE]);
     golden("claude-key.json", &files.written[0].1);
-    let codex = ap::adapter::run_files(agentfile::Harness::Codex, "/", Some(placeholder), false);
-    assert_eq!(codex, ap::adapter::RunFiles::default());
+}
+
+// spec(AUTH under Codex): With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`, because an interactive Codex and `codex app-server` don't read `CODEX_API_KEY`.
+#[test]
+fn a_keyed_codex_runs_sign_in_holds_its_placeholder() {
+    let files = ap::adapter::run_files(agentfile::Harness::Codex, "/", Some(b"0123abcd"), false);
+    let signed_in = b"{\"OPENAI_API_KEY\":\"0123abcd\"}\n".to_vec();
+    assert_eq!(files.written, [("/home/agent/.codex/auth.json", signed_in)]);
+    assert_eq!(files.absent, []);
 }
 
 // spec(Run under Claude Code): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.

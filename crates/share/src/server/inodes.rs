@@ -3,18 +3,20 @@
 //! filesystems, such as a btrfs subvolume or a mount, and each one numbers
 //! its files on its own.
 //!
-//! A file on the root's filesystem keeps the host's number, because git
-//! compares it with the one in an index, which the host's git and the
-//! guest's may share. Every other file's number has its upper bits replaced
-//! with ones that no other filesystem's numbers have. The lower bits stay,
-//! which hold all that git compares, so what a number becomes depends on
-//! the order the guest reaches filesystems in only where git doesn't look.
+//! A file on the root's filesystem keeps the host's number, unless its
+//! upper bits were given to another filesystem first. Every other file's
+//! number has its upper bits replaced with ones that no other filesystem's
+//! numbers have, in the order the guest reaches them. The lower bits stay,
+//! because git compares the lower 32 with the ones in an index, which the
+//! host's git and the guest's can share.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How many lower bits of a number stay. Filesystems rarely use more, and
-/// the first 8191 upper parts above them leave a number that a program
-/// which reads it as a double, as Node.js does, still tells apart.
+/// How many lower bits of a number stay. Few filesystems use more. One
+/// that makes its numbers from a hash does, and takes an upper part for
+/// about each file the guest sees. The first 8191 upper parts leave a
+/// number that a program which reads it as a double, as Node.js does,
+/// still tells apart.
 const KEPT: u32 = 40;
 
 /// Which upper parts of a share's inode numbers are whose.

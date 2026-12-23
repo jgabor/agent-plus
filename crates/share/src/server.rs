@@ -76,6 +76,8 @@ const ROOT: u64 = 1;
 const INIT_PID: u32 = 1;
 /// The filesystem type of vfat and msdos, from `<linux/magic.h>`.
 const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+/// The filesystem type of overlayfs, from `<linux/magic.h>`.
+const OVERLAYFS_SUPER_MAGIC: u32 = 0x794c_7630;
 /// The most one read, one write, or one directory listing holds.
 const MAX_READ: usize = 128 << 10;
 const MAX_WRITE: u32 = MAX_READ as u32;
@@ -1018,7 +1020,8 @@ impl Share {
     /// Lists a directory as `struct fuse_dirent`s, from the offset the last
     /// listing ended at, as many as fit in the size the guest asks for.
     /// Each one's inode number is what `GETATTR` gives, but for a file that
-    /// another is mounted on, whose own number it is, as on the host.
+    /// another is mounted on, whose own number it is, as on the host, and
+    /// for an entry the server can't read the attributes of.
     fn readdir(&self, body: &[u8]) -> Answer {
         let handle = self.handle(body)?;
         self.served(&self.node(handle.node)?.fd)?;
@@ -1026,6 +1029,9 @@ impl Share {
         let offset = u64_at(body, 8).ok_or(libc::EINVAL)?;
         let size = (u32_at(body, 16).ok_or(libc::EINVAL)? as usize).min(MAX_READ);
         let directory = sys::fstat(fd).map_err(errno)?;
+        // A file in an overlayfs can be on the filesystem of its layer.
+        let overlay = |stat: libc::statfs| stat.f_type as u32 == OVERLAYFS_SUPER_MAGIC;
+        let layered = sys::fstatfs(fd).is_ok_and(overlay);
         let mut raw = vec![0; size];
         let len = sys::read_directory(fd, &mut raw, offset).map_err(errno)?;
         let mut out = Vec::new();
@@ -1051,10 +1057,10 @@ impl Share {
             // Above the share's root is the root itself.
             let kind = raw[at + 18];
             let elsewhere = match name {
-                b"." => None,
+                b"." => Some(directory),
                 b".." if handle.node == ROOT => Some(directory),
                 b".." => sys::stat_above(fd, 1).ok(),
-                _ if matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) => {
+                _ if layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) => {
                     sys::stat_entry(fd, name).ok()
                 }
                 _ => None,

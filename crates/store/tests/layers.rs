@@ -1,14 +1,14 @@
 //! The store keeps each layer once, as zstd frames, under the SHA-256 of its
 //! uncompressed bytes.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use store::Layers;
+use store::{Agent, Agents, DEFAULT_EDITION, Layer, Layers};
 
 // `printf 'a layer, more or less' | sha256sum`
 const DATA: &[u8] = b"a layer, more or less";
@@ -316,7 +316,6 @@ fn the_lock_on_a_layer_passes_from_holder_to_holder() {
 }
 
 /// Waits until `done` is true, and fails the test after a minute.
-#[cfg(target_os = "linux")]
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
@@ -325,7 +324,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"
         )]
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -350,13 +349,16 @@ fn waits_for_a_lock_on(path: &Path) -> bool {
     })
 }
 
-/// Run by `a_writer_killed_midway_leaves_no_partial_layer`, in a child process:
-/// writes distinct layers until it's killed.
+/// The store that a helper below works in, in a child process.
+fn helper_root() -> PathBuf {
+    PathBuf::from(std::env::var_os("LAYERS_TEST_ROOT").expect("LAYERS_TEST_ROOT"))
+}
+
+/// Writes distinct layers until it's killed.
 #[test]
-#[ignore = "a helper that the kill test runs in a child process"]
+#[ignore = "a helper that a kill test runs in a child process"]
 fn write_layers_until_killed() {
-    let root = std::env::var_os("LAYERS_TEST_ROOT").expect("LAYERS_TEST_ROOT");
-    let layers = Layers::new(root);
+    let layers = Layers::new(helper_root());
     let base = sample();
     let mut i = 0u64;
     loop {
@@ -368,55 +370,206 @@ fn write_layers_until_killed() {
 }
 
 #[test]
+#[ignore = "a helper that a kill test runs in a child process"]
+fn open_a_layer() {
+    Layers::new(helper_root()).open(DATA_SHA256).unwrap();
+}
+
+#[test]
+#[ignore = "a helper that a kill test runs in a child process"]
+fn remove_an_agent() {
+    Agents::new(helper_root()).remove("notes").unwrap();
+}
+
+/// Runs `helper` in a child process after `prepare`, and kills it once
+/// `midway` is true. The helper goes on until the kill lands, so this starts
+/// over until a kill leaves the store midway.
+fn kill_midway(dir: &Path, helper: &str, prepare: impl Fn(), midway: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        prepare();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", helper, "--ignored"])
+            .args(["--test-threads", "1", "--quiet"])
+            .env("HOME", dir.join("home"))
+            .env("LAYERS_TEST_ROOT", store_root(dir))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_until(helper, || midway() || child.try_wait().unwrap().is_some());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        if midway() {
+            return;
+        }
+    }
+    panic!("{helper} was never killed midway");
+}
+
+/// Whether `dir` holds an unfinished file.
+fn has_unfinished(dir: &Path) -> bool {
+    dir.exists() && files(dir).iter().any(|name| name.starts_with('.'))
+}
+
+/// Records an agent with these layers in the store at `root`.
+fn record(root: &Path, name: &str, digests: &[String]) {
+    let layer = |digest: &String| Layer {
+        key: format!("key {digest}"),
+        digest: digest.clone(),
+        instruction: "ADD ./src".to_string(),
+    };
+    let agent = Agent {
+        name: name.to_string(),
+        edition: DEFAULT_EDITION,
+        directory: "/work".to_string(),
+        agentfile: "/work/Agentfile".to_string(),
+        layers: digests.iter().map(layer).collect(),
+        kinds: Vec::new(),
+        declared: Vec::new(),
+    };
+    Agents::new(root).record(&agent, false).unwrap();
+}
+
+/// Puts a pipe in place of the layer with `DATA`, so that opening the layer
+/// waits midway for its frame, and returns the pipe's other end.
+fn hold_back_frame(root: &Path) -> File {
+    let layer = root.join("zstd-layers").join(DATA_SHA256);
+    fs::remove_file(&layer).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&layer)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Open for both, so that neither end waits for the other to open.
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&layer)
+        .unwrap()
+}
+
+// spec(Build): `ap rm` and rebuilds also remove an unfinished layer or copy that a killed `ap` left in the store.
+#[test]
 fn a_writer_killed_midway_leaves_no_partial_layer() {
     let dir = empty_root("killed");
     let root = store_root(&dir);
     let stored = root.join("zstd-layers");
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "write_layers_until_killed", "--ignored"])
-        .args(["--test-threads", "1", "--quiet"])
-        .env("HOME", dir.join("home"))
-        .env("LAYERS_TEST_ROOT", &root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-
     // Kill it after it has finished a layer, while it's writing another.
-    let midway = || {
-        let names = fs::read_dir(&stored)
-            .map(|_| files(&stored))
-            .unwrap_or_default();
-        names.iter().any(|name| name.starts_with('.'))
-            && names.iter().any(|name| !name.starts_with('.'))
-    };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !midway() {
-        assert!(
-            Instant::now() < deadline,
-            "the writer was never caught midway"
-        );
-        assert!(child.try_wait().unwrap().is_none(), "the writer exited");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_micros(200));
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let midway =
+        || has_unfinished(&stored) && files(&stored).iter().any(|name| !name.starts_with('.'));
+    kill_midway(&dir, "write_layers_until_killed", || {}, midway);
 
     let layers = Layers::new(&root);
-    let mut found = 0;
-    for name in files(&stored) {
-        if name.starts_with('.') {
-            continue;
-        }
-        let data = layers.get(&name).unwrap();
-        assert_eq!(sha256_of(&data), name);
-        found += 1;
+    let finished: Vec<String> = (files(&stored).into_iter())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    for name in &finished {
+        assert_eq!(&sha256_of(&layers.get(name).unwrap()), name);
     }
-    assert!(found >= 1);
+
+    Agents::new(&root).remove("notes").unwrap();
+
+    assert_eq!(files(&stored), finished);
+}
+
+// spec(Build): `ap rm` and rebuilds also remove an unfinished layer or copy that a killed `ap` left in the store.
+#[test]
+fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
+    let dir = empty_root("killed-open");
+    let root = store_root(&dir);
+    let copies = root.join("plain-layers");
+    let layers = Layers::new(&root);
+    let digest = layers.put(DATA, 3).unwrap();
+    let pipe = hold_back_frame(&root);
+    kill_midway(&dir, "open_a_layer", || {}, || has_unfinished(&copies));
+    drop(pipe);
+    // The next run makes the copy.
+    fs::remove_file(root.join("zstd-layers").join(&digest)).unwrap();
+    layers.put(DATA, 3).unwrap();
+    layers.open(&digest).unwrap();
+    record(&root, "kept", std::slice::from_ref(&digest));
+    let other = layers.put(b"another layer", 3).unwrap();
+    layers.open(&other).unwrap();
+    record(&root, "notes", &[other]);
+
+    assert!(Agents::new(&root).remove("notes").unwrap());
+
+    assert_eq!(files(&copies), [digest]);
+}
+
+// spec(Build): A layer's copy is freed with the layer.
+#[test]
+fn a_copy_that_a_killed_removal_left_without_its_layer_is_freed() {
+    let dir = empty_root("killed-free");
+    let root = store_root(&dir);
+    let stored = root.join("zstd-layers");
+    let copies = root.join("plain-layers");
+    // Enough layers that a kill often lands between the removal of one and
+    // the removal of its copy.
+    let digests: Vec<String> = (0..1000u32)
+        .map(|i| store::sha256(&i.to_le_bytes()))
+        .collect();
+    let prepare = || {
+        for dir in [&stored, &copies] {
+            fs::create_dir_all(dir).unwrap();
+            for digest in &digests {
+                fs::write(dir.join(digest), b"").unwrap();
+            }
+        }
+        record(&root, "notes", &digests);
+    };
+    let midway = || (files(&copies).iter()).any(|digest| !stored.join(digest).exists());
+    kill_midway(&dir, "remove_an_agent", prepare, midway);
+    // Another agent uses the layers that the killed removal didn't reach.
+    let left = files(&stored);
+    record(&root, "kept", &left);
+
+    Agents::new(&root).remove("notes").unwrap();
+
+    assert_eq!(files(&copies), left);
+}
+
+#[test]
+fn freeing_keeps_what_a_live_writer_holds() {
+    let dir = empty_root("live");
+    let root = store_root(&dir);
+    let copies = root.join("plain-layers");
+    let layers = Layers::new(&root);
+    let free = || Agents::new(&root).remove("notes").unwrap();
+    let mut writer = layers.writer(3).unwrap();
+    writer.write_all(DATA).unwrap();
+    free();
+    let written = writer.finish().unwrap();
+    free();
+    assert_eq!(written.keep().unwrap(), DATA_SHA256);
+
+    let lock = layers.lock(DATA_SHA256).unwrap();
+    free();
+    let file = root
+        .join("zstd-layers")
+        .join(format!(".{DATA_SHA256}.lock"));
+    assert!(file.exists(), "the lock on a layer was freed");
+    drop(lock);
+
+    let frame = fs::read(root.join("zstd-layers").join(DATA_SHA256)).unwrap();
+    thread::scope(|scope| {
+        // Closed if this fails, so that the opener ends.
+        let mut pipe = hold_back_frame(&root);
+        let opener = scope.spawn(|| layers.open(DATA_SHA256));
+        wait_until("the copy's lock", || {
+            has_unfinished(&copies)
+                && files(&copies).iter().all(|name| {
+                    let file = File::open(copies.join(name)).unwrap();
+                    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+                })
+        });
+        free();
+        pipe.write_all(&frame).unwrap();
+        opener.join().unwrap().unwrap();
+    });
+    assert_eq!(fs::read(copies.join(DATA_SHA256)).unwrap(), DATA);
 }
 
 /// Bytes with enough repetition for the encoder to find matches.

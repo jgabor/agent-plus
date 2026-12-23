@@ -4813,6 +4813,14 @@ session starts `opencode acp` (see
 first-launch state for OpenCode (see
 [PERSIST across harnesses](#persist-across-harnesses)).
 
+**Sending your prompt.** An interactive run sends its prompt without waiting
+for you, even one that opens a menu in OpenCode's own input, such as a slash
+command. In a new run too, a slash command that OpenCode's server knows runs as
+a command, and any other prompt that starts with `/`, such as `/exit`, is sent
+as it is. In any other prompt of a new interactive run, each carriage return
+and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets
+a space at its end.
+
 #### ap acp under OpenCode
 
 - For OpenCode, `ap acp` runs `opencode acp`, which speaks ACP itself, and

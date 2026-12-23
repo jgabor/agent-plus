@@ -20,6 +20,11 @@
 //! `--model` too. The other starts have no such option, so an interactive run's
 //! prompt needs [`first_prompt`] to reach it.
 //!
+//! OpenCode's interface sends `--prompt` only once. It drops one that it opens a
+//! menu for, and one that names a command goes to the model as it is when the
+//! interface has no list of the commands yet. So [`session_prompt`] sends a
+//! prompt that starts with `/` through OpenCode's server.
+//!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
 //! every file's rules for one agent. So the rules for an agent hold only when
@@ -61,7 +66,7 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
-/// The file of [`keep_alive`], [`first_prompt`], or [`resume_prompt`]. A plugin
+/// The file of [`keep_alive`], [`first_prompt`], or [`session_prompt`]. A plugin
 /// in [`CONFIG`] is a directory, whose `index.js` OpenCode loads.
 pub const PLUGIN: &str = "/etc/opencode/index.js";
 
@@ -108,21 +113,22 @@ const KEEP_ALIVE_PLUGIN: &str = r#"export default {
 "#;
 
 /// The plugin that disables idle keep-alive timeouts on OpenCode's private
-/// server for runs that need neither [`first_prompt`] nor [`resume_prompt`].
+/// server for runs that need neither [`first_prompt`] nor [`session_prompt`].
 pub fn keep_alive() -> Vec<u8> {
     format!("{KEEP_ALIVE}{KEEP_ALIVE_PLUGIN}").into_bytes()
 }
 
-/// Where [`resume`] writes the resumed session's ID for [`resume_prompt`],
-/// right before it starts interactive OpenCode with a prompt.
-pub const RESUME_SESSION: &str = "/tmp/.ap-opencode-session";
+/// Where [`resume`] and [`create`] write their session's ID for
+/// [`session_prompt`], right before they start interactive OpenCode with a
+/// prompt.
+pub const PROMPT_SESSION: &str = "/tmp/.ap-opencode-session";
 
-/// What [`PLUGIN`] holds after `given` and `file`, which [`resume_prompt`]
+/// What [`PLUGIN`] holds after `given` and `file`, which [`session_prompt`]
 /// writes before it.
-const RESUME_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:fs"
+const SESSION_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:fs"
 export default {
-  id: "ap.resume-prompt",
-  setup: ({ model, session }) => {
+  id: "ap.session-prompt",
+  setup: ({ agent, model, session }) => {
     let sessionID
     try {
       sessionID = readFileSync(file, "utf8").trim()
@@ -136,18 +142,19 @@ export default {
       if (!active || id !== sessionID) return
       active = false
       const its = await session.get({ sessionID })
+      const named = its.model ?? (await agent.get({ agentID: its.agent })).data.model
       const offered = (await model.list()).data.find(
-        (one) => one.providerID === its.model?.providerID && one.id === its.model?.id,
+        (one) => one.providerID === named?.providerID && one.id === named?.id,
       )
       if (
         offered &&
-        its.model.variant &&
-        its.model.variant !== "default" &&
-        !offered.variants.some(({ id }) => id === its.model.variant)
+        named.variant &&
+        named.variant !== "default" &&
+        !offered.variants.some(({ id }) => id === named.variant)
       ) {
         await session.switchModel({
           sessionID,
-          model: { providerID: its.model.providerID, id: its.model.id },
+          model: { providerID: named.providerID, id: named.id },
         })
       }
     })
@@ -172,27 +179,29 @@ export default {
         active = false
       }
     }
-    void send().catch((error) => console.error("ap.resume-prompt:", error))
+    void send().catch((error) => console.error("ap.session-prompt:", error))
   },
 }
 "#;
 
-/// The plugin that submits `prompt` to the resumed session whose ID [`resume`]
-/// wrote to [`RESUME_SESSION`]. OpenCode 2.5.1's interface submits `--prompt`
-/// once, as soon as any model list returns, and drops it with "Model
+/// The plugin that submits `prompt` to the session whose ID [`resume`] or
+/// [`create`] wrote to [`PROMPT_SESSION`]. OpenCode 2.5.1's interface submits
+/// `--prompt` once, as soon as any model list returns, and drops it with "Model
 /// unavailable" if the session's model loads later. Submitting through
 /// OpenCode's server waits for plugin activation, so every provider, model, and
 /// command is loaded first.
 ///
-/// While [`resume`] runs `opencode api`, [`RESUME_SESSION`] doesn't exist yet,
-/// so the plugin does nothing there. When interactive OpenCode starts, it reads
-/// and removes [`RESUME_SESSION`], so a plugin reload never sends the prompt
-/// again. A server slash command runs as a command, and an unavailable variant
-/// is cleared on the session before the turn, as OpenCode's interface does.
-pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
+/// While `opencode api` runs, [`PROMPT_SESSION`] doesn't exist yet, so the
+/// plugin does nothing there. When interactive OpenCode starts, it reads and
+/// removes [`PROMPT_SESSION`], so a plugin reload never sends the prompt again.
+/// A server slash command runs as a command, and an unavailable variant is
+/// cleared on the session before the turn, as OpenCode's interface does. A
+/// session with no model of its own gets its agent's from OpenCode, so the
+/// variant can be that one's.
+pub fn session_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
-    let file = json::string(RESUME_SESSION);
-    format!("const given = {given}\nconst file = {file}\n{KEEP_ALIVE}{RESUME_PROMPT}").into_bytes()
+    let file = json::string(PROMPT_SESSION);
+    format!("const given = {given}\nconst file = {file}\n{KEEP_ALIVE}{SESSION_PROMPT}").into_bytes()
 }
 
 /// What [`PLUGIN`] holds after the prompt that it waits for, which is `given`.
@@ -200,8 +209,7 @@ const SWITCH: &str = r#"export default {
   id: "ap.first-prompt",
   setup: ({ agent, model, session }) =>
     session.hook("prompt", async ({ sessionID, prompt }) => {
-      const own = given.startsWith("/") ? prompt.text === given : prompt.text.includes(given)
-      if (globalThis.apPrompted || !own) return
+      if (globalThis.apPrompted || !prompt.text.includes(given)) return
       globalThis.apPrompted = true
       const its = await session.get({ sessionID })
       const named = (await agent.get({ agentID: its.agent })).data.model
@@ -222,13 +230,11 @@ const SWITCH: &str = r#"export default {
 /// all of them have loaded, and before it takes the prompt.
 ///
 /// You can send another prompt first, to a model that you picked, so this knows
-/// its own by the text, which a plugin of yours can add to. OpenCode doesn't
-/// send a slash command as this prompt, so a later prompt that only names the
-/// command isn't it. OpenCode can load the file again, so `globalThis` keeps
-/// that the prompt came. A turn with a model that OpenCode doesn't offer, or a
-/// variant that the model lacks, would fail, so this switches to neither. With
-/// no variant in `MODEL`, a session that has the model keeps the variant that
-/// OpenCode remembers.
+/// its own by the text, which a plugin of yours can add to. OpenCode can load
+/// the file again, so `globalThis` keeps that the prompt came. A turn with a
+/// model that OpenCode doesn't offer, or a variant that the model lacks, would
+/// fail, so this switches to neither. With no variant in `MODEL`, a session that
+/// has the model keeps the variant that OpenCode remembers.
 pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     format!("const given = {given}\n{KEEP_ALIVE}{SWITCH}").into_bytes()
@@ -871,28 +877,53 @@ pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
     unreachable!("`latest_session` finds none of OpenCode's")
 }
 
-/// Prepares OpenCode's per-run [`CONFIG`] and [`PLUGIN`] ([`resume_prompt`]
-/// when resuming an interactive run with a prompt, [`first_prompt`] for a new
-/// interactive run with `MODEL` and a prompt, or [`keep_alive`] otherwise), and
-/// takes over an interactive run's prompt so the guest doesn't append it as a
-/// positional argument.
+/// Whether an interactive OpenCode gets `prompt` from [`session_prompt`], and
+/// not as [`prompt`]: when it resumes, and when the prompt can name a command.
+fn through_server(prompt: &[u8], resume: bool) -> bool {
+    resume || prompt.starts_with(b"/")
+}
+
+/// `prompt` as a new OpenCode's interface sends it. OpenCode 2.5.1 sends its
+/// `--prompt` only while its input holds exactly that text, and the input makes
+/// each line end a `\n`. It sends none while it shows a menu, and it opens one
+/// of files for an `@` at the start of the last word, until a space ends that.
+fn typed(prompt: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(prompt);
+    let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let last = text.rsplit(char::is_whitespace).next();
+    if last.is_some_and(|last| last.starts_with('@')) {
+        text.push(' ');
+    }
+    text.into_bytes()
+}
+
+/// Prepares OpenCode's per-run [`CONFIG`] and [`PLUGIN`] ([`session_prompt`]
+/// for an interactive run's prompt that goes [`through_server`],
+/// [`first_prompt`] for another one with `MODEL`, or [`keep_alive`] otherwise),
+/// and takes over an interactive run's prompt so the guest doesn't append it as
+/// a positional argument.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,
 ) -> Result<PreparedRun, String> {
     // OpenCode takes an interactive run's prompt as an option, or through a
-    // plugin when resuming, and the guest would add it as the last argument.
+    // plugin, and the guest would add it as the last argument.
     let mut option = None;
     if context.taking == Taking::Interactive {
         option = match prompt {
             Some(prompt) => Some(prompt),
             None => (context.configured)(context.prompt_path)?,
         };
-        option = option.filter(|prompt| !prompt.is_empty());
+        option = (option.filter(|prompt| !prompt.is_empty())).map(|prompt| {
+            match through_server(&prompt, context.resume) {
+                true => prompt,
+                false => typed(&prompt),
+            }
+        });
         prompt = Some(Vec::new());
     }
     let plugin = match option.as_deref() {
-        Some(prompt) if context.resume => resume_prompt(prompt),
+        Some(prompt) if through_server(prompt, context.resume) => session_prompt(prompt),
         Some(prompt) if context.settings.model.is_some() => first_prompt(prompt),
         _ => keep_alive(),
     };
@@ -941,8 +972,9 @@ pub(super) fn run_arguments(
     argv
 }
 
-/// Wraps `argv` in [`resume`] when resuming, or appends [`prompt`] for an
-/// interactive run's prompt when not resuming.
+/// Wraps `argv` in [`resume`] when resuming, and in [`create`] for a new
+/// session whose prompt goes [`through_server`], or appends [`prompt`] for any
+/// other interactive run's prompt.
 pub(super) fn finish_argv(
     argv: Vec<String>,
     settings: &Settings,
@@ -951,8 +983,8 @@ pub(super) fn finish_argv(
     resuming: bool,
     adapter_prompt: Option<&[u8]>,
 ) -> Vec<Vec<u8>> {
-    let (argv, passed_prompt) = match resuming {
-        true => (
+    let (argv, passed_prompt) = match adapter_prompt {
+        _ if resuming => (
             resume(
                 argv,
                 agent,
@@ -960,11 +992,12 @@ pub(super) fn finish_argv(
                 settings.model.as_deref(),
                 settings.effort,
                 settings.mode,
-                adapter_prompt.map(|_| RESUME_SESSION),
+                adapter_prompt.map(|_| PROMPT_SESSION),
             ),
             None,
         ),
-        false => (argv, adapter_prompt),
+        Some(prompt) if through_server(prompt, false) => (create(argv, settings.mode), None),
+        _ => (argv, adapter_prompt),
     };
     (argv.into_iter().map(String::into_bytes))
         .chain(passed_prompt.map(prompt))
@@ -976,25 +1009,26 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
     [b"--prompt=", prompt].concat()
 }
 
-/// What [`resume`] runs in the working directory. Its arguments are the
-/// agent's name, the directory as `ap` names it, the members that the session
-/// gets for its agent and its model, as OpenCode lists them, the path where it
-/// writes the session ID for [`resume_prompt`] (or empty), and then OpenCode
-/// with its own. A member that is empty leaves the session as it was.
+/// What [`in_session`] runs first in the working directory. Its arguments are
+/// the agent's name, the directory as `ap` names it, the members that the
+/// session gets for its agent and its model, as OpenCode lists them, the path
+/// where it writes the session ID for [`session_prompt`] (or empty), and then
+/// OpenCode with its own. A member that is empty leaves the session as it was.
+///
+/// The variables have a prefix, because a shell hands on a change to one that
+/// `ENV` set. Status 125 is the one that `ap run` fails with.
+const TAKE: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
+shift 6
+"#;
+
+/// How [`resume`] finds its session, between [`TAKE`] and [`OPEN`].
 ///
 /// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
 /// for a `--session` that isn't there. `opencode session list` lists a whole
 /// project's. So this asks for what `--continue` takes: the last session that
 /// OpenCode updated in this directory, and no archived one, because OpenCode
-/// archives sessions of its own in the home. A session keeps its agent and its
-/// model, whatever [`CONFIG`] says. The answer is JSON on one line, where text
-/// such as a title has a `\` before each quote, so what looks like a member is
-/// one, and OpenCode gives a session no metadata that names an agent or a model.
-/// The variables have a prefix, because a shell hands on a change to one that
-/// `ENV` set. Status 125 is the one that `ap run` fails with.
-const RESUME: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
-shift 6
-ap_listed=$("$ap_opencode" api --standalone session.list \
+/// archives sessions of its own in the home.
+const LATEST: &str = r#"ap_listed=$("$ap_opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
 case $ap_listed in
@@ -1006,7 +1040,25 @@ case $ap_listed in
     echo "ap: can't read OpenCode's list of sessions" >&2
     exit 125 ;;
 esac
-ap_id=${ap_listed#*'"id":"'}
+"#;
+
+/// How [`create`] gets its session, between [`TAKE`] and [`OPEN`]. OpenCode
+/// loads no plugin for it, so it takes about as long as OpenCode's own start.
+const CREATED: &str = r#"ap_listed=$("$ap_opencode" api --standalone session.create --data "{$ap_its_agent}") || exit
+case $ap_listed in
+  '{"data":{"id":"ses_'*) ;;
+  *)
+    echo "ap: can't read OpenCode's new session" >&2
+    exit 125 ;;
+esac
+"#;
+
+/// What starts OpenCode in the first session of `$ap_listed`. A session keeps
+/// its agent and its model, whatever [`CONFIG`] says. OpenCode's answer is JSON
+/// on one line, where text such as a title has a `\` before each quote, so what
+/// looks like a member is one, and OpenCode gives a session no metadata that
+/// names an agent or a model.
+const OPEN: &str = r#"ap_id=${ap_listed#*'"id":"'}
 ap_id=${ap_id%%'"'*}
 switch() {
   case $ap_listed in *"$2"*) return ;; esac
@@ -1022,10 +1074,25 @@ esac
 exec "$ap_opencode" "$@"
 "#;
 
+/// `argv`, which starts OpenCode, as a start in the session that `find` gets,
+/// with `given`, the arguments of [`TAKE`] before OpenCode.
+fn in_session(argv: Vec<String>, find: &str, given: [&str; 5]) -> Vec<String> {
+    let script = [TAKE, find, OPEN].concat();
+    (["/bin/sh", "-c", &script, "sh"].into_iter().chain(given))
+        .map(str::to_owned)
+        .chain(argv)
+        .collect()
+}
+
+/// The member that a session has for the agent of `mode`.
+fn its_agent(mode: Mode) -> String {
+    format!(r#""agent":"{}""#, first_agent(mode))
+}
+
 /// `argv`, which starts OpenCode, as a start that resumes its latest session in
 /// the working directory, `directory`, by its ID, with `model`, `effort`, and
 /// the agent of `mode`. When `session_file` is `Some`, it writes the session ID
-/// there right before it starts OpenCode, for [`resume_prompt`]. It fails when
+/// there right before it starts OpenCode, for [`session_prompt`]. It fails when
 /// there is no session, as `ap run` does for another harness's `agent`.
 pub fn resume(
     argv: Vec<String>,
@@ -1036,7 +1103,6 @@ pub fn resume(
     mode: Mode,
     session_file: Option<&str>,
 ) -> Vec<String> {
-    let its_agent = format!(r#""agent":"{}""#, first_agent(mode));
     let reference = reference(model, effort);
     let its_model = (reference.as_deref())
         .and_then(|reference| reference.split_once('/'))
@@ -1047,16 +1113,18 @@ pub fn resume(
             format!(r#""model":{{"id":{name},"providerID":{provider},"variant":{variant}}}"#)
         })
         .unwrap_or_default();
-    ["/bin/sh", "-c", RESUME, "sh", agent, directory]
-        .map(str::to_owned)
-        .into_iter()
-        .chain([
-            its_agent,
-            its_model,
-            session_file.unwrap_or_default().to_owned(),
-        ])
-        .chain(argv)
-        .collect()
+    let session_file = session_file.unwrap_or_default();
+    let given = [agent, directory, &its_agent(mode), &its_model, session_file];
+    in_session(argv, LATEST, given)
+}
+
+/// `argv`, which starts interactive OpenCode, as a start in a new session with
+/// the agent of `mode`, whose ID is in [`PROMPT_SESSION`] for
+/// [`session_prompt`]. The session gets no model, so OpenCode gives it the
+/// agent's, which is `MODEL`, or another when it doesn't offer that one.
+pub fn create(argv: Vec<String>, mode: Mode) -> Vec<String> {
+    let given = ["", "", &its_agent(mode), "", PROMPT_SESSION];
+    in_session(argv, CREATED, given)
 }
 
 /// The most bytes of `~/.config/opencode/AGENTS.md` that OpenCode reads from

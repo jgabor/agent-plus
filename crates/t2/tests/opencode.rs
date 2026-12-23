@@ -260,6 +260,8 @@ const SLOW_PLUGIN: &str = r#"export default {
 "#;
 
 // spec(MODEL under OpenCode): With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter turns OpenCode's free models off, because an interactive OpenCode could otherwise send its first prompt to one of them, when the provider that `MODEL` names loads late.
+// spec(Run under OpenCode): An interactive run sends its prompt without waiting for you, even one that opens a menu in OpenCode's own input, such as a slash command.
+// spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 #[test]
 fn an_interactive_opencode_run_takes_its_prompt_first() {
     let scratch = Scratch::new("opencode-prompt");
@@ -278,6 +280,12 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     for (given, prompt) in [
         (None, "-x the built one"),
         (Some("-x the given one"), "-x the given one"),
+        // OpenCode's input would change the line ends, and then open a menu of
+        // files.
+        (
+            Some("one\r\ntwo\rthree @opencode.json"),
+            "one\ntwo\nthree @opencode.json ",
+        ),
     ] {
         let mut command = reaching(scratch.run("opencode"), &upstream);
         command.arg("-i");
@@ -372,6 +380,57 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     assert_no_host(&scratch, &name, "api.anthropic.com");
 }
 
+// spec(Run under OpenCode): An interactive run sends its prompt without waiting for you, even one that opens a menu in OpenCode's own input, such as a slash command.
+// spec(Run under OpenCode): In a new run too, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
+#[test]
+fn a_new_interactive_opencode_run_sends_a_prompt_that_is_only_a_slash_command() {
+    let scratch = Scratch::new("opencode-slash");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    write_wait_plugin(&scratch);
+    let command = "the command's own words\n";
+    fs::write(scratch.root.join("opencode/own.md"), command).unwrap();
+    // The key, which is made up, has OpenCode list a model before it lists the
+    // command, which its interface would send as text then.
+    build_with_provider(
+        &scratch,
+        port,
+        "fake",
+        "ADD ./wait.js ~/.opencode/plugins/wait.js\n\
+         ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n\
+         ENV ANTHROPIC_API_KEY made-up\n",
+    );
+    for (prompt, expected) in [("/own", "the command's own words"), ("/exit", "/exit")] {
+        forget_requests(&upstream);
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(["-i", "-p", prompt]);
+        let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        // The server that makes the session has ended once OpenCode draws.
+        run.wait_until("OpenCode to list a model", WITHIN, |shown| {
+            plain_text(shown).contains("ctrl+p commands")
+                && api_list(&scratch, &name, "/api/model")
+                    .iter()
+                    .any(|one| field(one, "providerID") == "anthropic")
+        });
+        let commands = api_list(&scratch, &name, "/api/command");
+        assert!(
+            !commands.iter().any(|one| field(one, "name") == "own"),
+            "{commands:?}"
+        );
+        assert!(
+            turns(&upstream, expected, "").is_empty(),
+            "{:?}",
+            requests(&upstream)
+        );
+        let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+        assert_eq!(released.status.code(), Some(0), "{released:?}");
+        reaches(&mut run, &upstream, (expected, ""), ("fake", None));
+        assert_no_host(&scratch, &name, "api.anthropic.com");
+        stop(&scratch, &name);
+    }
+}
+
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 #[test]
 fn opencode_picks_the_model_for_what_you_type() {
@@ -388,29 +447,23 @@ fn opencode_picks_the_model_for_what_you_type() {
         "fake",
         "ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n",
     );
-    // OpenCode opens a menu for this prompt, and sends none, so what you type
-    // comes first. This sends what OpenCode does then, after you pick `picked`.
     let mut command = reaching(scratch.run("opencode"), &upstream);
-    command.args(["-i", "-p", "/models"]);
+    command.args(["-i", "-p", "/own"]);
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
-    run.wait_until("OpenCode to show the prompt", WITHIN, |shown| {
-        plain_text(shown).contains("/models")
-    });
+    let own = "the command's own words";
+    reaches(&mut run, &upstream, (own, ""), ("other", None));
+    // This sends what OpenCode does for what you type, after you pick `picked`.
     for (picked, endpoint, body, prompt) in [
         (
             "other",
             "prompt",
-            r#"{"text":"typed words about /models"}"#,
-            "typed words about /models",
+            r#"{"text":"typed words about /own"}"#,
+            "typed words about /own",
         ),
-        (
-            "fake",
-            "command",
-            r#"{"name":"own","text":""}"#,
-            "the command's own words",
-        ),
+        ("fake", "command", r#"{"name":"own","text":""}"#, own),
     ] {
+        forget_requests(&upstream);
         send_in_session(&scratch, &name, picked, endpoint, body);
         reaches(&mut run, &upstream, (prompt, ""), ("other", None));
     }

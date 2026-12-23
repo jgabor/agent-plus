@@ -1179,8 +1179,8 @@ several, one in a worktree comes first, and then the one with the newest commit.
 `worktree` names where that branch is still checked out, but never the main
 checkout, or a worktree whose directory is gone. Both are otherwise null. So
 that git lets a branch go to a new worktree, `next` first runs `git worktree
-prune`, which forgets each worktree whose directory was deleted, unless it is
-locked.
+prune`, which forgets each worktree whose directory was deleted or moved,
+unless it is locked.
 
 `claim` prints `{"issue", "comment", "branch", "replaced"}`. `replaced` is the
 thread of the last claim, or null if there was none or it was this thread.

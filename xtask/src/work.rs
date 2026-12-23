@@ -23,6 +23,10 @@ pub const ACTION_NEEDED: &str = "action-needed";
 /// What marks an issue that has to start on a Mac.
 const HOST_MACOS: &str = "host:macos";
 const STATUS_MARK: &str = "<!-- status -->";
+/// The `State` of an issue whose worker handed its PR over, and stopped.
+const HANDED_OVER: &str = "handed over";
+/// How many handed-over PRs may wait before `next` names no issue.
+const HANDED_OVER_LIMIT: usize = 20;
 const DEFAULT_BRANCH: &str = "main";
 
 /// Seconds since 1970, from `2026-11-09T14:00Z`, with or without seconds.
@@ -56,6 +60,12 @@ pub fn stamp(seconds: i64) -> String {
         rest / 3600,
         rest / 60 % 60
     )
+}
+
+/// The format a hand-over is written in, which orders the PRs that were handed
+/// over in one minute.
+fn stamp_with_seconds(seconds: i64) -> String {
+    stamp(seconds).replace('Z', &format!(":{:02}Z", seconds.rem_euclid(60)))
 }
 
 /// Howard Hinnant's algorithm for the proleptic Gregorian calendar.
@@ -97,6 +107,8 @@ enum Lease {
 struct Status {
     id: u64,
     parked: bool,
+    /// When its PR was handed over, and the PR, while it waits for its merge.
+    handed_over: Option<(i64, u64)>,
     thread: Option<String>,
     branch: Option<String>,
     lease: Lease,
@@ -111,10 +123,12 @@ impl Status {
         let mut status = Status {
             id: comment.id,
             parked: false,
+            handed_over: None,
             thread: None,
             branch: None,
             lease: Lease::Unreadable,
         };
+        let mut state = "";
         for line in lines {
             let Some((name, value)) = line
                 .strip_prefix("**")
@@ -124,7 +138,8 @@ impl Status {
             };
             let value = value.trim();
             match name {
-                "State" => status.parked = value.eq_ignore_ascii_case("parked"),
+                "State" => state = value,
+                "Handed over" => status.handed_over = read_hand_over(value),
                 "Thread" => status.thread = (!value.is_empty()).then(|| value.to_string()),
                 "Branch" => {
                     let branch = value.trim_matches('`');
@@ -136,12 +151,22 @@ impl Status {
                 _ => {}
             }
         }
+        status.parked = state.eq_ignore_ascii_case("parked");
+        if !state.eq_ignore_ascii_case(HANDED_OVER) {
+            status.handed_over = None;
+        }
         Some(status)
     }
 
     fn is_live(&self, now: i64) -> bool {
-        !self.parked && self.lease.is_after(now)
+        !self.parked && self.handed_over.is_none() && self.lease.is_after(now)
     }
+}
+
+/// When a PR was handed over, and the PR, from `#12 at 2026-11-09T14:00:30Z`.
+fn read_hand_over(value: &str) -> Option<(i64, u64)> {
+    let (pr, at) = value.strip_prefix('#')?.split_once(" at ")?;
+    Some((seconds(at)?, pr.parse().ok()?))
 }
 
 impl Lease {
@@ -177,6 +202,44 @@ fn live_claim<'a>(issue: &Issue, statuses: &'a [Status], now: i64) -> Option<&'a
 
 fn thread_of(status: &Status) -> &str {
     status.thread.as_deref().unwrap_or("unknown")
+}
+
+/// The status comment that hands an issue's PR over, if it waits for its
+/// merge: the last claim's, on an open, unparked, `in-progress` issue with no
+/// live claim. The lease doesn't matter, because no worker holds the issue.
+fn handed_over<'a>(issue: &Issue, statuses: &'a [Status], now: i64) -> Option<&'a Status> {
+    if !issue.open || is_parked(issue) || !has(issue, IN_PROGRESS) {
+        return None;
+    }
+    if live_claim(issue, statuses, now).is_some() {
+        return None;
+    }
+    latest(statuses).filter(|status| status.handed_over.is_some())
+}
+
+/// A PR that its worker handed over, which waits for the refresh to merge it.
+/// They are merged in this order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HandOver {
+    /// When it was handed over, in seconds.
+    pub at: i64,
+    pub pr: u64,
+    pub issue: u64,
+    /// The thread that handed it over.
+    pub thread: String,
+}
+
+/// The hand-over of an issue's PR, if it waits for its merge.
+pub fn hand_over_of(issue: &Issue, owner: &str, now: i64) -> Option<HandOver> {
+    let statuses = statuses_by(issue, owner);
+    let status = handed_over(issue, &statuses, now)?;
+    let (at, pr) = status.handed_over?;
+    Some(HandOver {
+        at,
+        pr,
+        issue: issue.number,
+        thread: thread_of(status).to_string(),
+    })
 }
 
 /// Why this thread may not prepare or merge the issue's PR, if it may not. An
@@ -270,6 +333,7 @@ enum State {
     Closed,
     Parked,
     Claimed,
+    HandedOver,
     Unavailable,
     Blocked,
     Abandoned {
@@ -287,6 +351,7 @@ impl State {
             State::Closed => "closed",
             State::Parked => "parked",
             State::Claimed => "claimed",
+            State::HandedOver => HANDED_OVER,
             State::Unavailable => "unavailable",
             State::Blocked => "blocked",
             State::Abandoned { .. } => "abandoned",
@@ -539,6 +604,9 @@ impl<'a> View<'a> {
         if is_parked(issue) {
             return Ok(State::Parked);
         }
+        if handed_over(issue, &self.statuses(issue), self.now).is_some() {
+            return Ok(State::HandedOver);
+        }
         let mut expired = None;
         if has(issue, IN_PROGRESS) {
             match self.holder(issue)? {
@@ -614,20 +682,19 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The paths of every live claim, and how many are on this host. A claim
-    /// on another host still holds its paths, because both push to one `main`.
+    /// The paths of every live claim and handed-over PR, and how many live
+    /// claims are on this host. A claim on another host still holds its paths,
+    /// because both push to one `main`. So does a handed-over PR, but it takes
+    /// no worker.
     fn held(&self, states: &[(&Issue, State)]) -> (Vec<String>, usize) {
-        let held: Vec<_> = states
+        let paths = states
             .iter()
-            .filter(|(_, state)| *state == State::Claimed)
-            .collect();
-        let paths = held
-            .iter()
+            .filter(|(_, state)| matches!(state, State::Claimed | State::HandedOver))
             .flat_map(|(issue, _)| touches(&issue.body))
             .collect();
-        let here = held
+        let here = states
             .iter()
-            .filter(|(issue, _)| self.host.starts(issue))
+            .filter(|(issue, state)| *state == State::Claimed && self.host.starts(issue))
             .count();
         (paths, here)
     }
@@ -674,6 +741,16 @@ fn next(
 ) -> Result<Vec<Entry>, Problem> {
     let view = View::read_for_next(forge, now, host)?;
     let states = view.states()?;
+    let waiting = states
+        .iter()
+        .filter(|(_, state)| *state == State::HandedOver)
+        .count();
+    if waiting >= HANDED_OVER_LIMIT {
+        eprintln!(
+            "next: {waiting} handed-over PRs wait for their merge, so it names no issue until fewer than {HANDED_OVER_LIMIT} do"
+        );
+        return Ok(Vec::new());
+    }
     let (mut taken, held) = view.held(&states);
     let free = slots.saturating_sub(held);
     let mut entries = Vec::new();
@@ -1108,6 +1185,11 @@ fn update_status(
             "#{number} is held by thread `{holder}`, not `{thread}`, so only that thread can update its status"
         )));
     }
+    if handed_over(&issue, &statuses, now).is_some() {
+        return Ok(Err(format!(
+            "#{number} is {HANDED_OVER}, so the refresh writes its status"
+        )));
+    }
     forge.edit_comment(current.id, &written)?;
     Ok(Ok(current.id))
 }
@@ -1134,6 +1216,108 @@ pub fn run_status(number: &str, thread: &str) -> Result<Verdict, Problem> {
             Ok(Verdict::Fail)
         }
     }
+}
+
+/// Hands `pr` over for the thread that holds the issue, in one edit of its
+/// status comment. A PR that this thread has handed over already keeps its
+/// place. Says why not, if this thread may not.
+pub fn hand_over(
+    forge: &dyn Forge,
+    number: u64,
+    pr: u64,
+    thread: &str,
+    now: i64,
+) -> Result<Result<HandOver, String>, Problem> {
+    let issue = forge.issue(number)?;
+    let owner = forge.owner()?;
+    if let Some(earlier) = hand_over_of(&issue, &owner, now)
+        && (earlier.pr, earlier.thread.as_str()) == (pr, thread)
+    {
+        return Ok(Ok(earlier));
+    }
+    if !issue.open || is_parked(&issue) || !has(&issue, IN_PROGRESS) {
+        return Ok(Err(format!(
+            "#{number} isn't in progress, so no worker can hand its PR over"
+        )));
+    }
+    let statuses = statuses_by(&issue, &owner);
+    let Some(current) = live_claim(&issue, &statuses, now).or_else(|| latest(&statuses)) else {
+        return Ok(Err(format!(
+            "#{number} has no status comment. Claim it first"
+        )));
+    };
+    let holder = thread_of(current);
+    if holder != thread {
+        return Ok(Err(format!(
+            "#{number} is held by thread `{holder}`, not `{thread}`, so only that thread can hand its PR over"
+        )));
+    }
+    let note = format!("**Handed over:** #{pr} at {}", stamp_with_seconds(now));
+    let body = restated(&issue, current, HANDED_OVER, &note, now);
+    forge.edit_comment(current.id, &body)?;
+    Ok(Ok(HandOver {
+        at: now,
+        pr,
+        issue: number,
+        thread: thread.to_string(),
+    }))
+}
+
+/// Ends a hand-over whose PR didn't merge: gives the issue `label`, if one,
+/// takes `in-progress` away, and parks its status comment, which then says
+/// `why`. The labels go first, so that a refresh killed in between leaves an
+/// issue that can be claimed, or that waits for the owner. It does nothing if
+/// the issue isn't handed over any more.
+pub fn hand_back(
+    gh: &Gh,
+    handed: &HandOver,
+    label: Option<&str>,
+    why: &str,
+    now: i64,
+) -> Result<(), Problem> {
+    let number = handed.issue;
+    let issue = gh.issue(number)?;
+    let owner = gh.owner()?;
+    if hand_over_of(&issue, &owner, now).as_ref() != Some(handed) {
+        return Ok(());
+    }
+    if let Some(label) = label {
+        gh.apply_label(number, label)?;
+    }
+    gh.remove_label(number, IN_PROGRESS)?;
+    let statuses = statuses_by(&issue, &owner);
+    let current = latest(&statuses).expect("a handed-over issue has a status comment");
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let note = format!("**Handed back:** #{}: {why}", handed.pr);
+    let body = restated(&issue, current, "parked", &note, now);
+    gh.edit_comment(current.id, &body)
+}
+
+/// The body of the issue's comment `status` with this `State`, then the line
+/// `note` in place of what an earlier hand-over said, and a new lease.
+fn restated(issue: &Issue, status: &Status, state: &str, note: &str, now: i64) -> String {
+    let comment = issue
+        .comments
+        .iter()
+        .find(|comment| comment.id == status.id)
+        .expect("status came from the issue's comments");
+    let mut body = format!("{STATUS_MARK}\n**State:** {state}\n{note}\n");
+    let mut lines = comment.body.lines();
+    lines.find(|line| line.trim() == STATUS_MARK);
+    for line in lines {
+        let is = |name: &str| line.trim_start().starts_with(&format!("**{name}:**"));
+        if ["State", "Handed over", "Handed back"].into_iter().any(is) {
+            continue;
+        }
+        if is("Lease until") {
+            let lease = stamp(now + LEASE_SECONDS);
+            body.push_str(&format!("**Lease until:** {lease}\n"));
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    body
 }
 
 #[cfg(test)]

@@ -11,7 +11,9 @@ use crate::accepts::{
 use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
 use crate::work::IN_PROGRESS;
-use crate::{Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, workspace};
+use crate::{
+    Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, work, workspace,
+};
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -35,6 +37,11 @@ pub const STOPPED_AT_THE_TIMEOUT: &str = "Stopped at the timeout";
 /// Why a proof failed when the change may be fine.
 pub const MAIN_MOVED: &str =
     "`main` moved during the merge, so this head wasn't tested on it. Run it again";
+/// What `merge` says of a PR that only the owner can merge, in the words of
+/// `failing`.
+pub const WAITS_FOR_THE_OWNER: &str = "Failed: owner";
+/// How many PRs may join another's batch.
+pub use batch::JOINING;
 /// The one status that `main` requires.
 pub const GATE: &str = "xtask/gate";
 pub const MAIN: &str = "refs/remotes/origin/main";
@@ -62,6 +69,8 @@ const WORKER_OF: &str = "XTASK_MERGE_WORKER_OF";
 /// What a PR shows on GitHub while its run waits for the merge slot, as
 /// when a refresh queues it, or a batch gives it back.
 pub const SLOT_WAIT: &str = "Waiting: the merge slot";
+/// What a PR shows on GitHub from its hand-over until a refresh queues it.
+const HANDED_OVER: &str = "Queued: the refresh merges it in its turn";
 /// Set on the supervisor that a merge starts in a session of its own.
 const SUPERVISOR: &str = "XTASK_MERGE_SUPERVISOR";
 /// Set in a merge that runs the xtask of `main`, to that `main`.
@@ -106,9 +115,106 @@ fn refuse(why: &str) -> Result<Verdict, Problem> {
     Ok(Verdict::Fail)
 }
 
-/// The whole sequence, under the rules for an agent.
-pub fn run(pr: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
-    sequence(pr, Mode::Merge, false, thread)
+/// The whole sequence, under the rules for an agent. The PRs in `batch`, such
+/// as `12,15`, may join this one's batch, in that order, in place of the
+/// queued merges, as when a refresh merges what workers handed over.
+pub fn run(pr: &str, thread: Option<&str>, batch: Option<&str>) -> Result<Verdict, Problem> {
+    let queued = batch.map(queued_in).transpose()?;
+    sequence(pr, Mode::Merge, false, thread, queued)
+}
+
+/// The merges that `--batch` names, which no thread holds.
+fn queued_in(batch: &str) -> Result<Vec<lock::Waiter>, Problem> {
+    let read = |pr: &str| {
+        Ok(lock::Waiter {
+            command: Mode::Merge.command().to_string(),
+            pr: pr.parse().map_err(|_| {
+                Problem(format!(
+                    "`merge --batch` takes PR numbers, such as `12,15`, but got `{batch}`"
+                ))
+            })?,
+            thread: None,
+        })
+    };
+    batch.split(',').map(read).collect()
+}
+
+/// What the checks that need no proof say of a PR.
+pub enum Checked {
+    Merged,
+    /// `merge` would fail it, for this reason.
+    Fails(String),
+    /// Only the owner can merge it, for this reason.
+    Owner(String),
+    /// `merge` would prove it, at this head.
+    Goes(String),
+}
+
+/// Runs the checks of `merge` that need no proof, and so no slot. It writes
+/// nothing.
+pub fn check(root: &Path, gh: &Gh, number: u64, thread: Option<&str>) -> Result<Checked, Problem> {
+    let (pr, issue, actions) = match decide(gh, number, Mode::Merge, thread)? {
+        Decision::Merged => return Ok(Checked::Merged),
+        Decision::Refused(why) => {
+            // `prepare` takes it when only its issue's label is in the way.
+            return Ok(match decide(gh, number, Mode::Prepare, thread)? {
+                Decision::Ready { .. } => Checked::Owner(why),
+                Decision::Refused(_) | Decision::Merged => Checked::Fails(why),
+            });
+        }
+        Decision::Ready { pr, issue, actions } => (pr, issue, actions),
+    };
+    let fetched = Early::fetch(root, number, &pr.head_ref)?.ok_or_else(|| {
+        Problem(format!(
+            "couldn't fetch `main` and `{}`, the branch of PR {number}",
+            pr.head_ref
+        ))
+    })?;
+    let before = before_the_slot(root, &fetched, &pr, issue, &actions, Mode::Merge)?;
+    Ok(match before {
+        // `merge` fails a PR that waits for the owner for that alone.
+        Before::Fails { waiting, .. } if !waiting.is_empty() => {
+            Checked::Owner(format!("merging it accepts {}", waiting.join("; ")))
+        }
+        Before::Fails { failed, .. } => Checked::Fails(failing(&failed)),
+        Before::Conflicts => {
+            Checked::Fails("the branch conflicts with `main`. Rebase it, and push it".to_string())
+        }
+        Before::Goes { .. } => Checked::Goes(fetched.branch.clone()),
+    })
+}
+
+/// Hands a PR over to the refresh, which proves it and merges it in its turn,
+/// so that the worker of `thread` can stop. It runs the checks that need no
+/// proof first, because a PR that they fail is still the worker's.
+pub fn hand_over(pr: &str, thread: &str) -> Result<Verdict, Problem> {
+    let number: u64 = pr
+        .parse()
+        .map_err(|_| Problem(format!("`hand-over` takes a PR number, but got `{pr}`")))?;
+    let refused = |why: &str| {
+        eprintln!("hand-over: {why}");
+        Ok(Verdict::Fail)
+    };
+    let root = workspace::root()?;
+    let gh = Gh::new(&root);
+    let head = match check(&root, &gh, number, Some(thread))? {
+        Checked::Merged => return refused(&format!("PR {number} is merged already")),
+        Checked::Fails(why) | Checked::Owner(why) => return refused(&why),
+        Checked::Goes(head) => head,
+    };
+    let [issue] = gh.pull_request(number)?.closing_issues[..] else {
+        return refused(&format!("PR {number} came to close another issue"));
+    };
+    // So that no claim or status comes between the read and the edit.
+    let slot = lock::claim_slot(&root)?;
+    let handed = work::hand_over(&gh, issue, number, thread, work::now_seconds()?)?;
+    drop(slot);
+    if let Err(why) = handed {
+        return refused(&why);
+    }
+    post_gate(&gh, &head, "pending", HANDED_OVER);
+    println!("hand-over: PR {number} is handed over. The refresh proves it, and merges it");
+    Ok(Verdict::Pass)
 }
 
 /// The sequence up to the squash, which is the owner's. It also takes what
@@ -117,13 +223,13 @@ pub fn run(pr: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
 /// proven. With `keep_budgets`, a branch whose tip is its record runs no
 /// bench, and the new record keeps what that record measured.
 pub fn prepare(pr: &str, keep_budgets: bool, thread: Option<&str>) -> Result<Verdict, Problem> {
-    sequence(pr, Mode::Prepare, keep_budgets, thread)
+    sequence(pr, Mode::Prepare, keep_budgets, thread, None)
 }
 
 /// `prepare`, then the squash, in one hold of the merge slot. It stops short
 /// of the squash if merging would accept something, so the owner reads it.
 pub fn land(pr: &str) -> Result<Verdict, Problem> {
-    sequence(pr, Mode::Land, false, None)
+    sequence(pr, Mode::Land, false, None, None)
 }
 
 fn sequence(
@@ -131,6 +237,7 @@ fn sequence(
     mode: Mode,
     keep_budgets: bool,
     thread: Option<&str>,
+    queued: Option<Vec<lock::Waiter>>,
 ) -> Result<Verdict, Problem> {
     let command = mode.command();
     let number: u64 = pr
@@ -157,8 +264,13 @@ fn sequence(
             Decision::Ready { pr, issue, actions } => {
                 early = Early::fetch(&root, number, &pr.head_ref)?;
                 if let Some(fetched) = &early {
-                    match before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)? {
-                        Before::Fails => return Ok(Verdict::Fail),
+                    match before_the_slot(&root, fetched, &pr, issue, &actions, mode)? {
+                        Before::Fails { failed, .. } => {
+                            post_gate(&gh, &fetched.branch, "failure", &failing(&failed));
+                            return Ok(Verdict::Fail);
+                        }
+                        // The rebase under the slot reports it.
+                        Before::Conflicts => {}
                         Before::Goes { waiting, recorded } => {
                             let head = &fetched.branch;
                             if leaves_unproven(&gh, number, thread, head, &waiting, recorded)? {
@@ -269,6 +381,7 @@ fn sequence(
             main: &fetched.main,
             head: &fetched.branch,
             scoring: &leading,
+            queued: queued.as_deref(),
         };
         if let Some(verdict) = leader.run()? {
             return Ok(verdict);
@@ -299,7 +412,7 @@ fn sequence(
     )? {
         Ok(mut proofs) => proofs.pop().expect("a stack of one PR has its proof"),
         Err(failed) => {
-            status.failed(&format!("Failed: {}", failed.join(", ")));
+            status.failed(&failing(&failed));
             return Ok(Verdict::Fail);
         }
     };
@@ -372,8 +485,13 @@ fn sequence(
     squash(&gh, number, &recorded, &slot)?;
     batch::merged(&root, number);
     println!("{command}: PR {number} merged at {recorded}");
-    unclaim(&gh, command, number, issue);
+    release(&gh, command, number, issue);
     Ok(Verdict::Pass)
+}
+
+/// What `xtask/gate` says of a PR that failed these checks.
+fn failing(failed: &[&str]) -> String {
+    format!("Failed: {}", failed.join(", "))
 }
 
 /// Squash-merges PR `number` at `head`. `gh pr merge` can fail after GitHub
@@ -395,15 +513,18 @@ fn squash(gh: &Gh, number: u64, head: &str, slot: &Hold) -> Result<(), Problem> 
     Ok(())
 }
 
-/// Removes `in-progress` from the issue that PR `number` closes, once the PR
-/// merged, because no agent holds the issue then, even when the worker that
-/// started the merge has stopped. The PR merged all the same, so a failure
-/// only says what is left.
-fn unclaim(gh: &Gh, command: &str, number: u64, issue: u64) {
+/// Removes `in-progress` from the issue that PR `number` closes, and closes
+/// it, once the PR merged. No agent holds the issue then, and no worker waits
+/// to see that GitHub closed it. The PR merged all the same, so a failure only
+/// says what is left.
+pub fn release(gh: &Gh, command: &str, number: u64, issue: u64) {
     if let Err(Problem(message)) = gh.remove_label(issue, IN_PROGRESS) {
         eprintln!(
             "{command}: PR {number} merged, but issue {issue} keeps `{IN_PROGRESS}`: {message}"
         );
+    }
+    if let Err(Problem(message)) = gh.close_issue(issue) {
+        eprintln!("{command}: PR {number} merged, but issue {issue} is still open: {message}");
     }
 }
 
@@ -2405,8 +2526,14 @@ fn push(tree: &Path, branch: &str, was: &str) -> Result<(), Problem> {
 
 /// What the check before the slot found.
 enum Before {
-    /// The proof would fail the PR, and the failure is posted.
-    Fails,
+    /// The proof would fail the PR, at these checks. Under `merge`, the PR
+    /// can wait for the owner, for the reasons in `waiting`.
+    Fails {
+        failed: Vec<&'static str>,
+        waiting: Vec<String>,
+    },
+    /// The branch conflicts with `main`, so its diff can't be read.
+    Conflicts,
     /// The proof can go on. Under `prepare`, the PR can wait for the owner,
     /// for the reasons in `waiting`. `recorded` says whether the tip of its
     /// branch is a record.
@@ -2418,49 +2545,52 @@ enum Before {
 
 /// What the PR's diff and body decide, so that the merge needn't wait for the
 /// slot: whether the proof would fail the PR before its gate, and whether it
-/// waits for the owner. It compares `main` with the tree that merging the
-/// branch into it makes, which is what the rebase under the slot makes
-/// unless they conflict. The xtask that starts a merge can be any, so
-/// `main`'s checks again under the slot, and decides. A failure is posted on
-/// the branch's head.
+/// waits for the owner. The xtask that starts a merge can be any, so `main`'s
+/// checks again under the slot, and decides.
 fn before_the_slot(
     root: &Path,
-    gh: &Gh,
     fetched: &Early,
     pr: &PullRequest,
     issue: u64,
     actions: &[String],
     mode: Mode,
 ) -> Result<Before, Problem> {
-    let number = fetched.number;
-    let Early { main, branch, .. } = fetched;
+    let Early {
+        number,
+        main,
+        branch,
+        ..
+    } = fetched;
     let recorded = record_at(root, branch, issue)?;
+    let Some(tree) = merged_tree(root, fetched, recorded)? else {
+        return Ok(Before::Conflicts);
+    };
+    let waiting = waits::reasons(root, main, &tree, actions)?;
+    let early = fails_early(root, main, &tree, &waiting, *number, &pr.body, mode)?;
+    Ok(match early {
+        Some(failed) => Before::Fails { failed, waiting },
+        None => Before::Goes { waiting, recorded },
+    })
+}
+
+/// The tree that merging the branch into `main` makes, without the record at
+/// its tip, which is what the rebase under the slot makes unless they
+/// conflict. `None` when they do, which is for that rebase to report, except
+/// in the pin of the compositor's layer, which it can resolve. The tree has
+/// the conflict in that file, which no check before the slot reads.
+fn merged_tree(root: &Path, fetched: &Early, recorded: bool) -> Result<Option<String>, Problem> {
+    let Early { main, branch, .. } = fetched;
     let head = if recorded {
         format!("{branch}~1")
     } else {
         branch.clone()
     };
-    // A conflict is for the rebase under the slot to report, except in the
-    // pin of the compositor's layer, which the rebase can resolve. The tree
-    // has the conflict in that file, which the checks here don't read.
     let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
     let merged = base::git(root, &[&args[..], &[main, &head]].concat())?;
     let text = String::from_utf8_lossy(&merged.stdout);
     let (tree, conflicted) = text.split_once('\n').unwrap_or_default();
-    if !merged.status.success() && conflicted.trim_end() != layer::PIN {
-        return Ok(Before::Goes {
-            waiting: Vec::new(),
-            recorded,
-        });
-    }
-    let waiting = waits::reasons(root, main, tree, actions)?;
-    let body = &pr.body;
-    let Some(failed) = fails_early(root, main, tree, &waiting, number, body, mode)? else {
-        return Ok(Before::Goes { waiting, recorded });
-    };
-    let said = format!("Failed: {}", failed.join(", "));
-    post_gate(gh, branch, "failure", &said);
-    Ok(Before::Fails)
+    let merges = merged.status.success() || conflicted.trim_end() == layer::PIN;
+    Ok(merges.then(|| tree.to_string()))
 }
 
 /// `main` and the branch, fetched before the slot into refs of this run's
@@ -2756,7 +2886,7 @@ mod batch {
     use super::{
         Early, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
         drop_earlier_record, fetch_main, green, head, post_gate, post_green, push, rebase, refuse,
-        report_slot, resolve, score, squash, tell_supervisor, unclaim, wanted_layer, write_score,
+        release, report_slot, resolve, score, squash, tell_supervisor, wanted_layer, write_score,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2766,7 +2896,7 @@ mod batch {
     use std::path::{Path, PathBuf};
 
     /// How many queued merges a batch takes, so that it holds 4 PRs at most.
-    const JOINING: usize = 3;
+    pub const JOINING: usize = 3;
     /// Where a split notes the head of each PR it gave back, by PR, among the
     /// locks that every worktree shares.
     const SPLIT: &str = "merge-split";
@@ -2784,6 +2914,9 @@ mod batch {
         /// The head that its PR shows on GitHub, which nothing has replaced.
         pub head: &'a str,
         pub scoring: &'a Scoring<'a>,
+        /// The merges that may join it, in place of those that wait for the
+        /// slot.
+        pub queued: Option<&'a [Waiter]>,
     }
 
     /// A queued merge's PR, on its level of the batch.
@@ -2811,8 +2944,15 @@ mod batch {
                 eprintln!("merge: PR {number} is proven alone, because a batch split at its head");
                 return Ok(None);
             }
-            let waiters = lock::waiters(self.root)?;
-            let merges: Vec<&Waiter> = waiters
+            let waiting;
+            let queued = match self.queued {
+                Some(queued) => queued,
+                None => {
+                    waiting = lock::waiters(self.root)?;
+                    &waiting
+                }
+            };
+            let merges: Vec<&Waiter> = queued
                 .iter()
                 .filter(|waiter| waiter.command == Mode::Merge.command())
                 .take(JOINING)
@@ -3118,7 +3258,7 @@ mod batch {
             }
             merged(self.root, number);
             println!("merge: PR {number} merged at {recorded}");
-            unclaim(self.gh, Mode::Merge.command(), number, scoring.issue);
+            release(self.gh, Mode::Merge.command(), number, scoring.issue);
             Ok(Ok(recorded))
         }
 

@@ -80,11 +80,16 @@ commands:
                    replace the status comment with stdin, and renew the lease
   record --issue <n> --pr <n>
                    write the ledger record for the current head
-  merge <pr> [--thread <link>]
-                   rebase, gate, record, and squash-merge a PR
+  hand-over <pr> --thread <link>
+                   check a PR as far as no proof is needed, and leave its
+                   merge to the refresh
+  merge <pr> [--thread <link> | --batch <pr>,...]
+                   rebase, gate, record, and squash-merge a PR, or up to 4
+                   in one proof
   prepare <pr> [--keep-budgets] [--thread <link>]
                    rebase, gate, and record a PR, for the owner to merge
-  refresh          prove each land-needed PR again that is behind main
+  refresh          prove and merge the PRs that the owner armed, or that
+                   workers handed over
   land <pr>        run prepare, then squash-merge the PR, for the owner
   prove <pr> <merge|prepare|land> [--keep <file>]
                    prove a PR with this xtask in its rebased tree, for a merge
@@ -182,10 +187,15 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["record", ..] => Err(Problem(format!(
             "`record` takes `--issue <n> --pr <n>`\n\n{USAGE}"
         ))),
-        ["merge", pr] => merge::run(pr, None),
-        ["merge", pr, "--thread", thread] => merge::run(pr, Some(thread)),
+        ["hand-over", pr, "--thread", thread] => merge::hand_over(pr, thread),
+        ["hand-over", ..] => Err(Problem(format!(
+            "`hand-over` takes `<pr> --thread <link>`\n\n{USAGE}"
+        ))),
+        ["merge", pr] => merge::run(pr, None, None),
+        ["merge", pr, "--thread", thread] => merge::run(pr, Some(thread), None),
+        ["merge", pr, "--batch", prs] => merge::run(pr, None, Some(prs)),
         ["merge", ..] => Err(Problem(format!(
-            "`merge` takes `<pr> [--thread <link>]`\n\n{USAGE}"
+            "`merge` takes `<pr> [--thread <link> | --batch <pr>,...]`\n\n{USAGE}"
         ))),
         ["prepare", pr] => merge::prepare(pr, false, None),
         ["prepare", pr, "--keep-budgets"] => merge::prepare(pr, true, None),

@@ -1157,8 +1157,10 @@ fn handed_over(number: u64, touches: &str) -> String {
         "**Thread:**",
         "**Handed over:** #90 at 2001-01-01T00:00:30Z\n**Thread:**",
     );
-    let comment = status(number * 10, OWNER, "working", "b", EXPIRED)
-        .replace(&quoted(&status_text("working", "b", EXPIRED)), &quoted(&text));
+    let comment = status(number * 10, OWNER, "working", "b", EXPIRED).replace(
+        &quoted(&status_text("working", "b", EXPIRED)),
+        &quoted(&text),
+    );
     issue(
         number,
         "OPEN",
@@ -1231,10 +1233,7 @@ fn next_names_no_issue_while_twenty_handed_over_prs_wait() {
         .collect();
     issues.extend([open(5, &["auto:merge"], "`a`"), open(6, MAC, "`b`")]);
     issues.extend(many_handed_over(19));
-    assert_eq!(
-        on_each_host("handed-over-19", &issues),
-        (vec![5], vec![6])
-    );
+    assert_eq!(on_each_host("handed-over-19", &issues), (vec![5], vec![6]));
     issues.push(handed_over(200, "`q200`"));
     let repo = Repo::new("handed-over-20", &issues);
     for host in ["Linux", "Darwin"] {

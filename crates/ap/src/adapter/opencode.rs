@@ -1043,7 +1043,7 @@ esac
 "#;
 
 /// How [`create`] gets its session, between [`TAKE`] and [`OPEN`]. OpenCode
-/// loads no plugin for it, so it takes about as long as OpenCode's own start.
+/// loads no plugin for it, so it takes a fraction of a second.
 const CREATED: &str = r#"ap_listed=$("$ap_opencode" api --standalone session.create --data "{$ap_its_agent}") || exit
 case $ap_listed in
   '{"data":{"id":"ses_'*) ;;

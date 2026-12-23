@@ -15,7 +15,8 @@ your own.
 
 You need:
 
-- `ap`, on a host that [Install ap](../get-started/install.md) lists
+- `ap`, on a host that
+  [Host requirements](../reference/host-requirements.md) lists
 - `git` on your host, for sources that come from a repository
 
 ## Name a source

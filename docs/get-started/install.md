@@ -20,13 +20,8 @@ This page lists what else your machine needs.
 
 ## Hosts
 
-| Host | When | Needs |
-|---|---|---|
-| Linux x86_64 | v0.1.0 | read and write access to `/dev/kvm` |
-| macOS on Apple Silicon | v0.1.0 | Hypervisor.framework, which is part of macOS |
-| Linux arm64 | next | read and write access to `/dev/kvm` |
-| Windows x86_64 | next | Windows Hypervisor Platform turned on |
-| macOS on Intel | not planned | |
+[Host requirements](../reference/host-requirements.md#hosts) lists the
+hosts that `ap` runs on, and what each one needs.
 
 An agent's machine has the same CPU architecture as your host, so an
 x86_64 host runs x86_64 agents.
@@ -50,15 +45,11 @@ needs a Wayland session.
 ## CPU
 
 `ap` needs a reasonably modern CPU, because of the cryptography that its
-TLS library uses.
+TLS library uses. [Host requirements](../reference/host-requirements.md#cpu)
+lists the features it needs, and the CPUs that have them.
 
-- **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ. In
-  practice, that is Intel Broadwell or AMD Zen, and newer.
-- **arm64:** the ARMv8 crypto extensions, which are AES, SHA2, PMULL, and
-  NEON. Apple M1 and newer have them. A Raspberry Pi 4 doesn't.
-
-On Linux x86_64, this prints each of the seven that your CPU has, and all
-seven should be there:
+On Linux x86_64, this prints a line for each of those features that your
+CPU has, and it should print seven:
 
 ```sh
 grep -o -w -E 'aes|ssse3|avx|avx2|adx|bmi2|pclmulqdq' /proc/cpuinfo | sort -u

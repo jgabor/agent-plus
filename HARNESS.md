@@ -1341,7 +1341,8 @@ Runs every dispatch period.
    skipped so far, so that a skipped entry doesn't take a slot from an issue
    that can start. It launches nothing until it skips no entry of the newest
    list, because `next` would name a launched issue again until its worker
-   claims it. Before reusing a returning local branch, it fetches
+   claims it. It doesn't replace an entry whose launch failed, because its
+   thread may have started. Before reusing a returning local branch, it fetches
    `origin/<branch>` and compares tips: fast-forwarding a strictly behind
    local branch, preserving unpublished local commits, and reporting
    divergence rather than silently choosing either tip. When creating a

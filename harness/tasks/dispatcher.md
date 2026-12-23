@@ -70,10 +70,10 @@ quota there.
    "waiting"]` (paging with `cursor` while `nextCursor` isn't null), then call
    `t3_thread_read` with `limit` set to `1` on each returned thread other than
    `currentThreadId` to read `thread.worktreePath` and `thread.branch`. If
-   either call fails, skip every entry with `worktree` set and report the
-   error. Otherwise skip any entry with `worktree` set whose `worktree` matches
-   an active thread's `worktreePath` or whose `branch` matches an active
-   thread's `branch`.
+   either call fails, skip every entry with `worktree` set, in this array and
+   each later one, and report the error. Otherwise skip any entry with
+   `worktree` set whose `worktree` matches an active thread's `worktreePath` or
+   whose `branch` matches an active thread's `branch`.
 
    Whenever you skip one or more entries, whatever the reason, here or while
    you choose a `workspaceStrategy`, add their issue numbers to an excluded
@@ -83,7 +83,7 @@ quota there.
    error, report the error and stop. Go through the new array the same way,
    against the active threads you already read, but keep an entry that is
    already ready as it is. Repeat until you skip no entry of the newest array,
-   or it is empty. If it is empty, report the skipped entries and stop.
+   or it is empty. If it is empty, launch nothing and go to step 5.
 
    Then launch the entries of the newest array, and no others. For each, call
    T3 Code's `t3_thread_launch` tool with only the fields below. Leaving out
@@ -124,8 +124,8 @@ quota there.
    If `t3_thread_launch` fails on the chosen target, try the next unblocked
    target in that order before reporting an error for the entry.
 
-   `workspaceStrategy` depends on the entry, and you choose it before the first
-   launch. Never run `git worktree remove` or `git worktree prune`.
+   `workspaceStrategy` depends on the entry. Never run `git worktree remove`
+   or `git worktree prune`.
 
    Before binding `existing_worktree` to any path `<path>` for `<branch>`,
    verify all four checks:
@@ -229,7 +229,7 @@ quota there.
 5. List the threads you launched, any entries you skipped, and any profile
    mismatch, stale registration, or branch divergence you found, then stop.
 
-Launch each of those entries once. Don't replace one whose launch failed on
-every target, because its thread may have started all the same. A worker that
-loses a claim race exits by itself, so never check on a launched worker or wait
-for one.
+Launch each entry of the newest array once. Don't replace one whose launch
+failed on every target, because its thread may have started all the same. A
+worker that loses a claim race exits by itself, so never check on a launched
+worker or wait for one.

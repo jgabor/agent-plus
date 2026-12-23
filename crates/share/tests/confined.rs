@@ -684,6 +684,7 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
 
 // #1890: Landlock's first version refuses every move to another directory, and
 // a kernel with none, or with it turned off, answers -1.
+// spec(Host requirements): On Linux, a run with a share or persisted state needs Linux 5.19 or newer with Landlock on.
 #[test]
 fn no_server_starts_on_a_kernel_whose_landlock_can_t_confine_it() {
     let tree = Tree::new("confined-landlock-version");

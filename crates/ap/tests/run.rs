@@ -2333,7 +2333,7 @@ fn a_run_with_ro_and_rw_directory_shares_gets_past_its_checks() {
 }
 
 /// Makes this process, and each one it starts, see a kernel without
-/// Landlock, whose calls the kernel then doesn't know.
+/// Landlock, whose first call the kernel then doesn't know.
 #[cfg(target_os = "linux")]
 fn hide_landlock() -> std::io::Result<()> {
     let refused = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;

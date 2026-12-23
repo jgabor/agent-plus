@@ -416,7 +416,9 @@ impl Runs {
     /// Adds a directory for the next copy-on-write share of the run with this
     /// name, beneath the one [`Runs::create_pending`] made, and records that
     /// what it shares on your host is `root`. The share server keeps
-    /// the share's changes in the directory it returns.
+    /// the share's changes in the directory it returns. The server syncs what
+    /// that directory holds when the agent syncs a file, but not `root` or
+    /// the directories above, so this syncs them all.
     pub fn create_pending_share(&self, name: &str, root: &Path) -> io::Result<PathBuf> {
         check_run_name(name)?;
         let dir = self.pending.join(name);
@@ -433,6 +435,8 @@ impl Runs {
             .mode(0o600)
             .open(share.join(ROOT))?;
         file.write_all(root.as_os_str().as_encoded_bytes())?;
+        file.sync_all()?;
+        sync_up_from(&share)?;
         Ok(share)
     }
 

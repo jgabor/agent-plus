@@ -4852,7 +4852,8 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
 /// You can neither list nor search `pgdata`. You can search `data`, so the
 /// agent can change a file beneath it by name, and your `.gitignore` there
 /// still counts, whether the changes land in your files or as a branch.
-// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, unless the agent changed, removed, or replaced it, or anything beneath it.
+// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+// spec(SHARE): `ap apply` skips a symlink whose target goes through a directory you can't search, and says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
@@ -4865,6 +4866,7 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
             fs::write(share.join(file), "one\n").unwrap();
             change(share, pending, file, 0o644, b"two\n");
         }
+        link(pending, "current", "pgdata/base");
         let modes = |pgdata, data| {
             for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
                 fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
@@ -4874,7 +4876,12 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
         let output = apply();
         modes(0o755, 0o755);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+        assert_eq!(stderr(&output), "");
+        let why = "it is a symlink whose target goes through a directory you can't search";
+        assert_eq!(
+            stdout(&output),
+            format!("skipped current: {why}\nskipped 1 git-ignored file\n")
+        );
     };
 
     let scratch = Scratch::new("unlistable");

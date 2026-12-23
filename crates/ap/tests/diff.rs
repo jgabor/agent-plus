@@ -2105,7 +2105,8 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
 /// You can neither list nor search `pgdata`. You can search `data`, so the
 /// agent can change a file beneath it by name, and your `.gitignore` there
 /// still counts.
-// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, unless the agent changed, removed, or replaced it, or anything beneath it.
+// spec(SHARE): A directory in the share that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+// spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2125,6 +2126,8 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
         record(&pending, &base(share, file));
         write(&pending, file, 0o644, b"two\n");
     }
+    fs::write(pending.join("tree/current"), "").unwrap();
+    record(&pending, "SYMLINK \"current\" \"pgdata/base\"");
     let modes = |pgdata, data| {
         for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
             fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
@@ -2136,9 +2139,11 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 
     modes(0o755, 0o755);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
     assert_eq!(
         stdout(&output),
         concat!(
+            "skipped current: it is a symlink whose target goes through a directory you can't search\n",
             "diff --git a/data/logs/a.txt b/data/logs/a.txt\n",
             "--- a/data/logs/a.txt\n",
             "+++ b/data/logs/a.txt\n",

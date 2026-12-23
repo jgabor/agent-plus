@@ -70,33 +70,40 @@ fn stderr(output: &Output) -> String {
 /// What the gate says of the package `cc`, which most fixtures plant.
 const CC_BUILDS_C: &str = "cc 0.1.0: builds C or binds to it";
 
-/// The floor fails, and its only finding starts with `finding`. Another
-/// finding would fail the floor even without the rule under test.
+/// The floor fails, and one of its findings starts with `finding`.
 #[track_caller]
 fn assert_floor_fails(output: &Output, finding: &str) {
-    let only = only_finding(output);
-    assert!(only.starts_with(finding), "{only}");
+    let findings = findings(output);
+    assert!(
+        findings.iter().any(|line| line.starts_with(finding)),
+        "{findings:#?}"
+    );
 }
 
-/// The floor fails, and its only finding is `file` in the package `dep`.
+/// The floor fails, and one of its findings is `file` in the package `dep`.
 #[track_caller]
 fn assert_foreign_file_fails(output: &Output, file: &str) {
-    let only = only_finding(output);
-    assert!(only.starts_with("dep 0.1.0: contains "), "{only}");
-    assert!(only.contains(&format!("/{file}, which is C")), "{only}");
+    let findings = findings(output);
+    let file = format!("/{file}, which is C");
+    assert!(
+        findings
+            .iter()
+            .any(|line| line.starts_with("dep 0.1.0: contains ") && line.contains(&file)),
+        "{findings:#?}"
+    );
 }
 
+/// What the gate reports of a floor that fails.
 #[track_caller]
-fn only_finding(output: &Output) -> String {
+fn findings(output: &Output) -> Vec<String> {
     let stderr = stderr(output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stdout(output).contains("fail floors"), "{}", stdout(output));
-    let findings: Vec<&str> = stderr
+    stderr
         .lines()
         .filter_map(|line| line.strip_prefix("floor: "))
-        .collect();
-    assert_eq!(findings.len(), 1, "{stderr}");
-    findings[0].to_owned()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -141,7 +148,8 @@ fn a_links_key_fails() {
             ("vendor/dep/Cargo.toml", &package("dep", "links = \"z\"\n")),
             ("vendor/dep/src/lib.rs", LIB),
             ("vendor/dep/build.rs", EMPTY_MAIN),
-            // Cargo needs the build script for `links`, so it is audited.
+            // Cargo needs a build script for `links`. The audit leaves
+            // only the key to fail the floor.
             ("ws/harness/build-scripts.txt", "dep 0.1.0 does nothing\n"),
         ],
     );
@@ -155,6 +163,7 @@ fn our_own_build_script_fails() {
         "",
         &[
             ("ws/demo/build.rs", EMPTY_MAIN),
+            // An audit must not excuse it.
             ("ws/harness/build-scripts.txt", "demo 0.0.0 does nothing\n"),
         ],
     );

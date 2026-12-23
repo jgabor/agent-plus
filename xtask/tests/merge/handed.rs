@@ -1,7 +1,7 @@
 //! PRs that their workers handed over: the hand-over, and the refresh that
 //! merges them in its turn, as HARNESS.md's refresh says.
 
-use super::refresh::{listed, merged, unarmed};
+use super::refresh::{listed, unarmed};
 use super::*;
 
 /// A PR that a worker handed over, and the issue that it closes.
@@ -335,7 +335,10 @@ fn armed_and_handed_over_prs_take_turns() {
     assert_code(&output, 0);
     assert_eq!(repo.squashed(&before), [5, 9, 10, 11, 12, 6, 13]);
     let calls = repo.calls();
-    assert!(calls.contains(&merged(5, &repo.head_of("3-a"))), "{calls}");
+    assert!(
+        calls.contains(&super::refresh::merged(5, &repo.head_of("3-a"))),
+        "{calls}"
+    );
 }
 
 /// PR 10 is handed over while the first of two armed PRs is proven, so only

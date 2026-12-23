@@ -40,12 +40,10 @@ pub fn run(args: &Args) -> u8 {
             return 1;
         }
     };
-    let formatted = match agentfile::format(&located.source, ap::adapter::reserved) {
+    let formatted = match super::fmt::formatted(&located.source, &located.context, &shown) {
         Ok(formatted) => formatted,
-        Err(errors) => {
-            for error in &errors {
-                output::eprintln(ap::format_agentfile_error(&shown, error));
-            }
+        Err(message) => {
+            output::eprintln(message);
             return 1;
         }
     };

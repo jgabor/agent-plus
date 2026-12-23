@@ -345,8 +345,8 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     assert_eq!(lines(&build).len(), 1, "{build:?}");
     assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&build));
 
-    // Beside an error that stops the reading, it leaves out one that stops no
-    // rule, here the name of `ap`'s own server.
+    // An Agentfile with an error gets each of its errors, whatever a rule
+    // reads, here the name of `ap`'s own server too.
     scratch.write(&[(
         "Agentfile",
         "AGENT claude\nADD ./a /etc\nMCP ap https://localhost:1/mcp\n",
@@ -355,7 +355,7 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     assert_eq!(build.status.code(), Some(1), "{build:?}");
     let built = lines(&build);
     assert_eq!(built.len(), 2, "{built:?}");
-    assert_eq!(printed(&scratch.ap(&["lint"]), 1), built[..1]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 1), built);
 }
 
 // spec(ap lint): `ap lint` prints none of `ap build`'s warnings, and no rule flags what `ap build` reports, such as a name used twice, or a component that the harness doesn't take.

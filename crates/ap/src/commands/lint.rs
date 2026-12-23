@@ -119,10 +119,8 @@ pub fn run(args: &Args) -> u8 {
         }
     };
     // What `ap fmt` can't read, it prints as `ap fmt` does.
-    if let Err(errors) = agentfile::parse_for(&located.source, ap::adapter::reserved) {
-        for error in &errors {
-            output::eprintln(ap::format_agentfile_error(&shown, error));
-        }
+    if let Err(message) = super::fmt::formatted(&located.source, &located.context, &shown) {
+        output::eprintln(message);
         return 1;
     }
     let reading = match read_agent(&located) {

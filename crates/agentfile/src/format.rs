@@ -1,20 +1,16 @@
 //! Rewrites an Agentfile by the rules in SPEC.md's `ap fmt` section.
 
-use crate::{Error, Harness, Reserved, parse_for, text};
+use crate::{Error, parse, text};
 
 /// Formats a whole Agentfile. It returns the formatted text, or every error
-/// that [`parse_for`] found with `adapter`, because a file with errors isn't
-/// changed.
+/// that [`parse`] finds, because a file with errors isn't changed.
 ///
 /// Only the layout changes: names become uppercase, one space follows each
 /// name, trailing whitespace and extra blank lines go, and an end-of-line
 /// fence moves to the next line. Arguments, comments, fence lines apart from
 /// their trailing whitespace, and block content are kept as written.
-pub fn format<'a>(
-    source: &str,
-    adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
-) -> Result<String, Vec<Error>> {
-    parse_for(source, adapter)?;
+pub fn format(source: &str) -> Result<String, Vec<Error>> {
+    parse(source)?;
     let source = source.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::new();
     // Whether a blank line comes before the next line that isn't blank.
@@ -45,7 +41,7 @@ pub fn format<'a>(
         out += &name;
         let takes_text = name == "SYSTEM" || name == "PROMPT";
         let fence = if takes_text && rest.is_empty() {
-            // `parse_for` checked that the opening fence is the next line.
+            // `parse` checked that the opening fence is the next line.
             let opening = lines.next().unwrap_or_default().trim_end();
             out.push('\n');
             out += opening;

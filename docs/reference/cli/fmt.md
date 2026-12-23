@@ -45,7 +45,8 @@ already formatted changes nothing.
 ## Output
 
 When the Agentfile has errors, `ap fmt` prints them, and leaves the file
-as it is.
+as it is. It reads no other file, so it doesn't report an error that depends
+on one, such as a missing `SYSTEM` file. `ap build` does.
 
 ## Exit status
 

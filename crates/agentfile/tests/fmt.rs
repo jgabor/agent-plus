@@ -1,12 +1,7 @@
 //! The formatter, from SPEC.md's `ap fmt` section. These checks cover what
 //! the text alone decides. Reading and writing the file belong to `ap`.
 
-use agentfile::{Error, Instruction, Reserved, Text, parse};
-
-/// Formats `source` with no adapter's checks, as [`parse`] reads it.
-fn format(source: &str) -> Result<String, Vec<Error>> {
-    agentfile::format(source, |_, _| Reserved::default())
-}
+use agentfile::{Instruction, Text, format, parse};
 
 fn formatted(source: &str) -> String {
     format(source).unwrap_or_else(|errors| panic!("{errors:?}"))

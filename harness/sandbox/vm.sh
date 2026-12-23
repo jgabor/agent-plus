@@ -59,6 +59,10 @@ pasta_hash=0a0a548e66301440ab3ae78f14412607f074f66ce6a61aeccd1b217e34f05ec6
 closed="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12
   192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4"
 
+# The VM's own network. QEMU's default is the one that `ap` gives its guests,
+# so a guest in the VM couldn't reach the VM's address.
+subnet=192.168.76.0/24
+
 say() { printf '%s %s\n' "$token" "$*" >&2; }
 refuse() {
   say "refused $*"
@@ -221,7 +225,7 @@ in_network() {
   exec 3<&0
   TMPDIR=$dir qemu-system-x86_64 -nodefaults -no-user-config -display none \
     -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$memory" "${disk[@]}" \
-    -netdev user,id=net,ipv6=off,hostfwd=tcp:127.0.0.1:2222-:22 \
+    -netdev "user,id=net,ipv6=off,net=$subnet,hostfwd=tcp:127.0.0.1:2222-:22" \
     -device virtio-net-pci,netdev=net -device virtio-rng-pci \
     -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny \
     </dev/null 3<&- >&2 &

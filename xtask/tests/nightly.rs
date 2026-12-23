@@ -2469,7 +2469,7 @@ fn a_reporting_error_still_prints_check_summaries() {
         assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
         assert!(stderr(&output).contains(error), "{}", stderr(&output));
         let expected = format!(
-            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip cargo-install\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\n"
+            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip cargo-install\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\nskip vm\n"
         );
         assert!(stdout(&output).ends_with(&expected), "{}", stdout(&output));
     };

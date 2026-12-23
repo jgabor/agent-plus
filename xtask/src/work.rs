@@ -1139,8 +1139,9 @@ pub fn run_status(number: &str, thread: &str) -> Result<Verdict, Problem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Claim, Host, LocalBranch, claim, local_branches, next, overlap, refusal, seconds, set_up,
-        stamp, update_status,
+        ANSWER_NEEDED, Claim, HandOver, Host, IN_PROGRESS, LocalBranch, claim, hand_over,
+        hand_over_of, local_branches, next, overlap, refusal, seconds, set_up, stamp,
+        update_status,
     };
     use crate::Problem;
     use crate::forge::{Comment, Forge, Issue, LISTED_COMMENTS};
@@ -2117,6 +2118,67 @@ mod tests {
         let body = status_of("parked", NOW, "t");
         assert!(update(&forge, "u", &body).is_err());
         assert_eq!(update(&forge, "t", &body), Ok(40));
+    }
+
+    fn hand_over_at(forge: &Fake, thread: &str, now: i64) -> Result<HandOver, String> {
+        hand_over(forge, 7, 90, thread, now).unwrap()
+    }
+
+    #[test]
+    fn a_hand_over_edits_the_status_and_keeps_its_place() {
+        let forge = Fake::new(vec![held_by("t")]);
+        let first = hand_over_at(&forge, "t", NOW + 61).unwrap();
+        assert_eq!((first.at, first.pr, first.issue), (NOW + 61, 90, 7));
+        assert_eq!(forge.writes(), ["edit 40"]);
+        let written = forge.body_of(40);
+        assert!(written.contains("**State:** handed over\n"), "{written}");
+        assert!(written.contains("**Done:** x\n"), "{written}");
+        let lease = format!("**Lease until:** {}\n", stamp(NOW + 61 + 12 * 3600));
+        assert!(written.contains(&lease), "{written}");
+        let read = hand_over_of(&forge.issue(7).unwrap(), OWNER, NOW + 61);
+        assert_eq!(read.as_ref(), Some(&first));
+
+        // Handed over again, as by a worker that was stopped, it stays first.
+        assert_eq!(hand_over_at(&forge, "t", NOW + 900), Ok(first));
+        assert_eq!(forge.writes(), ["edit 40"]);
+        // And the worker's next status can't take it back.
+        let body = status_of("working", NOW, "t");
+        let why = update(&forge, "t", &body).unwrap_err();
+        assert!(why.contains("handed over"), "{why}");
+    }
+
+    #[test]
+    fn only_the_thread_that_holds_an_issue_in_progress_hands_it_over() {
+        let forge = Fake::new(vec![held_by("t")]);
+        let why = hand_over_at(&forge, "u", NOW).unwrap_err();
+        assert!(why.contains("`t`"), "{why}");
+        let with = |labels: &[&str]| {
+            let mut issue = held_by("t");
+            issue.labels = labels.iter().map(|label| label.to_string()).collect();
+            Fake::new(vec![issue])
+        };
+        for labels in [
+            &["auto:merge"][..],
+            &["auto:merge", IN_PROGRESS, ANSWER_NEEDED],
+        ] {
+            let forge = with(labels);
+            assert!(hand_over_at(&forge, "t", NOW).is_err(), "{labels:?}");
+            assert_eq!(forge.writes(), Vec::<String>::new());
+        }
+        assert_eq!(forge.writes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn hand_overs_are_ordered_by_time_and_then_by_pr() {
+        let at = |at, pr| HandOver {
+            at,
+            pr,
+            issue: 100 - pr,
+            thread: String::new(),
+        };
+        let mut waiting = [at(2, 4), at(1, 9), at(1, 8)];
+        waiting.sort();
+        assert_eq!(waiting, [at(1, 8), at(1, 9), at(2, 4)]);
     }
 
     #[test]

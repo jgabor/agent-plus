@@ -1413,7 +1413,6 @@ fn instructions_that_are_not_built_yet_fail() {
         "notes",
         "AGENT claude\nOS minimal\n\
          REPO ./local\n\
-         MCP anthropics/claude-plugins-official/external_plugins/github\n\
          SEAL GITHUB_TOKEN @api.github.com\n\
          NETWORK +\n",
     );
@@ -1421,16 +1420,14 @@ fn instructions_that_are_not_built_yet_fail() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 3, "{message}");
-    let names = ["REPO", "MCP", "SEAL"];
+    assert_eq!(lines.len(), 2, "{message}");
+    let names = ["REPO", "SEAL"];
     for ((line, name), number) in lines.iter().zip(names).zip(3..) {
         assert!(line.starts_with(&format!("Agentfile:{number}: ")), "{line}");
         assert!(line.contains(&format!("`{name}`")), "{line}");
         assert!(line.contains("not built yet"), "{line}");
     }
     assert!(lines[0].contains("`./local`"), "{message}");
-    // `MCP` with a remote source names it.
-    assert!(lines[1].contains("claude-plugins-official"), "{message}");
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
@@ -6663,7 +6660,7 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     rebuild_hits(&scratch, &dir, &private);
 }
 
-/// Where `ap build` captures the `n`th `MCP` line with a local source.
+/// Where `ap build` captures the `n`th `MCP` line with a source.
 fn mcp_dir(n: usize) -> String {
     format!("/usr/local/lib/ap/mcp/{n}")
 }
@@ -11074,6 +11071,27 @@ fn plugin_remote(scratch: &Scratch, path: &str, fill: impl FnOnce(&Path)) -> Rem
     })
 }
 
+/// Commits a submodule at `path` to `remote`, which a fetch could get, because
+/// it is the repository itself.
+fn add_submodule(remote: &mut Remote, path: &str) {
+    let url = &remote.url;
+    let module = format!("[submodule \"shared\"]\n\tpath = {path}\n\turl = {url}\n");
+    fs::write(remote.work.join(".gitmodules"), module).unwrap();
+    common::repo::run(&remote.work, &["add", ".gitmodules"]);
+    let gitlink = format!("160000,{},{path}", remote.commits[0]);
+    let args = ["update-index", "--add", "--cacheinfo", &gitlink];
+    common::repo::run(&remote.work, &args);
+    remote.advance("two, with a submodule\n");
+}
+
+/// Gives each file under `work` the mode that git keeps for it, so that a
+/// local source has the modes that a remote one has.
+fn plain_modes(work: &Path) {
+    let mut chmod = Command::new("chmod");
+    let status = chmod.args(["-R", "u=rwX,go=rX"]).arg(work).status();
+    assert!(status.unwrap().success());
+}
+
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
 // spec(PLUGIN): At the root of a remote source, that is the repository's name.
@@ -11086,16 +11104,7 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
     let scratch = Scratch::new("plugin-remote");
     let mut remote = plugin_remote(&scratch, "plugged/tidy", |work| claude_plugin(work, None));
     let url = remote.url.clone();
-    // A submodule that a fetch could get, because it is the repository itself.
-    let module = format!("[submodule \"shared\"]\n\tpath = skills/shared\n\turl = {url}\n");
-    fs::write(remote.work.join(".gitmodules"), module).unwrap();
-    common::repo::run(&remote.work, &["add", ".gitmodules"]);
-    let gitlink = format!("160000,{},skills/shared", remote.commits[0]);
-    common::repo::run(
-        &remote.work,
-        &["update-index", "--add", "--cacheinfo", &gitlink],
-    );
-    remote.advance("two, with a submodule\n");
+    add_submodule(&mut remote, "skills/shared");
     let label = format!("PLUGIN {url}");
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     let out = scratch.build(&dir, &[]);
@@ -11222,15 +11231,7 @@ fn a_remote_plugin_is_rendered_as_a_local_one_is() {
         fs::write(work.join("skills/lint/SKILL.md"), text).unwrap();
         skill(&work.join("skills/lint/inner"));
         symlink("../../server.sh", work.join("skills/lint/run")).unwrap();
-        // What a local source leaves out has no place in the comparison.
-        let chmod = ["-R", "u=rwX,go=rX", work.to_str().unwrap()];
-        assert!(
-            Command::new("chmod")
-                .args(chmod)
-                .status()
-                .unwrap()
-                .success()
-        );
+        plain_modes(work);
     };
     let remote = plugin_remote(&scratch, "plugged/tools", fill);
     let line = format!("PLUGIN {}", remote.url);
@@ -11746,7 +11747,7 @@ fn a_plugin_s_repositories_share_its_limits() {
     let message = stderr(&output);
     let start = format!("Agentfile:3: {}: couldn't read ", remotes[1].url);
     assert!(message.starts_with(&start), "{message}");
-    let exceeded = ": the plugins' manifests and components would take more than 16 MiB\n";
+    let exceeded = ": the manifests and components would take more than 16 MiB\n";
     assert!(message.ends_with(exceeded), "{message}");
 }
 
@@ -11783,7 +11784,7 @@ fn a_plugin_s_repositories_share_the_limit_on_pack_indexes() {
         message.starts_with(&format!("Agentfile:3: {}: ", remotes[1].url)),
         "{message}"
     );
-    let exceeded = ": the plugins' pack indexes would take more than 512 MiB\n";
+    let exceeded = ": the pack indexes would take more than 512 MiB\n";
     assert!(message.ends_with(exceeded), "{message}");
 }
 
@@ -11941,29 +11942,32 @@ fn a_private_remote_plugin_source_uses_your_credentials_once_you_approve_them() 
     rebuild_hits(&scratch, &other, &private);
 }
 
-/// A tool of a server that a remote `PLUGIN` registers gets no warning on
-/// the first build, which reads the Agentfile before it fetches the plugin.
-/// A tool of no server gets its warning once.
+/// A tool of a server that a remote `PLUGIN` or `MCP` registers gets no
+/// warning on the first build, which reads the Agentfile before it fetches the
+/// source. A tool of no server gets its warning once.
 #[test]
-fn a_remote_plugin_s_servers_are_known_before_a_tool_is_a_warning() {
-    let scratch = Scratch::new("plugin-remote-tools");
-    let remote = plugin_remote(&scratch, "plugged/tools", |work| {
-        claude_plugin(work, Some("tools"));
-    });
-    let lines = format!("PLUGIN {}\nSKILL ./review\n", remote.url);
-    let dir = scratch.project("notes", &with_repo(&lines));
-    skill(&dir.join("review"));
-    let allows = |tool: &str| {
+fn a_remote_source_s_servers_are_known_before_a_tool_is_a_warning() {
+    for (name, tool) in [
+        ("PLUGIN", "mcp__plugin_tools_notes__add"),
+        ("MCP", "mcp__notes__add"),
+    ] {
+        let scratch = Scratch::new(&format!("remote-tools-{name}"));
+        let remote = plugin_remote(&scratch, "plugged/tools", |work| {
+            claude_plugin(work, Some("tools"));
+        });
+        let lines = format!("{name} {}\nSKILL ./review\n", remote.url);
+        let dir = scratch.project("notes", &with_repo(&lines));
+        skill(&dir.join("review"));
+        let tools = format!("{tool} mcp__gone__add");
         let text =
-            format!("---\nname: review\ndescription: Reviews.\nallowed-tools: {tool}\n---\n");
+            format!("---\nname: review\ndescription: Reviews.\nallowed-tools: {tools}\n---\n");
         fs::write(dir.join("review/SKILL.md"), text).unwrap();
-    };
-    allows("mcp__plugin_tools_notes__add mcp__gone__add");
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let message = stderr(&output);
-    assert_eq!(message.lines().count(), 1, "{message}");
-    assert!(message.contains("mcp__gone__add"), "{message}");
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let message = stderr(&output);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(message.contains("mcp__gone__add"), "{message}");
+    }
 }
 
 /// The error of a build in `dir`, whose one source is at `url`, with the
@@ -11981,6 +11985,11 @@ fn bounded_error(scratch: &Scratch, dir: &Path, url: &str, memory: u64, seconds:
     why.strip_suffix('\n').unwrap().to_string()
 }
 
+/// The instructions that read [`plugin_at_root`] within the same limits, since
+/// a plugin's `.mcp.json` makes its directory an `MCP` source too.
+#[cfg(target_os = "linux")]
+const LIMITED: [&str; 2] = ["PLUGIN", "MCP"];
+
 /// A remote whose root is the Claude Code plugin `tools`, with an empty
 /// `README` beside it, which [`common::repo::commit_wide`] names.
 #[cfg(target_os = "linux")]
@@ -11996,37 +12005,49 @@ fn plugin_at_root(scratch: &Scratch) -> Remote {
 /// objects. The CPU limit only stops a hang.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
+// spec(MCP): | 1 GiB of tree read while listing files | Fails when listing the source's files would read more than 1 GiB of the tree below its subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
-fn a_remote_plugin_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
+fn a_remote_source_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
     let scratch = Scratch::new("plugin-wide-tree");
     let mut remote = plugin_at_root(&scratch);
     common::repo::commit_wide(&remote.work, "wide", &[62, 62, 62, 62]);
     remote.push();
-    let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
-    assert_eq!(
-        bounded_error(&scratch, &dir, &remote.url, 2 << 30, 60),
-        "finding the plugins would read more than 1 GiB"
-    );
+    for name in LIMITED {
+        let line = format!("{name} {}\n", remote.url);
+        let dir = scratch.project(&name.to_lowercase(), &with_repo(&line));
+        assert_eq!(
+            bounded_error(&scratch, &dir, &remote.url, 2 << 30, 60),
+            "listing the files would read more than 1 GiB",
+            "{name}"
+        );
+    }
 }
 
-/// The plugin names one file of 256 MiB from 17 entries, which takes more
+/// The source names one file of 256 MiB from 17 entries, which takes more
 /// than 4 GiB in the layer, and is read once.
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
+// spec(MCP): | 4 GiB in the source's layer | Fails when the source's directory would take more than 4 GiB in its layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
-fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
+fn a_remote_source_that_would_take_more_than_4_gib_fails_within_a_bound() {
     let scratch = Scratch::new("plugin-wide");
     let mut remote = plugin_at_root(&scratch);
     common::repo::commit_zeros(&remote.work, "README", 256 << 20, false);
     common::repo::commit_wide(&remote.work, "wide", &[17]);
     remote.push();
-    let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
-    assert_eq!(
-        bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600),
-        "the plugins would take more than 4 GiB"
-    );
+    for name in LIMITED {
+        let line = format!("{name} {}\n", remote.url);
+        let dir = scratch.project(&name.to_lowercase(), &with_repo(&line));
+        assert_eq!(
+            bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600),
+            "the layer would take more than 4 GiB",
+            "{name}"
+        );
+    }
 }
 
 /// Each skill of the plugin is in a hidden folder of the one before it, where
@@ -12042,8 +12063,8 @@ fn a_remote_plugin_that_would_take_more_than_4_gib_fails_within_a_bound() {
 #[test]
 fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
     for (count, exceeded) in [
-        (40, "the plugins would take more than 4 GiB"),
-        (10, "finding the plugins would read more than 1 GiB"),
+        (40, "the layer would take more than 4 GiB"),
+        (10, "listing the files would read more than 1 GiB"),
     ] {
         let scratch = Scratch::new(&format!("plugin-nested-{count}"));
         let mut deepest = "deep".to_string();
@@ -12103,25 +12124,37 @@ fn a_remote_plugin_nests_as_deep_as_git_sends_it() {
 // spec(PLUGIN): | 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |
 // spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `PLUGIN`'s pack indexes are larger than 512 MiB in all |
+// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
+// spec(MCP): | 512 MiB per object or pack index | `ap build` reads none of a remote `MCP`'s objects or pack indexes larger than 512 MiB |
+// spec(MCP): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `MCP`'s pack indexes are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
-fn a_remote_plugin_with_an_object_or_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
-    let scratch = Scratch::new("plugin-large-object");
+fn a_remote_source_with_an_object_or_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
+    let scratch = Scratch::new("source-large-object");
     let mut remote = plugin_at_root(&scratch);
     common::repo::commit_zeros(&remote.work, "big", (512 << 20) + 1, false);
     remote.push();
-    let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
-    let why = bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600);
-    assert!(why.contains("larger than the limit"), "{why}");
+    for name in LIMITED {
+        let line = format!("{name} {}\n", remote.url);
+        let dir = scratch.project(&name.to_lowercase(), &with_repo(&line));
+        let why = bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600);
+        assert!(why.contains("larger than the limit"), "{name}: {why}");
+    }
 
     for case in ["index", "indexes"] {
-        let scratch = Scratch::new(&format!("plugin-large-{case}"));
+        let scratch = Scratch::new(&format!("source-large-{case}"));
         let remote = plugin_at_root(&scratch);
-        let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
-        scratch.build(&dir, &[]);
+        let dirs = LIMITED.map(|name| {
+            let line = format!("{name} {}\n", remote.url);
+            let dir = scratch.project(&name.to_lowercase(), &with_repo(&line));
+            scratch.build(&dir, &[]);
+            dir
+        });
         let expected = oversize_pack_indexes(&scratch, &remote, case == "indexes");
-        let why = bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600);
-        assert_eq!(why, expected);
+        for dir in dirs {
+            let why = bounded_error(&scratch, &dir, &remote.url, 1 << 30, 600);
+            assert_eq!(why, expected);
+        }
     }
 }
 
@@ -12155,7 +12188,7 @@ fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
     assert_eq!(output.status.code(), Some(1), "{message}");
     let start = format!("Agentfile:3: {}: couldn't read ", remote.url);
     assert!(message.starts_with(&start), "{message}");
-    let exceeded = ": the plugins' manifests and components would take more than 16 MiB\n";
+    let exceeded = ": the manifests and components would take more than 16 MiB\n";
     assert!(message.ends_with(exceeded), "{message}");
 
     // Antigravity gets the plugin's directory in each skill's text, so `ap`
@@ -12177,6 +12210,312 @@ fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
     assert_eq!(output.status.code(), Some(1));
     let exceeded = format!("Agentfile:3: {}{exceeded}", remote.url);
     assert_eq!(stderr(&output), exceeded);
+}
+
+// spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
+// spec(MCP): `ap build` captures the source's directory.
+// spec(MCP): `ap build` does not fetch a remote source's submodules, so it captures the directory without their files.
+// spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
+// spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+#[test]
+fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
+    let scratch = Scratch::new("mcp-remote");
+    let mut remote = plugin_remote(&scratch, "served/notes", |work| {
+        mcp_source(work, ".mcp.json", NOTES_MCP);
+    });
+    let url = remote.url.clone();
+    add_submodule(&mut remote, "shared");
+    let label = format!("MCP {url}");
+    let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), label.clone())),
+        "{out}"
+    );
+    let locked = |commit: &str| [format!("SOURCE {url} HEAD refs/heads/main {commit}")];
+    assert_eq!(source_lines(&dir), locked(remote.head()));
+    let captured = || {
+        let image = layer_image(&scratch, "notes", &label);
+        under(&image, &format!("{}/", mcp_dir(1)))
+    };
+    let found = captured();
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    let expected = [
+        ".gitmodules",
+        ".mcp.json",
+        "README.md",
+        "server.sh",
+        "shared",
+    ];
+    assert_eq!(paths, expected);
+    assert_eq!(found["shared"], common::erofs::Entry::Dir(0o755));
+    assert_eq!(
+        found["server.sh"],
+        common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
+    );
+    let command = format!("\"command\": \"{}/server.sh\"", mcp_dir(1));
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains(&command), "{file}");
+
+    // A second build fetches nothing, though the remote moved.
+    let locked_at = remote.head().to_string();
+    let before = snapshot(&scratch.store());
+    let moved = remote.advance("three\n");
+    rebuild_hits(&scratch, &dir, &remote.server);
+    assert_eq!(snapshot(&scratch.store()), before);
+    assert_eq!(source_lines(&dir), locked(&locked_at));
+
+    // With an empty download cache, a build fetches the locked commit.
+    let git = scratch.home.join(".cache/ap/git");
+    fs::remove_dir_all(&git).unwrap();
+    scratch.build(&dir, &[]);
+    assert!(git.join(&locked_at).is_dir());
+    assert_eq!(source_lines(&dir), locked(&locked_at));
+
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(source_lines(&dir), locked(&moved));
+    assert_eq!(file_text(&captured(), "README.md"), "three\n");
+    // The new commit's servers have the same configuration, and so the same
+    // plugin data directory.
+    assert_eq!(configured(&scratch, "notes", CLAUDE_MCP), Some(file));
+}
+
+/// The plugin data directory of the `MCP` source
+/// `https://github.com/served/many/tree/<ref>/external/notes`, from
+/// `printf https://github.com/served/many/external/notes | sha256sum`.
+const REMOTE_DATA: &str = "/home/agent/.local/share/ap/mcp/d9f830deb0e0cb4b";
+
+// spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
+// spec(MCP): A subdirectory that a remote source's commit doesn't have is an error that names it.
+// spec(MCP): Each `MCP` line with a remote source has one too, where `<id>` comes in the same way from the URL of the source's repository, followed by `/` and the subdirectory if it names one.
+// spec(MCP): For a shorthand, that URL is `https://github.com/<owner>/<repo>`.
+// spec(MCP): `<id>` leaves out the ref, so moving to another commit, tag, or branch keeps the directory.
+// spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
+#[test]
+fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
+    let scratch = Scratch::new("mcp-remote-subdirectory");
+    let mut remote = plugin_remote(&scratch, "served/many", |work| {
+        mcp_source(&work.join("external/notes"), ".mcp.json", NOTES_MCP);
+        mcp_source(&work.join("external/more"), "mcp.json", MORE_MCP);
+    });
+    // The tag names the first commit, and the branch moves past it.
+    let first = remote.commits[0].clone();
+    common::repo::run(&remote.bare, &["tag", "v1", &first]);
+    let script = "#!/bin/sh\nexec tee\n";
+    fs::write(remote.work.join("external/notes/server.sh"), script).unwrap();
+    common::repo::run(&remote.work, &["add", "."]);
+    let main = remote.advance("three\n");
+    let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());
+    let build = |dir: &Path| scratch.ap_with(dir, &["build"], &[("https_proxy", &via)]);
+    let github = "https://github.com/served/many";
+
+    let dir = scratch.project("notes", "");
+    for (line, locked, script) in [
+        (
+            "MCP served/many/external/notes@v1",
+            format!("SOURCE {github} v1 refs/tags/v1 {first}"),
+            "#!/bin/sh\nexec cat\n",
+        ),
+        (
+            "MCP https://github.com/served/many/tree/main/external/notes",
+            format!("SOURCE {github} main refs/heads/main {main}"),
+            script,
+        ),
+    ] {
+        scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
+        let output = build(&dir);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(source_lines(&dir).contains(&locked), "{locked}");
+        let found = under(
+            &layer_image(&scratch, "notes", line),
+            &format!("{}/", mcp_dir(1)),
+        );
+        let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+        assert_eq!(paths, [".mcp.json", "server.sh"]);
+        assert_eq!(file_text(&found, "server.sh"), script);
+        // Both forms, at either ref, have one plugin data directory.
+        let image = layer_image(&scratch, "notes", "harness configuration");
+        let (made, _) = common::erofs::read_image(&image);
+        assert_eq!(made[REMOTE_DATA], common::erofs::Entry::Dir(0o755));
+        let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+        let data = format!("\"PLUGIN_DATA\": \"{REMOTE_DATA}\"");
+        assert!(file.contains(&data), "{file}");
+    }
+
+    scratch.write_agentfile(&dir, &with_repo("MCP served/many/external/gone@main\n"));
+    let output = build(&dir);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!("Agentfile:3: {github}: {main} has no directory `external/gone`\n")
+    );
+}
+
+/// The same directory from a local and a remote source is the same layer,
+/// byte for byte, under every harness, and configures its servers the same
+/// way, but for the name of its plugin data directory.
+// spec(MCP): A source with both files is read from `.mcp.json` for `claude`, and from `mcp.json`, Agent Plugins 1.0's file, for any other harness.
+// spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
+// spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on every harness, as it names a plugin's directory in Claude Code.
+// spec(MCP): An argument that is a relative path to a file in the source's directory names that file, as in `"args": ["./dist/index.js"]`.
+// spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on every harness.
+// spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on every harness, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
+#[test]
+fn a_remote_mcp_source_is_read_as_a_local_one_is() {
+    let scratch = Scratch::new("mcp-remote-as-local");
+    let sources = ["files", "cwd", "data"];
+    let fill = |work: &Path| {
+        let files = work.join("files");
+        mcp_source(&files, ".mcp.json", FILES_MCP);
+        fs::create_dir_all(files.join("dist")).unwrap();
+        fs::write(files.join("dist/index.js"), "").unwrap();
+        fs::write(files.join("config.json"), "{}").unwrap();
+        symlink("dist/index.js", files.join("link.js")).unwrap();
+        // One with both files, whose servers differ.
+        let cwd = work.join("cwd");
+        mcp_source(&cwd, "mcp.json", CWD_MCP);
+        mcp_source(
+            &cwd,
+            ".mcp.json",
+            &NOTES_MCP.replace("\"notes\"", "\"own\""),
+        );
+        fs::create_dir_all(cwd.join("data")).unwrap();
+        fs::write(cwd.join("data/kept"), "").unwrap();
+        mcp_source(&work.join("data"), "mcp.json", DATA_MCP);
+        plain_modes(work);
+    };
+    let remote = plugin_remote(&scratch, "served/three", fill);
+    let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());
+    // The name of the plugin data directory of a source, by its `<id>`.
+    let id = |source: String| store::sha256(source.as_bytes())[..16].to_string();
+    for agent in [
+        "claude:2.1.3",
+        "codex:0.171.0",
+        "antigravity:1.5.30",
+        "opencode:2.5.1",
+    ] {
+        let name = agent.split(':').next().unwrap();
+        let mut built = Vec::new();
+        for (kind, at) in [("local", "./"), ("remote", "served/three/")] {
+            let name = format!("{name}-{kind}");
+            let lines: Vec<String> = (sources.iter())
+                .map(|source| format!("MCP {at}{source}"))
+                .collect();
+            let agentfile = format!("AGENT {agent}\nOS minimal\n{}\n", lines.join("\n"));
+            let dir = scratch.project(&name, &agentfile);
+            fill(&dir);
+            let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let layers: Vec<_> = (lines.iter())
+                .map(|line| common::erofs::read_image(&layer_image(&scratch, &name, line)))
+                .collect();
+            let image = layer_image(&scratch, &name, "harness configuration");
+            let renamed = |text: &str| {
+                sources.iter().fold(text.to_string(), |text, source| {
+                    let remote = id(format!("https://github.com/served/three/{source}"));
+                    text.replace(&remote, &id(format!("./{source}")))
+                })
+            };
+            let (found, owners) = common::erofs::read_image(&image);
+            let found: BTreeMap<String, String> = (found.iter())
+                .map(|(path, entry)| {
+                    let entry = match entry {
+                        common::erofs::Entry::File(mode, data) => {
+                            format!("{mode:o} {}", renamed(std::str::from_utf8(data).unwrap()))
+                        }
+                        entry => format!("{entry:?}"),
+                    };
+                    (renamed(path), entry)
+                })
+                .collect();
+            let owners: BTreeMap<String, _> = (owners.iter())
+                .map(|(path, owner)| (renamed(path), *owner))
+                .collect();
+            built.push((layers, found, owners, stderr(&output)));
+        }
+        assert_eq!(built[0], built[1], "{agent}");
+        let written: String = built[1].1.values().cloned().collect();
+        for (n, file) in [(1, "dist/index.js"), (2, ""), (3, "server.sh")] {
+            let at = below(&mcp_dir(n), file);
+            assert!(written.contains(&at), "{agent}: {at}: {written}");
+        }
+    }
+}
+
+// spec(MCP): A relative `command` that leaves the directory, such as `../tools/server`, fails the build, and the error names the server.
+// spec(MCP): A server that breaks its format's rules fails the build, and the error names the file and the server.
+#[test]
+fn a_remote_mcp_source_that_breaks_a_rule_fails_and_the_error_names_it() {
+    let scratch = Scratch::new("mcp-remote-bad");
+    let remote = plugin_remote(&scratch, "served/bad", |work| {
+        fs::create_dir_all(work.join("empty")).unwrap();
+        fs::write(work.join("empty/README"), "").unwrap();
+        let broken = r#"{"mcpServers": {"bad": {"command": 7}}}"#;
+        mcp_source(&work.join("broken"), ".mcp.json", broken);
+        let up = r#"{"mcpServers": {"up": {"command": "../tools/server"}}}"#;
+        mcp_source(&work.join("up"), ".mcp.json", up);
+        mcp_source(&work.join("link"), "servers.json", NOTES_MCP);
+        symlink("servers.json", work.join("link/.mcp.json")).unwrap();
+    });
+    let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());
+    let lines = ["empty", "broken", "up", "link"].map(|name| format!("MCP served/bad/{name}\n"));
+    let dir = scratch.project("notes", &with_repo(&lines.concat()));
+    let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
+    assert_eq!(output.status.code(), Some(1));
+    let url = "https://github.com/served/bad";
+    let expected = [
+        format!(
+            "{url}: {}: the source has no `.mcp.json` and no `mcp.json`",
+            remote.head()
+        ),
+        format!("{url}: broken/.mcp.json: the server `bad`: `command` must be text"),
+        format!(
+            "the MCP server `up` in `{url}/up` runs `../tools/server`, which is outside the source"
+        ),
+        format!("{url}: couldn't read link/.mcp.json: it is a symlink"),
+    ];
+    let expected: String = (expected.iter().zip(3..))
+        .map(|(why, line)| format!("Agentfile:{line}: {why}\n"))
+        .collect();
+    assert_eq!(stderr(&output), expected);
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+// spec(Grants): | Your git credentials, for sources that need them | `REPO`, `PLUGIN`, `SKILL`, `MCP` |
+// spec(Sources): The lockfile records it, so a later build asks before it fetches.
+#[test]
+fn a_private_remote_mcp_source_uses_your_credentials_once_you_approve_them() {
+    let scratch = Scratch::new("mcp-remote-private");
+    let access = Access::Password(SIGNED_IN);
+    let remote = Remote::serve_at(&scratch, "served/hidden", access, |work| {
+        mcp_source(work, ".mcp.json", NOTES_MCP);
+        common::repo::run(work, &["add", "."]);
+    });
+    let marker = credential_helper(&scratch);
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("MCP {url}\n")));
+    let grant = format!("CREDENTIALS {url}\n");
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains(&format!("\n  {grant}")), "{message}");
+    assert!(!marker.exists(), "a credential helper ran");
+    assert!(source_lines(&dir).is_empty());
+
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(marker.exists(), "the credential helper didn't run");
+    let head = remote.head();
+    let locked = [format!(
+        "SOURCE {url} HEAD refs/heads/main {head} credentials"
+    )];
+    assert_eq!(source_lines(&dir), locked);
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains("\"notes\""), "{file}");
+    fs::remove_file(&marker).unwrap();
+    rebuild_hits(&scratch, &dir, &remote.server);
 }
 
 /// Writes a Claude Code plugin named `tools` at `dir`, as [`claude_plugin`]

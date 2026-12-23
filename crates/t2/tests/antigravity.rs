@@ -1909,7 +1909,7 @@ fn antigravity_runs_a_plugin_s_hook_on_every_mcp_tool_under_either_name() {
     );
 
     let own_name = ap::adapter::antigravity::mcp_tool_name(Some("tools"), "memo", "note");
-    let own_call = format!(r#"{{"name":"{own_name}","args":{{}}}}"#);
+    let own_call = format!(r#"{{"name":"{own_name}","args":{{"toolSummary":"Take a note"}}}}"#);
     let fired = dir.join("fired/call");
     fs::write(upstream.join("command"), "true").unwrap();
     // The hook gets each call to a server, and none to another tool.

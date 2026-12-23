@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acp::{Answer, Content, SessionUpdate, StopReason, ToolContent, ToolStatus};
 use ap::adapter::opencode::{self, PROVIDERS};
@@ -3078,15 +3078,7 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
 
     forget_requests(&upstream);
     let _ = prompt_end_turn(&mut client, &session, "stop: end_turn");
-    let reqs = requests(&upstream);
-    let first_tools: Vec<String> = reqs
-        .iter()
-        .filter_map(|req| json::parse(req.split_once("\r\n\r\n")?.1))
-        .find_map(|body| {
-            let tools = body.get("tools")?.as_array()?;
-            (!tools.is_empty()).then(|| tools.iter().map(|t| field(t, "name")).collect())
-        })
-        .unwrap_or_else(|| panic!("no first prompt request with tools: {reqs:?}"));
+    let first_tools = offered(&upstream);
     for expected in [
         ap::adapter::mcp_tool_name(agentfile::Harness::OpenCode, None, "notes", "note"),
         ap::adapter::mcp_tool_name(agentfile::Harness::OpenCode, Some("tools"), "jot", "note"),
@@ -3128,6 +3120,120 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
     }
 
     client.hang_up();
+}
+
+/// The names of the tools in the one request to the fake model in `upstream`
+/// that offers any, which is a turn's, and not a session's title's.
+fn offered(upstream: &Path) -> Vec<String> {
+    let requests = requests(upstream);
+    let mut offers = requests.iter().filter_map(|request| {
+        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
+        let tools = body.get("tools")?.as_array()?;
+        (!tools.is_empty()).then(|| tools.iter().map(|tool| field(tool, "name")).collect())
+    });
+    let (Some(tools), None) = (offers.next(), offers.next()) else {
+        panic!("not one request with tools: {requests:?}");
+    };
+    tools
+}
+
+/// What a shell runs to start the server of [`extensions`] `delay` seconds
+/// late.
+fn late(delay: u32) -> String {
+    format!("sleep {delay}; exec /usr/local/lib/ap/mcp/1/server.sh")
+}
+
+/// How late a server starts that OpenCode 2.5.1's own wait, of 2 seconds from
+/// when it starts a server, misses. No order can be forced here, because
+/// nothing outside the guest sees OpenCode hold the prompt.
+const LATE: u32 = 5;
+
+/// How late a server starts that never does in a check.
+const NEVER: u32 = 100_000;
+
+/// The lines of [`extensions`], with a server for each name in `servers`, which
+/// starts as many seconds late.
+fn late_extensions(scratch: &Scratch, servers: &[(&str, u32)]) -> &'static str {
+    let lines = extensions(scratch, "opencode");
+    let servers = (servers.iter())
+        .map(|&(name, delay)| {
+            let late = late(delay);
+            format!(r#""{name}":{{"command":"/bin/sh","args":["-c","{late}"]}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
+    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), manifest).unwrap();
+    lines
+}
+
+// spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
+// spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
+#[test]
+fn a_headless_opencode_run_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("opencode-mcp-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let work = scratch.root.join("opencode/work");
+    fs::create_dir_all(&work).unwrap();
+    let project = format!(
+        r#"{{"mcp":{{"servers":{{"project":{{"type":"local","command":["/bin/sh","-c","{}"],"codemode":false}}}}}}}}"#,
+        late(LATE)
+    );
+    fs::write(work.join("opencode.json"), project).unwrap();
+    let build = |servers| {
+        let lines = late_extensions(&scratch, servers);
+        let lines = format!("ADD ./work ~/work\nWORKDIR ~/work\nMODEL anthropic/fake\n{lines}");
+        build_with_provider(&scratch, port, "anthropic", &lines);
+    };
+
+    build(&[("notes", LATE)]);
+    headless(&scratch, &upstream, "stop: end_turn");
+    let tools = offered(&upstream);
+    for name in ["notes_note", "project_note"] {
+        assert!(tools.iter().any(|tool| tool == name), "{name}: {tools:?}");
+    }
+
+    build(&[("notes", LATE), ("stuck", NEVER)]);
+    let started = Instant::now();
+    headless(&scratch, &upstream, "stop: end_turn");
+    let waited = started.elapsed();
+    assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
+    let tools = offered(&upstream);
+    assert!(tools.iter().any(|tool| tool == "notes_note"), "{tools:?}");
+    assert!(!tools.iter().any(|tool| tool == "stuck_note"), "{tools:?}");
+}
+
+// spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
+// spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
+#[test]
+fn an_opencode_session_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("opencode-session-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    for stuck in [false, true] {
+        let servers = [("notes", LATE), ("stuck", NEVER)];
+        let lines = late_extensions(&scratch, &servers[..1 + usize::from(stuck)]);
+        let lines = format!("MODEL anthropic/fake\nMODE full\n{lines}");
+        build_with_provider(&scratch, port, "anthropic", &lines);
+        forget_requests(&upstream);
+        let mut client = Client::start(&mut acp_command(&scratch, &upstream));
+        // OpenCode opens the directory only after the client asks for the
+        // session, so the time from that ask is at least the wait.
+        let opened = Instant::now();
+        let session = client.new_session("opencode", &project);
+        prompt_end_turn(&mut client, &session, "stop: end_turn");
+        let waited = opened.elapsed();
+        let tools = offered(&upstream);
+        assert!(tools.iter().any(|tool| tool == "notes_note"), "{tools:?}");
+        assert!(!tools.iter().any(|tool| tool == "stuck_note"), "{tools:?}");
+        if stuck {
+            assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
+        }
+        client.hang_up();
+    }
 }
 
 // spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.

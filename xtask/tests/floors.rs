@@ -67,11 +67,36 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// What the gate says of the package `cc`, which most fixtures plant.
+const CC_BUILDS_C: &str = "cc 0.1.0: builds C or binds to it";
+
+/// The floor fails, and its only finding starts with `finding`. Another
+/// finding would fail the floor even without the rule under test.
 #[track_caller]
-fn assert_floor_fails(output: &Output, culprit: &str) {
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
+fn assert_floor_fails(output: &Output, finding: &str) {
+    let only = only_finding(output);
+    assert!(only.starts_with(finding), "{only}");
+}
+
+/// The floor fails, and its only finding is `file` in the package `dep`.
+#[track_caller]
+fn assert_foreign_file_fails(output: &Output, file: &str) {
+    let only = only_finding(output);
+    assert!(only.starts_with("dep 0.1.0: contains "), "{only}");
+    assert!(only.contains(&format!("/{file}, which is C")), "{only}");
+}
+
+#[track_caller]
+fn only_finding(output: &Output) -> String {
+    let stderr = stderr(output);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stdout(output).contains("fail floors"), "{}", stdout(output));
-    assert!(stderr(output).contains(culprit), "{}", stderr(output));
+    let findings: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("floor: "))
+        .collect();
+    assert_eq!(findings.len(), 1, "{stderr}");
+    findings[0].to_owned()
 }
 
 #[test]
@@ -100,7 +125,10 @@ fn a_crate_that_builds_c_fails() {
             &extra,
             &[(&manifest_path, &manifest), (&lib_path, LIB)],
         );
-        assert_floor_fails(&gate(&root), builder);
+        assert_floor_fails(
+            &gate(&root),
+            &format!("{builder} 0.1.0: builds C or binds to it"),
+        );
     });
 }
 
@@ -113,15 +141,27 @@ fn a_links_key_fails() {
             ("vendor/dep/Cargo.toml", &package("dep", "links = \"z\"\n")),
             ("vendor/dep/src/lib.rs", LIB),
             ("vendor/dep/build.rs", EMPTY_MAIN),
+            // Cargo needs the build script for `links`, so it is audited.
+            ("ws/harness/build-scripts.txt", "dep 0.1.0 does nothing\n"),
         ],
     );
-    assert_floor_fails(&gate(&root), "links");
+    assert_floor_fails(&gate(&root), "dep 0.1.0: has a `links` key");
 }
 
 #[test]
 fn our_own_build_script_fails() {
-    let root = workspace("own-build", "", &[("ws/demo/build.rs", EMPTY_MAIN)]);
-    assert_floor_fails(&gate(&root), "demo");
+    let root = workspace(
+        "own-build",
+        "",
+        &[
+            ("ws/demo/build.rs", EMPTY_MAIN),
+            ("ws/harness/build-scripts.txt", "demo 0.0.0 does nothing\n"),
+        ],
+    );
+    assert_floor_fails(
+        &gate(&root),
+        "demo 0.0.0: our own crates can't have a build script",
+    );
 }
 
 const DEP_WITH_BUILD_SCRIPT: &str = "\n[dependencies]\ndep = { path = \"../../vendor/dep\" }\n";
@@ -137,7 +177,10 @@ fn an_unaudited_build_script_fails() {
             ("vendor/dep/build.rs", EMPTY_MAIN),
         ],
     );
-    assert_floor_fails(&gate(&root), "dep");
+    assert_floor_fails(
+        &gate(&root),
+        "dep 0.1.0: has a build script nobody has audited",
+    );
 }
 
 #[test]
@@ -176,7 +219,10 @@ fn an_audit_of_another_version_fails() {
             ("ws/harness/build-scripts.txt", "dep 0.2.0 an older audit\n"),
         ],
     );
-    assert_floor_fails(&gate(&root), "dep");
+    assert_floor_fails(
+        &gate(&root),
+        "dep 0.1.0: has a build script nobody has audited",
+    );
 }
 
 #[test]
@@ -218,7 +264,7 @@ fn foreign_source_and_prebuilt_files_fail() {
                 (&file, "planted\n"),
             ],
         );
-        assert_floor_fails(&gate(&root), &format!("thing.{extension}"));
+        assert_foreign_file_fails(&gate(&root), &format!("dep/native/thing.{extension}"));
     });
 }
 
@@ -246,7 +292,7 @@ fn a_dependency_only_on_macos_still_fails() {
             ("vendor/cc/src/lib.rs", LIB),
         ],
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -259,7 +305,7 @@ fn a_dependency_only_on_musl_still_fails() {
             ("vendor/cc/src/lib.rs", LIB),
         ],
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -274,7 +320,7 @@ fn a_build_dependency_only_on_macos_still_fails() {
             ("vendor/cc/src/lib.rs", LIB),
         ],
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -287,7 +333,7 @@ fn a_dev_dependency_that_builds_c_fails() {
             ("vendor/cc/src/lib.rs", LIB),
         ],
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 /// `demo` enables `features` on `mid`, whose `alloc` feature only refines the
@@ -327,7 +373,7 @@ fn a_package_reachable_only_through_a_weak_feature_passes() {
 #[test]
 fn a_weak_feature_on_a_package_something_enables_fails() {
     let root = weak_feature_workspace("weak-enabled", "\"alloc\", \"cc\"");
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 /// `demo` depends on `mid`, and `gate` is the platform condition on a package
@@ -379,7 +425,7 @@ fn a_feature_enabled_only_on_macos_still_fails() {
         "dependencies",
         "cfg(target_os = \"macos\")",
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -399,7 +445,7 @@ fn a_host_side_feature_enabled_only_on_macos_still_fails() {
         "build-dependencies",
         "cfg(target_os = \"macos\")",
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 const MACOS: &str = "'cfg(target_os = \"macos\")'";
@@ -428,7 +474,7 @@ fn host_side_workspace(name: &str, edge: &str, platform: &str, tool_extra: &str)
 #[test]
 fn a_macos_only_dependency_of_a_build_dependency_still_fails() {
     let root = host_side_workspace("host-build", "build-dependencies", MACOS, "");
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -439,7 +485,7 @@ fn a_macos_only_dependency_of_a_proc_macro_still_fails() {
         MACOS,
         "\n[lib]\nproc-macro = true\n",
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -450,7 +496,7 @@ fn a_dependency_of_a_build_dependency_named_by_a_macos_triple_still_fails() {
         "aarch64-apple-darwin",
         "",
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 #[test]
@@ -461,7 +507,7 @@ fn a_dependency_of_a_proc_macro_named_by_a_macos_triple_still_fails() {
         "aarch64-apple-darwin",
         "\n[lib]\nproc-macro = true\n",
     );
-    assert_floor_fails(&gate(&root), "cc");
+    assert_floor_fails(&gate(&root), CC_BUILDS_C);
 }
 
 /// A git repository holding `dep 0.1.0` with a C file in it, under the same
@@ -548,7 +594,7 @@ fn an_inactive_package_sharing_a_built_name_and_version_passes() {
 #[test]
 fn a_built_package_sharing_a_name_and_version_still_fails() {
     let root = same_name_workspace("same-name-built", "\"alloc\", \"real\"");
-    assert_floor_fails(&gate(&root), "ffi.c");
+    assert_foreign_file_fails(&gate(&root), "src/ffi.c");
 }
 
 #[test]
@@ -581,7 +627,7 @@ fn c_under_a_directory_named_target_fails() {
         "named-target",
         &[("vendor/dep/src/target/ffi.c", "planted\n")],
     );
-    assert_floor_fails(&gate(&root), "ffi.c");
+    assert_foreign_file_fails(&gate(&root), "dep/src/target/ffi.c");
 }
 
 #[test]
@@ -594,7 +640,7 @@ fn a_symlink_to_a_c_file_fails() {
         vendor.join("dep/native/link.c"),
     )
     .unwrap();
-    assert_floor_fails(&gate(&root), "link.c");
+    assert_foreign_file_fails(&gate(&root), "dep/native/link.c");
 }
 
 #[test]
@@ -602,7 +648,7 @@ fn a_symlink_to_a_directory_of_c_fails() {
     let root = vendored_dep("dir-link", &[("vendor/shared/real.c", "planted\n")]);
     let vendor = root.parent().unwrap().join("vendor");
     symlink(vendor.join("shared"), vendor.join("dep/native")).unwrap();
-    assert_floor_fails(&gate(&root), "real.c");
+    assert_foreign_file_fails(&gate(&root), "dep/native/real.c");
 }
 
 #[test]

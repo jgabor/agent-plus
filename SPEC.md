@@ -1801,9 +1801,14 @@ it, and stay commands.
 - A session also ends with `session/close`, with `ap stop`, and after the 24
   hours of [Run](#run), as any run does.
 - When the agent isn't signed in, its run ends with the harness's error, and
-  `session/prompt` answers with an error that says so, and names
-  `ap run <agent> -p ""`, where you sign in, except under OpenCode with no
-  `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+  `session/prompt` answers with an error that says so, except under OpenCode
+  with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+- With `AUTH login`, that error names `ap run <agent> -p ""`, where you sign
+  in.
+- With `AUTH key` or `AUTH token`, that error names the variable on your host
+  that holds the credential.
+- With no `AUTH` line, that error names `AUTH login`, which keeps a sign-in
+  between runs.
 
 #### Turns
 

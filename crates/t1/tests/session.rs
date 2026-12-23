@@ -457,11 +457,12 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
-// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+// spec(Sessions): With `AUTH login`, that error names `ap run <agent> -p ""`, where you sign in.
 #[test]
 fn a_session_whose_agent_isn_t_signed_in_ends_and_names_where_to_sign_in() {
     let scratch = scratch("signed-out");
-    scratch.build("sessions", AGENTFILE);
+    scratch.build("sessions", &format!("{AGENTFILE}AUTH login\n"));
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
     let mut client = Client::start(&scratch);

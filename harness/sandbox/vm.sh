@@ -146,7 +146,7 @@ in_scope() {
     qemu-img resize --quiet build.qcow2 "$disk_size"
     seed
   fi
-  for network in $(ip -4 route show | awk '$1 != "default" { print $1 }'); do
+  for network in $(ip -4 route show | awk '$1 ~ /^[0-9]/ { print $1 }'); do
     closed="$closed $network"
   done
   # The namespace has an address that no network uses, and no port of this

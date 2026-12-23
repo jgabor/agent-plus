@@ -12,14 +12,24 @@ use std::path::{Component, Path, PathBuf};
 /// in a directory of its own, `P`. A share of kept state shows only what
 /// the guest wrote to it, kept in its directory as a copy-on-write share
 /// keeps its changes, so the next run's server shows it again. A share of
-/// [`Names`] is one that keeps only the names it lists.
+/// [`Names`] is one that keeps only the names it lists. An overlay's is one
+/// that holds an overlay's upper layer in one directory, and names the
+/// other, which the guest's overlayfs works in.
 #[derive(Debug)]
 pub enum Mode<P = OwnedFd> {
     ReadOnly,
     ReadWrite,
     CopyOnWrite(P),
     State,
+    Overlay(CString),
     Names(Names<P>),
+}
+
+impl<P> Mode<P> {
+    /// Whether this is a share of kept state.
+    pub fn keeps(&self) -> bool {
+        matches!(self, Mode::State | Mode::Overlay(_) | Mode::Names(_))
+    }
 }
 
 /// The names at its root that a share of kept state keeps, each with
@@ -160,6 +170,7 @@ impl<F: AsFd> Root<F> {
                 Mode::ReadWrite => Mode::ReadWrite,
                 Mode::CopyOnWrite(pending) => Mode::CopyOnWrite(pending.as_fd()),
                 Mode::State => Mode::State,
+                Mode::Overlay(work) => Mode::Overlay(work.clone()),
                 Mode::Names(names) => Mode::Names(Names {
                     names: names.names.clone(),
                     run: names.run.as_fd(),

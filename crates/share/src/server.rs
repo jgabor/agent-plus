@@ -62,6 +62,8 @@ pub fn when_a_walk_goes_up(hook: Option<Box<dyn FnMut()>>) {
 const IN_HEADER: usize = 40;
 const OUT_HEADER: usize = 16;
 const ROOT: u64 = 1;
+/// The process ID of the guest's init.
+const INIT_PID: u32 = 1;
 /// The most one read, one write, or one directory listing holds.
 const MAX_READ: usize = 128 << 10;
 const MAX_WRITE: u32 = MAX_READ as u32;
@@ -360,6 +362,9 @@ pub struct Server {
     shares: Vec<Served>,
     /// Each share's `PERMISSIONS` rules, if it has any, in share order.
     rules: Vec<Option<rules::Rules>>,
+    /// Whether the guest's init, its first process, is still alone in
+    /// asking for anything, as it sets the run up.
+    setting_up: bool,
 }
 
 /// A share, as the server serves it.
@@ -375,6 +380,8 @@ struct Request<'a> {
     opcode: u32,
     unique: u64,
     node: u64,
+    /// The guest's process that asks, or 0 when the kernel does.
+    pid: u32,
     body: &'a [u8],
 }
 
@@ -1520,13 +1527,18 @@ impl Server {
                      mode,
                      rules: share,
                  }| {
+                    let work = match &mode {
+                        Mode::Overlay(work) => Some(work.to_bytes().to_vec()),
+                        _ => None,
+                    };
                     rules.push(rules::Rules::new(
                         share,
                         directory.as_fd(),
                         file.as_deref(),
+                        work,
                     )?);
                     match mode {
-                        Mode::State | Mode::Names(_) if file.is_some() => {
+                        mode if mode.keeps() && file.is_some() => {
                             Err(io::Error::other("a share of kept state is a directory"))
                         }
                         Mode::CopyOnWrite(pending) => {
@@ -1534,7 +1546,7 @@ impl Server {
                                 .map(Box::new)
                                 .map(Served::CopyOnWrite)
                         }
-                        Mode::State => cow::Cow::state(directory, None, owner)
+                        Mode::State | Mode::Overlay(_) => cow::Cow::state(directory, None, owner)
                             .map(Box::new)
                             .map(Served::CopyOnWrite),
                         Mode::Names(names) => {
@@ -1552,7 +1564,11 @@ impl Server {
                 },
             )
             .collect::<io::Result<_>>()?;
-        Ok(Self { shares, rules })
+        Ok(Self {
+            shares,
+            rules,
+            setting_up: true,
+        })
     }
 
     /// The directories the server reaches files beneath, and what it does
@@ -1610,10 +1626,19 @@ impl Server {
 
     /// The answer to one request for share `share`, or nothing for a request
     /// that gets no answer.
+    ///
+    /// The guest's init makes its mounts, and the files the adapter manages,
+    /// in kept state, before it starts the harness. No rule binds it there
+    /// until another process asks for something, so that a rule can deny the
+    /// agent all of its state and the run still starts. Once any other
+    /// process runs, the rules bind each one, so nothing the agent does can
+    /// pass for setting up.
     pub fn answer(&mut self, share: u32, request: &[u8]) -> Vec<u8> {
         let Some(request) = parse(request) else {
             return Vec::new();
         };
+        self.setting_up &= request.pid <= INIT_PID;
+        let setting_up = self.setting_up && request.pid == INIT_PID;
         let share = share as usize;
         let rules = self.rules.get_mut(share).and_then(Option::as_mut);
         let result = match (self.shares.get_mut(share), rules) {
@@ -1622,8 +1647,13 @@ impl Server {
                 // SPEC.md's SHARE says, whatever a rule says.
                 let read_only =
                     matches!(found, Served::Direct(found) if found.refuses_as_read_only(&request));
+                let cow = match &*found {
+                    Served::CopyOnWrite(found) => Some(&**found),
+                    Served::Direct(_) => None,
+                };
+                let exempt = setting_up && cow.is_some_and(cow::Cow::kept);
                 let refused = match rules.as_ref() {
-                    Some(rules) if !read_only => rules.refuse(&request),
+                    Some(rules) if !read_only && !exempt => rules.refuse(&request, cow),
                     _ => Ok(()),
                 };
                 let result = match (refused, found) {
@@ -1664,6 +1694,7 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
         opcode: u32_at(bytes, 4)?,
         unique: u64_at(bytes, 8)?,
         node: u64_at(bytes, 16)?,
+        pid: u32_at(bytes, 32)?,
         body: &bytes[IN_HEADER..len],
     })
 }

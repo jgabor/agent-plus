@@ -10,7 +10,7 @@
 mod guest;
 
 use guest::*;
-use share::{Mode, Root, Rule};
+use share::{Mode, Names, Root, Rule, Server};
 use std::env;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
@@ -635,4 +635,210 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
     assert_eq!(guest.read_file("other.txt"), Ok(b"other".to_vec()));
     drop(guest);
     assert!(server.wait().unwrap().success());
+}
+
+/// A guest of the kept state in `dir`, with `rules`.
+fn kept(dir: &Path, mode: Mode, rules: &[(&str, &str)]) -> Guest {
+    ruled(direct(dir, mode), rules)
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+#[test]
+fn a_rule_holds_in_a_share_of_kept_state_and_in_the_next_run_s() {
+    let dir = state("permissions-kept");
+    let run = state("permissions-kept-run");
+    // The second time, only `secret` is a name the share keeps.
+    let names = || Names::new(vec![c"secret".into()], File::open(&*run).unwrap().into());
+    for names in [None, Some(names)] {
+        let _ = fs::remove_dir_all(dir.join("tree"));
+        let _ = fs::remove_file(dir.join("records"));
+        for again in [false, true] {
+            let mode = match &names {
+                None => Mode::State,
+                Some(names) => {
+                    fs::remove_dir_all(&*run).unwrap();
+                    fs::create_dir(&*run).unwrap();
+                    Mode::Names(names().unwrap())
+                }
+            };
+            let rules = [("-read:3", "secret"), ("-write:3", "fixed")];
+            let mut guest = kept(&dir, mode, &rules);
+            if !again {
+                let (_, handle) = guest.create(1, b"new", 0).unwrap();
+                guest.release(handle);
+                let node = guest.mknod(1, b"secret", S_IFREG | 0o600, 0).unwrap();
+                let handle = guest.open(node, O_WRONLY).unwrap();
+                assert_eq!(guest.write(handle, 0, b"key"), Ok(3));
+                guest.release(handle);
+                assert_eq!(guest.open(node, 0), Err(EACCES));
+                assert_eq!(guest.rename(1, b"new", 1, b"fixed", 0), EACCES);
+            }
+            assert_eq!(guest.read_file("secret"), Err(EACCES));
+            assert_eq!(guest.rename(1, b"secret", 1, b"moved", 0), EACCES);
+            assert_eq!(guest.create(1, b"fixed", 0), Err(EACCES));
+            assert_eq!(guest.mkdir(1, b"fixed"), Err(EACCES));
+        }
+    }
+}
+
+/// The home of the overlay these serve is in `upper`, and overlayfs works in
+/// `work`, as the guest's kernel does: it makes each thing in `work`, and
+/// renames it into place.
+struct Overlay {
+    guest: Guest,
+    upper: u64,
+    work: u64,
+}
+
+impl Overlay {
+    fn new(dir: &Path, rules: &[(&str, &str)]) -> Self {
+        let mut guest = kept(dir, Mode::Overlay(c"work".into()), rules);
+        let mut at = |name: &[u8]| guest.mkdir(1, name).unwrap();
+        let (upper, work) = (at(b"upper"), at(b"work"));
+        Self { guest, upper, work }
+    }
+
+    /// Makes a file in `work`, and returns its node.
+    fn file(&mut self, name: &[u8]) -> u64 {
+        let (node, handle) = self.guest.create(self.work, name, 0).unwrap();
+        assert_eq!(self.guest.write(handle, 0, b"copy"), Ok(4));
+        self.guest.release(handle);
+        node
+    }
+
+    fn whiteout(&mut self, parent: u64, name: &[u8]) {
+        self.guest.mknod(parent, name, S_IFCHR, 0).unwrap();
+    }
+
+    /// Renames `name` in `work` to `new` in `to`.
+    fn place(&mut self, name: &[u8], to: u64, new: &[u8], flags: u32) -> i32 {
+        self.guest.rename(self.work, name, to, new, flags)
+    }
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+#[test]
+fn overlayfs_puts_in_its_upper_layer_what_the_rules_let_the_agent_change() {
+    let dir = state("permissions-overlay");
+    let rules = [
+        ("-write:3", "upper/fixed"),
+        ("+write:4", "upper/fixed/open"),
+        ("-write:4", "upper/repo/.github"),
+    ];
+    let mut overlay = Overlay::new(&dir, &rules);
+    let (upper, work) = (overlay.upper, overlay.work);
+
+    // A copy of a lower directory changes nothing the guest sees, so a rule
+    // for it, or for a path beneath it, allows it.
+    for name in [&b"repo"[..], b"fixed"] {
+        overlay.guest.mkdir(work, b"#1").unwrap();
+        assert_eq!(overlay.place(b"#1", upper, name, 0), 0);
+    }
+    let repo = overlay.guest.walk("upper/repo").unwrap();
+    let fixed = overlay.guest.walk("upper/fixed").unwrap();
+    // Overlayfs marks each, and can't set anything else on a denied one.
+    let impure = b"trusted.overlay.impure";
+    assert_eq!(overlay.guest.setxattr(fixed, impure, b"y", 0), 0);
+    let opaque = b"trusted.overlay.opaque";
+    assert_eq!(overlay.guest.setxattr(fixed, opaque, b"y", 0), EACCES);
+    assert_eq!(overlay.guest.setxattr(fixed, b"user.a", b"y", 0), EACCES);
+
+    // A copy of a file, or a new one, lands where the rules allow writing.
+    overlay.file(b"#2");
+    assert_eq!(overlay.place(b"#2", repo, b".github", 0), EACCES);
+    assert_eq!(overlay.place(b"#2", fixed, b"shut", 0), EACCES);
+    assert_eq!(overlay.place(b"#2", fixed, b"open", 0), 0);
+    overlay.file(b"#3");
+    assert_eq!(overlay.place(b"#3", repo, b"README", 0), 0);
+    // So does the whiteout of a removed one.
+    overlay.whiteout(work, b"#4");
+    assert_eq!(overlay.place(b"#4", fixed, b"shut", 0), EACCES);
+    assert_eq!(overlay.place(b"#4", repo, b"README", 0), 0);
+
+    // A directory made where one was removed trades places with its
+    // whiteout, and one removed with a new whiteout.
+    overlay.whiteout(repo, b"gone");
+    overlay.guest.mkdir(work, b"#5").unwrap();
+    assert_eq!(
+        overlay.place(b"#5", fixed, b"open", RENAME_EXCHANGE),
+        EACCES
+    );
+    assert_eq!(overlay.place(b"#5", repo, b"gone", RENAME_EXCHANGE), 0);
+    let gone = overlay.guest.walk("upper/repo/gone").unwrap();
+    overlay.whiteout(gone, b"old");
+    assert_eq!(overlay.place(b"#5", repo, b"gone", RENAME_EXCHANGE), 0);
+
+    // A directory that holds something, a symlink, and one over a whiteout
+    // could each put a file where a rule denies it.
+    let full = overlay.guest.mkdir(work, b"#6").unwrap();
+    overlay.guest.mkdir(full, b".github").unwrap();
+    assert_eq!(overlay.guest.remove(UNLINK, repo, b"README"), 0);
+    assert_eq!(overlay.guest.remove(UNLINK, repo, b"gone"), 0);
+    assert_eq!(overlay.guest.remove(RMDIR, upper, b"repo"), 0);
+    assert_eq!(overlay.place(b"#6", upper, b"repo", 0), EACCES);
+    overlay.guest.symlink(work, b"#7", b"elsewhere").unwrap();
+    assert_eq!(overlay.place(b"#7", upper, b"repo", 0), EACCES);
+    assert_eq!(overlay.place(b"#7", upper, b"other", 0), 0);
+    // The agent's own renames are in the upper layer alone.
+    overlay.guest.mkdir(upper, b"mine").unwrap();
+    let renamed = overlay.guest.rename(upper, b"mine", upper, b"repo", 0);
+    assert_eq!(renamed, EACCES);
+}
+
+/// A node keeps its rules' path as overlayfs moves it, so a file that it
+/// made in `work` is read only where the rules allow reading its place.
+#[test]
+fn a_node_that_overlayfs_moves_has_the_rules_of_its_new_path() {
+    let dir = state("permissions-overlay-moved");
+    let rules = [("-read:3", "upper/key"), ("-write:3", "upper/fixed")];
+    let mut overlay = Overlay::new(&dir, &rules);
+    let (upper, work) = (overlay.upper, overlay.work);
+    let key = overlay.file(b"#1");
+    assert!(overlay.guest.open(key, 0).is_ok());
+    assert_eq!(overlay.place(b"#1", upper, b"key", 0), 0);
+    assert_eq!(overlay.guest.open(key, 0), Err(EACCES));
+    // One beneath a directory that moves, too.
+    let copy = overlay.guest.mkdir(work, b"#2").unwrap();
+    assert_eq!(overlay.place(b"#2", upper, b"fixed", 0), 0);
+    assert_eq!(overlay.guest.create(copy, b"new", 0), Err(EACCES));
+    // One that trades places leaves its rules behind.
+    let old = overlay.guest.mkdir(upper, b"old").unwrap();
+    let new = overlay.guest.mkdir(work, b"#3").unwrap();
+    assert_eq!(overlay.place(b"#3", upper, b"old", RENAME_EXCHANGE), 0);
+    let mut in_work = |node, name: &[u8]| overlay.guest.create(node, name, 0).map(drop);
+    assert_eq!(in_work(old, b"a"), Ok(()));
+    assert_eq!(in_work(new, b"b"), Ok(()));
+    assert_eq!(overlay.guest.remove(UNLINK, old, b"a"), 0);
+    assert_eq!(overlay.guest.walk("work/#3").unwrap(), old);
+}
+
+// spec(PERMISSIONS): The rules bind what runs in the guest, not how `ap` sets the run up, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
+#[test]
+fn no_rule_binds_the_init_in_kept_state_until_another_process_asks() {
+    let dir = state("permissions-init");
+    let tree = project("permissions-init-tree");
+    let rules = |mut root: Root| {
+        root.rules = vec![Rule::read("-write:0", c"".into()).unwrap()];
+        root
+    };
+    let shares = vec![
+        rules(direct(&dir, Mode::State)),
+        rules(cow_root(&tree.root, &tree.base.join("pending"))),
+    ];
+    let mut guest = Guest::made(move || Server::new(shares).unwrap());
+    let mut mkdir = |guest: &mut Guest, pid, share, name: &[u8]| {
+        guest.pid = pid;
+        let body = [&0o755u32.to_le_bytes()[..], &[0; 4], &named(name)].concat();
+        guest.call_share(share, MKDIR, 1, &body).0
+    };
+    assert_eq!(mkdir(&mut guest, 1, 0, b"set-up"), 0);
+    // Your own files are never the init's to change.
+    assert_eq!(mkdir(&mut guest, 1, 1, b"set-up"), EACCES);
+    // The kernel's own requests name no process, and end nothing.
+    assert_eq!(mkdir(&mut guest, 0, 0, b"kernel"), EACCES);
+    assert_eq!(mkdir(&mut guest, 1, 0, b"more"), 0);
+    // Another process, in any share, ends it for good.
+    assert_eq!(mkdir(&mut guest, 2, 1, b"agent"), EACCES);
+    assert_eq!(mkdir(&mut guest, 1, 0, b"late"), EACCES);
+    assert_eq!(mkdir(&mut guest, 2, 0, b"agent"), EACCES);
 }

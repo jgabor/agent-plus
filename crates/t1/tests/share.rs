@@ -604,7 +604,7 @@ fn a_run_s_permissions_rules_hold_beside_its_persisted_sign_in() {
 }
 
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
-// spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide a file that comes from the image until the agent changes it.
+// spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide what comes from the image until the agent changes it.
 // spec(PERMISSIONS): No rule covers the files the adapter manages there, which come from the image on every run (see [PERSIST](#persist)).
 #[test]
 fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
@@ -678,7 +678,7 @@ fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
 
 // spec(PERMISSIONS): The rules bind what runs in the guest, not how `ap` sets the run up, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
 #[test]
-fn a_run_starts_with_rules_that_deny_writing_all_its_persisted_state() {
+fn a_run_starts_with_permissions_rules_that_deny_all_its_persisted_state() {
     let scratch = scratch("permissions-closed");
     fs::create_dir_all(scratch.root.join("closed")).unwrap();
     let sessions = [

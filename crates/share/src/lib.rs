@@ -71,6 +71,7 @@ const READ_ONLY: &str = "ro";
 const READ_WRITE: &str = "rw";
 const COPY_ON_WRITE: &str = "cow";
 const STATE: &str = "state";
+const OVERLAY: &str = "overlay";
 const NAMES: &str = "names";
 /// Before a share's mode, names the one file a file share shows.
 const FILE: &str = "file";
@@ -189,6 +190,9 @@ fn start_one(
             Mode::ReadWrite => command.arg(READ_WRITE).arg(next()),
             Mode::CopyOnWrite(_) => command.arg(COPY_ON_WRITE).arg(next()).arg(next()),
             Mode::State => command.arg(STATE).arg(next()),
+            Mode::Overlay(work) => {
+                (command.arg(OVERLAY).arg(next())).arg(OsStr::from_bytes(work.as_bytes()))
+            }
             // No name holds a `/`, so the names are one argument.
             Mode::Names(names) => {
                 let names = names.names().iter().map(|name| name.as_bytes());
@@ -266,6 +270,8 @@ pub fn inheritable(command: &mut Command, fd: BorrowedFd) -> io::Result<OwnedFd>
 /// inherited descriptor of a root directory for each share, and for a
 /// copy-on-write share the number of its pending directory's after it. A
 /// share of kept state is `state` and its directory's number. One that
+/// holds an overlay's upper layer is `overlay`, its directory's number, and
+/// the name of the directory in it that overlayfs works in. One that
 /// keeps only some names is `names`, its directory's number, the run's
 /// directory's, and the names, joined by `/`. A file share
 /// has `file` and the file's name before its mode. The shares are all
@@ -337,7 +343,7 @@ fn open_kept(arg: &OsString) -> io::Result<RawFd> {
 fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let usage = || {
         io::Error::other(
-            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] ((ro | rw) descriptor | cow descriptor descriptor) | state descriptor | names descriptor descriptor names)...",
+            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] ((ro | rw) descriptor | cow descriptor descriptor) | state descriptor | overlay descriptor work | names descriptor descriptor names)...",
         )
     };
     let mut taken: Vec<i32> = kept.into_iter().collect();
@@ -389,6 +395,10 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             Some(READ_WRITE) => Mode::ReadWrite,
             Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next())?),
             Some(STATE) => Mode::State,
+            Some(OVERLAY) => {
+                let work = args.next().ok_or_else(usage)?.as_bytes();
+                Mode::Overlay(CString::new(work).map_err(|_| usage())?)
+            }
             Some(NAMES) => {
                 let run = take(args.next())?;
                 // No names is an empty argument, and `Names` refuses an

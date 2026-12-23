@@ -68,6 +68,15 @@ The agent can change the project, except what is in `.husky` and
 - In a share, paths match as your host's filesystem matches them, so on
   macOS, `-read:.env` covers `.ENV` too.
 
+## Persisted state
+
+- A `-read` rule doesn't hide what comes from the image until the agent
+  changes it. No rule covers the files the adapter manages, which come
+  from the image on every run (see [`PERSIST`](persist.md)).
+- A rule can stop the harness from writing its own state, such as its
+  sessions. The run still starts, and what the harness does then is up to
+  the harness.
+
 ## Defaults
 
 Without `PERMISSIONS`, everything in the guest is allowed.

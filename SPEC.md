@@ -3675,6 +3675,12 @@ PERMISSIONS -read:.env
   and persisted state holds none of your files, so it adds nothing to the
   rule. A `+` rule doesn't follow symlinks, so a symlink the agent made
   can't widen what it allows.
+- In persisted state, a `-read` rule doesn't hide what comes from the image
+  until the agent changes it. No rule covers the files the adapter manages
+  there, which come from the image on every run (see [PERSIST](#persist)).
+- The rules bind what runs in the guest, not how `ap` sets the run up, so a
+  rule that stops the harness from writing its own state doesn't stop the
+  run from starting.
 - Paths in a share match the way your host's filesystem does, so on macOS,
   `-read:.env` also covers `.ENV`.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make

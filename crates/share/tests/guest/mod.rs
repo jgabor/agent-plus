@@ -182,6 +182,8 @@ fn writable(path: &Path) {
 pub struct Guest {
     pub relay: Relay,
     pub unique: u64,
+    /// The process in the guest that asks, or 0 for its kernel.
+    pub pid: u32,
     pub server: Option<JoinHandle<()>>,
 }
 
@@ -259,6 +261,7 @@ impl Guest {
         let mut guest = Guest {
             relay: Relay::new(socket, deadline).unwrap(),
             unique: 0,
+            pid: 0,
             server: None,
         };
         let mut init = Vec::new();
@@ -289,7 +292,9 @@ impl Guest {
         request.extend(opcode.to_le_bytes());
         request.extend(self.unique.to_le_bytes());
         request.extend(node.to_le_bytes());
-        request.extend([0; 16]);
+        request.extend([0; 8]);
+        request.extend(self.pid.to_le_bytes());
+        request.extend([0; 4]);
         request.extend(body);
         let answer = self.relay.call(share, &request)?;
         if answer.is_empty() {
@@ -423,6 +428,7 @@ pub const UNLINK: u32 = 10;
 pub const RMDIR: u32 = 11;
 pub const RENAME: u32 = 12;
 pub const LINK: u32 = 13;
+pub const SETXATTR: u32 = 21;
 pub const WRITE: u32 = 16;
 pub const FLUSH: u32 = 25;
 pub const GETLK: u32 = 31;
@@ -590,6 +596,14 @@ impl Guest {
         body.extend([0; 4 * 4]);
         assert_eq!(body.len(), 88);
         self.call(SETATTR, node, &body).0
+    }
+
+    pub fn setxattr(&mut self, node: u64, name: &[u8], value: &[u8], flags: u32) -> i32 {
+        let mut body = (value.len() as u32).to_le_bytes().to_vec();
+        body.extend(flags.to_le_bytes());
+        body.extend(named(name));
+        body.extend(value);
+        self.call(SETXATTR, node, &body).0
     }
 
     /// A lock request: `fuse_lk_in`, for the whole file.

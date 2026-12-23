@@ -2983,6 +2983,8 @@ fn a_file_you_made_the_agent_s_counts_as_landed_only_if_it_was_about_to() {
     let share = &scratch.share;
     for name in ["about-to", "left"] {
         fs::write(share.join(name), "old\n").unwrap();
+        // The agent's mode, whatever the umask is.
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o644)).unwrap();
     }
     let (run, pending) = scratch.run("notes", 1);
     change(share, &pending, "about-to", 0o644, b"the agent's\n");

@@ -36,7 +36,6 @@ use ap::output;
 use ap::runs;
 use ap::session::Session;
 use control::{Host, Start, Started};
-use store::Runs;
 
 use super::ps;
 use super::run::{end_by, taken_signals};
@@ -223,14 +222,14 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
 }
 
 /// What the control API needs of your host: the store at `root`, and the
-/// runs' sockets in `dir`.
+/// directory `dir`, where `ap api` binds its socket.
 pub(super) struct Api {
     pub(super) root: PathBuf,
     pub(super) dir: PathBuf,
 }
 
 impl Api {
-    /// The store and the runs' sockets, where your environment puts them.
+    /// The store and that directory, where your environment puts them.
     pub(super) fn new() -> Result<Api, String> {
         let home = std::env::var_os("HOME");
         let root = ap::store::default_root(
@@ -285,8 +284,7 @@ impl Host for Api {
     }
 
     fn runs(&self) -> Vec<RunInfo> {
-        let runs = Runs::new(&self.root);
-        let mut active = ps::active(&self.dir, &runs).unwrap_or_else(|error| {
+        let mut active = ps::active(&self.root).unwrap_or_else(|error| {
             self.warn(&format!("can't list the runs: {error}"));
             Vec::new()
         });

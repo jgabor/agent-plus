@@ -134,7 +134,7 @@ use std::net::{Shutdown, TcpListener};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -797,14 +797,6 @@ fn run_agent(
         .collect();
 
     let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), root);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(fail(&format!("can't create {}", dir.display())))?;
-    let opened = File::open(&dir).map_err(fail(&format!("can't open {}", dir.display())))?;
-    let socket_name = runs::socket_name(&run.name);
-    let socket = runs::short_path(&opened, &socket_name);
     // The cleanup process starts before the socket exists, so that it
     // removes the socket however this process ends. The name is the run's
     // alone, so there's no other socket it could remove.
@@ -816,7 +808,7 @@ fn run_agent(
     }
     cleanup
         .arg0(runs::CLEANUP)
-        .arg(dir.join(&socket_name))
+        .args(runs::socket_paths(&dir, root, &run.name))
         .args(&run_states.0)
         .stdin(lifeline)
         .stdout(Stdio::null())
@@ -824,7 +816,8 @@ fn run_agent(
         .process_group(0)
         .spawn()
         .map_err(fail("can't start the run's cleanup"))?;
-    let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
+    let listener =
+        runs::bind(&dir, root, &run.name).map_err(fail("can't create the run's socket"))?;
     // What the run's other processes say shows through this process. Dropped
     // after each of their sockets, however this ends, it shows what they said
     // before this process says why the run failed.
@@ -3697,6 +3690,7 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::os::unix::net::UnixListener;
     use std::rc::Rc;
 
     use super::*;

@@ -1,5 +1,6 @@
-//! `ap ps`, from SPEC.md's `ap ps` section. It reads the runtime directory,
-//! and lists each run there whose `ap run` still holds the lock on its
+//! `ap ps`, from SPEC.md's `ap ps` section. It reads the store's runtime
+//! directory, where [`ap::runs::bind`] puts each run's socket or a link to
+//! it, and lists each run there whose `ap run` still holds the lock on its
 //! record: a header row, then a row per run, newest first, with its name, its
 //! agent, and when it started, in UTC.
 //!
@@ -38,11 +39,9 @@ pub fn run(all: bool) -> u8 {
         output::eprintln("ap: HOME isn't an absolute path, so there's no place for the store");
         return 1;
     };
-    let dir = ap::runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
-    let runs = Runs::new(&root);
     let listed = match all {
-        true => kept(&runs),
-        false => active(&dir, &runs).map(|runs| {
+        true => kept(&Runs::new(&root)),
+        false => active(&root).map(|runs| {
             runs.into_iter()
                 .map(|run| Row { run, status: None })
                 .collect()
@@ -60,10 +59,12 @@ pub fn run(all: bool) -> u8 {
     }
 }
 
-/// The runs with a socket in `dir` that are active, each with the ports it
-/// forwards.
-pub(super) fn active(dir: &Path, runs: &Runs) -> io::Result<Vec<Run>> {
-    let entries = match std::fs::read_dir(dir) {
+/// The runs in the store at `root` that are active and have a socket, each
+/// with the ports it forwards.
+pub(super) fn active(root: &Path) -> io::Result<Vec<Run>> {
+    let runs = Runs::new(root);
+    let dir = ap::runs::found_dir(root);
+    let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {

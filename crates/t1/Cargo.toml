@@ -23,6 +23,8 @@ x11rb = "0.13.2"
 [target.'cfg(not(target_env = "musl"))'.dependencies]
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-graviola = "0.4"
 
 [dev-dependencies]
 # The control API's client and server, for the checks of a session.
@@ -31,8 +33,6 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 control = { path = "../control" }
 erofs = { path = "../erofs" }
 png = "0.18.1"
-rustls = { version = "0.23", default-features = false, features = ["std"] }
-rustls-graviola = "0.4"
 share = { path = "../share" }
 # What a terminal shows of what it was sent, for the checks of `ap attach`.
 vt100 = { version = "0.18.1", default-features = false }

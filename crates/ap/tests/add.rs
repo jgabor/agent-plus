@@ -151,6 +151,32 @@ fn a_file_and_a_directory_are_copied_with_their_modes() {
     assert_eq!(all.len(), 6, "{all:?}");
 }
 
+// spec(ADD): `ADD` is the instruction for putting arbitrary files in the image.
+#[test]
+fn a_file_of_any_name_and_content_is_copied_as_it_is() {
+    let s = Scratch::new("arbitrary");
+    let every_byte: Vec<u8> = (0..=u8::MAX).cycle().take(3 * 4096 + 1).collect();
+    let files = [
+        ("data.sqlite", every_byte.as_slice()),
+        ("empty", b""),
+        (".hidden/no extension", b"\0"),
+        ("Agentfile", b"AGENT codex\n"),
+        ("a\nb \"c\" \u{e9}\u{1f600}", b"\r\n"),
+    ];
+    for (path, bytes) in files {
+        write(&s.context.join("any").join(path), "");
+        fs::write(s.context.join("any").join(path), bytes).unwrap();
+    }
+
+    for guest in ["/opt/any", "/home/agent/any"] {
+        let all = contents(&s.read("./any", guest).image().unwrap());
+        for (path, bytes) in files {
+            let copied = &all[&format!("{guest}/{path}")];
+            assert_eq!(copied, &Entry::File(0o644, bytes.to_vec()), "{path:?}");
+        }
+    }
+}
+
 #[test]
 fn setuid_setgid_and_sticky_bits_are_dropped() {
     let s = Scratch::new("setuid");

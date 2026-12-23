@@ -31,7 +31,7 @@ use std::time::Duration;
 use guest::net;
 use t1::scratch::{Run, Scratch};
 use t1::started::Started;
-use t1::{guest_binary, one_port, os, outward_address, running};
+use t1::{guest_binary, one_port, os, outward_address, running, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
 /// with it.
@@ -753,19 +753,9 @@ fn ap_logs_shows_the_run_s_network_decisions() {
 /// and its `Authorization` header after it, if it has one. Returns the
 /// authority's certificate, in PEM, and what it noted.
 fn https_listener(listener: TcpListener) -> (String, Seen) {
-    use rustls::{ServerConfig, ServerConnection, StreamOwned};
+    use rustls::{ServerConnection, StreamOwned};
 
-    let now = std::time::SystemTime::now();
-    let authority = ap::network::Authority::generate(now).unwrap();
-    let leaf = authority.issue("host.ap.internal", now).unwrap();
-    let provider = Arc::new(rustls_graviola::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf.certificate], leaf.key)
-        .unwrap();
-    let config = Arc::new(config);
+    let (config, authority) = upstream::tls_config("host.ap.internal");
     let seen = Seen::default();
     let noted = Arc::clone(&seen);
     thread::spawn(move || {
@@ -802,7 +792,7 @@ fn https_listener(listener: TcpListener) -> (String, Seen) {
             });
         }
     });
-    (authority.certificate_pem().to_owned(), seen)
+    (authority, seen)
 }
 
 // spec(NETWORK): **Decryption.** The proxy decrypts TLS, with the per-run certificate authority, only where it must.

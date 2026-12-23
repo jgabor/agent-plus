@@ -288,6 +288,19 @@ fn permissions_rejects_a_rule_without_a_sign_access_or_path() {
     );
 }
 
+// spec(PERMISSIONS): It sees files, not commands, so it can't express a rule like "no `git push`".
+#[test]
+fn a_permissions_rule_names_a_file_and_never_a_command() {
+    for rule in ["-git push", "-run:git push", "-exec:git push"] {
+        let message = message_of(&format!("PERMISSIONS \"{rule}\""));
+        assert!(message.contains("then `read` or `write`"), "{message}");
+    }
+    // The nearest rule that is one covers a file with that name.
+    let files = files("PERMISSIONS \"-write:git push\"\n");
+    let rule = &files.permissions[0];
+    assert_eq!((rule.access, &*rule.path), (Access::Write, "git push"));
+}
+
 #[test]
 fn port_takes_a_guest_port_and_an_optional_host_port() {
     let files = files("PORT 5173\nPORT 8080 9000\nPORT 1 65535\n");

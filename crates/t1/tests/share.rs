@@ -230,6 +230,10 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
 // spec(Run): the [`WORKDIR`](#workdir)
 // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
 // spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
+// spec(WORKDIR): `WORKDIR` sets where the harness starts.
+// spec(WORKDIR): You need `WORKDIR` only to start somewhere other than the default: an Agentfile with one directory `SHARE` or `REPO` starts in it, and any other starts in `/home/agent` (see [Run](#run)).
+// spec(WORKDIR): `<path>` is a guest path (see [Paths](#paths)).
+// spec(WORKDIR): It can be a subdirectory of a share or repository.
 #[test]
 fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     let scratch = scratch("workdir");
@@ -259,10 +263,18 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     assert_eq!(array(&report, &["files"]), ["inner.txt"], "{report}");
 
     // A repository counts as a share does, so a `SHARE` beside it leaves no
-    // only directory.
+    // only directory. A relative path is under the home, and is normalized,
+    // as every guest path is.
     for (name, lines, directory) in [
+        ("neither", "", "/home/agent"),
         ("repo", "REPO ./tools\n", "/home/agent/git/tools"),
         ("both", "SHARE ./project ro\nREPO ./tools\n", "/home/agent"),
+        (
+            "inside",
+            "REPO ./tools\nWORKDIR git/./other/../tools/docs/\n",
+            "/home/agent/git/tools/docs",
+        ),
+        ("elsewhere", "REPO ./tools\nWORKDIR /tmp\n", "/tmp"),
     ] {
         let dir = scratch.root.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
@@ -473,6 +485,7 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
 // spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
 // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
+// spec(PERMISSIONS): Use `~/` or `/` for anything else.
 // spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
@@ -484,6 +497,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "project/ci/github/workflows",
         "project/locked/sub",
         "notes/locked",
+        "drafts/locked",
     ] {
         fs::create_dir_all(dir.join(path)).unwrap();
     }
@@ -507,7 +521,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     std::os::unix::fs::symlink("file/../kept", dir.join("project/past")).unwrap();
     scratch.build(
         "permissions",
-        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS -write:ahead\nPERMISSIONS -write:past\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nSHARE ./drafts rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS -write:ahead\nPERMISSIONS -write:past\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:~/drafts/locked\nPERMISSIONS -write:/srv/todo.md\n"),
     );
     let (run, report, name) = scratch.start("permissions");
     let name = name.as_str();
@@ -530,8 +544,10 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         // Each leads nowhere until the agent makes a directory on its way.
         "mkdir missing && echo agent > ahead",
         "rm file && mkdir file && echo agent > past",
+        // Rules that start with `/` and `~/` reach the other shares.
         "touch /srv/notes/locked/new",
         "echo agent > /srv/todo.md",
+        "touch ~/drafts/locked/new",
     ] {
         failed(&scratch.sh(name, script), "Permission denied");
     }
@@ -544,7 +560,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     printed(&scratch.sh(name, "touch .github/free"), "");
     printed(&scratch.sh(name, "cat /srv/todo.md"), "todo\n");
     printed(&scratch.sh(name, "echo agent > src/main.rs"), "");
-    printed(&scratch.sh(name, "touch /srv/notes/free"), "");
+    printed(&scratch.sh(name, "touch /srv/notes/free ~/drafts/free"), "");
     stop(&scratch, run, name);
     for (path, text) in [
         ("project/.husky/pre-commit", "hook\n"),
@@ -559,6 +575,87 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     assert!(!dir.join("project/.husky/new").exists());
     assert!(!dir.join("project/ci/github/workflows/new.yml").exists());
     assert!(!dir.join("project/locked/sub/new").exists());
+}
+
+// The checks of `crates/share` ask the share server on your host itself, so
+// what refuses there isn't in the guest. This one sees that no process of the
+// guest gets past it.
+// spec(PERMISSIONS): `ap`'s filesystem serves those files and enforces the rules on your host, so they hold for every process in the guest, whichever harness runs: the harness, plugin code, and any script the agent starts.
+#[test]
+fn permissions_rules_hold_for_every_process_whichever_harness_runs() {
+    let scratch = scratch("permissions-harnesses");
+    for (agent, harness) in [
+        ("claude", "claude:0.0.0"),
+        ("codex", "codex:0.172.0"),
+        ("antigravity", "antigravity:1.5.30"),
+        ("opencode", "opencode:2.5.1"),
+    ] {
+        let dir = scratch.root.join(agent);
+        fs::create_dir_all(dir.join("project/locked")).unwrap();
+        let plugin = dir.join("demo");
+        for (path, text) in [
+            (".claude-plugin/plugin.json", "{\"name\": \"demo\"}\n"),
+            (
+                "skills/tidy/SKILL.md",
+                "---\nname: tidy\ndescription: Tidies.\n---\nTidy.\n",
+            ),
+            (
+                "skills/tidy/tidy.sh",
+                "echo plugin > ~/project/tidied && echo plugin > ~/project/locked/plugin\n",
+            ),
+        ] {
+            fs::create_dir_all(plugin.join(path).parent().unwrap()).unwrap();
+            fs::write(plugin.join(path), text).unwrap();
+        }
+        let lines = format!(
+            "{}SHARE ./project rw\nPLUGIN ./demo\nPERMISSIONS -write:locked\n",
+            agentfile("").replace("claude:0.0.0", harness)
+        );
+
+        // The harness itself writes beside the denied directory, not in it.
+        scratch.build(agent, &lines);
+        let output = scratch.ap(&[
+            "run",
+            agent,
+            "-p",
+            "put free harness\nput locked/harness bad",
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        failed(&output, "couldn't put locked/harness: Permission denied");
+
+        // So do the plugin's own script, where the harness finds it, and a
+        // script that the agent wrote, which outlives what started it.
+        scratch.build(agent, &format!("{lines}ENV FAKE_HARNESS_SLEEP 300\n"));
+        let (run, _, name) = scratch.start(agent);
+        let plugin = "sh \"$(find / -name tidy.sh -not -path '/proc/*' 2>/dev/null | head -n 1)\"";
+        failed(&scratch.sh(&name, plugin), "Permission denied");
+        let script = "cd ~/project && echo 'echo script > made; echo script > locked/script' > run.sh && \
+                      (setsid sh run.sh 2> said &) && until [ -s said ]; do sleep 0.1; done && cat said";
+        let said = scratch.sh(&name, script);
+        assert!(
+            String::from_utf8_lossy(&said.stdout).contains("Permission denied"),
+            "{said:?}"
+        );
+        stop(&scratch, run, &name);
+
+        let project = dir.join("project");
+        for (file, text) in [
+            ("free", "harness\n"),
+            ("tidied", "plugin\n"),
+            ("made", "script\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(project.join(file)).unwrap(),
+                text,
+                "{agent}"
+            );
+        }
+        assert_eq!(
+            fs::read_dir(project.join("locked")).unwrap().count(),
+            0,
+            "{agent}"
+        );
+    }
 }
 
 /// Runs each of `scripts` in the run `name`, and expects a rule to refuse
@@ -980,12 +1077,14 @@ fn git(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// Makes a git repository with one commit at `dir`.
+/// Makes a git repository with one commit at `dir`, which holds `README` and
+/// `docs/guide`.
 fn repository(scratch: &Scratch, dir: &Path) {
-    fs::create_dir_all(dir).unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
     git(scratch, dir, &["init", "-q", "-b", "main"]);
     fs::write(dir.join("README"), "hello\n").unwrap();
-    git(scratch, dir, &["add", "README"]);
+    fs::write(dir.join("docs/guide"), "guide\n").unwrap();
+    git(scratch, dir, &["add", "."]);
     git(scratch, dir, &["commit", "-q", "-m", "start"]);
 }
 

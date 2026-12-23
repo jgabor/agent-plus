@@ -94,10 +94,7 @@ impl Scratch {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
             )
-            .env(
-                "GIT_SSL_CAINFO",
-                common::git_server::certificate(&self.root),
-            );
+            .env("GIT_SSL_CAINFO", common::certificate(&self.root));
         command
     }
 
@@ -443,6 +440,7 @@ fn the_example_builds_into_an_image_that_holds_what_it_names() {
 
 // spec(Overview): **Run** instructions are stored in the image as declarations and bound each time the agent starts.
 // spec(Overview): A run instruction never bakes content from your disk or environment into the image.
+// spec(ENV): A host value is never baked into the image.
 #[test]
 fn a_run_instruction_is_stored_as_written_and_bakes_nothing() {
     let scratch = Scratch::new("run-declared");
@@ -4029,6 +4027,12 @@ fn the_same_rules_on_another_harnesss_hosts_build() {
     }
 }
 
+/// A git server for the repositories under `root`, for those `access` lets
+/// fetch, whose certificate a scratch's `git` trusts.
+fn git_server(root: &Path, access: Access) -> common::git_server::GitServer {
+    common::git_server::GitServer::start(root, access, common::tls_config())
+}
+
 /// A repository that the tests' git server serves, and the work tree its
 /// commits come from. Its first commit has a file, a script, a symlink, a
 /// Git LFS pointer, and a submodule, and its second changes the file.
@@ -4103,7 +4107,7 @@ impl Remote {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", stderr(&output));
-        let server = common::git_server::GitServer::start(&served, access);
+        let server = git_server(&served, access);
         let url = server.url(path);
         Remote {
             server,
@@ -4997,8 +5001,7 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
     let private = Remote::serve(&scratch, "secret", Access::Password(SIGNED_IN));
     let empty = scratch.root.join("redirects");
     fs::create_dir_all(&empty).unwrap();
-    let redirect =
-        common::git_server::GitServer::start(&empty, Access::Redirect(private.server.port));
+    let redirect = git_server(&empty, Access::Redirect(private.server.port));
     let marker = credential_helper(&scratch);
     let url = redirect.url("secret.git");
     let follow = "\tfollowRedirects = true\n";
@@ -5144,10 +5147,7 @@ fn fetch_with_plain_git(
         .env_clear()
         .env("HOME", &scratch.home)
         .env("PATH", "/usr/bin:/bin")
-        .env(
-            "GIT_SSL_CAINFO",
-            common::git_server::certificate(&scratch.root),
-        )
+        .env("GIT_SSL_CAINFO", common::certificate(&scratch.root))
         .output()
         .unwrap();
     let asked = other.authorizations();
@@ -5218,7 +5218,7 @@ fn private_source_and_other_host(
     let source = Remote::serve(scratch, "secret", access);
     let empty = scratch.root.join("other");
     fs::create_dir_all(&empty).unwrap();
-    let other = common::git_server::GitServer::start(&empty, Access::Public);
+    let other = git_server(&empty, Access::Public);
     append(&scratch.home.join(".gitconfig"), &signed_in_header());
     (source, other)
 }
@@ -5234,9 +5234,8 @@ fn a_source_that_your_configuration_rewrites_follows_no_redirect() {
     let private = Remote::serve(&scratch, "secret", Access::Password(SIGNED_IN));
     let empty = scratch.root.join("redirects");
     fs::create_dir_all(&empty).unwrap();
-    let named = common::git_server::GitServer::start(&empty, Access::Private);
-    let redirect =
-        common::git_server::GitServer::start(&empty, Access::Redirect(private.server.port));
+    let named = git_server(&empty, Access::Private);
+    let redirect = git_server(&empty, Access::Redirect(private.server.port));
     let marker = credential_helper(&scratch);
     let (from, to) = (named.url(""), redirect.url(""));
     append(
@@ -7293,7 +7292,7 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     // The same repository, which another server serves only with
     // credentials.
     let served = scratch.root.join("served");
-    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let private = git_server(&served, Access::Password(SIGNED_IN));
     let url = private.url("skillful/skills");
     credential_helper(&scratch);
 
@@ -7348,7 +7347,7 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     // The same repository, which another server serves only with
     // credentials.
     let served = scratch.root.join("served");
-    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let private = git_server(&served, Access::Password(SIGNED_IN));
     let url = private.url("skillful/skills");
     let marker = credential_helper(&scratch);
 
@@ -12252,7 +12251,7 @@ fn a_private_repository_that_an_entry_names_asks_for_your_credentials_too() {
     });
     // One server, which serves both only with credentials.
     let served = scratch.root.join("served");
-    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let private = git_server(&served, Access::Password(SIGNED_IN));
     let (url, hidden) = (private.url("plugged/market"), private.url("plugged/hidden"));
     let source = format!("{{\"source\": \"url\", \"url\": \"{hidden}\"}}");
     plugin_remote(&scratch, "plugged/market", |work| {
@@ -12620,7 +12619,7 @@ fn a_private_remote_plugin_source_uses_your_credentials_once_you_approve_them() 
     });
     // The same repository, which another server serves only with credentials.
     let served = scratch.root.join("served");
-    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let private = git_server(&served, Access::Password(SIGNED_IN));
     let url = private.url("plugged/hidden");
     let marker = credential_helper(&scratch);
     let label = format!("PLUGIN {url}");

@@ -64,6 +64,32 @@ fn a_higher_level_makes_a_smaller_frame() {
     assert!(size(3) > size(19), "{} {}", size(3), size(19));
 }
 
+/// The bytes of [`varied`] in a frame of the reference `zstd` 1.6.0, for each
+/// of its fast modes, from `--fast=7` to `--fast=1`, and then for each of its
+/// levels, from `-1` to `--ultra -22`. Each is of `zstd -c <level>`, which
+/// reads the bytes from a pipe, as a layer's encoder gets them.
+const REFERENCE: [usize; 29] = [
+    316_834, 311_631, 306_061, 299_412, 288_507, 284_883, 281_571, 253_686, 268_223, 234_165,
+    233_883, 258_295, 249_982, 241_276, 231_139, 230_968, 220_725, 213_674, 213_560, 206_886,
+    195_575, 195_574, 181_372, 181_397, 181_003, 180_480, 180_480, 180_480, 180_480,
+];
+
+// spec(COMPRESSION): Levels `1` to `22` follow zstd.
+// spec(COMPRESSION): Negative levels `-1` to `-7` select the fast modes, like `zstd --fast=N`.
+#[test]
+fn each_level_compresses_as_far_as_the_same_level_of_zstd() {
+    let data = varied();
+    for (level, reference) in (-7..=-1).chain(1..=22).zip(REFERENCE) {
+        let size = store::compress(&data, level).len();
+        // Most levels here are further than this from the next one.
+        let near = reference / 400;
+        assert!(
+            size.abs_diff(reference) <= near,
+            "level {level}: {size} bytes, and zstd makes {reference}"
+        );
+    }
+}
+
 /// Bytes that are neither random nor easy, so each level finds a different
 /// set of matches: words picked by a fixed pseudorandom sequence.
 fn varied() -> Vec<u8> {

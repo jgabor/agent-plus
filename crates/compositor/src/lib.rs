@@ -38,9 +38,10 @@
 //! A Wayland window's subsurfaces and popups are part of it. The compositor
 //! draws them with it, and tells them when to draw their next frame, as it
 //! tells the window. A popup goes where its positioner puts it, even off the
-//! screen. One that asks for a grab, as a menu does, has the keyboard until
-//! it closes, through Smithay's grabs. The compositor dismisses it once a
-//! click is outside its window, or another window gets the keyboard.
+//! screen. One that asks for a grab, as a menu does, raises its window, and
+//! has the keyboard until it closes, through Smithay's grabs. The compositor
+//! dismisses it once a click is outside its window, or another window gets
+//! the keyboard.
 //!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
@@ -152,6 +153,7 @@ use smithay::{
 };
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -1201,7 +1203,7 @@ struct State {
     popups: PopupManager,
     /// The open menus that have the keyboard, each a popup that asked for a
     /// grab, and the window that they are all part of.
-    menus: Option<(Window, PopupGrab<Self>)>,
+    grabbed: Option<(Window, PopupGrab<Self>)>,
     /// Whether the compositor's caller has gone, so it stops serving.
     stopped: bool,
     /// Where nothing draws when the compositor runs headless.
@@ -1224,6 +1226,8 @@ struct State {
     /// The surface that was under the pointer, and where its top left
     /// corner was, when the compositor last told the pointer where it is.
     under: Option<(WlSurface, Point<f64, Logical>)>,
+    /// The pointer's buttons that are down.
+    held: BTreeSet<u16>,
     /// Whether the pointer told clients something since its last frame.
     in_frame: bool,
     /// The ID the next window gets.
@@ -1295,7 +1299,7 @@ impl State {
             output,
             space,
             popups: PopupManager::default(),
-            menus: None,
+            grabbed: None,
             stopped: false,
             screen,
             damage: Vec::new(),
@@ -1305,6 +1309,7 @@ impl State {
             started: Instant::now(),
             cursor: (0.0, 0.0).into(),
             under: None,
+            held: BTreeSet::new(),
             in_frame: false,
             next_id: 1,
             display: handle,
@@ -1315,9 +1320,12 @@ impl State {
     }
 
     /// The mapped windows, each with a buffer, by their IDs: where each is,
-    /// its [`size`], and whether it has the keyboard.
+    /// its [`size`], and whether it has the keyboard, itself or through a
+    /// menu.
     fn windows(&self) -> Vec<Listed> {
-        let focused = self.focused();
+        let focus = self.keyboard.current_focus();
+        let focused =
+            (focus.as_ref().and_then(surface_of)).and_then(|surface| self.window_with(&surface));
         let mut windows: Vec<Listed> = (self.mapped())
             .filter_map(|(id, window)| {
                 let at = self.space.element_location(window)?;
@@ -1845,6 +1853,10 @@ impl State {
                     state,
                 };
                 self.pointer.clone().button(self, &event);
+                match state {
+                    ButtonState::Pressed => self.held.insert(button),
+                    ButtonState::Released => self.held.remove(&button),
+                };
                 self.in_frame = true;
             }
             // A value of 2 is the kernel's repeat, which clients make
@@ -1892,11 +1904,17 @@ impl State {
     /// to the surface under it. While a menu is open, the pointer always
     /// goes to its app's surface under it, and to no other app's.
     fn move_pointer(&mut self, time: u32) {
-        let under = self.surface_under(self.cursor);
+        // Smithay holds the pointer there too, but not once a menu that was
+        // open at the press closes.
+        let held = !self.held.is_empty() && self.grabbed.is_none();
+        let under = if held {
+            (self.under.clone()).filter(|(surface, _)| surface.is_alive())
+        } else {
+            self.surface_under(self.cursor)
+        };
         let focus = self.pointer.current_focus();
         let stale =
             under != self.under || focus.as_ref() != under.as_ref().map(|(surface, _)| surface);
-        let held = self.pointer.is_grabbed() && self.menus.is_none();
         if self.cursor == self.pointer.current_location() && (held || !stale) {
             return;
         }
@@ -1951,14 +1969,9 @@ impl State {
         }
     }
 
-    /// The mapped window that has the keyboard, itself or through a menu.
-    fn focused(&self) -> Option<Window> {
-        self.window_with(&surface_of(&self.keyboard.current_focus()?)?)
-    }
-
     /// Dismisses the open menus, unless they are `keep`'s.
     fn dismiss_menus(&mut self, keep: Option<&Window>) {
-        if let Some((window, menus)) = &mut self.menus
+        if let Some((window, menus)) = &mut self.grabbed
             && Some(&*window) != keep
         {
             menus.ungrab(PopupUngrabStrategy::All);
@@ -1969,7 +1982,7 @@ impl State {
     /// Gives the keyboard to the topmost menu that is still open, or else
     /// back to the menus' window, and ends their grabs.
     fn menus_closed(&mut self) {
-        let Some((_, menus)) = &self.menus else {
+        let Some((_, menus)) = &self.grabbed else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
@@ -1980,7 +1993,7 @@ impl State {
             // The pointer's grab ends the keyboard's with it, and tells the
             // app under the pointer where it is, in a frame of its own.
             _ => {
-                self.menus = None;
+                self.grabbed = None;
                 let pointer = self.pointer.clone();
                 pointer.unset_grab(self, serial, event_time());
                 pointer.frame(self);
@@ -2774,16 +2787,15 @@ impl XdgShellHandler for State {
         let _ = self.popups.track_popup(PopupKind::Xdg(popup));
     }
 
-    /// The popup gets the keyboard, and its app keeps the pointer, until it
-    /// closes. One whose window doesn't have the keyboard is dismissed, and
-    /// so is one of a menu that was dismissed before its app heard.
+    /// The popup's window is raised, and the popup gets the keyboard, and its
+    /// app keeps the pointer, until it closes. A popup of a menu that was
+    /// dismissed before its app heard is dismissed too.
     fn grab(&mut self, popup: PopupSurface, _: WlSeat, serial: Serial) {
         let orphan = popup.get_parent_surface().is_none_or(|parent| {
             compositor::get_role(&parent) == Some(XDG_POPUP_ROLE)
                 && self.popups.find_popup(&parent).is_none()
         });
-        let window = (self.window_with(popup.wl_surface()))
-            .filter(|window| !orphan && self.focused().as_ref() == Some(window));
+        let window = self.window_with(popup.wl_surface()).filter(|_| !orphan);
         let popup = PopupKind::Xdg(popup);
         let Some(window) = window else {
             // An error means that its window has gone, and it shows nowhere.
@@ -2791,6 +2803,7 @@ impl XdgShellHandler for State {
                 .and_then(|root| PopupManager::dismiss_popup(&root, &popup));
             return;
         };
+        self.focus_window(&window);
         let root = Focus::Window(window.clone());
         // Smithay has told the app of an error.
         let Ok(menus) = (self.popups).grab_popup(root, popup, &self.seat, serial) else {
@@ -2799,11 +2812,11 @@ impl XdgShellHandler for State {
         let topmost = menus.current_grab();
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
         // The grabs of the first menu hold for each that opens from it.
-        if self.menus.is_none() {
+        if self.grabbed.is_none() {
             keyboard.set_grab(self, PopupKeyboardGrab::new(&menus), serial);
             let grab = PopupPointerGrab::new(&menus);
             pointer.set_grab(self, grab, serial, pointer::Focus::Keep);
-            self.menus = Some((window, menus));
+            self.grabbed = Some((window, menus));
         }
         keyboard.set_focus(self, topmost, serial);
     }

@@ -264,7 +264,6 @@ impl Opened {
     /// Shows `buffer` in `popup`, which the compositor just configured.
     /// Returns once the compositor has handled it.
     fn show_popup(&mut self, popup: &Popup, buffer: &WlBuffer) {
-        self.client.popup = None;
         let serial = self.client.configured.take().unwrap();
         popup.xdg_surface.ack_configure(serial);
         popup.surface.attach(Some(buffer), 0, 0);
@@ -401,22 +400,22 @@ fn click(compositor: &Compositor, x: i32, y: i32) {
     compositor.input(events);
 }
 
-/// Drags with the left button from `from` to `to`, as the `drag` tool does,
-/// with each step in a report of its own.
+/// Drags with the left button from `from` to `to`, as the `drag` tool does.
 fn drag(compositor: &Compositor, from: (i32, i32), to: (i32, i32)) {
+    compositor.input([moved_and(from, 1), moved_and(to, 0)].concat());
+}
+
+/// The pointer's move to `x` and `y`, and then its left button's press or
+/// release, as `value` says, each in a report of its own.
+fn moved_and((x, y): (i32, i32), value: i32) -> Vec<Event> {
     let report = event(EV_SYN, SYN_REPORT, 0);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, from.0),
-        event(EV_ABS, ABS_Y, from.1),
+    vec![
+        event(EV_ABS, ABS_X, x),
+        event(EV_ABS, ABS_Y, y),
         report,
-        event(EV_KEY, BTN_LEFT, 1),
+        event(EV_KEY, BTN_LEFT, value),
         report,
-        event(EV_ABS, ABS_X, to.0),
-        event(EV_ABS, ABS_Y, to.1),
-        report,
-        event(EV_KEY, BTN_LEFT, 0),
-        report,
-    ]);
+    ]
 }
 
 /// Clicks the left button where the pointer is, as the kernel reports a
@@ -893,7 +892,7 @@ fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() 
     compositor.stop();
 }
 
-// spec(OS): A Wayland app's menu that asks for a grab has the keyboard while it is open.
+// spec(OS): A Wayland app's menu that asks for a grab raises its window, and has the keyboard while it is open.
 // spec(OS): Once it closes, the menu that it opened from has the keyboard, or else its window.
 #[test]
 fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
@@ -940,31 +939,33 @@ fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
     assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
 
     // A menu that opens while the button is held gets the release over it.
-    let report = event(EV_SYN, SYN_REPORT, 0);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, 5),
-        event(EV_ABS, ABS_Y, 5),
-        event(EV_KEY, BTN_LEFT, 1),
-        report,
-    ]);
+    compositor.input(moved_and((5, 5), 1));
     assert_eq!(window.pointed(&compositor), ["motion", "press"]);
     let menu = window.menu(&parent, (10, 10), pool);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, 20),
-        event(EV_ABS, ABS_Y, 20),
-        report,
-        event(EV_KEY, BTN_LEFT, 0),
-        report,
-    ]);
+    compositor.input(moved_and((20, 20), 0));
     assert_eq!(window.pointed(&compositor), ["leave", "enter", "release"]);
     window.close_popup(&menu);
     assert!(window.dismissed(&compositor).is_empty());
+
+    // A menu of a window under another, as `ui_act` can open, raises its
+    // window, so a click where both windows are goes to it.
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&compositor.directory.link.join("over"), 100, 80, 0);
+    assert_eq!(over.focus(&compositor), Some(over.surface.clone()));
+    let menu = window.menu(&parent, (10, 10), pool);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    assert_eq!(over.focus(&compositor), None);
+    window.close_popup(&menu);
+    window.pointed(&compositor);
+    click(&compositor, 5, 70);
+    assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
     compositor.stop();
 }
 
 // spec(OS): A click outside the menu's window and that window's menus closes the menu, and goes where it would without one.
 // spec(OS): A click in the menu's window goes to the app, which decides whether the menu closes.
-// spec(OS): A menu closes too once another window gets the keyboard, and one that asks for a grab while another window has the keyboard never opens.
+// spec(OS): While a menu is open, the pointer reaches no other app's window until a click there closes the menu.
+// spec(OS): A menu closes too once another window gets the keyboard.
 #[test]
 fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu() {
     let compositor = Compositor::start("compositor-dismiss");
@@ -1018,7 +1019,13 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     let menu = open(&mut window);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     other.pointed(&compositor);
-    click(&compositor, 210, 210);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, 210),
+        event(EV_ABS, ABS_Y, 210),
+        event(EV_SYN, SYN_REPORT, 0),
+    ]);
+    assert!(other.pointed(&compositor).is_empty());
+    press(&compositor);
     assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
     assert_eq!(window.dismissed(&compositor), [menu.popup.clone()]);
@@ -1026,13 +1033,17 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     window.close_popup(&menu);
     assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
 
-    // While that window has the keyboard, a menu that asks for it is
-    // dismissed.
-    let denied = window.popup(&parent, (10, 10, 50, 40), true);
-    assert_eq!(window.dismissed(&compositor), [denied.popup.clone()]);
-    assert_eq!(window.client.popup, None);
-    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
-    window.close_popup(&denied);
+    // The app closes its menu as the button goes down in its window, which
+    // still keeps the pointer until the button is up.
+    let menu = open(&mut window);
+    compositor.input(moved_and((6, 70), 1));
+    window.hear(&compositor);
+    window.close_popup(&menu);
+    window.pointed(&compositor);
+    other.pointed(&compositor);
+    compositor.input(moved_and((210, 210), 0));
+    assert_eq!(window.pointed(&compositor), ["motion", "release", "leave"]);
+    assert_eq!(other.pointed(&compositor), ["enter"]);
 
     // The `focus` tool dismisses the menu for another window, and not for
     // its own.

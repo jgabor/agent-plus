@@ -14,6 +14,9 @@ mod shared;
 
 use shared::*;
 
+#[path = "merge/handed.rs"]
+mod handed;
+
 #[path = "merge/refresh.rs"]
 mod refresh;
 

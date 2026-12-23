@@ -2,7 +2,7 @@ use super::*;
 
 /// One row of `gh pr list`.
 /// A row of `gh pr list` for a PR whose auto-merge is armed.
-fn listed(number: u64, branch: &str, head: &str, closes: u64, fork: bool) -> String {
+pub(super) fn listed(number: u64, branch: &str, head: &str, closes: u64, fork: bool) -> String {
     format!(
         "{{\"number\":{number},\"title\":\"t\",\"labels\":[],\"url\":\"https://github.com/o/r/pull/{number}\",\"isCrossRepository\":{fork},\"headRefName\":{},\"headRefOid\":{},\"closingIssuesReferences\":[{{\"number\":{closes},\"url\":\"https://github.com/o/r/issues/{closes}\"}}],\"autoMergeRequest\":{ARMED}}}",
         quoted(branch),
@@ -13,7 +13,7 @@ fn listed(number: u64, branch: &str, head: &str, closes: u64, fork: bool) -> Str
 const ARMED: &str = "{\"mergeMethod\":\"SQUASH\"}";
 
 /// The same row, for a PR the owner hasn't approved by arming auto-merge.
-fn unarmed(row: &str) -> String {
+pub(super) fn unarmed(row: &str) -> String {
     row.replace(ARMED, "null")
 }
 

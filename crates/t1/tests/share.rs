@@ -45,6 +45,10 @@ trait Runs {
     /// the fake harness's report, and the run's name.
     fn start(&self, name: &str) -> (Started, String, String);
 
+    /// Starts `command`, a headless run that lasts, and returns what
+    /// [`Runs::start`] does.
+    fn start_command(&self, command: &mut Command) -> (Started, String, String);
+
     /// Runs `sh -c script` in the run `name`.
     fn sh(&self, name: &str, script: &str) -> Output;
 }
@@ -59,12 +63,11 @@ impl Runs for Scratch {
     }
 
     fn start(&self, name: &str) -> (Started, String, String) {
-        let mut run = Started(
-            self.command(&["run", name, "-p", PROMPT])
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        self.start_command(&mut self.command(&["run", name, "-p", PROMPT]))
+    }
+
+    fn start_command(&self, command: &mut Command) -> (Started, String, String) {
+        let mut run = Started(command.stdout(Stdio::piped()).spawn().unwrap());
         let mut report = String::new();
         BufReader::new(run.0.stdout.take().unwrap())
             .read_line(&mut report)
@@ -516,6 +519,251 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     assert!(!dir.join("project/locked/sub/new").exists());
 }
 
+/// Runs each of `scripts` in the run `name`, and expects a rule to refuse
+/// it.
+fn denied(scratch: &Scratch, name: &str, scripts: &[&str]) {
+    for script in scripts {
+        failed(&scratch.sh(name, script), "Permission denied");
+    }
+}
+
+/// Stops the run `name`, which `run` holds.
+fn stop(scratch: &Scratch, run: Started, name: &str) {
+    let stopped = scratch.ap(&["stop", name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    drop(run);
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+// spec(PERMISSIONS): A `-` rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
+#[test]
+fn a_run_s_permissions_rules_hold_in_its_persisted_sessions() {
+    let scratch = scratch("permissions-sessions");
+    let project = scratch.root.join("sessions/project");
+    fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink("/home/agent/.claude/projects", project.join("history")).unwrap();
+    scratch.build(
+        "sessions",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nPERSIST sessions\nPERMISSIONS -read:~/.claude/projects/private\nPERMISSIONS -write:~/.claude/projects/fixed\nPERMISSIONS -write:history/linked\n"),
+    );
+    let (run, _, name) = scratch.start("sessions");
+    printed(
+        &scratch.sh(
+            &name,
+            "cd ~/.claude/projects && mkdir private free && echo a > private/a && echo b > free/b && cat free/b",
+        ),
+        "b\n",
+    );
+    let rules = [
+        "cat ~/.claude/projects/private/a",
+        "ls ~/.claude/projects/private",
+        "mv ~/.claude/projects/private ~/.claude/projects/moved",
+        "mkdir ~/.claude/projects/fixed",
+        "echo agent > ~/.claude/projects/fixed",
+        // A symlink in a share leads the last rule there.
+        "mkdir ~/.claude/projects/linked",
+        "echo agent > history/linked",
+    ];
+    denied(&scratch, &name, &rules);
+    stop(&scratch, run, &name);
+    // The next run finds the same files, and the same rules.
+    let (run, _, name) = scratch.start("sessions");
+    printed(&scratch.sh(&name, "cat ~/.claude/projects/free/b"), "b\n");
+    denied(&scratch, &name, &rules);
+    stop(&scratch, run, &name);
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+#[test]
+fn a_run_s_permissions_rules_hold_beside_its_persisted_sign_in() {
+    let scratch = scratch("permissions-login");
+    scratch.build(
+        "login",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nAUTH login\nPERMISSIONS -read:~/.claude/.credentials.json\nPERMISSIONS -write:~/.claude/history.jsonl\n"),
+    );
+    let (run, _, name) = scratch.start("login");
+    // One is a name the sign-in keeps, and one a name only the run has.
+    printed(
+        &scratch.sh(&name, "echo token > ~/.claude/.credentials.json && echo free > ~/.claude/free && cat ~/.claude/free"),
+        "free\n",
+    );
+    denied(
+        &scratch,
+        &name,
+        &[
+            "cat ~/.claude/.credentials.json",
+            "mv ~/.claude/.credentials.json ~/.claude/free",
+            "echo agent > ~/.claude/history.jsonl",
+            "mv ~/.claude/free ~/.claude/history.jsonl",
+        ],
+    );
+    stop(&scratch, run, &name);
+    let (run, _, name) = scratch.start("login");
+    denied(&scratch, &name, &["cat ~/.claude/.credentials.json"]);
+    stop(&scratch, run, &name);
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+// spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide a file that comes from the image until the agent changes it.
+// spec(PERMISSIONS): No rule covers the files the adapter manages there, which come from the image on every run (see [PERSIST](#persist)).
+#[test]
+fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
+    let scratch = scratch("permissions-home");
+    let seed = scratch.root.join("home/seed");
+    for (path, text) in [
+        (".github/ci.yml", "ci\n"),
+        ("README", "readme\n"),
+        ("gone/old", "old\n"),
+        ("key", "key\n"),
+        ("locked/open", "open\n"),
+        ("locked/shut", "shut\n"),
+    ] {
+        fs::create_dir_all(seed.join(path).parent().unwrap()).unwrap();
+        fs::write(seed.join(path), text).unwrap();
+    }
+    scratch.build(
+        "home",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nADD ./seed /home/agent/seed\nWORKDIR ~/seed\nPERSIST home\nPERMISSIONS -write:.github\nPERMISSIONS -read:key\nPERMISSIONS -write:locked\nPERMISSIONS +write:locked/open\nPERMISSIONS -read:~/secret\nPERMISSIONS -write:~/fixed\nPERMISSIONS -write:~/.claude/settings.json\n"),
+    );
+    let (run, _, name) = scratch.start("home");
+    // The home's files come from the image until the agent changes them, and
+    // the rules let it change those beside the denied ones.
+    printed(&scratch.sh(&name, "cat key .github/ci.yml"), "key\nci\n");
+    printed(
+        &scratch.sh(
+            &name,
+            "echo secret > ~/secret && echo agent > README && echo agent > locked/open && echo agent > key && \
+             rm -r gone && mkdir gone && echo new > gone/new && ls gone && rm -r gone && \
+             cat README locked/open && [ ! -e gone ]",
+        ),
+        "new\nagent\nagent\n",
+    );
+    let rules = [
+        "echo agent > .github/ci.yml",
+        "touch .github/new",
+        "chmod 600 .github/ci.yml",
+        "rm .github/ci.yml",
+        "rm -r .github",
+        "echo agent > locked/shut",
+        "touch locked/new",
+        "cat key",
+        "cat ~/secret",
+        "mv ~/secret ~/moved",
+        "touch ~/fixed",
+        "mkdir ~/fixed",
+        "echo agent > ~/free && mv ~/free ~/fixed",
+        "ln -s README ~/fixed",
+    ];
+    denied(&scratch, &name, &rules);
+    // The adapter's own file is the image's, and the agent can change this
+    // run's copy.
+    printed(
+        &scratch.sh(&name, "echo >> ~/.claude/settings.json && ls .github"),
+        "ci.yml\n",
+    );
+    stop(&scratch, run, &name);
+
+    // The next run finds what the first one changed, and the same rules.
+    let (run, _, name) = scratch.start("home");
+    printed(
+        &scratch.sh(
+            &name,
+            "cat README locked/open locked/shut .github/ci.yml && [ ! -e gone ]",
+        ),
+        "agent\nagent\nshut\nci\n",
+    );
+    denied(&scratch, &name, &rules);
+    stop(&scratch, run, &name);
+}
+
+// spec(PERMISSIONS): The rules bind what runs in the guest, not how `ap` sets the run up, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
+#[test]
+fn a_run_starts_with_rules_that_deny_writing_all_its_persisted_state() {
+    let scratch = scratch("permissions-closed");
+    fs::create_dir_all(scratch.root.join("closed")).unwrap();
+    let sessions = [
+        "echo agent > ~/.claude/projects/new",
+        "mkdir ~/.claude/projects/new",
+    ];
+    let home = [
+        "echo agent > ~/new",
+        "echo agent >> ~/.claude.json",
+        "mkdir ~/.claude/new",
+    ];
+    for (lines, rules) in [
+        ("PERSIST sessions\nPERMISSIONS -write:~\n", &sessions[..]),
+        (
+            "AUTH login\nPERSIST sessions\nPERMISSIONS -write:~\n",
+            &sessions[..],
+        ),
+        (
+            "PERSIST home\nPERMISSIONS -read:~\nPERMISSIONS -write:~\n",
+            &home[..],
+        ),
+        (
+            "AUTH login\nPERSIST home\nPERMISSIONS -write:/\nPERMISSIONS +write:~/free\n",
+            &home[..],
+        ),
+    ] {
+        scratch.build(
+            "closed",
+            &agentfile(&format!("ENV FAKE_HARNESS_SLEEP 300\n{lines}")),
+        );
+        let (run, _, name) = scratch.start("closed");
+        denied(&scratch, &name, rules);
+        if lines.contains("+write:~/free") {
+            printed(
+                &scratch.sh(&name, "echo agent > ~/free && cat ~/free"),
+                "agent\n",
+            );
+        }
+        stop(&scratch, run, &name);
+    }
+}
+
+// spec(PERMISSIONS): When `ap run --share` moves the working directory, a relative rule applies in both places, so `--share` can't lift it.
+#[test]
+fn a_run_with_share_applies_a_relative_permissions_rule_in_both_places() {
+    let scratch = scratch("permissions-moved");
+    let kept = scratch.root.join("moved/work");
+    let project = scratch.root.join("yours/project");
+    for dir in [&kept, &project] {
+        fs::create_dir_all(dir.join(".husky")).unwrap();
+        fs::write(dir.join(".env"), "secret\n").unwrap();
+        fs::write(dir.join("free"), "free\n").unwrap();
+    }
+    scratch.build(
+        "moved",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./work rw\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\n"),
+    );
+    let (run, report, name) = scratch.start_command(
+        scratch
+            .command(&["run", "moved", "--share", "project", "-p", PROMPT])
+            .current_dir(scratch.root.join("yours")),
+    );
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project",
+        "{report}"
+    );
+    printed(
+        &scratch.sh(&name, "cat ~/work/free ~/project/free"),
+        "free\nfree\n",
+    );
+    denied(
+        &scratch,
+        &name,
+        &[
+            "cat .env",
+            "cat ~/work/.env",
+            "touch .husky/new",
+            "touch ~/work/.husky/new",
+        ],
+    );
+    stop(&scratch, run, &name);
+    assert!(!kept.join(".husky/new").exists());
+}
+
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 // spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
@@ -604,18 +852,11 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("keep.txt"), "keep\n").unwrap();
 
-    let mut run = Started(
+    let (run, report, name) = scratch.start_command(
         scratch
             .command(&["run", "plain", "--share", "project", "-p", PROMPT])
-            .current_dir(&yours)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
+            .current_dir(&yours),
     );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
     assert_eq!(
         string(&report, &["directory"]),
         "/home/agent/project",
@@ -633,13 +874,6 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
         (array(&report, &["arguments"]).windows(workspace.len())).any(|part| part == workspace),
         "{report}"
     );
-    let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let line = ps.lines().nth(1).unwrap_or_default();
-    let name = line
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_owned();
     printed(
         &scratch.sh(&name, "pwd && cat keep.txt && echo new > new.txt && ls"),
         "/home/agent/project\nkeep\nkeep.txt\nnew.txt\n",

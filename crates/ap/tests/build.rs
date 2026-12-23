@@ -4544,6 +4544,148 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 }
 
+/// Checks that the `ADD .` layer of `notes`, in `dir`, holds the lockfile on
+/// disk, and that a build with nothing changed is all hits.
+#[track_caller]
+fn holds_the_lockfile(scratch: &Scratch, dir: &Path) {
+    let image = layer_image(scratch, "notes", "ADD .");
+    let copy = unpacked(scratch, &image, "/home/agent/notes").join("Agentfile.lock");
+    let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    assert_eq!(fs::read_to_string(copy).unwrap(), lock);
+    all_hits(scratch, dir);
+}
+
+// spec(Build): A layer that captures the lockfile, such as one from `ADD .`, holds it as the build leaves it, so the next build with nothing changed builds no layer again.
+#[test]
+fn an_add_layer_holds_the_lockfile_that_the_build_leaves() {
+    let scratch = Scratch::new("add-lockfile");
+    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\nADD .\n");
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+
+    // A new project's lockfile has no OS image once its harness settles.
+    let harness = common::locked_harness(&lock);
+    fs::write(&path, format!("LOCK 1\n{harness}\n")).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    holds_the_lockfile(&scratch, &dir);
+
+    // A headerless lockfile gains its first line.
+    fs::write(&path, lock.strip_prefix("LOCK 1\n").unwrap()).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    holds_the_lockfile(&scratch, &dir);
+
+    // A model that the Agentfile doesn't name is dropped.
+    fs::write(&path, format!("{lock}MODEL opus claude-opus-5-5\n")).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    holds_the_lockfile(&scratch, &dir);
+
+    // An update takes the OS image `ap` pins.
+    let older = common::digest(b"an older OS image");
+    common::seed_layer(&scratch.store(), &older);
+    fs::write(&path, lock.replace(ap::fetch::os("minimal").sha256, &older)).unwrap();
+    scratch.build(&dir, &[]);
+    common::seed_os(&scratch.store());
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    holds_the_lockfile(&scratch, &dir);
+}
+
+// spec(Build): A layer that captures the lockfile, such as one from `ADD .`, holds it as the build leaves it, so the next build with nothing changed builds no layer again.
+#[test]
+fn an_add_layer_holds_the_lockfile_without_the_source_that_an_update_drops() {
+    let scratch = Scratch::new("add-lockfile-dropped");
+    let remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project(
+        "notes",
+        &with_repo(&format!("ADD .\nREPO {}\n", remote.url)),
+    );
+    scratch.build(&dir, &[]);
+    assert_eq!(source_lines(&dir).len(), 1);
+    holds_the_lockfile(&scratch, &dir);
+
+    scratch.write_agentfile(&dir, &with_repo("ADD .\n"));
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(source_lines(&dir).is_empty());
+    holds_the_lockfile(&scratch, &dir);
+}
+
+/// A build finds out that a source needs your git credentials only as it
+/// makes the source's layer. One that fails there puts the lockfile back, and
+/// one that goes on keeps no layer that it made before it found out.
+// spec(Build): A layer that captures the lockfile, such as one from `ADD .`, holds it as the build leaves it, so the next build with nothing changed builds no layer again.
+// spec(Sources): The lockfile records it, so a later build asks before it fetches.
+#[test]
+fn an_add_layer_holds_the_credentials_that_the_build_records() {
+    let scratch = Scratch::new("add-lockfile-credentials");
+    let remote = Remote::serve(&scratch, "secret", Access::Password(SIGNED_IN));
+    credential_helper(&scratch);
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("ADD .\nREPO {url}\n")));
+    let path = dir.join("Agentfile.lock");
+    let source = format!("SOURCE {url} HEAD refs/heads/main {}", remote.head());
+    let pinned = fs::read_to_string(&path).unwrap();
+    // Without its first line, so that a rewrite of any kind shows.
+    let harness = common::locked_harness(&pinned);
+    let unmarked = format!("{harness}\n{source}\n");
+    fs::write(&path, &unmarked).unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let grant = format!("CREDENTIALS {url}\n");
+    assert!(stderr(&output).contains(&grant), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), unmarked);
+
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!(
+            "LOCK 1\n{harness}\n{}{source} credentials\n",
+            common::os_line()
+        )
+    );
+    let mut digests: Vec<String> = (scratch.agent("notes").layers.into_iter())
+        .map(|layer| layer.digest)
+        .collect();
+    digests.sort();
+    assert_eq!(scratch.layer_files(), digests);
+    holds_the_lockfile(&scratch, &dir);
+}
+
+// spec(Build): Unless it is killed, a build or an update that fails keeps the OS image that the lockfile recorded.
+#[test]
+fn an_update_that_fails_as_it_makes_a_layer_keeps_the_locked_os_image() {
+    let scratch = Scratch::new("os-kept");
+    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
+    let path = dir.join("Agentfile.lock");
+    let older = common::digest(b"an older OS image");
+    let lock = fs::read_to_string(&path).unwrap();
+    let lock = lock.replace(ap::fetch::os("minimal").sha256, &older);
+    fs::write(&path, &lock).unwrap();
+    // The harness layer is made from this file, which is checked only then.
+    let harness = common::cached(&scratch.home, &common::digest(common::HARNESS));
+    let good = fs::read(&harness).unwrap();
+    fs::write(&harness, "another file").unwrap();
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let file = harness.file_name().unwrap().to_str().unwrap();
+    assert!(stderr(&output).contains(file), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+
+    fs::write(&harness, good).unwrap();
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        lock.replace(&older, ap::fetch::os("minimal").sha256)
+    );
+}
+
 // spec(Build): A build refuses a lockfile that records an OS image older than the oldest one `ap` builds with, and says to run `ap update`.
 #[test]
 fn a_locked_os_image_older_than_ap_builds_with_fails() {
@@ -4756,10 +4898,9 @@ fn build_unattended(scratch: &Scratch, dir: &Path) -> Output {
 }
 
 /// Rebuilds the agent in `dir` as [`build_unattended`] does, and fails the
-/// test unless every layer is a hit, `server` saw no request, and no
-/// credential helper ran.
-fn rebuild_hits(scratch: &Scratch, dir: &Path, server: &common::git_server::GitServer) {
-    let requests = server.requests();
+/// test unless every layer is a hit.
+#[track_caller]
+fn all_hits(scratch: &Scratch, dir: &Path) {
     let output = build_unattended(scratch, dir);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let out = stdout(&output);
@@ -4767,6 +4908,14 @@ fn rebuild_hits(scratch: &Scratch, dir: &Path, server: &common::git_server::GitS
         layer_lines(&out).iter().all(|(status, _)| status == "hit"),
         "{out}"
     );
+}
+
+/// Rebuilds the agent in `dir` as [`all_hits`] does, and fails the test
+/// unless every layer is a hit, `server` saw no request, and no
+/// credential helper ran.
+fn rebuild_hits(scratch: &Scratch, dir: &Path, server: &common::git_server::GitServer) {
+    let requests = server.requests();
+    all_hits(scratch, dir);
     assert_eq!(server.requests(), requests, "a rebuild made a request");
     assert!(
         !helper_ran(scratch).exists(),

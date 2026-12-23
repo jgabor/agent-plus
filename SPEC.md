@@ -508,7 +508,8 @@ directory) and writes an image into the local store.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that
   records an OS image older than the oldest one `ap` builds with, and says to
-  run `ap update`.
+  run `ap update`. Unless it is killed, a build or an update that fails keeps
+  the OS image that the lockfile recorded.
   Builds reuse locked resolutions; `ap update` resolves them again and
   rebuilds the agent. An `AGENT` that names an exact version keeps the
   digest the lockfile records for it. A session can add a `MODEL` line,
@@ -521,10 +522,12 @@ directory) and writes an image into the local store.
   Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's
   harness is the one that `AGENT` names, at any version. Otherwise, the
   build drops the line. `ap update` drops it too, so the next session
-  records the model again. <!-- waived: advice -->Commit the lockfile for
-  reproducible builds. <!-- waived: summary -->Apart from the model that a
-  session records, the lockfile covers what `ap` installs at build time, not
-  what the agent downloads while it runs.
+  records the model again. A layer that captures the lockfile, such as one
+  from `ADD .`, holds it as the build leaves it, so the next build with
+  nothing changed builds no layer again. <!-- waived: advice -->Commit the
+  lockfile for reproducible builds. <!-- waived: summary -->Apart from the
+  model that a session records, the lockfile covers what `ap` installs at
+  build time, not what the agent downloads while it runs.
 - **No compiler.** `ap build` assembles layers. It never invokes a
   compiler. An Agentfile with no remote source needs nothing beyond the
   `ap` binary to build (see [Host requirements](#host-requirements)).

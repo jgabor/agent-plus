@@ -166,7 +166,8 @@ terminal, a run that needs approval fails. In CI, pass `--approve=<file>`.
 - **A fixed harness.** The harness's self-updates are off. Its version
   changes only through the Agentfile and the lockfile.
 - **A time limit.** A run ends after 24 hours. Time that job control holds
-  it suspended for more than two seconds doesn't count.
+  it suspended for more than two seconds doesn't count, and neither does
+  time that a Mac sleeps.
 
 ## How a run ends
 
@@ -174,6 +175,13 @@ A run ends when its `ap run` exits, for any reason, such as a closed
 terminal or a killed `ap run`, and its VM stops with it. While job control
 suspends `ap run`, the whole run pauses: the harness, its VM, its shares,
 and its network. It goes on when `ap run` resumes.
+
+When a Mac sleeps, its runs pause, and they go on where they were when it
+wakes. Within 5 seconds of when it wakes, the guest's clock agrees with the
+Mac's again, to within a second. Time that `ap run` is suspended doesn't
+count toward the 5 seconds. `ap` doesn't keep a Mac awake.
+[Host requirements](../host-requirements.md#macos) says how to keep yours
+from idling to sleep.
 
 [`ap stop`](stop.md) stops a run from another terminal.
 

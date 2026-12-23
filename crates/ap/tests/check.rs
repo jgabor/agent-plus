@@ -318,6 +318,12 @@ fn missing_or_broken_agentfile_gets_what_fmt_prints_and_runs_nothing_else() {
     assert!(!stderr(&check).contains("isn't formatted"), "{check:?}");
     assert!(!stderr(&check).contains("system-size"), "{check:?}");
     assert!(!stderr(&check).contains("REPO"), "{check:?}");
+
+    // An error that only the harness's adapter finds.
+    scratch.write(&[("Agentfile", "agent claude\nENV HOME /tmp\n")]);
+    let fmt = scratch.ap(&["fmt", "--check"]);
+    assert!(stderr(&fmt).starts_with("Agentfile:2: "), "{fmt:?}");
+    assert_eq!(printed(&scratch.ap(&["check"]), 1), lines(&fmt));
 }
 
 // spec(ap check): `ap check` exits 0 when it found no error, and 1 when it found one.

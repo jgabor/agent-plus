@@ -1120,6 +1120,11 @@ impl Import<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn your_git_ends_by_a_signal_that_its_starter_blocks() {
+        crate::assert_ends_by_a_signal(your_git(Path::new("/nonexistent")));
+    }
+
     /// `d` and 40 directories below it, then 2, 4, 8, and 16 branching
     /// directories, and 16 files.
     const DEEP_ABOVE: usize = 1 + 40;

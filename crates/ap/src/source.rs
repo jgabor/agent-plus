@@ -2158,6 +2158,17 @@ mod tests {
         assert_eq!(yours, [None, None, None, None, None]);
     }
 
+    #[test]
+    fn git_ends_by_a_signal_that_its_starter_blocks() {
+        let dir = std::env::temp_dir().join(format!("ap-source-signals-{}", std::process::id()));
+        let work = Work::new(&dir).unwrap();
+        for credentials in [Credentials::Off, Credentials::Yours] {
+            crate::assert_ends_by_a_signal(work.git(credentials));
+        }
+        drop(work);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A tree whose first entry is a tree that git won't check out, and
     /// whose others are four empty files, in a layer of four blocks. The
     /// layer takes a block for each of the five entries before it reads

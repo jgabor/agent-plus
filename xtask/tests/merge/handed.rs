@@ -628,6 +628,21 @@ fn a_failed_hand_back_does_not_say_that_the_issue_is_free() {
     assert!(!comments.contains("handed over any more"), "{comments}");
 }
 
+/// The branch was stacked on a change that `main` has now. A plain merge
+/// conflicts, and the rebase drops the commit that `main` has.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_handed_over_pr_whose_rebase_ends_its_conflict_merges() {
+    let repo = Repo::new("handed-stacked");
+    repo.change_branch(JOURNEY_READS, "y\n");
+    repo.advance_main(JOURNEY_READS, "x\n");
+    repo.waits(&[NINE], &[]);
+    let before = repo.main();
+    let output = repo.refreshed_once();
+    assert_code(&output, 0);
+    assert_eq!(repo.squashed(&before), [9]);
+}
+
 /// Its merge would leave the issue that handed it over in progress.
 #[test]
 fn a_handed_over_pr_that_closes_another_issue_now_goes_back() {

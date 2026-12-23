@@ -47,20 +47,16 @@ impl GuestPath {
     /// `directory` is the name of the directory that holds the Agentfile,
     /// which the mirror rule and a local `REPO` use for `.`.
     ///
-    /// Every error is returned, in line order.
+    /// Every error is returned, in line order, with those that
+    /// [`Sources::read`] and [`Files::read`] find. A line with one of those
+    /// has no guest path, and doesn't hide the errors of the others.
     pub fn read(
         instructions: &[Instruction],
         directory: &str,
     ) -> Result<Vec<GuestPath>, Vec<Error>> {
-        let (sources, files) = match (Sources::read(instructions), Files::read(instructions)) {
-            (Ok(sources), Ok(files)) => (sources, files),
-            (sources, files) => {
-                let mut errors = sources.err().unwrap_or_default();
-                errors.extend(files.err().unwrap_or_default());
-                errors.sort_by_key(|error| error.line);
-                return Err(errors);
-            }
-        };
+        let (sources, mut errors) = Sources::read_each(instructions);
+        let (files, found) = Files::read_each(instructions);
+        errors.extend(found);
         let mut found: Vec<(usize, Result<Vec<String>, String>)> = Vec::new();
         for add in &sources.add {
             found.push((
@@ -75,6 +71,10 @@ impl GuestPath {
             ));
         }
         for repo in &sources.repo {
+            // The line that a name used again has an error on.
+            if errors.iter().any(|error| error.line == repo.line) {
+                continue;
+            }
             let parts = match (&repo.destination, repo.name(), &repo.source) {
                 (Some(destination), ..) => Ok(resolve(destination)),
                 (None, Some(name), _) => Ok(resolve(&format!("~/git/{name}"))),
@@ -91,7 +91,6 @@ impl GuestPath {
         found.sort_by_key(|(line, _)| *line);
 
         let mut paths = Vec::new();
-        let mut errors = Vec::new();
         // The guest paths without errors so far, with their lines.
         let mut placed: Vec<(usize, Vec<String>)> = Vec::new();
         for (line, parts) in found {
@@ -123,6 +122,7 @@ impl GuestPath {
         if errors.is_empty() {
             Ok(paths)
         } else {
+            errors.sort_by_key(|error| error.line);
             Err(errors)
         }
     }

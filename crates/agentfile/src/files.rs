@@ -90,6 +90,16 @@ impl Files {
     /// It skips the other instructions, and returns every error it finds, in
     /// line order.
     pub fn read(instructions: &[Instruction]) -> Result<Files, Vec<Error>> {
+        let (files, errors) = Files::read_each(instructions);
+        match errors.is_empty() {
+            true => Ok(files),
+            false => Err(errors),
+        }
+    }
+
+    /// Reads the files as [`Files::read`] does, and returns those of every
+    /// line that can be read beside the errors.
+    pub fn read_each(instructions: &[Instruction]) -> (Files, Vec<Error>) {
         let mut files = Files::default();
         let mut errors = Vec::new();
         for instruction in instructions {
@@ -104,12 +114,8 @@ impl Files {
                 Some(Ok(Read::Port(port))) => files.port.push(port),
             }
         }
-        if errors.is_empty() {
-            Ok(files)
-        } else {
-            errors.sort_by_key(|error| error.line);
-            Err(errors)
-        }
+        errors.sort_by_key(|error| error.line);
+        (files, errors)
     }
 }
 

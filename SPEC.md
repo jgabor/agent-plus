@@ -51,9 +51,10 @@ Every instruction has a phase:
   each time the agent starts. A run instruction never bakes content from
   your disk or environment into the image.
 
-`ap build` reports every error it can find in the Agentfile itself. Errors
-that depend on your host at run time, such as a missing secret or an unset
-variable, fail the run.
+`ap build` reports every error it can find in the Agentfile itself. An error
+that depends on what another line says waits while that line can't be read.
+Errors that depend on your host at run time, such as a missing secret or an
+unset variable, fail the run.
 
 ## Format
 

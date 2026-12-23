@@ -614,23 +614,32 @@ pub fn read(
             message: ap::agentfile_message(&error),
         })
     };
-    let instructions = match agentfile::parse_for(&located.source, ap::adapter::reserved) {
-        Ok(instructions) => instructions,
-        Err(errors) => {
-            let findings: Vec<Finding> = found(Level::Error, errors).collect();
-            let texts = Texts {
-                errors: findings.clone(),
-                ..Texts::default()
-            };
-            return Ok(Reading {
-                findings,
-                unread: Vec::new(),
-                texts,
-                checked: None,
-            });
-        }
-    };
     let context = &located.context;
+    let dir_name = context
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let (instructions, mut errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
+    if !errors.is_empty() {
+        // The other checks go on without the host. They find the errors of
+        // one line again, and take a line that wasn't split for an empty one.
+        let lines = Lines::read(&instructions, dir_name);
+        let split =
+            |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
+        for error in lines.errors {
+            if split(error.line) && !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+        errors.sort_by_key(|error| error.line);
+        return Ok(Reading {
+            findings: found(Level::Error, errors).collect(),
+            unread: Vec::new(),
+            // `ap lint` and `ap check` stop at these errors before this.
+            texts: Texts::default(),
+            checked: None,
+        });
+    }
     let lockfile = located.path.with_file_name("Agentfile.lock");
     let (mut lock, legacy_lock, unread) = match read_lock(&lockfile, context, &reach)? {
         ReadLock::Missing => (Lock::default(), false, None),
@@ -688,10 +697,6 @@ pub fn read(
         image: &image,
         cache,
     };
-    let dir_name = context
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
     let lock_unread = unread.is_some();
     let planned = plan(&instructions, &mut resolved, &cached, dir_name);
     let unread: Vec<Finding> =
@@ -1342,8 +1347,7 @@ impl Resolved {
     }
 
     /// Keeps the errors `found`, which stopped the reading of what an `ap
-    /// lint` rule reads, each once, as two readers of one line can find the
-    /// same error. Reading as `ap build` does keeps none.
+    /// lint` rule reads. Reading as `ap build` does keeps none.
     fn stopped(&mut self, found: &[Error]) {
         if !matches!(self.reach, Reach::All) {
             push_errors(&mut self.texts.errors, found);
@@ -1410,16 +1414,11 @@ impl Resolved {
 }
 
 fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
-    for error in found {
-        let finding = Finding {
-            line: error.line,
-            level: Level::Error,
-            message: error.message.clone(),
-        };
-        if !target.contains(&finding) {
-            target.push(finding);
-        }
-    }
+    target.extend(found.iter().map(|error| Finding {
+        line: error.line,
+        level: Level::Error,
+        message: error.message.clone(),
+    }));
 }
 
 /// Extracts `description` from Claude-compatible YAML front matter in `trimmed`
@@ -1753,6 +1752,73 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         .map_err(|error| error.format_at(shown))
 }
 
+/// What the lines of an Agentfile say, and the errors in them that parsing
+/// doesn't look for, as far as both are found without the host.
+struct Lines {
+    settings: Option<Settings>,
+    /// The sources and the files that can be read. None is left out when
+    /// `guest` has no error.
+    sources: Sources,
+    files: Files,
+    guest: Option<Vec<GuestPath>>,
+    errors: Vec<Error>,
+    /// The errors that planning stops at, which stop the reading of what an
+    /// `ap lint` rule reads too.
+    stopping: Vec<Error>,
+}
+
+impl Lines {
+    /// Reads `instructions`, from the Agentfile in the directory named
+    /// `dir_name`. An error on one line hides none on another, except one
+    /// that depends on what the line says.
+    fn read(instructions: &[Instruction], dir_name: &str) -> Lines {
+        let mut errors = Vec::new();
+        let settings = take(&mut errors, Settings::read(instructions));
+        // This gives the errors of the sources and the files too.
+        let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
+        let stopping = errors.clone();
+        errors.extend(level_conflict(instructions));
+        let (sources, _) = Sources::read_each(instructions);
+        let (files, _) = Files::read_each(instructions);
+        for repo in &sources.repo {
+            if let Source::Remote(remote) = &repo.source
+                && remote.subdirectory.is_some()
+            {
+                let message = format!(
+                    "a `REPO` source can't name a subdirectory, because `REPO` clones a whole repository, but `{}` does",
+                    remote.repository
+                );
+                errors.push(Error::new(repo.line, message));
+            }
+        }
+        for mcp in &sources.mcp {
+            if let Mcp::Remote { line, name, .. } = mcp {
+                errors.extend(own_server(*line, name, None));
+            }
+        }
+        Lines {
+            settings,
+            sources,
+            files,
+            guest,
+            errors,
+            stopping,
+        }
+    }
+}
+
+/// The error of an MCP server on `line`, from `plugin` if it has one, whose
+/// `name` is the one of `ap`'s own.
+fn own_server(line: usize, name: &str, plugin: Option<&str>) -> Option<Error> {
+    (name == guest::mcp::NAME).then(|| {
+        let of = of_plugin(plugin);
+        Error::new(
+            line,
+            format!("the MCP server `{name}`{of} has the name of `ap`'s own MCP server"),
+        )
+    })
+}
+
 /// Checks the Agentfile against the host, and plans its layers: the OS
 /// image's first, lowest first, then the locked harness, one for each `ADD`,
 /// `REPO`, `SKILL`, `PLUGIN`, and `MCP` with a source, in line order, and the
@@ -1764,27 +1830,16 @@ fn plan(
     cached: &Cached,
     dir_name: &str,
 ) -> Result<Plan, Vec<Error>> {
-    let mut errors = Vec::new();
-    // The errors of the reads that planning stops at, which stop the
-    // reading of what an `ap lint` rule reads too.
-    let mut stopping = Vec::new();
-    let mut stops = |found: &Vec<Error>| stopping.extend(found.iter().cloned());
-    let settings = take(
-        &mut errors,
-        Settings::read(instructions).inspect_err(&mut stops),
-    );
-    let conflict = (settings.as_ref()).and_then(|settings| level_conflict(instructions, settings));
-    errors.extend(conflict);
+    let Lines {
+        settings,
+        sources,
+        files,
+        guest,
+        mut errors,
+        stopping,
+    } = Lines::read(instructions, dir_name);
     // The line of the `OS` instruction, if there is one.
     let os_line = line_of(instructions, "OS");
-    let sources = take(
-        &mut errors,
-        Sources::read(instructions).inspect_err(&mut stops),
-    );
-    let files = take(
-        &mut errors,
-        Files::read(instructions).inspect_err(&mut stops),
-    );
     let secrets = take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
     let policy = match Policy::read(instructions) {
@@ -1795,8 +1850,6 @@ fn plan(
             None
         }
     };
-    let guest = GuestPath::read(instructions, dir_name).inspect_err(&mut stops);
-    let guest = take(&mut errors, guest);
     if !matches!(resolved.reach, Reach::All) {
         if let Some(settings) = &settings {
             resolved.texts.cost.os = settings.os;
@@ -1891,24 +1944,10 @@ fn plan(
             prompt = (!value.is_empty()).then_some(value);
         }
     }
-    for repo in sources.iter().flat_map(|sources| &sources.repo) {
-        if let Source::Remote(remote) = &repo.source
-            && remote.subdirectory.is_some()
-        {
-            let message = format!(
-                "a `REPO` source can't name a subdirectory, because `REPO` clones a whole repository, but `{}` does",
-                remote.repository
-            );
-            errors.push(fail(repo.line, message));
-        }
-    }
-    // Checking `ADD` and `SHARE` on the host needs their typed values.
-    let (Some(settings), Some(sources), Some(files), Some(guest)) =
-        (settings, sources, files, guest)
-    else {
+    // Checking `ADD` and `SHARE` on the host needs their guest paths.
+    let (Some(settings), Some(guest)) = (settings, guest) else {
         resolved.stopped(&stopping);
         errors.sort_by_key(|error| error.line);
-        errors.dedup();
         return Err(errors);
     };
     let level = settings.compression.level();
@@ -2545,12 +2584,13 @@ fn plan(
     names.sort_by_key(|one| one.line);
     for (index, one) in names.iter().enumerate() {
         let (name, what) = (&one.name, one.what);
-        if one.space == Space::Server && name == guest::mcp::NAME {
-            let of = of_plugin(one.plugin.as_deref());
-            errors.push(fail(
-                one.line,
-                format!("the MCP server `{name}`{of} has the name of `ap`'s own MCP server"),
-            ));
+        if one.space == Space::Server
+            && let Some(error) = own_server(one.line, name, one.plugin.as_deref())
+        {
+            // An `MCP` line that names the server has it from `Lines::read`.
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
             continue;
         }
         let earlier =
@@ -3216,8 +3256,13 @@ fn settle_sources(
 
 /// The error for an `EFFORT` that isn't the level that the name in `MODEL`
 /// ends in, under a harness that reads a level there, on the line of the
-/// `EFFORT`.
-fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<Error> {
+/// `EFFORT`. An error in any other setting doesn't hide it.
+fn level_conflict(instructions: &[Instruction]) -> Option<Error> {
+    let named: Vec<Instruction> = (instructions.iter())
+        .filter(|it| matches!(it.name.as_str(), "AGENT" | "MODEL" | "EFFORT"))
+        .cloned()
+        .collect();
+    let settings = Settings::read(&named).ok()?;
     let (model, effort) = (settings.model.as_deref()?, settings.effort?);
     let level = ap::adapter::other_level(settings.agent.harness, model, effort)?;
     let model_line = line_of(instructions, "MODEL")?;

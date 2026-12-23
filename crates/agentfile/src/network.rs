@@ -112,7 +112,7 @@ impl Network {
     /// Reads the `NETWORK` lines of the instructions that [`crate::parse`]
     /// returned, and returns every error it finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Network, Vec<Error>> {
-        let read = read_lines(instructions, "NETWORK", rule)?;
+        let read = read_lines(instructions, "NETWORK", rule).whole()?;
         Ok(Network {
             default: read.bare.unwrap_or(Sign::Deny),
             rules: read.rules,
@@ -418,16 +418,16 @@ pub fn normal(host: &str) -> String {
 /// under NETWORK in SPEC.md: a URL rule for one, and a `-` rule narrower than
 /// a `+` host rule that one is under, when a name rule allows a connection to
 /// it on a port that both rules cover. It reads no IP rule. Each error is
-/// on the line of the rule that turns decryption on. It finds none while
-/// `NETWORK` has errors of its own.
+/// on the line of the rule that turns decryption on. While a `NETWORK` line
+/// has an error of its own, it finds only the URL rules, because that line
+/// could decide what a `-` rule does.
 pub(crate) fn decrypting(
     instructions: &[Instruction],
     harness: &str,
     hosts: &[&str],
 ) -> Vec<Error> {
-    let Ok(read) = read_lines(instructions, "NETWORK", rule) else {
-        return Vec::new();
-    };
+    let read = read_lines(instructions, "NETWORK", rule);
+    let whole = read.errors.is_empty();
     let written = read.written;
     let network = Network {
         default: read.bare.unwrap_or(Sign::Deny),
@@ -441,7 +441,7 @@ pub(crate) fn decrypting(
     // the `-` rule, so it is found once.
     let covered: Vec<(String, u16, usize)> = (hosts.iter())
         .map(|own| own.to_ascii_lowercase())
-        .filter(|own| !url_rules(&network.rules, own))
+        .filter(|own| whole && !url_rules(&network.rules, own))
         .flat_map(|own| {
             (ports.iter().copied())
                 .filter(|&port| {
@@ -651,7 +651,7 @@ impl Policy {
     /// Reads the `POLICY` lines of the instructions that [`crate::parse`]
     /// returned, and returns every error it finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Policy, Vec<Error>> {
-        let read = read_lines(instructions, "POLICY", agent_rule)?;
+        let read = read_lines(instructions, "POLICY", agent_rule).whole()?;
         Ok(Policy {
             default: read.bare.unwrap_or(Sign::Deny),
             rules: read.rules,
@@ -686,21 +686,31 @@ pub(crate) enum Line<T> {
 }
 
 /// The bare rule, if any, and the other rules with the instructions that
-/// wrote them.
+/// wrote them, beside every error, including bare rules that disagree.
 struct ReadLines<'a, T> {
     bare: Option<Sign>,
     written: Vec<&'a Instruction>,
     rules: Vec<T>,
+    errors: Vec<Error>,
 }
 
-/// Reads every line named `name`. It returns the bare rule, if any, and the
-/// other rules with their instructions, or every error, including bare rules
-/// that disagree.
+impl<T> ReadLines<'_, T> {
+    /// The rules, or the errors if there are any.
+    fn whole(self) -> Result<Self, Vec<Error>> {
+        match self.errors.is_empty() {
+            true => Ok(self),
+            false => Err(self.errors),
+        }
+    }
+}
+
+/// Reads every line named `name`, with `read` for the part after the sign of
+/// a rule.
 fn read_lines<'a, T>(
     instructions: &'a [Instruction],
     name: &str,
     read: fn(Sign, &str) -> Result<T, String>,
-) -> Result<ReadLines<'a, T>, Vec<Error>> {
+) -> ReadLines<'a, T> {
     let mut errors = disagreements(instructions, name);
     let mut bare = None;
     let mut written = Vec::new();
@@ -715,15 +725,12 @@ fn read_lines<'a, T>(
             Ok(Line::Bare(sign)) => bare = Some(sign),
         }
     }
-    if errors.is_empty() {
-        Ok(ReadLines {
-            bare,
-            written,
-            rules,
-        })
-    } else {
-        errors.sort_by_key(|error| error.line);
-        Err(errors)
+    errors.sort_by_key(|error| error.line);
+    ReadLines {
+        bare,
+        written,
+        rules,
+        errors,
     }
 }
 

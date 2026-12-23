@@ -131,6 +131,17 @@ impl Sources {
     /// returned. It skips the other instructions, and returns every error it
     /// finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Sources, Vec<Error>> {
+        let (sources, errors) = Sources::read_each(instructions);
+        match errors.is_empty() {
+            true => Ok(sources),
+            false => Err(errors),
+        }
+    }
+
+    /// Reads the sources as [`Sources::read`] does, and returns those of
+    /// every line that can be read beside the errors. A line that uses a
+    /// name again can be read, and has an error.
+    pub fn read_each(instructions: &[Instruction]) -> (Sources, Vec<Error>) {
         let mut sources = Sources::default();
         let mut errors = Vec::new();
         for instruction in instructions {
@@ -176,12 +187,8 @@ impl Sources {
                 servers.insert(name, *line);
             }
         }
-        if errors.is_empty() {
-            Ok(sources)
-        } else {
-            errors.sort_by_key(|error| error.line);
-            Err(errors)
-        }
+        errors.sort_by_key(|error| error.line);
+        (sources, errors)
     }
 }
 

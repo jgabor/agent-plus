@@ -1,7 +1,7 @@
 //! The guest side of SPEC.md's Paths section: where `ADD`, `SHARE`, and
 //! `REPO` land in the guest, and which destinations can't work.
 
-use agentfile::{Error, GuestPath, parse};
+use agentfile::{Error, GuestPath, Reserved, parse, parse_lines};
 
 /// The name of the directory that holds the Agentfile in these checks.
 const DIRECTORY: &str = "project";
@@ -526,4 +526,17 @@ fn every_error_is_reported_in_line_order() {
 fn a_destination_with_an_error_is_left_out_of_the_collision_check() {
     assert_eq!(errors("ADD ./a /etc\nADD ./b /etc/app\n").len(), 2);
     assert_eq!(errors("ADD ../a\nADD ./b ~/a\n").len(), 1);
+}
+
+#[test]
+fn a_line_that_can_not_be_read_hides_no_destination_error() {
+    let (instructions, found) = parse_lines(
+        "AGENT claude\nADD\nSHARE\nADD ./a /etc\nREPO a/tools\nREPO b/tools\n",
+        |_, _| Reserved::default(),
+    );
+    let lines = |errors: &[Error]| errors.iter().map(|error| error.line).collect::<Vec<_>>();
+    assert_eq!(lines(&found), [2, 3]);
+    let errors = GuestPath::read(&instructions, "project").unwrap_err();
+    // The name used twice gets no second error for its destination.
+    assert_eq!(lines(&errors), [2, 3, 4, 6]);
 }

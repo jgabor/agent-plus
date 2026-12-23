@@ -3813,7 +3813,7 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, fetch, fetch_main,
+        Clock, Early, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, fetch, fetch_main,
         keep_target, left_after, long, run_timeout, spent_on, with_score,
     };
     use crate::base::{MAIN, git_text};
@@ -4053,6 +4053,36 @@ mod tests {
         assert!(closed_out.load(Ordering::SeqCst));
     }
 
+    /// Two new repositories in `directory`: a remote, and one to fetch into.
+    fn remote_and_root(directory: &Path) -> (PathBuf, PathBuf) {
+        let _ = fs::remove_dir_all(directory);
+        let made = (directory.join("remote"), directory.join("root"));
+        for repository in [&made.0, &made.1] {
+            fs::create_dir_all(repository).unwrap();
+            git(repository, &["init", "-q"]);
+        }
+        made
+    }
+
+    fn git(at: &Path, args: &[&str]) -> String {
+        git_text(at, args).unwrap().trim().to_string()
+    }
+
+    /// Makes an empty commit in `remote`, and moves `branches` to it.
+    fn commit(remote: &Path, branches: &[&str], parent: &[&str]) -> String {
+        let tree = git(remote, &["write-tree"]);
+        let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let commit = ["commit-tree", "-m", "a commit", &tree];
+        let made = git(remote, &[&names, &commit[..], parent].concat());
+        for branch in branches {
+            git(
+                remote,
+                &["update-ref", &format!("refs/heads/{branch}"), &made],
+            );
+        }
+        made
+    }
+
     /// The remote runs its hook to make the pack that it sends. By then the
     /// fetch has read where `main` was, and hasn't moved it yet. So the hook
     /// is another worktree's fetch, which read the remote before `newest` was
@@ -4060,26 +4090,10 @@ mod tests {
     #[test]
     fn a_fetch_goes_on_when_another_one_moves_main_meanwhile() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/fetch");
-        let remote = directory.join("remote");
-        let root = directory.join("root");
-        let git = |at: &Path, args: &[&str]| git_text(at, args).unwrap().trim().to_string();
         let fetch_both = |root: &Path| fetch(root, "branch").map(|fetched| fetched.main);
         for fetched in [fetch_main, fetch_both] {
-            let _ = fs::remove_dir_all(&directory);
-            for repository in [&remote, &root] {
-                fs::create_dir_all(repository).unwrap();
-                git(repository, &["init", "-q"]);
-            }
-            let tree = git(&remote, &["write-tree"]);
-            let commit = |parent: &[&str]| {
-                let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-                let commit = ["commit-tree", "-m", "a commit", &tree];
-                let made = git(&remote, &[&names, &commit[..], parent].concat());
-                for branch in ["refs/heads/main", "refs/heads/branch"] {
-                    git(&remote, &["update-ref", branch, &made]);
-                }
-                made
-            };
+            let (remote, root) = remote_and_root(&directory);
+            let commit = |parent: &[&str]| commit(&remote, &["main", "branch"], parent);
             let first = commit(&[]);
             let second = commit(&["-p", &first]);
             git(&root, &["config", "core.logAllRefUpdates", "true"]);
@@ -4100,48 +4114,26 @@ mod tests {
         }
     }
 
+    /// `git remote add` configures the default `remote.origin.fetch`.
     #[test]
     fn the_fetch_before_the_slot_moves_only_refs_of_its_own() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/early-fetch");
-        let _ = fs::remove_dir_all(&directory);
-        let remote = directory.join("remote");
-        let root = directory.join("root");
-        let git = |at: &Path, args: &[&str]| git_text(at, args).unwrap().trim().to_string();
-        for repository in [&remote, &root] {
-            fs::create_dir_all(repository).unwrap();
-            git(repository, &["init", "-q"]);
-        }
-        let tree = git(&remote, &["write-tree"]);
-        let commit = |branch: &str, message: &str| {
-            let names = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-            let commit = ["commit-tree", "-m", message, &tree];
-            let made = git(&remote, &[&names[..], &commit].concat());
-            git(
-                &remote,
-                &["update-ref", &format!("refs/heads/{branch}"), &made],
-            );
-            made
-        };
-        commit("main", "old main");
-        commit("branch", "old branch");
-        // `remote add` configures the default `remote.origin.fetch`.
+        let (remote, root) = remote_and_root(&directory);
+        let first = commit(&remote, &["main", "branch"], &[]);
         git(&root, &["remote", "add", "origin", "../remote"]);
         git(&root, &["fetch", "-q", "origin"]);
         let shared = || git(&root, &["for-each-ref", "refs/remotes"]);
         let before = shared();
-        let main = commit("main", "new main");
-        let branch = commit("branch", "new branch");
+        let main = commit(&remote, &["main"], &["-p", &first]);
+        let branch = commit(&remote, &["branch"], &["-p", &main]);
 
         let early = Early::fetch(&root, 7, "branch").unwrap().unwrap();
         assert_eq!(shared(), before);
-        assert_eq!(
-            early
-                .refs
-                .each_ref()
-                .map(|name| git(&root, &["rev-parse", name])),
-            [&main, &branch]
-        );
-        assert_eq!([&early.main, &early.branch], [&main, &branch]);
+        let named = early
+            .refs
+            .each_ref()
+            .map(|name| git(&root, &["rev-parse", name]));
+        assert_eq!(named, [main, branch]);
     }
 
     #[test]

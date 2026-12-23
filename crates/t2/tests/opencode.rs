@@ -3054,6 +3054,7 @@ fn opencode_session_holds_read_mode_effort_and_declines_question_tool() {
 }
 
 // spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
+// spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 #[test]
 fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
     let scratch = Scratch::new("opencode-session-mcp");
@@ -3063,6 +3064,8 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
     fs::create_dir(&project).unwrap();
 
     let mcp_lines = extensions(&scratch, "opencode");
+    // Every server starts here, so the last one to start ends the wait.
+    late_servers(&scratch, &[("notes", LATE)]);
     let plug_lines = plugin(&scratch, "opencode", "claude");
     build_with_provider(
         &scratch,
@@ -3151,18 +3154,26 @@ const LATE: u32 = 5;
 /// How late a server starts that never does in a check.
 const NEVER: u32 = 100_000;
 
+/// Gives the lines of [`extensions`] a server for each name in `servers`, in
+/// place of theirs, which starts as many seconds late.
+fn late_servers(scratch: &Scratch, servers: &[(&str, u32)]) {
+    let servers = servers.iter().map(|&(name, delay)| {
+        format!(
+            r#""{name}":{{"command":"/bin/sh","args":["-c","{}"]}}"#,
+            late(delay)
+        )
+    });
+    let servers = Vec::from_iter(servers).join(",");
+    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
+    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), manifest).unwrap();
+}
+
 /// Builds the agent `opencode`, with `lines`, and the servers `notes`, which
 /// starts [`LATE`], and `stuck`, which never does. Puts in `project` an
 /// `opencode.json` whose server `project` starts as late as `notes`.
 fn build_late(scratch: &Scratch, port: u16, project: &Path, lines: &str) {
     let installed = extensions(scratch, "opencode");
-    let server = |delay| format!(r#"{{"command":"/bin/sh","args":["-c","{}"]}}"#, late(delay));
-    let servers = format!(
-        r#"{{"mcpServers":{{"notes":{},"stuck":{}}}}}"#,
-        server(LATE),
-        server(NEVER)
-    );
-    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), servers).unwrap();
+    late_servers(scratch, &[("notes", LATE), ("stuck", NEVER)]);
     fs::create_dir_all(project).unwrap();
     let own = format!(
         r#"{{"mcp":{{"servers":{{"project":{{"type":"local","command":["/bin/sh","-c","{}"],"codemode":false}}}}}}}}"#,

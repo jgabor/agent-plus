@@ -66,7 +66,7 @@ fn format(args: &Args) -> Result<(), String> {
         _ => format!("ap: {shown}: {error}"),
     })?;
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    let formatted = agentfile::format(&source).map_err(|errors| {
+    let formatted = agentfile::format(&source, ap::adapter::reserved).map_err(|errors| {
         let lines: Vec<String> = errors
             .iter()
             .map(|error| ap::format_agentfile_error(&shown, error))

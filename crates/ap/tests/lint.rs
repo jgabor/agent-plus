@@ -282,6 +282,18 @@ fn a_missing_or_broken_agentfile_gets_what_fmt_prints_and_no_rule_runs() {
     assert_eq!(fmt.status.code(), Some(1), "{fmt:?}");
     assert_eq!(printed(&lint, 1), lines(&fmt));
     assert!(!stderr(&lint).contains("system-size"), "{lint:?}");
+
+    // An error that only the harness's adapter finds. `ap lint` prints it
+    // without looking for the store, which `HOME` gives no place here.
+    scratch.write(&[("Agentfile", "AGENT claude\nENV HOME /tmp\n")]);
+    let fmt = scratch.ap(&["fmt", "--check"]);
+    assert!(stderr(&fmt).starts_with("Agentfile:2: "), "{fmt:?}");
+    let lint = scratch
+        .command(&scratch.agent(), &["lint"])
+        .env("HOME", "home")
+        .output()
+        .unwrap();
+    assert_eq!(printed(&lint, 1), lines(&fmt));
 }
 
 // spec(ap lint): A warning reads `<file>:<line>: warning: <message>`, and an error about a line reads `<file>:<line>: <message>`, as `ap build` prints them.

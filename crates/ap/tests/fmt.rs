@@ -150,6 +150,31 @@ fn a_file_with_errors_is_not_changed() {
     }
 }
 
+// spec(ap fmt): A file with errors isn't changed: `ap fmt` prints the errors and exits 1.
+#[test]
+fn a_file_with_errors_for_its_harness_is_not_changed() {
+    let dir = scratch("harness-errors");
+    let file = dir.join("Agentfile");
+    for (source, name) in [
+        ("agent claude\nENV HOME /tmp\n", "`HOME`"),
+        (
+            "agent claude\nSECRET ANTHROPIC_API_KEY\n",
+            "`ANTHROPIC_API_KEY`",
+        ),
+    ] {
+        fs::write(&file, source).unwrap();
+        for args in [&["fmt"][..], &["fmt", "--check"][..]] {
+            let output = ap(&dir, args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {source}");
+            let message = stderr(&output);
+            assert!(message.contains("Agentfile:2: "), "{message}");
+            assert!(message.contains(name), "{message}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), source);
+            assert_eq!(names(&dir), ["Agentfile"]);
+        }
+    }
+}
+
 // spec(Format): An Agentfile is a UTF-8 text file.
 #[test]
 fn a_file_that_is_not_utf8_is_an_error() {

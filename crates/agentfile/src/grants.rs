@@ -277,6 +277,9 @@ pub enum Widening {
     /// The variable that `AUTH key` now reads and didn't before, where the
     /// provider that `MODEL` names decides it, or did.
     Key(String),
+    /// An approved `AUTH key` that is gone, so the proxy no longer refuses
+    /// another key on its hosts.
+    Keyless,
     /// The repository of a source that newly needs your git credentials.
     Credentials(String),
     /// A new `NETWORK +` rule.
@@ -398,6 +401,8 @@ impl Grants {
                 _ if approved.auth != Some(auth) => wider.push(Widening::Auth(auth)),
                 _ => {}
             }
+        } else if approved.auth == Some(Auth::Key) {
+            wider.push(Widening::Keyless);
         }
         wider.extend(
             (self.credentials.iter())
@@ -495,6 +500,11 @@ impl fmt::Display for Widening {
                 "AUTH {}, which reads {}",
                 Auth::Key.name(),
                 printed(variable)
+            ),
+            Widening::Keyless => write!(
+                f,
+                "AUTH {} is gone, so the agent may use a key of its own",
+                Auth::Key.name()
             ),
             Widening::Credentials(repository) => write!(f, "CREDENTIALS {}", printed(repository)),
             Widening::Allow(rule) => write!(f, "NETWORK {}", printed(&rule_text(rule))),

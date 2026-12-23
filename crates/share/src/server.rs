@@ -785,14 +785,10 @@ impl Share {
         Ok(())
     }
 
-    /// The inode number the guest sees for the file `stat` is.
-    fn inode(&self, stat: &libc::stat) -> Result<u64, i32> {
-        self.inodes.borrow_mut().shown(stat.st_dev, stat.st_ino)
-    }
-
     /// A file's attributes, as the guest sees them.
     fn shown(&self, mut stat: libc::stat) -> Result<libc::stat, i32> {
-        stat.st_ino = self.inode(&stat)?;
+        let mut inodes = self.inodes.borrow_mut();
+        stat.st_ino = inodes.shown(stat.st_dev, stat.st_ino)?;
         Ok(stat)
     }
 
@@ -1063,11 +1059,12 @@ impl Share {
                 }
                 _ => None,
             };
-            let entry = elsewhere.unwrap_or(libc::stat {
-                st_ino: u64_at(&raw, at).ok_or(libc::EIO)?,
-                ..directory
-            });
-            out.extend(self.inode(&entry)?.to_le_bytes());
+            let (device, inode) = match elsewhere {
+                Some(stat) => (stat.st_dev, stat.st_ino),
+                None => (directory.st_dev, u64_at(&raw, at).ok_or(libc::EIO)?),
+            };
+            let inode = self.inodes.borrow_mut().shown(device, inode)?;
+            out.extend(inode.to_le_bytes());
             out.extend(&raw[at + 8..at + 16]);
             out.extend((name.len() as u32).to_le_bytes());
             out.extend(u32::from(kind).to_le_bytes());

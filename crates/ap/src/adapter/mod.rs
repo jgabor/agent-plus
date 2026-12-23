@@ -1097,6 +1097,15 @@ pub fn headers(harness: Harness) -> &'static [&'static str] {
     }
 }
 
+/// The query parameters that a key's host reads a credential from, in a run
+/// of `harness`, so the proxy refuses a request to it that has one.
+pub fn parameters(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Antigravity => antigravity::PARAMETERS,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => &[],
+    }
+}
+
 /// How `AUTH key` or `AUTH token` signs a harness in, from SPEC.md's AUTH
 /// section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

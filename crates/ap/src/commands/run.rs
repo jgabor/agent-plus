@@ -3002,12 +3002,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .session
         .then(|| ap::adapter::driver(&settings, version, secrets.auth));
     let network = ap::network::arguments(reserved.hosts, &merged);
-    let injection = Injection {
-        headers: (ap::adapter::headers(settings.agent.harness).iter())
-            .map(|header| header.to_string())
-            .collect(),
-        secrets: hidden,
-    };
+    let injection = Injection::new(settings.agent.harness, hidden);
     let model_lock = ModelLock {
         directory: PathBuf::from(&record.directory),
         harness: settings.agent.harness,

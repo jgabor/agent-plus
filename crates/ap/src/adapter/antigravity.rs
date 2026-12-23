@@ -113,6 +113,24 @@ pub const KEY_HOSTS: &[&str] = &["generativelanguage.googleapis.com"];
 /// `X-Goog-Api-Key`, in addition to `Authorization` and `X-Api-Key`.
 pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key", "X-Goog-Api-Key"];
 
+/// The query parameters that can bring a credential to Google on
+/// [`KEY_HOSTS`], as it answered on 2026-12-23. `$httpHeaders` holds more
+/// request headers, which it reads only beside an `Origin`. `$req` holds a
+/// body, and `$ct` its type, and it reads `key` from a form. It decodes
+/// escapes in a name, drops a byte order mark before one, and reads none of
+/// these names in another case. A key in the URL wins over one in
+/// `X-Goog-Api-Key`.
+pub const PARAMETERS: &[&str] = &[
+    "access_token",
+    "bearer_token",
+    "oauth_token",
+    "key",
+    "$key",
+    "$ct",
+    "$httpHeaders",
+    "$req",
+];
+
 /// The hosts Antigravity connects to for its model API and Google sign-in.
 /// `generativelanguage.googleapis.com` serves the Gemini API key path;
 /// `oauth2.googleapis.com` and `www.googleapis.com` handle Google OAuth token

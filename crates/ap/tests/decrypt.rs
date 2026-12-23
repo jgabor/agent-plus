@@ -1843,27 +1843,32 @@ const VALUE: &str = "real-secret-value";
 const BASIC_PLACEHOLDER: &str = "Z2l0OjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm";
 const BASIC_VALUE: &str = "Z2l0OnJlYWwtc2VjcmV0LXZhbHVl";
 
-/// The run's hidden secret, bound to `host`, with Claude Code's headers.
+/// The run's hidden secret, bound to `host`, under Claude Code's adapter.
 fn bound_to(host: &str) -> Injection {
-    Injection {
-        headers: ap::adapter::headers(agentfile::Harness::Claude)
-            .iter()
-            .map(|header| header.to_string())
-            .collect(),
-        secrets: vec![Hidden {
-            name: "API_TOKEN".to_owned(),
-            value: VALUE.as_bytes().to_vec(),
-            placeholder: PLACEHOLDER.as_bytes().to_vec(),
-            hosts: vec![host.to_owned()],
-            required: false,
-        }],
-    }
+    bound_under(agentfile::Harness::Claude, host)
+}
+
+/// As [`bound_to`], under `harness`'s adapter.
+fn bound_under(harness: agentfile::Harness, host: &str) -> Injection {
+    let secret = Hidden {
+        name: "API_TOKEN".to_owned(),
+        value: VALUE.as_bytes().to_vec(),
+        placeholder: PLACEHOLDER.as_bytes().to_vec(),
+        hosts: vec![host.to_owned()],
+        required: false,
+    };
+    Injection::new(harness, vec![secret])
 }
 
 /// The run's `AUTH key`, as [`bound_to`]'s secret, whose placeholder every
 /// request to `host` must carry.
 fn key_for(host: &str) -> Injection {
-    let mut injection = bound_to(host);
+    key_under(agentfile::Harness::Claude, host)
+}
+
+/// As [`key_for`], under `harness`'s adapter.
+fn key_under(harness: agentfile::Harness, host: &str) -> Injection {
+    let mut injection = bound_under(harness, host);
     injection.secrets[0].required = true;
     injection
 }
@@ -1953,8 +1958,13 @@ fn authorized(host: &str, authorization: &str) -> Vec<u8> {
 /// What a guest that trusts the run's authority gets for a request to
 /// [`NAME`] with `headers`, on a connection of its own.
 fn sent(guest: &mut Guest, headers: &str) -> Result<String, String> {
+    sent_to(guest, "/files", headers)
+}
+
+/// As [`sent`], for a request to `target`.
+fn sent_to(guest: &mut Guest, target: &str, headers: &str) -> Result<String, String> {
     let request =
-        format!("POST /files HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Length: 4\r\n\r\ndata");
+        format!("POST {target} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Length: 4\r\n\r\ndata");
     let handle = guest.connect();
     let mut tls = Guest::tls(&guest.authority.clone());
     guest.exchange(handle, Some(&mut tls), request.as_bytes())
@@ -2330,6 +2340,56 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     assert_eq!(seen.len(), alone.len(), "{seen:?}");
 }
 
+// spec(NETWORK): Under Antigravity, the proxy also refuses a request to the key's host whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`, `$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.
+// spec(NETWORK): It refuses one whose name is percent-encoded, or comes after a byte order mark, too.
+#[test]
+fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let injection = key_under(agentfile::Harness::Antigravity, NAME);
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
+    let key = format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n");
+
+    // Other parameters pass, as does a credential's name anywhere else.
+    let others = [
+        "/v1beta/models",
+        "/v1beta/key=other?alt=sse",
+        "/v1beta/models?pageSize=5&pageToken=key",
+        "/v1beta/models?monkey=other",
+    ];
+    for target in others {
+        let answer = sent_to(&mut guest, target, &key);
+        assert!(answer.is_ok(), "{target}: {answer:?}");
+    }
+
+    let own = format!("/v1beta/models?key={PLACEHOLDER}");
+    let passed: Vec<_> = [
+        "/v1beta/models?access_token=other",
+        "/v1beta/models?bearer_token=other",
+        "/v1beta/models?oauth_token=other",
+        "/v1beta/models?key=other",
+        "/v1beta/models?$key=other",
+        "/v1beta/models?$ct=application/x-www-form-urlencoded",
+        "/v1beta/models?$httpHeaders=Authorization%3ABearer%20other",
+        "/v1beta/models?$req=key%3Dother",
+        "/v1beta/models?access%5Ftoken=other",
+        "/v1beta/models?%6bey=other",
+        "/v1beta/models?%24key=other",
+        "/v1beta/models?alt=sse&key=other",
+        "/v1beta/models?%EF%BB%BFkey=other",
+        &own,
+    ]
+    .into_iter()
+    .filter(|target| sent_to(&mut guest, target, &key).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), others.len(), "{seen:?}");
+}
+
 // spec(NETWORK): The proxy also refuses a chunked request with trailers there, because they can hold a key of their own.
 #[test]
 fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
@@ -2379,11 +2439,7 @@ fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header
     let (root, config) = server();
     let (port, seen) = recording(Some(config));
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
-    let mut injection = key_for(NAME);
-    injection.headers = ap::adapter::headers(agentfile::Harness::OpenCode)
-        .iter()
-        .map(|header| header.to_string())
-        .collect();
+    let injection = key_under(agentfile::Harness::OpenCode, NAME);
     let mut guest = Guest::injecting(&rules, vec![root], port, injection);
     // The header that real OpenCode sends such a model's key in, as T2 proves,
     // isn't on the adapter's list.

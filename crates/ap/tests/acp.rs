@@ -261,6 +261,7 @@ fn the_acp_project_s_client_drives_ap_acp() {
 /// `ap acp` blocks the signals that end it, and its sessions' processes
 /// inherit the block. A command that one of them starts doesn't, so it ends
 /// as it would in your shell.
+// spec(ap acp): A signal that reaches a `SECRET`'s command in a session acts on it as it would in your shell.
 #[test]
 fn a_signal_ends_the_secret_s_command_that_a_session_waits_for() {
     let scratch = Scratch::new("secret-signal");

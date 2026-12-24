@@ -20,10 +20,9 @@ const PORT: u16 = 53;
 /// How long, in seconds, a client may keep an answer. The address stays the
 /// name's for the whole run, so this only bounds how often it asks again.
 const TTL: u32 = 300;
-/// The blocks the pool is taken from, in the order they are tried, as one
-/// `/16` of each that is free. The first is RFC 2544's benchmarking block,
-/// which no real service uses, and the rest are the shared and private
-/// blocks.
+/// The blocks the pool is one `/16` of, in the order they are tried. The
+/// first is RFC 2544's benchmarking block, which no real service uses, and
+/// the rest are the shared and private blocks.
 const BLOCKS: [([u8; 4], u8); 5] = [
     ([198, 18, 0, 0], 15),
     ([100, 64, 0, 0], 10),

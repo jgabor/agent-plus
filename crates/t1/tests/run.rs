@@ -893,6 +893,7 @@ fn every_process_in_the_vm_can_read_an_env_value() {
     );
 }
 
+// spec(NETWORK): When `+` IP rules leave no private `/16` for the pool, the run fails.
 #[test]
 fn what_the_network_process_says_shows_before_ap_run_s_own_message() {
     let scratch = scratch("no-pool");

@@ -493,6 +493,8 @@ fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
 
     /// `NETWORK` rules that deny every block the resolver's pool can be in.
@@ -503,6 +505,14 @@ mod tests {
         "-100.64.0.0/10",
         "-198.18.0.0/15",
     ];
+
+    /// The address that `resolver` answers an `A` query for `example.com`
+    /// with.
+    pub(super) fn example_com(resolver: &mut Resolver) -> Ipv4Addr {
+        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+        let answer = resolver.answer(query).unwrap();
+        Ipv4Addr::from(*answer.last_chunk::<4>().unwrap())
+    }
 
     fn decrypts_under(lines: &str) -> bool {
         let instructions = agentfile::parse(&format!("AGENT claude\n{lines}")).unwrap();
@@ -525,10 +535,8 @@ mod tests {
         let args = ["--", "+"].into_iter().chain(PRIVATE_BLOCKS_DENIED);
         let args: Vec<OsString> = args.map(Into::into).collect();
         let mut resolver = resolver(&args).unwrap();
-        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
-        let answer = resolver.answer(query).unwrap();
-        let address: [u8; 4] = *answer.last_chunk().unwrap();
-        assert_eq!(resolver.name_of(address.into()), Some("example.com"));
+        let address = example_com(&mut resolver);
+        assert_eq!(resolver.name_of(address), Some("example.com"));
     }
 
     /// What the network process's panic says.

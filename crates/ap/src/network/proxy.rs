@@ -1373,9 +1373,7 @@ mod tests {
             Proxy::new(network, harness, UnixDatagram::from(lookups)).reporting(Rc::new(reporter));
         let mut stack = super::super::stack();
 
-        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
-        let answer = resolver.answer(query).unwrap();
-        let pooled: [u8; 4] = *answer.last_chunk().unwrap();
+        let pooled = super::super::tests::example_com(&mut resolver);
         let destination = SocketAddr::from((pooled, 443));
         let source = |port| SocketAddr::from((guest::net::IPV4, port));
         let tcp = |port| Flow::Tcp {
@@ -1422,9 +1420,7 @@ mod tests {
         for rules in [open, denied] {
             let (network, harness) = read_rules(&rules);
             let mut resolver = super::super::resolver_for(&network, &harness, None).unwrap();
-            let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
-            let answer = resolver.answer(query).unwrap();
-            let named = Ipv4Addr::from(*answer.last_chunk::<4>().unwrap());
+            let named = super::super::tests::example_com(&mut resolver);
             let unnamed = Ipv4Addr::from_bits(named.to_bits() + 1);
             assert!(resolver.owns(unnamed));
 

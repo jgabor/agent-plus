@@ -380,7 +380,7 @@ fn overlaps(pool: &Pool, (network, prefix): (IpAddr, u8)) -> bool {
     start.to_bits() & mask == network.to_bits() & mask
 }
 
-// spec(NETWORK): The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only when IP rules leave no private block free.
+// spec(NETWORK): The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only when every private `/16` outside the guest's own network meets an IP rule.
 #[test]
 fn the_pool_overlaps_a_minus_rule_only_when_no_block_is_free() {
     let link = (STACK_V4, 24);
@@ -426,6 +426,20 @@ fn the_pool_overlaps_a_minus_rule_only_when_no_block_is_free() {
         Pool::choose(link, &[other], &[]).unwrap().network(),
         alone.network()
     );
+
+    // The last free `/16` is the pool, and with a rule on one address in
+    // it, there is none.
+    let mut denied = vec![
+        v4([198, 18, 0, 0], 15),
+        v4([100, 64, 0, 0], 10),
+        v4([172, 16, 0, 0], 12),
+        v4([10, 0, 0, 0], 8),
+    ];
+    let last = Pool::choose(link, &[], &denied).unwrap();
+    assert_eq!(last.network(), (Ipv4Addr::new(192, 168, 0, 0), 16));
+    denied.push(v4([192, 168, 1, 1], 32));
+    let under = Pool::choose(link, &[], &denied).unwrap();
+    assert!(denied.iter().any(|&rule| overlaps(&under, rule)));
 
     // With every address under a `-` rule, the pool overlaps that rule, but
     // still no `+` rule, and not the link.

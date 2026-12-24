@@ -1989,6 +1989,9 @@ after it for 5 seconds at most.
 | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 | `type` | `text` | Types the text |
 
+The `keys` of `key` and the `text` of `type` are each at most 4096 bytes, and
+a longer one is an error.
+
 When `key` or `type` presses keys for a keysym, those keys give it in the
 desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a
 keysym that no key gives that way is refused. `key` also takes a keysym's

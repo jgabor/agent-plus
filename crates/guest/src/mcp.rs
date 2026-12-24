@@ -1226,6 +1226,39 @@ mod tests {
         );
     }
 
+    // spec(OS): The `keys` of `key` and the `text` of `type` are each at most 4096 bytes, and a longer one is an error.
+    #[test]
+    fn key_and_type_carry_out_4096_bytes_and_refuse_one_more() {
+        let host = FakeHost::default();
+        // A character of two bytes, so the limit isn't one of characters.
+        let longest = "é".repeat(2048);
+        let sent = [
+            call(1, "key", &format!(r#"{{"keys":"{longest}"}}"#)),
+            call(2, "type", &format!(r#"{{"text":"{longest}"}}"#)),
+            call(3, "key", &format!(r#"{{"keys":"{longest}a"}}"#)),
+            call(4, "type", &format!(r#"{{"text":"{longest}a"}}"#)),
+        ];
+        let results = results_offering(&sent.concat(), DESKTOP, &|tool| host.carry_out(tool));
+        assert_eq!(
+            *host.0.borrow(),
+            [
+                Tool::Host(Computer::Key(longest.clone())),
+                Tool::Host(Computer::Type(longest)),
+            ]
+        );
+        assert_eq!(results.len(), sent.len());
+        for carried in &results[..2] {
+            assert_eq!(carried.get("isError"), None);
+        }
+        for (refused, name) in results[2..].iter().zip(["keys", "text"]) {
+            assert_eq!(text(refused, &["isError"]), "true");
+            assert_eq!(
+                text(refused, &["content", "0", "text"]),
+                format!("{name} is at most 4096 bytes")
+            );
+        }
+    }
+
     // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.
     #[test]
     fn a_turn_is_a_json_object_of_its_run_its_stop_reason_and_its_text() {

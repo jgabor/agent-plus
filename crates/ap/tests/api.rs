@@ -100,16 +100,14 @@ impl Scratch {
         assert_eq!(built.status.code(), Some(0), "{built:?}");
     }
 
-    /// Records a run of `agent`, and gives it a socket, as `ap ps` tests do.
-    /// The run is active until the returned hold drops.
-    fn run(&self, agent: &str, started: u128) -> (String, Held, UnixListener) {
+    /// Records a run of `agent`, and gives it a socket in `dir`, as `ap ps`
+    /// tests do. The run is active until the returned hold drops.
+    fn run(&self, dir: &Path, agent: &str, started: u128) -> (String, Held, UnixListener) {
         let runs = Runs::new(&self.store);
         let run = runs.create(agent, started).unwrap();
         let record = runs.hold(&run.name).unwrap();
-        fs::create_dir_all(self.runtime()).unwrap();
-        let dir = File::open(self.runtime()).unwrap();
-        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
-        (run.name, record, UnixListener::bind(socket).unwrap())
+        let socket = ap::runs::bind(dir, &self.store, &run.name).unwrap();
+        (run.name, record, socket)
     }
 }
 
@@ -417,13 +415,22 @@ fn ap_api_with_no_session_starts_no_vm() {
 // spec(Messages): Its fields are `run`, the run's name, `agent`, its agent's name, `started`, the time it started in RFC 3339 format, and `caller`, the name of the run that called it, or `null`.
 #[test]
 fn ap_api_lists_the_agents_in_your_store_and_the_active_runs() {
-    let scratch = Scratch::new("lists", true);
+    // With no `XDG_RUNTIME_DIR`, `ap api` binds its socket where `ap ps`
+    // looks for the runs'.
+    let scratch = Scratch::new("lists", false);
+    let runtime = scratch.runtime();
     scratch.build("zeta", "AGENT codex:0.169.0\nOS minimal\n");
     scratch.build("alpha", "AGENT claude:2.1.0\nOS minimal\n");
-    let (older, _older_record, _older_socket) = scratch.run("zeta", 1_794_567_729 * SECOND);
-    let (newer, _newer_record, _newer_socket) = scratch.run("alpha", 1_794_567_790 * SECOND + 5);
+    // This run started with an `XDG_RUNTIME_DIR`, which `ap api` has not.
+    let (older, _older_record, _older_socket) = scratch.run(
+        &scratch.root.join("elsewhere"),
+        "zeta",
+        1_794_567_729 * SECOND,
+    );
+    let (newer, _newer_record, _newer_socket) =
+        scratch.run(&runtime, "alpha", 1_794_567_790 * SECOND + 5);
     // A run that has ended, though its socket is still here.
-    let (_, ended_record, _ended_socket) = scratch.run("alpha", 1_794_567_800 * SECOND);
+    let (_, ended_record, _ended_socket) = scratch.run(&runtime, "alpha", 1_794_567_800 * SECOND);
     drop(ended_record);
 
     let api = Api::start(&scratch);
@@ -440,7 +447,7 @@ fn ap_api_lists_the_agents_in_your_store_and_the_active_runs() {
         )
     );
     // `ap ps` lists the runs, and not `ap api`, whose socket is beside theirs.
-    assert_eq!(api.socket.parent(), Some(scratch.runtime().as_path()));
+    assert_eq!(api.socket.parent(), Some(runtime.as_path()));
     assert!(!store::valid_run_name("ap-api"));
     let listed = scratch.ap(&["ps"]);
     assert_eq!(

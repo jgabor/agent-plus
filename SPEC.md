@@ -1166,6 +1166,9 @@ them. They show in a last column, `PORTS`, as
 `127.0.0.1:<host port>-><guest port>` for each, and the column appears only
 when a run it lists forwards one.
 
+`ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever
+`XDG_RUNTIME_DIR` it started with.
+
 A session (see [ap api](#ap-api)) is listed as any run is. A run that another
 agent called shows the name of the run that called it, in a column `CALLER`
 before `PORTS`, which appears only when a run it lists was called. A run that

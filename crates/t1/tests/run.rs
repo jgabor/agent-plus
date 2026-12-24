@@ -2328,6 +2328,9 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
     assert_eq!(columns[1], "sleepy", "{rows:?}");
     let socket = scratch.runtime.join("ap").join(format!("{name}.sock"));
     assert!(socket.exists(), "{socket:?}");
+    let link = scratch.home.join(".local/share/ap/runtime");
+    let link = link.join(format!("{name}.sock"));
+    assert_eq!(fs::read_link(&link).unwrap(), socket);
     // The run process, which holds the VM, the network process, and the
     // cleanup process.
     let processes = descendants(run.0.id());
@@ -2343,6 +2346,7 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
     );
     assert_eq!(scratch.ps(), Vec::<String>::new());
     assert!(!socket.exists(), "{socket:?} outlived the run");
+    assert!(!link.is_symlink(), "{link:?} outlived the run");
 }
 
 // spec(Run): **End.** A run that `ap run` started ends when that `ap run` exits, for any reason, including a closed terminal or a killed `ap run` process, and its VM stops with it.
@@ -2553,6 +2557,7 @@ fn all_started_as(ap_run: u32, program: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+// spec(ap ps): `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever `XDG_RUNTIME_DIR` it started with.
 // spec(ap stop): `ap stop <run>` stops an active run.
 // spec(ap stop): `ap stop` returns once the VM has stopped.
 // spec(ap stop): On success, it prints nothing and exits 0.
@@ -2570,18 +2575,16 @@ fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
     let vm = run_process(run.0.id());
     let network = network_process(run.0.id());
     // An `ap stop` that can't reach the run doesn't say it stopped.
-    let elsewhere = scratch.root.join("elsewhere");
-    fs::create_dir_all(&elsewhere).unwrap();
-    let unreached = Command::new(guest_binary::ap())
-        .args(["stop", &name])
-        .env_clear()
-        .env("HOME", &scratch.home)
-        .env("XDG_RUNTIME_DIR", &elsewhere)
-        .output()
-        .unwrap();
+    let found = scratch.home.join(".local/share/ap/runtime");
+    let hidden = found.with_file_name("hidden");
+    fs::rename(&found, &hidden).unwrap();
+    let unreached = scratch.ap(&["stop", &name]);
+    fs::rename(&hidden, &found).unwrap();
     assert_eq!(unreached.status.code(), Some(1), "{unreached:?}");
     assert!(running(vm), "{unreached:?}");
-    printed(&scratch.ap(&["stop", &name]), "");
+    // One without the run's `XDG_RUNTIME_DIR` reaches it.
+    let mut stop = scratch.command(&["stop", &name]);
+    printed(&stop.env_remove("XDG_RUNTIME_DIR").output().unwrap(), "");
     // The VM lives in the run process, which has ended by now.
     ended(&[vm], Instant::now(), "the VM outlived ap stop");
     let status = wait_within(&mut run, Duration::from_secs(10));

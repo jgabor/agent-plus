@@ -18,7 +18,9 @@
 //!   with it.
 //!
 //! Between the two, `ap run` binds the run's socket, `<name>.sock`, in the
-//! runtime directory, and keeps it until it exits. It talks to the run
+//! runtime directory, and keeps it until it exits. The store's own runtime
+//! directory holds it or a link to it, and each command looks for it there,
+//! so none depends on its own `XDG_RUNTIME_DIR`. `ap run` talks to the run
 //! process over a socket pair of its own, and sends your keys over another,
 //! so that a harness that doesn't read them holds back only them.
 //!
@@ -109,11 +111,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{DirBuilder, File};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
@@ -234,18 +237,64 @@ pub const KILLED: u8 = 128 + 9;
 /// The status `ap exec` and `ap attach` exit with when `ap` fails.
 pub const FAILED_STATUS: u8 = 125;
 
-/// The directory that holds the sockets of active runs: `ap` in
+/// The directory that `ap run` and `ap api` bind their sockets in: `ap` in
 /// `XDG_RUNTIME_DIR`, or, if that isn't an absolute path, `runtime` in the
 /// store.
 pub fn runtime_dir(xdg_runtime_dir: Option<&OsStr>, store_root: &Path) -> PathBuf {
     match xdg_runtime_dir.map(Path::new) {
         Some(dir) if dir.is_absolute() => dir.join("ap"),
-        _ => store_root.join("runtime"),
+        _ => found_dir(store_root),
     }
 }
 
+/// The directory in the store where each command finds the sockets of
+/// active runs. A run whose socket is bound elsewhere has a link to it here,
+/// because a command's own `XDG_RUNTIME_DIR` can differ from the run's.
+pub fn found_dir(store_root: &Path) -> PathBuf {
+    store_root.join("runtime")
+}
+
+/// What [`bind`] makes for the run with this name: its socket in `dir`, and
+/// where each command finds it, which is the same path when `dir` is
+/// [`found_dir`].
+pub fn socket_paths(dir: &Path, store_root: &Path, run: &str) -> [PathBuf; 2] {
+    let name = socket_name(run);
+    [dir.join(&name), found_dir(store_root).join(&name)]
+}
+
+/// Binds the socket of the run with this name in `dir`, which
+/// [`runtime_dir`] gives, and makes it one that [`connect`] finds.
+pub fn bind(dir: &Path, store_root: &Path, run: &str) -> io::Result<UnixListener> {
+    let at = |path: &Path| {
+        let path = path.display().to_string();
+        move |error: io::Error| io::Error::new(error.kind(), format!("{path}: {error}"))
+    };
+    let found = found_dir(store_root);
+    for dir in [dir, &found] {
+        (DirBuilder::new().recursive(true).mode(0o700))
+            .create(dir)
+            .map_err(at(dir))?;
+    }
+    let [socket, link] = socket_paths(dir, store_root, run);
+    let opened = File::open(dir).map_err(at(dir))?;
+    let listener =
+        UnixListener::bind(short_path(&opened, &socket_name(run))).map_err(at(&socket))?;
+    // One can be a link to the other, and then holds the socket already.
+    if dir.canonicalize().map_err(at(dir))? != found.canonicalize().map_err(at(&found))? {
+        symlink(&socket, &link).map_err(at(&link))?;
+    }
+    Ok(listener)
+}
+
+/// Connects to the socket of the active run with this name.
+pub fn connect(store_root: &Path, run: &str) -> io::Result<UnixStream> {
+    // The path names the open directory, so it must stay open.
+    let opened = File::open(found_dir(store_root))?;
+    UnixStream::connect(short_path(&opened, &socket_name(run)))
+}
+
 /// The name of the socket of the run with this name.
-pub fn socket_name(run: &str) -> String {
+fn socket_name(run: &str) -> String {
     format!("{run}.sock")
 }
 
@@ -2228,13 +2277,13 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
     input.send_exec(id, &message)
 }
 
-/// The cleanup process: `ap` started as [`CLEANUP`] with the run's socket as
-/// its first argument, then the directories that last as long as the run,
-/// and a pipe as its standard input. Once nothing can write to the pipe, it
-/// removes the socket and the directories, so a run whose `ap run` was
-/// killed leaves none of them.
+/// The cleanup process: `ap` started as [`CLEANUP`] with the run's
+/// [`socket_paths`] as its first arguments, then the directories that last
+/// as long as the run, and a pipe as its standard input. Once nothing can
+/// write to the pipe, it removes all of them, so a run whose `ap run` was
+/// killed leaves none.
 pub fn cleanup(args: &[OsString]) -> u8 {
-    let [socket, directories @ ..] = args else {
+    let [socket, link, directories @ ..] = args else {
         return 2;
     };
     // What arrives doesn't matter, only that nothing more can.
@@ -2243,7 +2292,9 @@ pub fn cleanup(args: &[OsString]) -> u8 {
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(()) => true,
     };
-    let mut all = gone(std::fs::remove_file(socket));
+    // The link goes first, so that no command follows it to nothing.
+    let mut all = gone(std::fs::remove_file(link));
+    all &= gone(std::fs::remove_file(socket));
     for directory in directories {
         all &= gone(::store::remove_tree(directory));
     }

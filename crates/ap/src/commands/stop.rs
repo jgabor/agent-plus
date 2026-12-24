@@ -8,7 +8,6 @@
 //! [`runs::RESUME_EVERY`] until it hangs up.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
@@ -55,11 +54,8 @@ fn stop(name: &str) -> Result<(), String> {
     }
     // A run that ends first takes its socket with it, and has stopped as
     // asked, so only a run still active after a failure is an error.
-    let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
     let ask = || -> io::Result<()> {
-        // The path names the open directory, so it must stay open.
-        let opened = File::open(&dir)?;
-        let mut stream = UnixStream::connect(runs::short_path(&opened, &runs::socket_name(name)))?;
+        let mut stream = runs::connect(&root, name)?;
         let serving = server(&stream);
         runs::send_stop(&mut stream)?;
         runs::hold_resuming(&stream, || resume(serving.as_ref()))

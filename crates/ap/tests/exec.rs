@@ -13,6 +13,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::{io, net::Shutdown};
 
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
 use common::fake_run::Scratch;
@@ -137,6 +139,56 @@ fn the_command_gets_a_terminal_of_your_terminal_s_size_only_when_both_ends_are_t
         exec_in_terminal("half-terminal", size, false).terminal,
         None
     );
+}
+
+// spec(ap ps): `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever `XDG_RUNTIME_DIR` it started with.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_started_with_another_xdg_runtime_dir_is_reached() {
+    let scratch = Scratch::new("elsewhere");
+    let [one, other] = ["one", "other"].map(|name| scratch.home.join(name));
+    for (run_s, ap_s) in [
+        (None, Some(&*other)),
+        (Some(&*one), None),
+        (Some(&*one), Some(&*other)),
+    ] {
+        for (args, status) in [(&["exec", "true"][..], 3), (&["attach"], 7), (&["stop"], 0)] {
+            let (name, record, listener) = scratch.run_with(run_s);
+            // It asks for its command, for the run's output, or for a stop.
+            let asked = thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let asked = read_from_exec(&mut stream).unwrap();
+                match asked {
+                    Some(FromExec::Exec(_)) => {
+                        let end = FromRun::End(End::Exited(3));
+                        send_to_exec(&mut stream, &end).unwrap();
+                    }
+                    Some(FromExec::Attach(_)) => {
+                        send_to_exec(&mut stream, &FromRun::Attached(false)).unwrap();
+                    }
+                    _ => {}
+                }
+                // The run ends, and its `ap run` hangs up.
+                store::record_exit(&record, 7).unwrap();
+                drop(record);
+                stream.shutdown(Shutdown::Write).unwrap();
+                io::copy(&mut stream, &mut io::sink()).unwrap();
+                asked
+            });
+            let mut command = scratch.command(&[args[0], &name]);
+            let output = command
+                .args(&args[1..])
+                .envs(ap_s.map(|dir| ("XDG_RUNTIME_DIR", dir)))
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let context = format!("{args:?} with {ap_s:?}, run with {run_s:?}: {output:?}");
+            // Checked before the fake run is joined, which waits for a
+            // connection that one that failed at once never makes.
+            assert_eq!(output.status.code(), Some(status), "{context}");
+            assert!(asked.join().unwrap().is_some(), "{context}");
+        }
+    }
 }
 
 // spec(ap exec): If the run has finished or doesn't exist, `ap exec` says so on standard error and exits with status 125.

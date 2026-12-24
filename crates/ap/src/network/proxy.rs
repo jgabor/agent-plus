@@ -1413,6 +1413,44 @@ mod tests {
         assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
     }
 
+    // spec(NETWORK): A connection to an address in the pool that no name has is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pool_address_that_no_name_has_is_refused_whatever_the_rules() {
+        let open = vec!["+"];
+        let denied = [&open[..], &super::super::tests::PRIVATE_BLOCKS_DENIED].concat();
+        for rules in [open, denied] {
+            let (network, harness) = read_rules(&rules);
+            let mut resolver = super::super::resolver_for(&network, &harness, None).unwrap();
+            let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+            let answer = resolver.answer(query).unwrap();
+            let named = Ipv4Addr::from(*answer.last_chunk::<4>().unwrap());
+            let unnamed = Ipv4Addr::from_bits(named.to_bits() + 1);
+            assert!(resolver.owns(unnamed));
+
+            let (_ap_run, lookups) = super::super::link().unwrap();
+            let mut proxy = Proxy::new(network, harness, UnixDatagram::from(lookups));
+            let mut refuses = |flow| {
+                let verdict = proxy.decide(&flow, &resolver, Instant::now());
+                matches!(verdict, Verdict::Refuse)
+            };
+            let source = SocketAddr::from((guest::net::IPV4, 49152));
+            for (address, refused) in [(named, false), (unnamed, true)] {
+                let destination = SocketAddr::from((address, 443));
+                let tcp = Flow::Tcp {
+                    source,
+                    destination,
+                };
+                let udp = Flow::Udp {
+                    source,
+                    destination,
+                };
+                assert_eq!(refuses(tcp), refused, "{rules:?} {address}");
+                assert_eq!(refuses(udp), refused, "{rules:?} {address}");
+            }
+        }
+    }
+
     // spec(NETWORK): It tries them in the order your host's resolver gives, but with IPv6 and IPv4 addresses in turn.
     #[test]
     fn a_name_s_addresses_are_tried_with_the_families_in_turn() {

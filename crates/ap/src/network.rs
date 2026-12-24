@@ -493,6 +493,15 @@ fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<
 mod tests {
     use super::*;
 
+    /// `NETWORK` rules that deny every block the resolver's pool can be in.
+    pub(super) const PRIVATE_BLOCKS_DENIED: [&str; 5] = [
+        "-10.0.0.0/8",
+        "-172.16.0.0/12",
+        "-192.168.0.0/16",
+        "-100.64.0.0/10",
+        "-198.18.0.0/15",
+    ];
+
     fn decrypts_under(lines: &str) -> bool {
         let instructions = agentfile::parse(&format!("AGENT claude\n{lines}")).unwrap();
         let network = Network::read(&instructions).unwrap();
@@ -507,6 +516,17 @@ mod tests {
         ));
         assert!(!decrypts_under("NETWORK -\nNETWORK +github.com\n"));
         assert!(!decrypts_under("NETWORK +\nNETWORK -gist.github.com\n"));
+    }
+
+    #[test]
+    fn a_name_gets_an_address_when_minus_rules_cover_every_private_block() {
+        let args = ["--", "+"].into_iter().chain(PRIVATE_BLOCKS_DENIED);
+        let args: Vec<OsString> = args.map(Into::into).collect();
+        let mut resolver = resolver(&args).unwrap();
+        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+        let answer = resolver.answer(query).unwrap();
+        let address: [u8; 4] = *answer.last_chunk().unwrap();
+        assert_eq!(resolver.name_of(address.into()), Some("example.com"));
     }
 
     /// What the network process's panic says.

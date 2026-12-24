@@ -387,10 +387,10 @@ pub struct Rendering {
     /// The front matter of each copied Markdown file that gets a new one,
     /// with where the file went, and where the rest of it starts.
     pub fronts: Vec<(String, String, usize)>,
-    /// The plugin's directory in the guest, for a harness that leaves
-    /// `${CLAUDE_PLUGIN_ROOT}` as written in what it copies, so that
-    /// [`name_root`] puts it there.
-    pub root: Option<String>,
+    /// The plugin's directories in the guest, for a harness that leaves
+    /// their variables as written in a component's text, so that
+    /// [`Places::name_in`] puts them there.
+    pub places: Option<Places>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
     /// The files to write, each at a path as in `copied`, with their content,
@@ -415,12 +415,109 @@ impl Rendering {
     }
 }
 
+/// A plugin's directories in the guest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Places {
+    /// The plugin's own.
+    root: String,
+    /// Its data directory, when `ap` puts that in a component's text.
+    data: Option<String>,
+}
+
+impl Places {
+    /// Puts each directory in place of its variable in `text`, a command's or a
+    /// subagent's file, or a skill's `SKILL.md`. Claude Code 2.1.323 does that,
+    /// only for the variables in braces. Antigravity 1.5.30 and OpenCode 2.5.1
+    /// give the model each text as written, and set the variables for none of
+    /// the model's commands.
+    pub fn name_in(&self, text: &mut Vec<u8>) {
+        let written = String::from_utf8_lossy(text);
+        let data = self.data.as_deref().unwrap_or(CLAUDE_VARIABLES[1]);
+        let named = replaced(&written, &CLAUDE_VARIABLES, &[&self.root, data]);
+        if named != written {
+            *text = named.into_bytes();
+        }
+    }
+
+    /// The path in the guest of what a symlink to `target`, in `folder` in the
+    /// plugin, leads to, when the target leaves `skill`, a skill's folder that is
+    /// copied out of the plugin, and stays in the plugin.
+    pub fn outside(&self, skill: &str, folder: &str, target: &str) -> Option<String> {
+        let leaves = place(&folder[skill.len()..], target).is_none();
+        let place = place(folder, target).filter(|_| leaves && !target.starts_with('/'))?;
+        Some(join(&self.root, &place))
+    }
+
+    /// Puts its path in the guest in place of each path in `text`, the `SKILL.md`
+    /// of a skill's folder `skill` that is copied out of the plugin, that starts
+    /// with `../` and ends with the name of a file or a folder that the plugin
+    /// `has`. One of only `..` parts can be about the project instead.
+    pub fn name_outside(&self, text: &mut Vec<u8>, skill: &str, has: impl Fn(&str) -> bool) {
+        let in_path = |c: char| c.is_alphanumeric() || "/._-+@%~".contains(c);
+        let written = String::from_utf8_lossy(text);
+        let mut named = String::new();
+        let (mut done, mut next) = (0, 0);
+        while let Some(at) = written[next..].find("../").map(|at| next + at) {
+            let rest = &written[at..];
+            let path = &rest[..rest.find(|c| !in_path(c)).unwrap_or(rest.len())];
+            next = at + path.len();
+            // It goes on from a name, or from a variable. An `_` is emphasis.
+            let goes_on = |c: char| (in_path(c) && !"@_".contains(c)) || c == '}';
+            if written[..at].ends_with(goes_on) {
+                continue;
+            }
+            // A `.` or an `_` at the end can be the sentence's.
+            let found = [path, path.trim_end_matches(['.', '_'])]
+                .into_iter()
+                .find_map(|path| {
+                    let name = path.trim_end_matches('/').rsplit('/').next();
+                    let named = !matches!(name, None | Some("" | "." | ".."));
+                    let place = place(skill, path).filter(|place| named && has(place))?;
+                    Some((path, place))
+                });
+            if let Some((path, place)) = found {
+                named += &written[done..at];
+                named += &join(&self.root, &place);
+                if path.ends_with('/') {
+                    named.push('/');
+                }
+                done = at + path.len();
+            }
+        }
+        if done > 0 {
+            named += &written[done..];
+            *text = named.into_bytes();
+        }
+    }
+}
+
+/// The place in the plugin that the relative `path` names from `folder`, by its
+/// names alone, or `None` if it leaves the plugin.
+fn place(folder: &str, path: &str) -> Option<String> {
+    let whole = join(folder, path);
+    extensions::mcp::inside(&whole)?;
+    Some(super::parts(&whole).join("/"))
+}
+
 /// Renders `plugin`, read in another harness's format, for `harness`, or
 /// says why its name can't be the name of a plugin in `harness`'s format.
 pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String> {
     let shown = super::name(harness);
     let name = &plugin.name;
-    let mut rendering = Rendering::default();
+    let mut rendering = Rendering {
+        places: match harness {
+            Harness::Claude | Harness::Codex => None,
+            Harness::Antigravity => Some(Places {
+                root: antigravity::plugin_root(name),
+                data: None,
+            }),
+            Harness::OpenCode => Some(Places {
+                root: opencode_root(name),
+                data: Some(opencode_data(name)),
+            }),
+        },
+        ..Rendering::default()
+    };
     for left_out in &plugin.left_out {
         (rendering.warnings).push(left_out_warning(harness, name, left_out));
     }
@@ -645,7 +742,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                         rendering.copied.push((file.clone(), to.clone()));
                         rendering.fronts.push((to, front, *text));
                     }
-                    Body::Inline(text) => (rendering.written).push((to, (front + text).into())),
+                    Body::Inline(text) => {
+                        let mut text = (front + text).into_bytes();
+                        if let Some(places) = &rendering.places {
+                            places.name_in(&mut text);
+                        }
+                        rendering.written.push((to, text));
+                    }
                 }
                 rendering.warnings.extend(warnings);
             }
@@ -734,7 +837,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                      Antigravity keeps each plugin in"
                 ));
             }
-            rendering.root = Some(antigravity::plugin_root(name));
             rendering.removed = ANTIGRAVITY_LOCATIONS.to_vec();
             let version = (plugin.version.as_deref())
                 .map(|version| format!(",\n  \"version\": {}", json(version)))
@@ -1599,7 +1701,7 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
 /// with the plugin's directories in the guest in place of the variables that name
 /// them. Where it starts is as [`for_claude`] says.
 fn for_opencode(server: &Server, format: Format, name: &str) -> Server {
-    let places = [format!("{}/{name}", opencode::PLUGINS), opencode_data(name)];
+    let places = [opencode_root(name), opencode_data(name)];
     let places = places.each_ref().map(String::as_str);
     let mut transport = renamed(&server.transport, &CLAUDE_VARIABLES, &places);
     transport = renamed(&transport, &AGENT_PLUGINS_VARIABLES, &places);
@@ -1616,6 +1718,11 @@ fn for_opencode(server: &Server, format: Format, name: &str) -> Server {
         name: server.name.clone(),
         transport,
     }
+}
+
+/// The directory in the guest of the plugin named `name`, under OpenCode.
+fn opencode_root(name: &str) -> String {
+    format!("{}/{name}", opencode::PLUGINS)
 }
 
 /// The data directory in the guest of the plugin named `name`, under OpenCode.
@@ -1683,18 +1790,6 @@ fn codex_places(name: &str) -> [String; 2] {
         format!("{}/{}", codex::PLUGINS, codex::plugin_dir(name)),
         format!("{}/data/{name}-{}", codex::PLUGIN_STATE, codex::MARKETPLACE),
     ]
-}
-
-/// Puts `root`, the plugin's directory in the guest, in place of each
-/// `${CLAUDE_PLUGIN_ROOT}` in `text`, a subagent's file or a skill's
-/// `SKILL.md`. Claude Code 2.1.323 does that, only for the variable in
-/// braces. Antigravity 1.5.30 gives the model both texts as written, and sets
-/// the variable for none of the model's commands.
-pub fn name_root(text: &mut Vec<u8>, root: &str) {
-    let written = String::from_utf8_lossy(text);
-    if written.contains(CLAUDE_VARIABLES[0]) {
-        *text = written.replace(CLAUDE_VARIABLES[0], root).into_bytes();
-    }
 }
 
 /// `text`, with each variable in `from` as the one at its place in `to`.

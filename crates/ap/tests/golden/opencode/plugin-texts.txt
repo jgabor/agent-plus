@@ -1,0 +1,126 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.config
+d 755 1000:1000 /home/agent/.config/opencode
+d 755 1000:1000 /home/agent/.config/opencode/agents
+d 755 1000:1000 /home/agent/.config/opencode/agents/tools
+f 644 1000:1000 /home/agent/.config/opencode/agents/tools/helper.md
+d 755 1000:1000 /home/agent/.config/opencode/commands
+d 755 1000:1000 /home/agent/.config/opencode/commands/tools
+f 644 1000:1000 /home/agent/.config/opencode/commands/tools/about.md
+f 644 1000:1000 /home/agent/.config/opencode/commands/tools/show.md
+d 755 1000:1000 /home/agent/.config/opencode/skills
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/again.md -> /usr/local/lib/ap/plugins/tools/skills/lint/more.md
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep/more.md -> ../more.md
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep/notes.txt -> /usr/local/lib/ap/plugins/tools/notes.txt
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/more.md
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/out -> ../../../out
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/scripts -> /usr/local/lib/ap/plugins/tools/scripts
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/other
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/other/SKILL.md
+d 755 0:0 /usr
+d 755 0:0 /usr/local
+d 755 0:0 /usr/local/lib
+d 755 0:0 /usr/local/lib/ap
+d 755 1000:1000 /usr/local/lib/ap/plugins
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/.claude-plugin
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/.claude-plugin/plugin.json
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/agents
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/agents/helper.md
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/commands
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/commands/show.md
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/linked -> scripts
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/notes.txt
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/scripts
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/scripts/x.sh
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/again.md -> ../../skills/lint/more.md
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep/more.md -> ../more.md
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep/notes.txt -> ../../../notes.txt
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/more.md
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/out -> ../../../out
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/scripts -> ../../scripts
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/other
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/other/SKILL.md
+=== /home/agent/.config/opencode/agents/tools/helper.md
+---
+description: "Helps."
+mode: subagent
+---
+Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /home/agent/.config/opencode/commands/tools/about.md
+---
+---
+Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /home/agent/.config/opencode/commands/tools/show.md
+---
+---
+Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+---
+name: lint
+description: Helps.
+---
+Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Found: `/usr/local/lib/ap/plugins/tools/scripts/x.sh --all`, [notes](/usr/local/lib/ap/plugins/tools/notes.txt#top), "/usr/local/lib/ap/plugins/tools/scripts/", /usr/local/lib/ap/plugins/tools/skills/other/SKILL.md, /usr/local/lib/ap/plugins/tools/linked/x.sh, /usr/local/lib/ap/plugins/tools/scripts/*.sh, and _/usr/local/lib/ap/plugins/tools/notes.txt_.
+Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+=== /home/agent/.config/opencode/skills/tools/lint/more.md
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
+Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+=== /home/agent/.config/opencode/skills/tools/other/SKILL.md
+---
+name: other
+description: Helps.
+---
+Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /usr/local/lib/ap/plugins/tools/.claude-plugin/plugin.json
+{"name": "tools", "commands": {"about": {"content": "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.\u000a"}, "show": {"source": "./commands/show.md"}}}
+=== /usr/local/lib/ap/plugins/tools/agents/helper.md
+---
+name: helper
+description: Helps.
+---
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /usr/local/lib/ap/plugins/tools/commands/show.md
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /usr/local/lib/ap/plugins/tools/notes.txt
+A note.
+=== /usr/local/lib/ap/plugins/tools/scripts/x.sh
+echo ran
+=== /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+---
+name: lint
+description: Helps.
+---
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
+Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+=== /usr/local/lib/ap/plugins/tools/skills/lint/more.md
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
+Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+=== /usr/local/lib/ap/plugins/tools/skills/other/SKILL.md
+---
+name: other
+description: Helps.
+---
+Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+=== /etc/opencode/opencode.json
+{
+  "mcp": {
+    "servers": {}
+  },
+  "agents": {
+    "tools/helper": []
+  }
+}

@@ -2043,15 +2043,18 @@ fn listed(image: &[u8]) -> String {
     let mut contents = String::new();
     for (path, entry) in &found {
         let (uid, gid) = owners[path];
-        let (kind, mode) = match entry {
-            Entry::Dir(mode) => ("d", *mode),
+        let (kind, mode, target) = match entry {
+            Entry::Dir(mode) => ("d", *mode, String::new()),
             Entry::File(mode, data) => {
                 contents.push_str(&format!("=== {path}\n{}", String::from_utf8_lossy(data)));
-                ("f", *mode)
+                ("f", *mode, String::new())
             }
-            Entry::Symlink(_) => ("l", 0o777),
+            Entry::Symlink(target) => {
+                let target = format!(" -> {}", String::from_utf8_lossy(target));
+                ("l", 0o777, target)
+            }
         };
-        listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}\n"));
+        listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}{target}\n"));
     }
     listing.push_str(&contents);
     listing
@@ -2203,7 +2206,12 @@ fn plugin_layer(
     for (path, mode) in files {
         fs::set_permissions(tools.join(path), fs::Permissions::from_mode(mode)).unwrap();
     }
-    let host = ap::paths::HostPath::resolve("./tools", &root, &root).unwrap();
+    installed_plugin(&root, harness)
+}
+
+/// The listing that [`plugin_layer`] says, for the plugin `./tools` in `root`.
+fn installed_plugin(root: &Path, harness: agentfile::Harness) -> Vec<u8> {
+    let host = ap::paths::HostPath::resolve("./tools", root, root).unwrap();
     let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
     let warnings = layer.warnings.clone();
     let mut listing = listed(&layer.image().unwrap());
@@ -2292,6 +2300,69 @@ fn the_opencode_adapter_puts_each_component_where_opencode_reads_it() {
             &plugin_layer(written_for, OpenCode, hooked),
         );
     }
+}
+
+// spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
+// spec(PLUGIN under OpenCode): Every other variable stays as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no braces, and so does every variable in a skill's other files.
+// spec(PLUGIN under OpenCode): Under OpenCode, a symlink in a plugin's skill whose target leaves the skill's folder but not the plugin, such as `scripts -> ../../scripts`, leads to the same place in the plugin's directory in the guest, because OpenCode reads a copy of the folder.
+// spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
+// spec(PLUGIN under OpenCode): Such a path holds only letters, digits, and `/._-+@%~`, so in `../../scripts/*.sh`, it is `../../scripts/`.
+// spec(PLUGIN under OpenCode): A path of only `..` parts, such as `../..`, stays as written, because it can be about your project instead.
+// spec(PLUGIN under OpenCode): Any other relative path stays as written, and so does each one in a skill's other files, in a command, and in a subagent.
+// spec(PLUGIN under OpenCode): Nothing else in a skill's folder changes.
+#[test]
+fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-plugin-texts");
+    let _ = fs::remove_dir_all(&root);
+    let tools = root.join("tools");
+    let variables = "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, \
+                     not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.\n";
+    let front = |name: &str| format!("---\nname: {name}\ndescription: Helps.\n---\n{variables}");
+    let paths = "Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), \
+                 \"../../scripts/\", ../other/SKILL.md, ../../linked/x.sh, \
+                 ../../scripts/*.sh, and _../../notes.txt_.\n\
+                 Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, \
+                 $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.\n";
+    let about = format!("{{\"content\": {}}}", json::string(variables));
+    let manifest = format!(
+        "{{\"name\": \"tools\", \"commands\": {{\"about\": {about}, \
+         \"show\": {{\"source\": \"./commands/show.md\"}}}}}}\n"
+    );
+    for (path, text) in [
+        (".claude-plugin/plugin.json", manifest.as_str()),
+        ("agents/helper.md", &front("helper")),
+        ("commands/show.md", variables),
+        ("notes.txt", "A note.\n"),
+        ("scripts/x.sh", "echo ran\n"),
+        ("skills/lint/SKILL.md", &(front("lint") + paths)),
+        ("skills/lint/more.md", &(variables.to_owned() + paths)),
+        ("skills/other/SKILL.md", &front("other")),
+    ] {
+        let file = tools.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        // The modes come from the host, so they don't depend on the umask.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        for folder in file.ancestors().skip(1).take_while(|it| *it != root) {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let deep = tools.join("skills/lint/deep");
+    fs::create_dir(&deep).unwrap();
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+    for (link, target) in [
+        ("linked", "scripts"),
+        ("skills/lint/deep/more.md", "../more.md"),
+        ("skills/lint/deep/notes.txt", "../../../notes.txt"),
+        ("skills/lint/again.md", "../../skills/lint/more.md"),
+        ("skills/lint/out", "../../../out"),
+        ("skills/lint/scripts", "../../scripts"),
+    ] {
+        symlink(target, tools.join(link)).unwrap();
+    }
+    let layer = installed_plugin(&root, agentfile::Harness::OpenCode);
+    golden_in("opencode", "plugin-texts.txt", &layer);
 }
 
 /// Each rule of the subagent `id` in the file that OpenCode gets in `mode` for a

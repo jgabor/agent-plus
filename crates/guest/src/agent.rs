@@ -260,10 +260,11 @@ const QUIET: i32 = 50;
 /// job that keeps writing can't hold back the status. It counts bytes, not
 /// time, so a host that reads slowly loses nothing.
 const LAST_OUTPUT: usize = 1 << 20;
-/// How long the agent waits to offer the host a connection again, after the
-/// host refused one because it held as many as it can. A command beside the
+/// How long the agent waits to offer the host a connection again, after one
+/// couldn't open, or ended before the host asked for anything. The host
+/// refuses one while it holds as many as it can, and a command beside the
 /// harness that ends frees one.
-const REFUSED_RETRY: Duration = Duration::from_millis(100);
+const OFFER_RETRY: Duration = Duration::from_millis(100);
 /// How long the harness's status waits, once the harness has ended, for the
 /// host to take what each relay has left. A host that doesn't, because your
 /// client doesn't read, or a server that doesn't go quiet, holds the status
@@ -581,34 +582,29 @@ impl Relays {
 }
 
 /// Opens a connection to the host, and runs the first command it asks for
-/// there, or relays the connection it asks for, after opening the next one. The host refuses a connection
-/// only while it holds as many as it can, so a refused one is tried again
-/// [`REFUSED_RETRY`] later. One that can't open for another reason, or that
-/// ends first, takes no command, and offers no more.
+/// there, or relays the connection it asks for, after opening the next one.
+/// One that can't open, or that ends before the host asks for anything, is
+/// offered again [`OFFER_RETRY`] later.
 fn offer_exec(context: Arc<Context>, connect: Connect) {
     thread::spawn(move || {
-        let mut channel = loop {
-            match connect(EXEC_PORT) {
-                Ok(channel) => break channel,
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the host refuses a connection only while it holds as many as it can, so a refused one is offered again later"
-                    )]
-                    thread::sleep(REFUSED_RETRY);
-                }
-                Err(_) => return,
+        let (mut channel, request) = loop {
+            if let Ok(mut channel) = connect(EXEC_PORT)
+                && let Ok(Some(request @ (ToGuest::Exec(_) | ToGuest::Connect(_)))) =
+                    ToGuest::read(&mut channel)
+            {
+                break (channel, request);
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "nothing tells the guest when the host can take a connection again"
+            )]
+            thread::sleep(OFFER_RETRY);
         };
-        let request = ToGuest::read(&mut channel);
-        if !matches!(request, Ok(Some(ToGuest::Exec(_) | ToGuest::Connect(_)))) {
-            return;
-        }
         offer_exec(Arc::clone(&context), connect);
         // A host that hung up has nobody left to tell.
         let _ = match request {
-            Ok(Some(ToGuest::Exec(exec))) => run_exec(&exec, &context, &mut channel),
-            Ok(Some(ToGuest::Connect(port))) => relay(port, &mut channel, &context.relays),
+            ToGuest::Exec(exec) => run_exec(&exec, &context, &mut channel),
+            ToGuest::Connect(port) => relay(port, &mut channel, &context.relays),
             _ => Ok(()),
         };
     });
@@ -2629,6 +2625,7 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
+    use std::sync::atomic::AtomicUsize;
     #[cfg(target_os = "linux")]
     use std::{io::pipe, os::fd::BorrowedFd};
 
@@ -2926,6 +2923,41 @@ mod tests {
             reason.starts_with(&format!("can't connect to port {port}: ")),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn an_exec_connection_is_offered_again_until_one_takes_its_request() {
+        /// Takes the host's end of each connection that `connect` opens.
+        static HOSTS: OnceLock<Sender<UnixStream>> = OnceLock::new();
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        fn connect(port: u32) -> io::Result<File> {
+            assert_eq!(port, EXEC_PORT);
+            if ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 1 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let (guest, host) = UnixStream::pair()?;
+            let hosts = HOSTS.get().unwrap();
+            hosts.send(host).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            Ok(File::from(OwnedFd::from(guest)))
+        }
+        let (hosts, offered) = mpsc::channel();
+        HOSTS.set(hosts).unwrap();
+        let context = Context {
+            env: Vec::new(),
+            directory: Vec::new(),
+            relays: Relays::new(HANG).unwrap(),
+        };
+        offer_exec(Arc::new(context), connect);
+
+        // The host hangs up before it asks for anything, and the attempt
+        // after that fails.
+        drop(offered.recv_timeout(HANG).expect("no first connection"));
+        let mut host = offered.recv_timeout(HANG).expect("no other connection");
+        host.set_read_timeout(Some(HANG)).unwrap();
+        // Nothing can listen on port 0.
+        ToGuest::Connect(0).write(&mut host).unwrap();
+        let answer = ToHost::read(&mut host).unwrap();
+        assert!(matches!(answer, Some(ToHost::Failed(_))), "{answer:?}");
     }
 
     /// A server on the loopback that answers its first connection with

@@ -1262,10 +1262,11 @@ A crate that ships no license text fails the command, which names it, unless
 the crate offers Apache-2.0, whose text is `LICENSE`. A crate that only a
 build script or a proc macro uses isn't in `ap`.
 
-What a crate took from elsewhere counts too. `NOTICES` has each file deeper in
-the crate that is named as a license or a notice, and the notice inside each
-Wayland protocol it ships, whether or not `ap` uses that protocol. A data file
-that we take has its license beside it, as `us.xkb.LICENSE` is for `us.xkb`.
+What a crate took from elsewhere counts too. Outside the crate's `tests/`,
+`NOTICES` has each file that is named as a license or a notice, and the notice
+inside each Wayland protocol, whether or not `ap` uses that protocol. A data
+file that we take has its license beside it, as `us.xkb.LICENSE` is for
+`us.xkb`.
 
 A tag is one of the version in `crates/ap/Cargo.toml` when it is `v` and that
 version, or a candidate for it, such as `v0.1.0-rc.1` for `0.1.0`.

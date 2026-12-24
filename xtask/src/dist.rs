@@ -174,7 +174,7 @@ fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>,
     }
     for file in files {
         let text = read(&package.directory.join(&file))?;
-        if is_license(&file) || is_notice(&file) {
+        if !file.ends_with(".xml") {
             texts.push((file, text));
         } else if let Some(notice) = protocol_notice(&text) {
             texts.push((file, notice));
@@ -542,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn each_file_that_ap_takes_from_elsewhere_has_its_notice() {
+    fn the_keymap_the_keysyms_and_the_protocols_in_ap_have_their_notices() {
         let crates = crates_in_ap(&workspace::root().unwrap(), LINUX).unwrap();
         let mut notices = Notices::default();
         let bare = notices.add_crates(&crates, "Ours.").unwrap();
@@ -550,6 +550,7 @@ mod tests {
         assert!(bare.is_empty(), "{bare:?}");
         for (name, file, words) in [
             ("vmm", "src/us.xkb.LICENSE", "Erdal Ronahî\n"),
+            ("vmm", "src/us.xkb.LICENSE", "2002 Stanislav Brabec "),
             (
                 "vmm",
                 "src/keysyms.txt.LICENSE",

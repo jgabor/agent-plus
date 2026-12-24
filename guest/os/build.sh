@@ -2,10 +2,14 @@
 # Builds the minimal and standard OS layers, and the two layers of the
 # desktop tier, Debian's and the compositor's, from Debian 13 at one
 # snapshot.debian.org timestamp, and prints the SHA-256 of each image. Its
-# argument is the guest's architecture, `x86_64` or `arm64`, and x86_64
+# first argument is the guest's architecture, `x86_64` or `arm64`, and x86_64
 # without one. arm64 has only the minimal layer so far. Run it through `cargo
 # xtask run`, on a host of that architecture, because it runs the guest's own
 # programs.
+#
+# `build.sh x86_64 compositor` builds only the compositor's layer, which needs
+# none of the others. Each of the others holds what differs from the one below
+# it, so they are built together.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does. The container
@@ -22,6 +26,7 @@ f2295bafcea87b568e471c54ae551232b84c37f0e6f2e300801e1703b1595ed8 debian trixie-u
 here=$(cd "$(dirname "$0")" && pwd -P)
 out=$here/../../target/guest-os
 arch=${1-x86_64}
+only=${2-}
 case $arch in
   x86_64) platform=linux/amd64 ;;
   arm64)
@@ -30,6 +35,13 @@ case $arch in
     ;;
   *)
     echo "build.sh: no OS layers for $arch, only x86_64 and arm64" >&2
+    exit 2
+    ;;
+esac
+case $arch/$only in
+  */ | x86_64/compositor) ;;
+  *)
+    echo "build.sh: can't build $only alone for $arch, only compositor for x86_64" >&2
     exit 2
     ;;
 esac
@@ -90,6 +102,19 @@ packages() {
     "$out/$1/var/lib/dpkg/status"
 }
 
+# The compositor's layer holds only the compositor, and goes above the
+# desktop tier's Debian layer, which holds the libraries it links.
+compositor() {
+  root compositor
+  image compositor "" the_compositor_layer_holds_only_the_compositor
+}
+
+if [ "$only" = compositor ]; then
+  compositor
+  sha256sum "$out/compositor.erofs"
+  exit
+fi
+
 root minimal
 image minimal "" the_minimal_layer_holds_programs_of_its_architecture
 packages minimal > "$out/packages.txt"
@@ -115,10 +140,7 @@ image desktop "minimal standard" \
 packages desktop | grep -vxFf "$out/packages.txt" |
   grep -vxFf "$out/standard-packages.txt" > "$out/desktop-packages.txt"
 
-# The compositor's layer holds only the compositor, and goes above the
-# desktop tier's Debian layer, which holds the libraries it links.
-root compositor
-image compositor "" the_compositor_layer_holds_only_the_compositor
+compositor
 
 sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs" \
   "$out/compositor.erofs"

@@ -2045,7 +2045,7 @@ fn listed(image: &[u8]) -> String {
     listing
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
 // spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.

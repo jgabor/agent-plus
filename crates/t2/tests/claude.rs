@@ -298,7 +298,7 @@ fn reaches_its_prompt(run: &mut Interactive) {
     });
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[cfg(target_os = "linux")]
 #[test]

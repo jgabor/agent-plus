@@ -305,7 +305,7 @@ Past any of these limits on a remote source, or on a local one for a `REPO`,
 | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
-| 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than that of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
+| 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential
@@ -2618,16 +2618,20 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   error too.
 - Two plugins with the same name, from one `PLUGIN` instruction or several,
   are an error.
-- A plugin rendered from another format keeps its other files, such as a script
-  that a server or a hook runs, but no file or folder that the harness would
-  read a component from, because the components that `ap` renders take their
-  place.
+- A plugin rendered from another format keeps its other files, so a script
+  that a server or a hook runs is still there. `ap` takes out each file and
+  folder that the harness would read a component from, and puts there the
+  components that it renders.
 - In a plugin in the harness's own format, which `ap` installs as it is, a
   symlink at or above a file or folder where that format keeps a component
   by default, such as `hooks -> elsewhere`, or in such a folder, such as
   `skills/<name> -> elsewhere`, is an error that names it, because `ap`
   reads no component through a symlink. A symlink inside a skill's folder
   is a file of the skill, and stays.
+- A plugin rendered for Antigravity, or read from Antigravity's manifest,
+  whose name can't be the name of a folder, such as `..`, is an error that
+  names it, because Antigravity keeps each plugin in a folder named after
+  it.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and an
   MCP server's `env`. <!-- waived: pointer -->Under Claude Code, this
@@ -2661,8 +2665,8 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
 SKILL <source> [<name>...]
 ```
 
-`SKILL` installs skills in the [Agent Skills](https://agentskills.io) format,
-in the harness's skills directory.
+`SKILL` installs skills in the [Agent Skills](https://agentskills.io)
+format.
 
 ```
 SKILL https://github.com/anthropics/skills/tree/main/skills/algorithmic-art
@@ -2681,6 +2685,7 @@ SKILL ./skills/my-skill
   more than 256 skills from a remote `SKILL`.
   <!-- waived: pointer -->
 - [Sources](#sources) has the limits on every remote source.
+- The adapter writes skills to the harness's skills directory.
   <!-- waived: pointer -->
 - [PLUGIN](#plugin) says which tools that a skill allows get a build warning.
 
@@ -2846,6 +2851,8 @@ ENV EDITOR ${EDITOR:-vi}
   `HOME`, `USER`, `LOGNAME`, or a certificate variable under
   [SECRET](#secret), or a name that the harness reads for sign-in, because only
   [`AUTH`](#auth) signs the harness in.
+- An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, and its value
+  replaces `ap`'s.
 - A name the harness reads only to reach a model through another provider,
   such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
   `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it
@@ -5319,10 +5326,6 @@ The only channel for `antigravity` is `latest`.
   Antigravity writes `<plugin>` there with a `_` for each character of the
   plugin's name but an ASCII letter or digit, `_`, and `-`, so the server `x`
   of a plugin `a.b` is `a_b_x`.
-- A plugin rendered for Antigravity, or read from Antigravity's manifest,
-  whose name can't be the name of a folder, such as `..`, is an error that
-  names it, because Antigravity keeps each plugin in a folder named after
-  it.
 - In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json`
   gets the `version` that the plugin's manifest sets, when it is text.
 - In a plugin rendered for Antigravity, each subagent's file goes directly

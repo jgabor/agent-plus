@@ -865,7 +865,7 @@ fn app_server(scratch: &Scratch, name: &str, mode: Mode, requests: &[(&str, &str
         .collect()
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[test]
 fn codex_lists_the_skill_and_the_mcp_server_it_was_given() {

@@ -6280,6 +6280,8 @@ fn a_local_repo_outside_the_context_is_a_grant() {
 /// reads an object or a pack index past them, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_local_repo_with_an_object_or_a_pack_index_larger_than_512_mib_fails() {
@@ -6340,6 +6342,8 @@ fn a_local_repo_that_takes_more_than_1_tib_to_read_fails() {
 /// `ap build` stops when the clone would take 4 GiB, within a fixed memory,
 /// and the CPU limit only stops a hang.
 // spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -6419,6 +6423,8 @@ fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
 /// before it inflates it, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
@@ -6450,6 +6456,9 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
@@ -6842,7 +6851,7 @@ fn every_skill_under_a_source_installs_and_names_limit_them() {
     assert_eq!(skill_names(&picked, CLAUDE_SKILLS), ["pdf"]);
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
 #[test]
 fn the_adapter_writes_skills_to_the_harness_skills_directory() {
     for (harness, skills) in [
@@ -6923,7 +6932,7 @@ fn a_skill_layer_is_a_hit_until_a_file_in_it_changes() {
     );
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format.
 #[test]
 fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     let scratch = Scratch::new("skill-bad");
@@ -7413,7 +7422,7 @@ fn skill_at_root(scratch: &Scratch) -> Remote {
 /// entries from a few small objects. `ap build` stops when finding the
 /// skills would read 4 GiB, within a fixed memory and time.
 // spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
-// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than that of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -7533,7 +7542,6 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// fails before it reads any `SKILL.md`, and with two of them named, it
 /// installs those two. A name that none has fails as it would with fewer.
 /// Under Codex, the 256 skills inside `s001` are skills of their own too.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(SKILL): `ap build` fails, with an error that names the source, when it would install more than 256 skills from a remote `SKILL`.
 // spec(SKILL under Codex): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
@@ -9385,7 +9393,8 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(Build): `ap build --strict` turns warnings into errors.
-// spec(PLUGIN): A plugin rendered from another format keeps its other files, such as a script that a server or a hook runs, but no file or folder that the harness would read a component from, because the components that `ap` renders take their place.
+// spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 #[test]
 fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     let scratch = Scratch::new("plugin-to-codex");
@@ -9476,7 +9485,7 @@ fn plugin_hooks(dir: &Path, events: &[&str]) {
 }
 
 // spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
-// spec(PLUGIN): A plugin rendered from another format keeps its other files, such as a script that a server or a hook runs, but no file or folder that the harness would read a component from, because the components that `ap` renders take their place.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 #[test]
 fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
@@ -9747,7 +9756,8 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(Build): `ap build --strict` turns warnings into errors.
-// spec(PLUGIN): A plugin rendered from another format keeps its other files, such as a script that a server or a hook runs, but no file or folder that the harness would read a component from, because the components that `ap` renders take their place.
+// spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 // spec(PLUGIN across harnesses): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
 // spec(PLUGIN across harnesses): A hook's command from a plugin read from `.codex-plugin/plugin.json` runs under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex runs it.
 // spec(PLUGIN across harnesses): `ap` writes only the `export` before it, and no `cd`, because Codex doesn't run a hook in the plugin's folder.
@@ -11769,7 +11779,7 @@ fn two_servers_that_antigravity_writes_by_one_name_fail() {
     }
 }
 
-// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
+// spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
 #[test]
 fn a_plugin_whose_name_cant_be_a_folder_s_fails_under_antigravity() {
     let scratch = Scratch::new("plugin-antigravity-name");
@@ -13388,7 +13398,7 @@ fn plugin_at_root(scratch: &Scratch) -> Remote {
 /// 62, and so on, four deep: about 15 million entries from a few small
 /// objects. The CPU limit only stops a hang.
 // spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
-// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than that of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -13438,7 +13448,7 @@ fn a_remote_source_that_would_take_more_than_4_gib_fails_within_a_bound() {
 /// to look for the skills that Codex finds in a plugin with a hook, and counts
 /// their paths first.
 // spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
-// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than that of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
@@ -13583,7 +13593,6 @@ fn a_remote_source_with_an_object_or_a_pack_index_larger_than_512_mib_fails_befo
 /// The plugin has 65 commands that are one file of 1 MiB, of which `ap
 /// build` reads 256 KiB for each, and so 16 MiB for 64 of them. Then it has
 /// one skill of 17 MiB.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(PLUGIN): `ap build` also fails, with an error that names the source, when a remote `PLUGIN`'s plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too.
 #[test]
 fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {

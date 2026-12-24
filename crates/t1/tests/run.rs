@@ -682,6 +682,23 @@ fn codex_starts_with_the_codex_home_its_adapter_sets() {
     );
 }
 
+// spec(ENV): An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, and its value replaces `ap`'s.
+#[test]
+fn env_and_a_secret_replace_the_path_and_the_browser_that_ap_sets() {
+    let scratch = scratch("own-path");
+    let path = "/opt/bin:/usr/local/bin:/usr/bin:/bin";
+    scratch.build(
+        "own",
+        &fake(&format!("ENV PATH {path}\nSECRET BROWSER visible\n")),
+    );
+    let mut command = scratch.command(&["run", "own", "-p", PROMPT]);
+    let output = command.env("BROWSER", "/opt/browser").output().unwrap();
+    assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(seen(&report, "PATH"), path, "{report}");
+    assert_eq!(seen(&report, "BROWSER"), "/opt/browser", "{report}");
+}
+
 // The adapter's directories in the home are in a layer, which root owns. The
 // harness keeps its own state beside its configuration, so it needs to write
 // there.

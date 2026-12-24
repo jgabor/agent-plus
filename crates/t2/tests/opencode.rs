@@ -1224,7 +1224,7 @@ fn lists_servers(
     assert_eq!(names, expected, "{found:?}");
 }
 
-// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
 // spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.

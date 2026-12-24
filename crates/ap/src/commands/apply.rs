@@ -8,7 +8,7 @@
 //! lands, so one that fails keeps everything pending.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io;
 
 use ap::output;
 use ap::pending::{self, Share};
@@ -95,11 +95,7 @@ fn apply(name: &str) -> Result<u8, String> {
     if let Some(line) = pending::ignored_line(ignored) {
         out.extend(line.bytes());
     }
-    let mut stdout = output::stdout().lock();
-    match stdout.write_all(&out).and_then(|()| stdout.flush()) {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => return Err(error.to_string()),
-        _ => {}
-    }
+    output::write(&out)?;
     if let Some(error) = error {
         return Err(error);
     }

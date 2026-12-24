@@ -84,7 +84,7 @@ line.
 | Status | When |
 |---|---|
 | 0 | It did what you asked |
-| 1 | `show` or `rm` named a secret that has no command, or `set` had no `--command`. It says so on standard error |
+| 1 | `show` or `rm` named a secret that has no command, `set` had no `--command`, or `ap` can't write what you asked for. It says so on standard error |
 
 ## Examples
 

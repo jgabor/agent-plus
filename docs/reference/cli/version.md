@@ -23,6 +23,7 @@ ap --version
 | Status | When |
 |---|---|
 | 0 | It printed the version |
+| 1 | It couldn't write the version. It says so on standard error |
 
 ## Examples
 

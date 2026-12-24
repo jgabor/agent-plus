@@ -3,7 +3,7 @@
 //! asks the run. [`ap::pending`] says how it reads each share.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 
 use ap::filter::Filter;
@@ -63,12 +63,7 @@ fn diff(name: &str) -> Result<(), String> {
     if let Some(line) = pending::ignored_line(ignored) {
         out.extend(line.bytes());
     }
-    let out = filter(&out);
-    let mut stdout = output::stdout().lock();
-    match stdout.write_all(&out).and_then(|()| stdout.flush()) {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
-        _ => Ok(()),
-    }
+    output::write(filter(&out))
 }
 
 /// The store's root, and the run that `name` means: an agent's single run

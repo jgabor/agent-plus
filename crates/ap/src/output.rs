@@ -17,7 +17,7 @@
 )]
 
 use std::fmt::{self, Display};
-use std::io;
+use std::io::{self, Write};
 
 /// `value`, which a source, an agent, or a remote chose, as a message shows
 /// it: with each control character, bidirectional control, and whitespace
@@ -44,6 +44,19 @@ pub fn print(text: impl Display) {
 /// Writes `text` and a newline to standard output, as `println!` does.
 pub fn println(text: impl Display) {
     println!("{text}");
+}
+
+/// Writes `bytes` to standard output, or says why it can't. A reader that
+/// went away, as `head` does once it has its lines, has nothing more to see,
+/// so that is no failure. What it writes shows as it is, as with [`stdout`].
+pub fn write(bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    let mut stdout = stdout().lock();
+    match (stdout.write_all(bytes.as_ref())).and_then(|()| stdout.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("can't write to standard output: {error}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Writes `text` and a newline to standard error, as `eprintln!` does.

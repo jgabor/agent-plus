@@ -124,7 +124,10 @@ fn main() -> ExitCode {
         return ExitCode::from(commands::run::session(&args));
     }
     if args.len() == 1 && args[0] == "--version" {
-        output::println(ap::VERSION);
+        if let Err(error) = output::write(format!("{}\n", ap::VERSION)) {
+            output::eprintln(format_args!("ap: {error}"));
+            return ExitCode::FAILURE;
+        }
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|command| command == "init")

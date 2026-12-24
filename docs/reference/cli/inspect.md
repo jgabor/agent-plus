@@ -83,7 +83,7 @@ destination that `ap inspect` can't read.
 |---|---|
 | 0 | It showed the agent. With `--network`, the agent may reach the destination |
 | 1 | With `--network`, the agent may not reach the destination |
-| 125 | With `--network`, the agent doesn't exist, or has no approved grants. It says so on standard error |
+| 125 | With `--network`, the agent doesn't exist, has no approved grants, or `ap` can't write the answer. It says so on standard error |
 | other than 0 | Without `--network`, it couldn't show the agent, such as when it doesn't exist |
 
 ## Examples

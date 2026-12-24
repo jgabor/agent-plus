@@ -2537,6 +2537,14 @@ mod tests {
         an_attach_between("\x1b[5;10r\x1b[?6h\x1bcnew", "\x1b[24;1H\nmore");
     }
 
+    /// The model keeps 32 parameters of a sequence, and uses them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_a_color_that_has_more_parameters_than_fit() {
+        let drawn = drawn_after(&format!("\x1b[{}31mred", "31;".repeat(40)));
+        assert!(drawn.contains("\x1b[31mred"), "{drawn:?}");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_new_size_ends_the_scroll_region_that_an_attach_gets() {
@@ -2550,6 +2558,39 @@ mod tests {
         let drawn = String::from_utf8(execs.drawn()).unwrap();
         assert!(!drawn.contains("\x1b[5;10r"), "{drawn:?}");
         assert!(drawn.contains("\x1b[9;4H"), "{drawn:?}");
+    }
+
+    /// More rows bring back those that had scrolled off, so what was drawn
+    /// moves down, and a cursor that was saved there moves with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_size_moves_the_saved_cursor_that_an_attach_gets() {
+        let last = |sizes: &[u16], before: &str, after: &str| {
+            let (keys, _harness) = UnixStream::pair().unwrap();
+            let (execs, _run) = execs_with(Some(keys));
+            execs.show(false, "line\r\n".repeat(50).as_bytes());
+            execs.show(false, format!("prompt{before}").as_bytes());
+            for &rows in sizes {
+                execs.resize(Size { rows, ..SIZE }).unwrap();
+            }
+            let drawn = String::from_utf8(execs.drawn()).unwrap();
+            let rows = sizes.last().copied().unwrap_or(SIZE.rows);
+            let mut terminal = avt::Terminal::new(SIZE.columns.into(), rows.into()).unwrap();
+            terminal.feed(&drawn);
+            terminal.feed(after);
+            let lines = terminal.screen().visible_rows();
+            lines.map(|line| line.text()).last().unwrap()
+        };
+        for (before, after) in [
+            ("\x1b[?1049h", "\x1b[?1049lnext"),
+            ("\x1b[?1049h\x1b[?1049l", "\x1b8next"),
+            ("\x1b7\r", "\x1b8next"),
+        ] {
+            for sizes in [&[][..], &[30], &[10], &[10, 30]] {
+                let last = last(sizes, before, after);
+                assert_eq!(last.trim_end(), "promptnext", "{before:?} {sizes:?}");
+            }
+        }
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.

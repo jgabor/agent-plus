@@ -67,11 +67,23 @@ impl Terminal {
         self.state.flush();
     }
 
-    /// Takes a new size, which ends the scroll region.
+    /// Takes a new size, which ends the scroll region. Rows that scroll off
+    /// the top, or back, move a screen's saved cursor as they do its own.
     pub fn set_size(&mut self, rows: NonZeroU16, columns: NonZeroU16) {
-        if self.state.model.screen().size() != (rows, columns) {
-            self.state.region = None;
-            self.state.model.set_size(rows, columns);
+        let state = &mut self.state;
+        if state.model.screen().size() == (rows, columns) {
+            return;
+        }
+        let before = [0, 1].map(|index| state.screen(index).cursor_position().0);
+        state.region = None;
+        state.model.set_size(rows, columns);
+        for (index, before) in before.into_iter().enumerate() {
+            let after = state.screen(index).cursor_position().0;
+            if let Some(saved) = &mut state.saved[index] {
+                let row = saved.row.saturating_add(after).saturating_sub(before);
+                saved.row = row.min(rows.get() - 1);
+                saved.column = saved.column.min(columns.get() - 1);
+            }
         }
     }
 
@@ -212,9 +224,17 @@ impl State {
         }
     }
 
+    /// The normal or the alternate screen, once `model` has read everything.
+    fn screen(&self, index: usize) -> vt100::Screen {
+        let mut model = vt100::Parser::default();
+        *model.screen_mut() = self.model.screen().clone();
+        model.process(["\x1b[?47l", "\x1b[?47h"][index].as_bytes());
+        model.screen().clone()
+    }
+
     /// Whether the alternate screen holds something while the normal one is
-    /// in use. What 1049 showed doesn't count, because switching to it again
-    /// clears it.
+    /// in use. What was shown after 1049 doesn't count, because a harness
+    /// that uses it comes back with it, which clears that screen.
     fn keeps_alternate(&self) -> bool {
         self.entered != 1049 || self.saved[1].is_some() || self.flags[1] != [0]
     }
@@ -224,10 +244,7 @@ impl State {
     /// Returns whether it saved a cursor, which leaves the terminal's own
     /// where that one is.
     fn draw(&self, out: &mut String, index: usize) -> bool {
-        let mut model = vt100::Parser::default();
-        *model.screen_mut() = self.model.screen().clone();
-        model.process(["\x1b[?47l", "\x1b[?47h"][index].as_bytes());
-        let screen = model.screen();
+        let screen = &self.screen(index);
         let contents = screen.contents_formatted();
         out.push_str(&contents);
         push_flags(out, &self.flags[index]);
@@ -396,9 +413,8 @@ impl Perform for State {
         }
     }
 
-    fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, last: u8) {
+    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, last: u8) {
         match (intermediates, last) {
-            _ if ignore => {}
             ([], b'7') => self.save_cursor(),
             ([], b'8') => self.restore_cursor(),
             ([], b'c') => {
@@ -412,11 +428,12 @@ impl Perform for State {
         }
     }
 
-    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, last: char) {
+    /// `_ignore` says that some of the sequence didn't fit. The parameters
+    /// that did still count, as in `vt100`.
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
         match (intermediates, last) {
-            _ if ignore => {}
             (b"?", 'h' | 'l') => {
                 for mode in params {
                     self.set_mode(mode, last == 'h');

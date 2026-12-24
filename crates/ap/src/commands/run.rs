@@ -1657,13 +1657,19 @@ fn is_leave(sequence: &[u8]) -> bool {
         ["27", modifiers, key, ""] if sequence.ends_with('~') => (key, modifiers),
         _ => return false,
     };
-    // The key's other forms can follow it, and what happened to it follows
-    // the modifiers, where 3 is its release.
-    let key = key.split(':').next();
+    // The key's other forms can follow it, and the last is the US layout's
+    // key. It counts for a letter that isn't ASCII, as `Ctrl` with it does in
+    // the form without a sequence. What happened to the key follows the
+    // modifiers, where 3 is its release.
+    let mut keys = key.split(':').map(|key| key.parse::<u32>().ok());
+    let key = match (keys.next().flatten(), keys.nth(1).flatten()) {
+        (Some(0x80..), Some(us)) => Some(us),
+        (key, _) => key,
+    };
     let (modifiers, event) = modifiers.split_once(':').unwrap_or((modifiers, "1"));
     let modifiers = modifiers.parse::<u16>().ok();
     let held = modifiers.and_then(|modifiers| modifiers.checked_sub(1));
-    key == Some("93") && held.is_some_and(|held| held & !LOCKS == CTRL) && event != "3"
+    key == Some(93) && held.is_some_and(|held| held & !LOCKS == CTRL) && event != "3"
 }
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
@@ -3763,6 +3769,7 @@ mod tests {
 
     use super::*;
 
+    // spec(ap attach): Once the harness has turned on the kitty keyboard protocol, a `Ctrl-]` key that types a letter that isn't ASCII, as on a Russian layout, ends `ap attach` only if the harness has also asked for alternate keys.
     #[test]
     fn ctrl_close_bracket_is_found_in_each_form_that_a_terminal_sends() {
         let find = |typed: &str| Leaving::default().find(typed.as_bytes());
@@ -3773,6 +3780,9 @@ mod tests {
             "\x1b[93;5:1u",
             "\x1b[93;5:2u",
             "\x1b[93:125:93;5:1;29u",
+            // On a Russian layout.
+            "\x1b[1098::93;5u",
+            "\x1b[1098:1066:93;5:1u",
             // With Caps Lock, Num Lock, and both.
             "\x1b[93;69u",
             "\x1b[93;133u",
@@ -3795,6 +3805,10 @@ mod tests {
             "\x1b[27;5;91~",
             "\x1b[27;5;93u",
             "\x1b[93;0u",
+            // `Ctrl-+` on a German layout.
+            "\x1b[43::93;5u",
+            // On a Russian layout, but it doesn't say where the key is.
+            "\x1b[1098;5u",
             "\x1bO93;5u",
         ] {
             assert_eq!(find(other), None, "{other:?}");

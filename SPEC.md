@@ -3194,7 +3194,8 @@ Every `SEAL` is a [grant](#grants).
   that age reads, such as `aes256-ctr`, the default of `ssh-keygen`. An
   `ssh-rsa` one also works in an unencrypted `PEM` file. For a PKCS#8 file, an
   encrypted `ssh-rsa` `PEM` one, or another cipher, the error says instead that
-  `ssh-keygen -p` rewrites the file.
+  `ssh-keygen -p` rewrites the file. No error shows a private key's secret
+  bytes.
 - The layer is keyed by the ciphertext, never by the plaintext.
 - A rebuild reuses the stored ciphertext while the value and the recipients
   are unchanged, checked against a keyed hash that `ap` keeps on the host,

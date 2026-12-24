@@ -158,13 +158,15 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
-/// One bit of the length of the kind is wrong in each. `age` then calls the
+/// The length of the kind is wrong in each. When it is too long, `age` calls the
 /// kind and what follows it, which is most of the secret key, a kind of key.
+// spec(SEAL): No error shows a private key's secret bytes.
 #[test]
 fn the_error_for_a_damaged_private_key_shows_no_part_of_it() {
     for (name, length, damaged) in [
         ("ed25519", "\nKQAAAAtz", "\nKQAAAEtz"),
         ("rsa", "+QAAAAdz", "+QAAAgdz"),
+        ("rsa", "+QAAAAdz", "+QAAAABz"),
     ] {
         let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
         assert_eq!(file.matches(length).count(), 1, "{name}");

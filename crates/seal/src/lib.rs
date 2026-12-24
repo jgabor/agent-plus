@@ -89,7 +89,8 @@ impl From<ParseRecipientKeyError> for BadKey {
             // age says this of a damaged key too, whose kind can be one that
             // works, or can run on into the secret key.
             ParseRecipientKeyError::Unsupported(kind)
-                if kind.bytes().all(|byte| byte.is_ascii_graphic())
+                if !kind.is_empty()
+                    && kind.bytes().all(|byte| byte.is_ascii_graphic())
                     && !["ssh-ed25519", "ssh-rsa"].contains(&&*kind) =>
             {
                 BadKey::Kind(kind)

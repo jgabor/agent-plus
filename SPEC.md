@@ -16,32 +16,10 @@ This page describes the instructions you can use in an Agentfile.
 
 The Agentfile supports the following instructions:
 
-| Instruction | Phase | Repeatable | Description |
-|---|---|---|---|
-| [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
-| [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
-| [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
-| [`PROMPT`](#prompt) | build | no | Embed the prompt for repeated or scheduled runs. Makes runs headless. |
-| [`MODEL`](#model) | build | no | Set the model. |
-| [`EFFORT`](#effort) | build | no | Set the reasoning effort. |
-| [`MODE`](#mode) | build | no | Set how much the harness does without asking. |
-| [`ADD`](#add) | build | yes | Copy host files into the image. |
-| [`REPO`](#repo) | build | yes | Clone a git repository into the image. |
-| [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
-| [`SKILL`](#skill) | build | yes | Install Agent Skills. |
-| [`MCP`](#mcp) | build | yes | Register MCP servers. |
-| [`COMPRESSION`](#compression) | build | no | Set the zstd level for this Agentfile's layers. |
-| [`ENV`](#env) | run | yes | Set environment variables the agent can read. |
-| [`SECRET`](#secret) | run | yes | Provide a credential the agent can use without reading it. |
-| [`SEAL`](#seal) | build | yes | Encrypt a credential into the image, for handing a working agent to someone. |
-| [`AUTH`](#auth) | run | no | Choose how the harness signs in. |
-| [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
-| [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
-| [`PERSIST`](#persist) | run | yes | Name the state that survives between runs. |
-| [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
-| [`PORT`](#port) | run | yes | Forward a guest port to the host. |
-| [`NETWORK`](#network) | run | yes | Allow or deny network destinations. |
-| [`POLICY`](#policy) | run | yes | Choose which other agents this agent may call. |
+| Phase | At most once | Can repeat |
+|---|---|---|
+| Build | [`AGENT`](#agent), [`OS`](#os), [`PROMPT`](#prompt), [`MODEL`](#model), [`EFFORT`](#effort), [`MODE`](#mode), [`COMPRESSION`](#compression) | [`SYSTEM`](#system), [`ADD`](#add), [`REPO`](#repo), [`PLUGIN`](#plugin), [`SKILL`](#skill), [`MCP`](#mcp), [`SEAL`](#seal) |
+| Run | [`AUTH`](#auth), [`WORKDIR`](#workdir) | [`ENV`](#env), [`SECRET`](#secret), [`SHARE`](#share), [`PERSIST`](#persist), [`PERMISSIONS`](#permissions), [`PORT`](#port), [`NETWORK`](#network), [`POLICY`](#policy) |
 
 Every instruction has a phase:
 
@@ -68,15 +46,13 @@ INSTRUCTION arguments
 
 - Instructions are case-insensitive. <!-- waived: advice -->By convention they
   are uppercase.
-- Each instruction occupies one line. Text values may continue in a fenced
-  block (see [Text values](#text-values)).
-- A line whose first non-whitespace character is `#` is a comment. There are
-  no trailing comments: a `#` anywhere else is part of the argument, because
-  prompts, URLs, and paths contain `#`.
+- Each instruction occupies one line, unless its text is in a fenced block
+  (see [Text values](#text-values)). <!-- waived: advice -->Use a fenced block
+  for long text, or repeat the instruction.
+- Outside fenced blocks, a `#` starts a comment only as the first
+  non-whitespace character of a line, because prompts, URLs, and paths
+  contain `#`.
 - Blank lines are ignored outside fenced blocks.
-- There is no line continuation. <!-- waived: advice -->Use a fenced block for
-  long text, or repeat the instruction.
-- `AGENT` must be the first instruction, and it appears exactly once.
 - Unknown instructions, and a non-repeatable instruction that appears twice,
   are errors.
 - Apart from `AGENT`, which comes first, instruction order matters only for
@@ -85,17 +61,18 @@ INSTRUCTION arguments
 ### Arguments
 
 Arguments are separated by whitespace. Double quotes group characters into
-one argument. Inside quotes, `\"` is a quote and `\\` is a backslash. The
-values of `SYSTEM`, `PROMPT`, and `ENV` follow their own rule (see
-[Text values](#text-values)).
+one argument. Inside quotes, `\"` is a quote and `\\` is a
+backslash. <!-- waived: pointer -->The values of `SYSTEM`, `PROMPT`, and `ENV`
+follow their own rule (see [Text values](#text-values)).
 
 ```
 SHARE "./My Notes"
 ```
 
-An Agentfile has no flags. An unquoted argument that starts with `--` is an
-error, which keeps flags available to later versions.
+An unquoted argument that starts with `--` is an error, which keeps flags
+available to later versions.
 
+<!-- waived: intro -->
 A few instructions end in an optional word that sets a mode.
 
 ```
@@ -104,11 +81,13 @@ REPO jgabor/agent-plus history
 SECRET AWS_SECRET_ACCESS_KEY visible
 ```
 
-The word is matched exactly and must be the last argument. To use one of
-these words as a destination, write it as a path, such as `./rw`.
+The word is matched exactly and must be the last
+argument. <!-- waived: advice -->To use one of these words as a destination,
+write it as a path, such as `./rw`.
 
 ### Text values
 
+<!-- waived: intro -->
 `SYSTEM` and `PROMPT` take text in one of three forms.
 
 **Single-line text.** If the rest of the line is exactly one quoted string,
@@ -122,15 +101,15 @@ SYSTEM "Be concise."
 SYSTEM Say "hello" first.
 ```
 
+<!-- waived: example -->
 The values are `You are a careful reviewer.`, `Be concise.`, and
 `Say "hello" first.` In the third line, the rest of the line is not one
 quoted string, so the quotes are kept.
 
-**Bare path.** A value that is one argument and starts with an unquoted
-`./`, `../`, `/`, or `~/` is a path. The file is read at build time on the
-host and its content is captured into the image. A missing file is an
-error, never silently treated as text. Quote the whole value to use it as
-text.
+**Bare path.** A value that is one [argument](#arguments) and starts with an
+unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is
+the text. A missing file is an error, never silently treated as
+text. <!-- waived: advice -->Quote the whole value to use it as text.
 
 ```
 SYSTEM ./prompts/system.md
@@ -138,11 +117,11 @@ PROMPT "/review"
 ```
 
 <!-- waived: example -->
-Here `/review` is a slash command, so it is quoted. Unquoted, `ap build`
-would look for a file named `/review` and fail.
+Here `/review` is a slash command, so it is quoted.
 
+<!-- waived: example -->
 A path with spaces stays one argument if you quote only the part that has
-them. `ap` removes those quotes.
+them.
 
 ```
 SYSTEM ./"My Prompts"/system.md
@@ -165,15 +144,13 @@ Fence rules:
 - The opening fence is either the line directly after the instruction, or
   the instruction's entire argument (`SYSTEM ``` `). After a bare `SYSTEM`
   or `PROMPT`, the very next line must be the opening fence, starting in the
-  first column. A blank line or an indented fence in between is an error.
-- Text followed by backticks on the instruction line is single-line text,
-  not a fence. `ap fmt` rewrites the end-of-line form to the next-line form.
+  first column. `ap fmt` rewrites the end-of-line form to the next-line form.
 - An opening fence is three or more backticks, optionally followed by an
   info string. The info string is ignored, so ` ```markdown ` works.
 - The block ends at the first line that starts in the first column and
   holds only backticks, at least as many as the opening fence, optionally
-  followed by whitespace. To put a code block inside the text, open with
-  four backticks.
+  followed by whitespace. <!-- waived: advice -->To put a code block inside
+  the text, open with four backticks.
 
   `````
   SYSTEM
@@ -186,16 +163,14 @@ Fence rules:
   ````
   `````
 
-- Content lines are kept verbatim, including indentation. Lines starting
-  with `#` are content, not comments, and `$` is never expanded.
-- The value is the lines between the fences, joined with newlines and
-  ending with a newline.
+- The value is the lines between the fences, verbatim, joined with newlines
+  and ending with a newline.
 - An empty block and an unclosed fence are errors.
 
 ### Paths
 
-Host paths appear in text paths, `ADD`, `SHARE`, and local sources. They
-resolve like this:
+The host paths in text paths, `ADD`, `SHARE`, and local sources resolve like
+this:
 
 - A relative path resolves against the directory that contains the
   Agentfile. <!-- waived: term -->That directory is the build context. If the
@@ -205,7 +180,6 @@ resolve like this:
   Agentfile, they show the path of the file it links to. A link is an error
   unless the `Agentfile` in that directory leads to the same file.
 - `~/` is your home directory on the host.
-- Absolute paths are used as-is.
 - Before any check, host paths are canonicalized: `.` and `..` are resolved
   and symlinks are followed, including a symlink you name directly. A
   symlink inside the build context that points outside it counts as
@@ -216,16 +190,14 @@ resolve like this:
   handle. If a symlink was swapped in after the check, the build or run
   fails instead of following it.
 
-Guest paths appear as destinations. `~/` and relative guest paths resolve
-under `/home/agent`, the agent's home directory. Guest paths are normalized
-before any check.
+`~/` and relative guest paths resolve under `/home/agent`, the agent's home
+directory. Guest paths are normalized before any check.
 
 When `ADD` or `SHARE` has no destination, the guest path follows one
 **mirror rule**.
 
 | Host path | Guest path |
 |---|---|
-| `./data` | `~/data` |
 | `./fixtures/db.sqlite` | `~/fixtures/db.sqlite` |
 | `.` | `~/<name of the Agentfile's directory>` |
 | `~/notes` | `~/notes` |
@@ -235,18 +207,16 @@ When `ADD` or `SHARE` has no destination, the guest path follows one
 Destination rules:
 
 - Two destinations where one equals or contains the other are an error,
-  whichever instructions they come from. For example, `ADD ./git`
-  collides with `REPO`'s `~/git/<name>`.
-- These guest paths are reserved. A destination that equals, contains, or
-  is inside one of them is an error.
+  whichever instructions they come from. <!-- waived: example -->For example,
+  `ADD ./git` collides with `REPO`'s `~/git/<name>`.
+- A destination that equals, contains, or is inside one of these reserved
+  guest paths is an error.
   - System directories: `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`, `/proc`,
     `/run`, `/sbin`, `/sys`, `/usr`
   - Harness configuration directories, such as `~/.claude` and
     `~/.codex`. <!-- waived: pointer -->Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`,
-    and `PERSIST` instead.
-  - The directories of OpenCode's configuration and data: `~/.config/opencode`
-    and `~/.local/share/opencode`
-  - The directory of Antigravity's sign-in scope: `~/.config/antigravity`
+    and `PERSIST` instead. <!-- waived: pointer -->[Harnesses](#harnesses)
+    says which other directories of a harness are reserved.
   - The directory of the data that `MCP` and `PLUGIN` servers keep:
     `~/.local/share/ap`
 
@@ -259,11 +229,9 @@ from the host environment of the `ap` process that starts the run (see
 - `${NAME:-default}` uses `default` when `NAME` is unset or empty.
 - An unset variable without a default makes the run fail, and the error
   names the variable.
-- Quotes don't stop expansion. In `ENV GREETING "Hello, $USER"`, `$USER`
-  expands.
+- Quotes don't stop expansion. <!-- waived: example -->In
+  `ENV GREETING "Hello, $USER"`, `$USER` expands.
 - `\$` is a literal dollar sign.
-
-Everywhere else, `$` is literal.
 
 ### Sources
 
@@ -5200,6 +5168,10 @@ provider, not their hosts.
 | `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
 | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
 
+`~/.config/opencode` and `~/.local/share/opencode`, the directories of
+OpenCode's configuration and data, are reserved under every harness (see
+[Paths](#paths)).
+
 ### Antigravity
 
 #### Run under Antigravity
@@ -5476,6 +5448,9 @@ manifests (`www.gstatic.com`), and profile avatars
 |---|---|
 | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
+
+`~/.config/antigravity`, the directory of Antigravity's sign-in scope, is
+reserved under every harness (see [Paths](#paths)).
 
 #### Agents calling agents under Antigravity
 

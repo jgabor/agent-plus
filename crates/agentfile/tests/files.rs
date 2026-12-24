@@ -76,7 +76,7 @@ fn a_quoted_share_path_keeps_its_spaces() {
     );
 }
 
-// spec(Arguments): A few instructions end in an optional word that sets a mode.
+// spec(Arguments): The word is matched exactly and must be the last argument.
 #[test]
 fn share_repo_and_secret_end_in_an_optional_mode_word() {
     let instructions = parse(
@@ -126,7 +126,6 @@ fn a_share_mode_word_must_be_the_last_argument() {
     }
 }
 
-// spec(Arguments): A few instructions end in an optional word that sets a mode.
 #[test]
 fn a_mode_word_alone_is_the_source() {
     assert_eq!(
@@ -138,7 +137,7 @@ fn a_mode_word_alone_is_the_source() {
     );
 }
 
-// spec(Arguments): To use one of these words as a destination, write it as a path, such as `./rw`.
+// spec(Arguments): The word is matched exactly and must be the last argument.
 #[test]
 fn a_mode_word_written_as_a_path_is_a_destination() {
     let instructions = parse(

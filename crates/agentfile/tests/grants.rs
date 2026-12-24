@@ -59,7 +59,6 @@ fn errors_of(text: &str) -> Vec<Error> {
 }
 
 // spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
-// spec(Paths): Host paths appear in text paths, `ADD`, `SHARE`, and local sources.
 #[test]
 fn host_paths_outside_the_context_are_grants() {
     let grants = grants_of(

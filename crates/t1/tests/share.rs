@@ -112,7 +112,6 @@ fn stop(scratch: &Scratch, run: Started, name: &str) {
 // spec(SHARE): | `ro` | Fail with a read-only error | Unchanged |
 // spec(SHARE): Edits still work through copy-on-write and `ap apply`.
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
-// spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
 // spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
 #[test]
 fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
@@ -229,7 +228,6 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
 // spec(Run): **Working directory.** The harness starts in the first of these that applies.
 // spec(Run): the [`WORKDIR`](#workdir)
 // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
-// spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
 // spec(WORKDIR): `WORKDIR` sets where the harness starts.
 // spec(WORKDIR): You need `WORKDIR` only to start somewhere other than the default: an Agentfile with one directory `SHARE` or `REPO` starts in it, and any other starts in `/home/agent` (see [Run](#run)).
 // spec(WORKDIR): `<path>` is a guest path (see [Paths](#paths)).
@@ -488,7 +486,6 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 // spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
 // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
 // spec(PERMISSIONS): Use `~/` or `/` for anything else.
-// spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     let scratch = scratch("permissions");

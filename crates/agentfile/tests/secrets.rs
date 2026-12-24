@@ -210,7 +210,6 @@ fn a_dollar_sign_that_starts_no_name_is_literal() {
 }
 
 // spec(Variables): Quotes don't stop expansion.
-// spec(Variables): In `ENV GREETING "Hello, $USER"`, `$USER` expands.
 #[test]
 fn quotes_do_not_stop_variables() {
     assert_eq!(
@@ -241,7 +240,7 @@ fn a_bad_variable_is_an_error() {
     }
 }
 
-// spec(Variables): Everywhere else, `$` is literal.
+// spec(Variables): `$NAME` and `${NAME}` expand only in `ENV` values.
 #[test]
 fn a_dollar_sign_outside_env_is_literal() {
     let instructions =

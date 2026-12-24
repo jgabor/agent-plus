@@ -45,7 +45,7 @@ pub use batch::JOINING;
 /// The one status that `main` requires.
 pub const GATE: &str = "xtask/gate";
 pub const MAIN: &str = "refs/remotes/origin/main";
-const TIMEOUT_SECONDS: u64 = 30 * 60;
+const TIMEOUT_SECONDS: u64 = 45 * 60;
 /// Replaces the timeout, so that a test doesn't wait for it.
 const TIMEOUT_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
 /// Names a directory holding `tick` and `ack` FIFOs whose lines of seconds
@@ -1476,7 +1476,7 @@ fn supervised(
 }
 
 /// The merge timeout.
-fn timeout_seconds() -> u64 {
+pub fn timeout_seconds() -> u64 {
     env::var(TIMEOUT_OVERRIDE)
         .ok()
         .and_then(|value| value.parse().ok())
@@ -3816,8 +3816,8 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, Early, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, fetch, fetch_main,
-        keep_target, left_after, long, run_timeout, spent_on, with_score,
+        Clock, Early, GOING, LOCK_WAITS, SLOT, TIMEOUT_SECONDS, TREE_PATH, TimeoutEvent, WAITING,
+        fetch, fetch_main, keep_target, left_after, long, run_timeout, spent_on, with_score,
     };
     use crate::base::{MAIN, git_text};
     use crate::lock::Wait;

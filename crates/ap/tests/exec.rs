@@ -122,7 +122,7 @@ fn exec_in_terminal(name: &str, size: Size, input: bool, output: bool) -> Exec {
         let mut buffer = [0; 4096];
         while let Ok(1..) = controller.read(&mut buffer) {}
     });
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(child.wait().unwrap().code(), Some(0), "{name}");
     run.join().unwrap()
 }
 

@@ -1513,17 +1513,18 @@ mod tests {
     use super::{
         BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, Standing, UNTESTED,
         acceptance, acceptances, affects_a_budget, approved, budgets_in, covers, joins, judge,
-        over_band, prove, score_rows, unapproved,
+        over_band, prove, proves_with_its_own, score_rows, unapproved,
     };
     use crate::Problem;
     use crate::forge::PullRequest;
     use crate::gate::{Failed, Tested};
     use crate::testrun::Results;
-    use crate::{score, workspace};
+    use crate::{base, score, workspace};
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
+    use std::slice;
 
     const OWNER: &str = "o";
 
@@ -2127,6 +2128,57 @@ mod tests {
         let walked = Some((5, 6));
         assert_eq!(stack.journey_of(0, walked), (3, 4, false));
         assert_eq!(stack.journey_of(1, walked), (5, 6, true));
+    }
+
+    /// What merging a PR accepts when it is an exact revert, under `prepare`,
+    /// of a commit that changed `path`.
+    fn accepted_by_reverting(name: &str, path: &str) -> Vec<String> {
+        let levels: [&[(&str, &str)]; 2] =
+            [&[("harness/budgets.toml", "")], &[(path, "// bad\n")]];
+        let (tree, commits) = stack_of(name, &levels);
+        let git = |args: &[&str]| base::git_text(&tree, args).unwrap().trim().to_string();
+        let main = &commits[1];
+        git(&["update-ref", "refs/remotes/origin/main", main]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "revert",
+            "--no-edit",
+            main,
+        ]);
+        let gated = [git(&["rev-parse", "HEAD"])];
+        let revert = base::is_exact_revert(&tree, main).unwrap();
+        assert!(revert);
+        assert!(!proves_with_its_own(&tree, main, Mode::Prepare).unwrap());
+        let pr = pull_request();
+        let scoring = Scoring {
+            mode: Mode::Prepare,
+            ..merging(&pr, &gated).remove(0)
+        };
+        let stack = Stack::read(&tree, slice::from_ref(&scoring)).unwrap();
+        let score = score::compute(&tree, &Results::of_passing(&[("demo", "one")])).unwrap();
+        let proofs = stack.judge_counts(&tree, &[score], None, false, revert);
+        let Ok(Ok(mut proofs)) = proofs else {
+            panic!("the revert failed its proof");
+        };
+        proofs.remove(0).accepted
+    }
+
+    /// `main`'s xtask is the only one that proves such a revert, so the owner
+    /// reads that before they merge it.
+    #[test]
+    fn a_revert_of_xtask_says_that_its_own_xtask_didnt_prove_it() {
+        let bench = "an exact revert, so it can remove checks, and the bench didn't run";
+        let own = "its own xtask didn't prove it, only `main`'s, because an exact revert can put back an xtask with no `prove` command";
+        let reverted = accepted_by_reverting("revert-xtask", "xtask/src/new.rs");
+        assert_eq!(reverted, [bench, own]);
+        for path in ["xtask/tests/new.rs", "docs.txt"] {
+            assert_eq!(accepted_by_reverting("revert-other", path), [bench]);
+        }
     }
 
     /// Why `prove` refused the stack of `levels` before the gate. Telling the

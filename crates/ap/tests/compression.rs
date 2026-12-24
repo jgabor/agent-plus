@@ -200,7 +200,7 @@ fn changing_back_to_a_level_another_agent_recorded_recompresses_the_layer() {
     assert!(file.starts_with(&store::compress(data, 3)));
 }
 
-// spec(COMPRESSION): A layer that agents at different levels share is kept at the level of the last of them to build it, and a later build leaves it there unless its agent's last build was at another level or didn't have the layer.
+// spec(COMPRESSION): A layer that agents at different levels share is kept at the level of the last of them to build it, and a later build leaves it there if its agent's last build had the layer and was at the same level.
 #[test]
 fn agents_at_different_levels_leave_a_layer_they_share_as_it_is() {
     let scratch = Scratch::new("alternate");

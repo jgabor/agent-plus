@@ -5047,6 +5047,21 @@ ends then, with status 1.
   own, `~/.local/share/ap/plugins/<plugin>`, in place of
   `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`. `ap build` makes that
   directory, empty, in the image, as it does for `MCP`.
+- Under OpenCode, `ap` writes the plugin's directory in the guest in place of
+  `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of
+  `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each
+  skill's `SKILL.md`, because OpenCode gives the model each of them as written,
+  and sets no such variable for a command's shell. Either variable with no
+  braces, such as `$CLAUDE_PLUGIN_ROOT`, stays as written there, as under
+  Claude Code, and so does every variable in a skill's other files.
+- Under OpenCode, a plugin's skill stays in the plugin's directory, and
+  `~/.config/opencode/skills/<plugin>/<skill>` is a symlink to its folder, so a
+  symlink that leaves that folder, such as `scripts -> ../../scripts`, still
+  finds the rest of the plugin. In a skill's `SKILL.md`, a path that starts with
+  `../` and ends with the name of a file or a folder of the plugin, such as
+  `../../scripts/x.sh`, becomes that file's or folder's path in the guest,
+  because OpenCode has the model start from the symlink's path. Any other
+  relative path stays as written, and so does each one in a skill's other files.
 - Under OpenCode, every hook is a component with no equivalent, because
   OpenCode runs no hooks of this kind.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with

@@ -11974,7 +11974,7 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
             "agents/tools/reviewer.md",
             "commands/tools/about.md",
             "commands/tools/hello.md",
-            "skills/tools/lint/SKILL.md",
+            "skills/tools/lint",
         ]
     );
     for (path, expected) in [

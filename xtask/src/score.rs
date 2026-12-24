@@ -274,7 +274,7 @@ fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score,
     let units: HashSet<Sentence> = ordered.iter().cloned().collect();
 
     let mut proven = HashSet::new();
-    let mut proven_off_mac = HashSet::new();
+    let mut off_mac = HashSet::new();
     let mut quoted = HashMap::new();
     // The gate runs T2 only for an adapter change, so a promise that only a
     // T2 check proves would leave the score whenever T2 doesn't run. Before
@@ -343,10 +343,12 @@ fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score,
                     } else if !package.fake && (results.is_none() || passed) {
                         elsewhere.insert(key.clone());
                     }
+                    // A Mac doesn't run each check that Linux does, so there
+                    // one without a pass may still prove its sentence.
+                    if !needs_mac && !package.fake && (passed || on_mac) {
+                        off_mac.insert(key.clone());
+                    }
                     if passed && !package.fake {
-                        if !needs_mac {
-                            proven_off_mac.insert(key.clone());
-                        }
                         proven.insert(key);
                     }
                 } else if units.contains(&key) {
@@ -392,7 +394,7 @@ fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score,
     Ok((
         Score {
             proven: proven.len(),
-            only_mac: proven.len() - proven_off_mac.len(),
+            only_mac: proven.difference(&off_mac).count(),
             promises,
             general,
             quoted,
@@ -883,10 +885,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Which of `names` a check proves on Linux, where no test has a result,
-    /// when the package `demo` has `files`. Each name is a sentence, and the
-    /// test that quotes it.
-    fn proven_on_linux(name: &str, names: &[&str], files: &[(&str, &str)]) -> String {
+    /// Which of `names` a check proves on a Mac or on Linux when no test has a
+    /// result, and the package `demo` has `files`. Each name is a sentence,
+    /// and the test that quotes it.
+    fn proven(on_mac: bool, name: &str, names: &[&str], files: &[(&str, &str)]) -> String {
         let spec: String = names.iter().map(|name| format!("- {name}.\n")).collect();
         let spec = format!("# A\n\n{spec}");
         let mut all = vec![
@@ -898,7 +900,7 @@ mod tests {
         ];
         all.extend_from_slice(files);
         let root = tree(name, &all);
-        let (score, _) = tally(&root, Some(&Results::none()), false).unwrap();
+        let (score, _) = tally(&root, Some(&Results::none()), on_mac).unwrap();
         let _ = fs::remove_dir_all(&root);
         assert_eq!(score.findings, Vec::<String>::new());
         let unproven: Vec<String> = score.unproven.into_iter().map(|(_, text)| text).collect();
@@ -960,7 +962,9 @@ mod tests {
             ("src/host.rs", ""),
             ("tests/file.rs", &file),
         ];
-        assert_eq!(proven_on_linux("mac-only", &names, &files), names.join(" "));
+        assert_eq!(proven(false, "mac-only", &names, &files), names.join(" "));
+        // A Mac runs these checks, so there only a result proves anything.
+        assert_eq!(proven(true, "mac-only", &names, &files), "");
     }
 
     /// Nothing says that any of these passes.
@@ -1035,6 +1039,6 @@ mod tests {
                 "#[path = \"../src/shared.rs\"]\nmod shared;\n",
             ),
         ];
-        assert_eq!(proven_on_linux("not-mac-only", &names, &files), "");
+        assert_eq!(proven(false, "not-mac-only", &names, &files), "");
     }
 }

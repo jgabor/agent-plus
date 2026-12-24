@@ -164,9 +164,11 @@ fn missing_src_fails() { /* ... */ }
   nothing, and neither does one that Linux compiles too and that fails there.
   The gate's `lint-macos` compiles these checks, and the [Mac
   check](#mac-check) runs them each night. A failure there files an issue, and
-  will fail the journey's hosts step. A count taken on a Mac needs them to
-  pass there. When some promises have no other proof, `cargo xtask score` says
-  how many, as `only a Mac proves 2 of them`, or as `only_mac` in its JSON.
+  will fail the journey's hosts step. No program sees a check that skips
+  itself there, so such a check quotes no sentence. A count taken on a Mac
+  needs these checks to pass there. When some promises have no other proof,
+  `cargo xtask score` says how many, as `only a Mac proves 2 of them`, or as
+  `only_mac` in its JSON.
 - Check function names are unique within a package, which is how a test result
   maps back to its check.
 - A sentence that claims no behavior has a waiver beside it, whose kind says

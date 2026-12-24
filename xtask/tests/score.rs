@@ -467,10 +467,11 @@ fn score_t2_fallback_skips_doc_tests_and_zero_spec_targets() {
     assert!(!stderr.contains("zero_spec"), "{stderr}");
 }
 
-/// Each check passes on a Mac, so a Mac and Linux count the same.
+/// Each check passes where it is compiled, so a Mac and Linux count the same.
 #[test]
 fn score_says_how_many_sentences_only_a_mac_proves() {
-    let root = with_packages("only-mac", &[("demo", CHECK_ONE)]);
+    let linux = format!("#[cfg(target_os = \"linux\")]\nmod linux {{\n{CHECK_ONE}}}\n");
+    let root = with_packages("only-mac", &[("demo", &linux)]);
     common::write(
         &root,
         "demo/tests/mac.rs",

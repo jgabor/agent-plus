@@ -963,6 +963,7 @@ dependencies = [
  "agent-client-protocol",
  "extensions",
  "httparse",
+ "libc",
  "mcp",
  "serde_json",
 ]

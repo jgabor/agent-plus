@@ -15,5 +15,9 @@ mcp = { path = "../mcp" }
 agent-client-protocol = { version = "=5.6.1", default-features = false }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 
+# The oracle for the system calls that the guest declares by hand.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

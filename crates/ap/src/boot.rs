@@ -674,6 +674,8 @@ fn relayed(
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
+    // First, because what the rest says to do doesn't help on such a host.
+    vmm::supported().map_err(|error| failed("can't start the VM", error))?;
     let init = fs::read("/proc/self/exe").map_err(|error| failed("can't read ap itself", error))?;
     if !is_static(&init) {
         return Err(Error::DynamicallyLinked);

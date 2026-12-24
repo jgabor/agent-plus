@@ -405,6 +405,6 @@ fn a_failed_merge_posts_failure() {
         &repo,
         &repo.merge(),
         &head,
-        "Failed: format, lint, lint-macos",
+        "Failed: format, lint, lint-macos, lint-arm64",
     );
 }

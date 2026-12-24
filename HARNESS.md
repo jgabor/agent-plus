@@ -354,16 +354,15 @@ A failing floor blocks a merge regardless of scores.
 | No check is removed while the sentence it quoted is still a promise | Comparison with the base |
 | `main` builds and passes the gate | Nightly job |
 
-**C floor.** On Linux x86_64 with glibc and with musl, Linux arm64, and macOS
-arm64, with all features on and counting dev and build dependencies, the
-packages Cargo builds include none with a `links` key, none named `cc`,
-`cmake`, `bindgen`, or `pkg-config`, no C, C++, or assembly source files, and
-no prebuilt library. A package reachable only through a weak feature, like
-`dep?/x`, isn't built, so it doesn't count. Assembly inside Rust source, as in
-graviola, is allowed. A
-build script is allowed only in a dependency listed in
-`harness/build-scripts.txt`, and never in our own crates. T0 also builds with
-`CC` and `CXX` pointing at a program that fails.
+**C floor.** On Linux x86_64 and Linux arm64, each with glibc and with musl,
+and on macOS arm64, with all features on and counting dev and build
+dependencies, the packages Cargo builds include none with a `links` key, none
+named `cc`, `cmake`, `bindgen`, or `pkg-config`, no C, C++, or assembly source
+files, and no prebuilt library. A package reachable only through a weak
+feature, like `dep?/x`, isn't built, so it doesn't count. Assembly inside Rust
+source, as in graviola, is allowed. A build script is allowed only in a
+dependency listed in `harness/build-scripts.txt`, and never in our own crates.
+T0 also builds with `CC` and `CXX` pointing at a program that fails.
 
 **The compositor's exception.** The workspace member named `compositor`
 ships outside `ap`, and its tree is the only one that may link C:
@@ -402,7 +401,7 @@ journey step names the floor it needs with its `floor` field in
 
 | Tier | Runs | Trigger | Model spend |
 |---|---|---|---|
-| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, the documents' rules, and shell scripts | Every gate, with the tests of the packages that a change reaches | No |
+| T0 | Format, lint for Linux, macOS, and a Mac's guest, unit tests, spec quotes, floors, the documents' rules, and shell scripts | Every gate, with the tests of the packages that a change reaches | No |
 | T1 | The real `ap` and a real microVM, with the fake harness | Changes that reach `t1`, and nightly | No |
 | T2 | Real Claude Code and Codex in the guest, at their pins, with no credentials | Adapter changes, and nightly | No |
 | T3 | A real model turn, on the cheapest model | Nightly, and before a release | Yes |
@@ -428,16 +427,18 @@ GPT-6 Luna, `gpt-6-luna`, and Antigravity on Gemini 3.8 Flash (Low),
 runs on Claude Code's model, as `anthropic/claude-haiku-5-5`.
 
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
-T0 lints the whole workspace twice: once for Linux, and once for
-`aarch64-apple-darwin`. Linux can't link or run a macOS build, but it can
-compile and lint one, so the code that only macOS builds stays checked. A
-change can affect a budget that the bench measures when its diff touches
-`.cargo/`, `guest/kernel/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+T0 lints the whole workspace three times: for Linux, for `aarch64-apple-darwin`,
+and for `aarch64-unknown-linux-musl`, which the init of a Mac's guest is built
+for. The last leaves out `t1` and `t2`, whose checks run on a host and don't
+build for musl. Linux can't link or run a macOS build, but it can compile and
+lint one, so the code that only macOS builds stays checked. A change can affect
+a budget that the bench measures when its diff touches `.cargo/`,
+`guest/kernel/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
 `harness/budgets.toml`, `xtask/src/accepts.rs`, `xtask/src/bench.rs`, or what
-`ap` and `fake-harness` are built from under `crates/`. Under `crates/`,
-neither is built from a package's `tests/` directory, or from the packages
-`t1`, `t2`, `fuzz`, `fake-upstream`, and `fake-vm`. Every other path there
-counts, and a test fails when a package is on neither side of that rule.
+`ap` and `fake-harness` are built from under `crates/`. Under `crates/`, neither
+is built from a package's `tests/` directory, or from the packages `t1`, `t2`,
+`fuzz`, `fake-upstream`, and `fake-vm`. Every other path there counts, and a
+test fails when a package is on neither side of that rule.
 
 **Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
 video tools below, and fails there only for a fault on macOS. A test, or

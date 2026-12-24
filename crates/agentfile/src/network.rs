@@ -126,12 +126,22 @@ impl Network {
     /// could have passes. A name is in any case, with or without a final
     /// dot.
     pub fn denies(&self, host: &str) -> bool {
+        !self.reaches(host, None)
+    }
+
+    /// Whether these rules allow some request to `host`, on the port `only`
+    /// if there is one, as [`Network::denies`] reads them.
+    fn reaches(&self, host: &str, only: Option<u16>) -> bool {
         let host = normal(host);
-        let (ports, paths) = self.cases();
+        let (mut ports, paths) = self.cases();
+        ports.extend(only);
+        let asked = |port: u16| only.is_none_or(|only| only == port);
         if let Ok(address) = host.parse::<IpAddr>() {
-            return refused(address)
-                || ports.iter().all(|&port| {
-                    self.address_decision(address, port).unwrap_or(self.default) == Sign::Deny
+            return !refused(address)
+                && ports.iter().any(|&port| {
+                    asked(port)
+                        && self.address_decision(address, port).unwrap_or(self.default)
+                            == Sign::Allow
                 });
         }
         let mut names = Vec::new();
@@ -151,8 +161,9 @@ impl Network {
         // Your host is reachable only when a `+` rule names it, and IP rules
         // still check its real address, your host's loopback.
         if host == "host.ap.internal" {
-            return !names.iter().any(|&(port, name)| {
-                name == Some(Sign::Allow)
+            return names.iter().any(|&(port, name)| {
+                asked(port)
+                    && name == Some(Sign::Allow)
                     && ["127.0.0.1", "::1"].iter().any(|address| {
                         let by_address = self.address_decision(address.parse().unwrap(), port);
                         decide(name, by_address) == Sign::Allow
@@ -160,17 +171,17 @@ impl Network {
             });
         }
         // The resolver answers a name only when a name rule or the default
-        // could allow a connection to it.
+        // could allow a connection to it, on any port.
         if !names
             .iter()
             .any(|(_, name)| name.unwrap_or(self.default) == Sign::Allow)
         {
-            return true;
+            return false;
         }
         // The address decisions that some address gets, for each port an IP
         // rule names, and under `None` for every other port.
         let mut seen: Vec<(Option<u16>, Vec<Option<Sign>>)> = Vec::new();
-        for (port, name) in names {
+        for (port, name) in names.into_iter().filter(|&(port, _)| asked(port)) {
             let key = self
                 .rules
                 .iter()
@@ -190,10 +201,10 @@ impl Network {
                 .iter()
                 .any(|&by_address| decide(name, by_address) == Sign::Allow)
             {
-                return false;
+                return true;
             }
         }
-        true
+        false
     }
 
     /// Whether these rules allow every connection to the name `host`, by the
@@ -251,32 +262,42 @@ impl Network {
 
     /// Whether the proxy checks less of some traffic that these rules still
     /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
-    /// was its host's last URL rule, or it had a narrower `-` rule beneath
-    /// it. A harness's own host never had either, or its rules were an error.
+    /// was its host's last URL rule, or it had a narrower `-` rule under it
+    /// and no rule has the proxy decrypt the traffic now. A harness's own
+    /// host never had either, or its rules were an error.
     pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule) -> bool {
-        match &gone.destination {
-            Destination::Url { host, .. } => !url_rules(&self.rules, host) && !self.denies(host),
-            // A name that no rule names is decided as the nearest name above
-            // it that one does, so these are every name `gone` covers.
-            Destination::Host { name: broad, .. } => {
-                let (ports, _) = before.cases();
-                before.rules.iter().any(|rule| {
-                    let Destination::Host { name, .. } = &rule.destination else {
-                        return false;
-                    };
-                    (name == broad || under(name, broad))
-                        && !self.denies(name)
-                        && ports.iter().any(|&port| {
-                            let now = name_rule(&self.rules, name, port, None);
-                            now.map_or(self.default, |rule| rule.sign) == Sign::Allow
-                                && before.narrowed(name, port)
-                                && !self.narrowed(name, port)
-                                && (before.rules.iter()).any(|rule| rule.narrows(gone, port))
-                        })
-                })
+        let broad = match &gone.destination {
+            Destination::Url { host, .. } => {
+                return !url_rules(&self.rules, host) && !self.denies(host);
             }
-            Destination::Address { .. } => false,
-        }
+            Destination::Host { name, .. } => name,
+            Destination::Address { .. } => return false,
+        };
+        let both = Network {
+            default: self.default,
+            rules: [&before.rules[..], &self.rules].concat(),
+        };
+        let (mut ports, _) = both.cases();
+        ports.retain(|&port| before.rules.iter().any(|rule| rule.narrows(gone, port)));
+        // Host rules decide a name that none names as the nearest one above
+        // it, and a URL rule is for its own host alone. So each name here
+        // that `gone` covers, and one under it that no rule names, stand for
+        // them all.
+        (both.rules.iter())
+            .filter_map(|rule| match &rule.destination {
+                Destination::Host { name, .. } => Some(name),
+                _ => None,
+            })
+            .filter(|name| *name == broad || under(name, broad))
+            .flat_map(|name| [name.clone(), format!("*.{name}")])
+            .filter(|name| !url_rules(&self.rules, name))
+            .any(|name| {
+                ports.iter().any(|&port| {
+                    before.narrowed(&name, port)
+                        && !self.narrowed(&name, port)
+                        && self.reaches(&name, Some(port))
+                })
+            })
     }
 
     /// Each port and path a rule names, and one that none names, so that

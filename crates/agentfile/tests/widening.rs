@@ -675,19 +675,23 @@ fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
     // The rule for port 22 keeps the name resolving, so the IP rule still
     // allows connections to 443.
     let by_address = "NETWORK -\nNETWORK +github.com:22\nNETWORK +140.82.112.0/20\nNETWORK -gist.github.com:443\n";
-    assert_eq!(
-        shown(
-            &format!("{by_address}NETWORK +github.com:443\n"),
-            by_address
-        ),
-        ["NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com"]
-    );
     // New `-` rules for some ports leave the others allowed.
     let rest = "NETWORK +\nNETWORK -gist.github.com\n";
     let ports = "NETWORK -github.com:1\nNETWORK -github.com:80\nNETWORK -github.com:443\n";
     assert_eq!(
-        shown(&format!("{rest}{broad}"), &format!("{rest}{ports}")),
-        [gone]
+        [
+            shown(
+                &format!("{by_address}NETWORK +github.com:443\n"),
+                by_address
+            ),
+            shown(&format!("{rest}{broad}"), &format!("{rest}{ports}")),
+        ],
+        [
+            [
+                "NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com"
+            ],
+            [gone],
+        ]
     );
 }
 
@@ -721,7 +725,7 @@ fn removing_an_allow_rule_narrows_without_a_connection_that_loses_decryption() {
     );
     // The IP rules deny every address on the only port that was decrypted.
     let denied =
-        "NETWORK +\nNETWORK -gist.github.com:443\nNETWORK -0.0.0.0/0:443\nNETWORK -::/0:443\n";
+        "NETWORK +\nNETWORK -gist.github.com:443\nNETWORK -0.0.0.0/0:443\nNETWORK -[::]/0:443\n";
     assert_eq!(
         shown(&format!("{denied}NETWORK +github.com:443\n"), denied),
         [""; 0]

@@ -104,7 +104,7 @@ fn lint_defaults_to_the_current_directory() {
 
 // spec(ap lint): | `skill-size` | A skill's `SKILL.md` has more than 500 lines | [The Agent Skills specification](https://agentskills.io/specification): "Keep your main `SKILL.md` under 500 lines" |
 // spec(ap lint): `<line>` is the line of the instruction that brought in what the finding is about.
-// spec(ap lint): It reads a local source from your disk.
+// spec(ap lint): `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and `PROMPT` value and the file that a bare path names, and each `SKILL`, `PLUGIN`, and `MCP` source, as `ap build` reads them.
 #[test]
 fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
     let scratch = Scratch::new("skill-size");
@@ -141,7 +141,7 @@ fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
 
 // spec(ap lint): | `duplicate-text` | A paragraph of 20 words or more is twice in the `SYSTEM` text and the skills' bodies | Ours |
 // spec(ap lint): A finding about two things has the line of the later one, and its message names the other.
-// spec(ap lint): It also reads each skill's body.
+// spec(ap lint): `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body of each skill that the harness takes, because those can be in one context together.
 // spec(ap lint): A message holds names, line numbers, and counts, and never quotes a file's text.
 // spec(ap lint): For `duplicate-text`, a paragraph is a run of lines that aren't blank, and a word is a run of characters between whitespace.
 // spec(ap lint): Two paragraphs are the same when they have the same words in the same order, however their lines wrap.
@@ -185,8 +185,7 @@ fn duplicate_text_flags_a_paragraph_of_20_words_twice() {
 // spec(ap lint): A rule's message names what its finding is about: the `SYSTEM` text, a skill, or lines of a file, such as a `SYSTEM` file.
 // spec(ap lint): Every finding of a rule is a warning, and its message starts with the rule's name and a colon.
 // spec(ap lint): Findings come in the order of their lines, then of their messages, so two runs print the same bytes.
-// spec(ap lint): With findings, it prints no summary.
-// spec(ap lint): Without `--cost`, it prints nothing on standard output.
+// spec(ap lint): Without `--cost`, `ap lint` prints only its findings.
 // spec(ap lint): `ap lint` exits 0 when it found no error, and 1 when it found one, so warnings alone leave it at 0.
 #[test]
 fn findings_come_by_line_then_message_and_warnings_alone_exit_0() {
@@ -225,8 +224,7 @@ fn findings_come_by_line_then_message_and_warnings_alone_exit_0() {
 }
 
 // spec(ap lint): `ap lint --strict` prints the same lines, and exits 1 when it printed any.
-// spec(ap lint): Like every warning, it makes `ap lint --strict` exit 1.
-// spec(ap lint): With no finding, `ap lint` prints nothing.
+// spec(ap lint): Without `--cost`, `ap lint` prints only its findings.
 #[test]
 fn strict_prints_the_same_lines_and_exits_1_when_it_printed_any() {
     let scratch = Scratch::new("strict");
@@ -404,7 +402,6 @@ fn lint_prints_none_of_what_build_reports() {
 
 // spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.
 // spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
-// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
 // spec(ap lint): A `not checked` warning names `ap build` when a build would supply what is missing.
 #[test]
 fn a_remote_source_is_read_from_the_download_cache_at_the_locked_commit() {
@@ -455,8 +452,7 @@ fn a_remote_source_is_read_from_the_download_cache_at_the_locked_commit() {
 /// A remote `PLUGIN` is read as a remote `SKILL` is. One of its files that is
 /// past the size is named by its path in the repository.
 // spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.
-// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
-// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
 // spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
 // spec(ap lint): | Any other file | A `not checked` warning |
 #[test]
@@ -529,11 +525,10 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
 /// The servers of a remote `MCP` are read as its commit in the lockfile has
 /// them, for `ap lint --cost` and for what `ap check` says a build would.
 // spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.
-// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
-// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
 // spec(ap lint): | Any other file | A `not checked` warning |
 // spec(ap lint): A source that is not checked has a row that says so, beside its `not checked` warning.
-// spec(ap check): It reads what [ap lint](#ap-lint) reads, in the same way.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn a_remote_mcp_source_is_read_from_the_download_cache_at_the_locked_commit() {
     let scratch = Scratch::new("remote-mcp");
@@ -615,8 +610,7 @@ fn a_remote_mcp_source_is_read_from_the_download_cache_at_the_locked_commit() {
 
 /// Another repository that a marketplace's entry names is read as one that a
 /// `PLUGIN` names, whether the marketplace is remote or local.
-// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
-// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
 #[test]
 fn another_repository_that_a_marketplace_names_is_read_from_the_download_cache() {
     let scratch = Scratch::new("elsewhere");
@@ -686,7 +680,7 @@ fn one_source_gets_one_not_checked_warning() {
 }
 
 // spec(ap lint): It reads a host path outside the build context only when the Agentfile's stored approval covers it, and a source that needs your git credentials only when that approval covers them.
-// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
 #[test]
 fn outside_the_build_context_lint_reads_only_what_you_approved() {
     let scratch = Scratch::new("approved");
@@ -738,7 +732,7 @@ fn outside_the_build_context_lint_reads_only_what_you_approved() {
 
 // spec(ap lint): | A `SYSTEM` file | One finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text |
 // spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
-// spec(ap lint): The size is 1 MiB.
+// spec(ap lint): It reads each file only up to 1 MiB.
 #[test]
 fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
     let scratch = Scratch::new("past");
@@ -962,7 +956,7 @@ PLUGIN ./tools
     );
 }
 
-// spec(ap lint): It reads each file only up to a fixed size.
+// spec(ap lint): It reads each file only up to 1 MiB.
 #[cfg(target_os = "linux")]
 #[test]
 fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
@@ -1332,11 +1326,10 @@ fn described_skill(name: &str, description: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\nBody of {name}.\n")
 }
 
-// spec(ap lint): | `trigger-overlap` | Two skills' descriptions share too large a part of their words | Ours |
+// spec(ap lint): | `trigger-overlap` | Two skills' descriptions share two thirds or more of their words | Ours |
 // spec(ap lint): `trigger-overlap` compares the descriptions of every two skills that the harness takes, because a harness picks a skill by its description.
 // spec(ap lint): For `trigger-overlap`, a word is a run of letters and digits, in lowercase, and each word counts once.
 // spec(ap lint): The share is the number of words that both descriptions have, divided by the number that either has.
-// spec(ap lint): `trigger-overlap` flags a pair whose share is two thirds or more.
 #[test]
 fn trigger_overlap_flags_overlapping_descriptions_among_loaded_skills() {
     let scratch = Scratch::new("trigger-overlap");
@@ -1450,9 +1443,9 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
 
 // spec(ap lint): | `system-unread` | The `SYSTEM` text, as the adapter writes it, is longer than the harness reads | The harness's publisher |
 // spec(ap lint): `system-size` and `system-unread` have the line of the first `SYSTEM`.
-// spec(ap lint): | `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
-// spec(ap lint): | `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
-// spec(ap lint): | `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
+// spec(ap lint across harnesses): | `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
+// spec(ap lint across harnesses): | `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
+// spec(ap lint across harnesses): | `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
 #[test]
 fn system_unread_flags_system_text_past_the_harness_limit() {
     let scratch = Scratch::new("system-unread");
@@ -1562,7 +1555,7 @@ fn system_unread_flags_system_text_past_the_harness_limit() {
 
 // spec(ap lint): A rule that depends on the harness's version uses the version that `Agentfile.lock` records, or with no lockfile, the version that `AGENT` names when that is exact.
 // spec(ap lint): A rule that needs the harness's version gets one when neither the lockfile nor `AGENT` gives an exact version.
-// spec(ap lint): | `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
+// spec(ap lint across harnesses): | `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
 #[test]
 fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without_one() {
     let scratch = Scratch::new("system-unread-version");
@@ -1712,16 +1705,14 @@ fn parse_cost_row(row: &str) -> (&str, &str, &str, &str) {
 // spec(ap lint): `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and `PROMPT` value and the file that a bare path names, and each `SKILL`, `PLUGIN`, and `MCP` source, as `ap build` reads them.
 // spec(ap lint): **Cost.** `ap lint --cost` prints no rule's finding.
 // spec(ap lint): In their place, it prints a table on standard output of what each part of the agent adds to its context, in tokens.
-// spec(ap lint): The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that order.
-// spec(ap lint): `START` is what the harness loads when a session begins, and `ON USE` is what it loads only when the agent uses the part.
-// spec(ap lint): `LINE` is the line of the part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and `WHAT` names the part.
+// spec(ap lint): The table's first column, `START`, is what the harness loads when a session begins, and its second, `ON USE`, is what it loads only when the agent uses the part.
+// spec(ap lint): Then come `LINE`, the line of the part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and `WHAT`, which names the part.
 // spec(ap lint): The table has a row for each part that the harness takes, in the order of their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each skill, command, and subagent, and each MCP server.
 // spec(ap lint): An MCP server's row counts nothing, and says that its tools aren't counted, because a server lists its tools only when it runs.
 // spec(ap lint): The last row is the total of `START`.
 // spec(ap lint): It says that the counts are estimates, and that they leave out the harness's own prompt and tools.
 // spec(ap lint): A cell with nothing to show holds `-`, except in the last row, which holds only the total and its note.
-// spec(ap lint): No count gives a finding, and neither does the total.
-// spec(ap lint): `ap lint --cost` exits 0 unless it found an error.
+// spec(ap lint): `ap lint` exits 0 when it found no error, and 1 when it found one, so warnings alone leave it at 0.
 #[test]
 fn cost_prints_table_for_all_parts_in_order_and_suppresses_rule_findings() {
     let scratch = Scratch::new("cost-all");
@@ -1948,7 +1939,7 @@ MCP ./local-mcp
     assert!(stderr(&failed).starts_with("Agentfile:2: "), "{failed:?}");
 }
 
-// spec(ap lint): A part that the harness doesn't take, such as a command under `AGENT codex`, has no row.
+// spec(ap lint): The table has a row for each part that the harness takes, in the order of their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each skill, command, and subagent, and each MCP server.
 #[test]
 fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
     let scratch = Scratch::new("cost-harnesses");

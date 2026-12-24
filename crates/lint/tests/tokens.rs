@@ -103,7 +103,6 @@ fn tokens_is_byte_length_divided_by_four_rounded_up() {
     assert_eq!(tokens(&over), MAX_FILE / 4 + 1);
 }
 
-// spec(ap lint): Each count is an estimate of the tokens that the Agentfile adds, and the same text gets the same count under every `AGENT` and `MODEL`.
 #[test]
 fn tokens_estimates_o200k_base_deterministically_across_corpus() {
     let sample = b"Never push directly to main.\nAlways run the checks first.\n";

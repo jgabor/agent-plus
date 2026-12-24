@@ -4158,7 +4158,8 @@ name resolves to as one of them.
   that it has started but not finished opening, and a SYN past that is
   dropped unanswered, so the guest sends it again. The guest can send UDP to
   at most 32 destination ports at once, and a datagram to another port is
-  dropped.
+  dropped. Its connections and UDP flows together can outnumber your host's
+  soft limit on open files, up to the hard limit.
   <!-- waived: label -->
 - **Limits.**
   - Under `NETWORK +`, a deny rule for a name is best effort: a client that

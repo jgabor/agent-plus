@@ -22,9 +22,10 @@ const HOLD_ENV: &str = "XTASK_ACTIVITY_HELD";
 const PLACE_ENV: &str = "XTASK_PLACE_HELD";
 const PLACES_ENV: &str = "XTASK_PLACES";
 const AT_ONCE_ENV: &str = "XTASK_PACKAGES_AT_ONCE";
-/// Long enough for `xtask` to reach the lock. A slow machine can only make a
-/// check that something stays blocked pass, never fail.
-const WAIT: Duration = Duration::from_millis(400);
+/// What a run keeps from when it asks for a place until it has one.
+const PLACE_QUEUE: &str = "places.lock";
+/// What a run keeps from when it asks for the activity lock until it has it.
+const TURNSTILE: &str = "turnstile.lock";
 
 fn workspace(name: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -43,12 +44,16 @@ fn workspace(name: &str) -> PathBuf {
     root
 }
 
+fn lock_path(root: &Path, name: &str) -> PathBuf {
+    root.join("target/xtask").join(name)
+}
+
 fn lock_file(root: &Path, name: &str) -> File {
     OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(root.join("target/xtask").join(name))
+        .open(lock_path(root, name))
         .unwrap()
 }
 
@@ -57,7 +62,7 @@ fn activity(root: &Path) -> File {
 }
 
 fn turnstile(root: &Path) -> File {
-    lock_file(root, "turnstile.lock")
+    lock_file(root, TURNSTILE)
 }
 
 fn xtask(root: &Path, args: &[&str]) -> Command {
@@ -121,13 +126,25 @@ impl Holder {
     }
 }
 
-fn assert_blocked_until_released(mut child: Child, release: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2281 replaces it"
-    )]
-    thread::sleep(WAIT);
+/// Releases what `child` waits for once it waits, and checks that it then
+/// passes. `queue` is the lock in `root` that a run keeps while it waits, and
+/// that one which doesn't wait lets go at once. At `TURNSTILE`, this process
+/// holds the activity lock, and Linux shows that the child waits for it.
+fn assert_blocked_until_released(
+    root: &Path,
+    mut child: Child,
+    queue: &str,
+    release: impl FnOnce(),
+) {
+    let path = lock_path(root, queue);
+    common::wait_until("it never got to the lock", || {
+        common::locked(&path) || child.try_wait().unwrap().is_some()
+    });
     assert!(child.try_wait().unwrap().is_none(), "it didn't wait");
+    #[cfg(target_os = "linux")]
+    if queue == TURNSTILE {
+        common::wait_for_a_waiter(&lock_path(root, "activity.lock"));
+    }
     release();
     assert!(child.wait().unwrap().success());
 }
@@ -376,7 +393,8 @@ fn a_run_past_the_places_waits_for_one_to_free() {
     let root = workspace("places-full");
     let first = start_holder_in(&root, 2, "a");
     let second = start_holder_in(&root, 2, "b");
-    assert_blocked_until_released(waiter(&root, 2, "c"), || second.finish());
+    let third = waiter(&root, 2, "c");
+    assert_blocked_until_released(&root, third, PLACE_QUEUE, || second.finish());
     first.finish();
 }
 
@@ -384,7 +402,8 @@ fn a_run_past_the_places_waits_for_one_to_free() {
 fn a_killed_holder_frees_its_place() {
     let root = workspace("place-killed");
     let mut holder = start_holder_in(&root, 1, "target");
-    assert_blocked_until_released(waiter(&root, 1, "other"), || {
+    let other = waiter(&root, 1, "other");
+    assert_blocked_until_released(&root, other, PLACE_QUEUE, || {
         holder.child.kill().unwrap();
         holder.child.wait().unwrap();
     });
@@ -425,17 +444,15 @@ fn takes_within(file: &File, limit: Duration) -> bool {
 }
 
 /// One waiting for a place holds nothing a bench needs, so the bench goes
-/// first once the holders are done, and the waiter goes after the bench.
+/// first once the holders are done, and the waiter goes after the bench. Only
+/// Linux shows that the waiter waits for the bench. Elsewhere, it says so.
 #[test]
 fn a_bench_does_not_wait_for_a_run_waiting_for_a_place() {
     let root = workspace("place-bench");
     let holder = start_holder_in(&root, 1, "target");
-    let mut later = waiter(&root, 1, "other");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2281 replaces it"
-    )]
-    thread::sleep(WAIT);
+    let (mut later, stderr) = waiter_heard(&root, 1, "other");
+    let queue = lock_path(&root, PLACE_QUEUE);
+    common::wait_until("it never waited for a place", || common::locked(&queue));
     let pending = turnstile(&root);
     assert!(takes_within(&pending, Duration::from_secs(30)));
     holder.finish();
@@ -444,11 +461,9 @@ fn a_bench_does_not_wait_for_a_run_waiting_for_a_place() {
         takes_within(&bench, Duration::from_secs(30)),
         "the bench waited for a run that waits for a place"
     );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2281 replaces it"
-    )]
-    thread::sleep(WAIT);
+    hear(&stderr, "waiting for the activity lock");
+    #[cfg(target_os = "linux")]
+    common::wait_for_a_waiter(&lock_path(&root, TURNSTILE));
     assert!(
         later.try_wait().unwrap().is_none(),
         "it ran during the bench"
@@ -487,16 +502,21 @@ fn a_running_bench_blocks_a_new_holder() {
     let bench = activity(&root);
     bench.lock().unwrap();
     let child = xtask(&root, &["run", "true"]).spawn().unwrap();
-    assert_blocked_until_released(child, || bench.unlock().unwrap());
+    assert_blocked_until_released(&root, child, TURNSTILE, || bench.unlock().unwrap());
 }
 
+/// Only Linux shows that the run waits. Elsewhere, this takes its word.
 #[test]
 fn a_pending_bench_blocks_a_new_holder() {
     let root = workspace("bench-pending");
     let bench = turnstile(&root);
     bench.lock().unwrap();
-    let child = xtask(&root, &["run", "true"]).spawn().unwrap();
-    assert_blocked_until_released(child, || bench.unlock().unwrap());
+    let (child, stderr) = waiter_heard(&root, 1, "target");
+    heard_waiting(child, stderr, || {
+        #[cfg(target_os = "linux")]
+        common::wait_for_a_waiter(&lock_path(&root, TURNSTILE));
+        bench.unlock().unwrap();
+    });
 }
 
 #[test]
@@ -530,7 +550,7 @@ fn score_waits_for_a_running_bench() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    assert_blocked_until_released(child, || bench.unlock().unwrap());
+    assert_blocked_until_released(&root, child, TURNSTILE, || bench.unlock().unwrap());
 }
 
 #[test]
@@ -543,7 +563,7 @@ fn gate_waits_for_a_running_bench() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    assert_blocked_until_released(child, || bench.unlock().unwrap());
+    assert_blocked_until_released(&root, child, TURNSTILE, || bench.unlock().unwrap());
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -860,7 +880,7 @@ fn a_hold_on_another_workspace_does_not_count() {
         .env(HOLD_ENV, "/some/other/lock/directory")
         .spawn()
         .unwrap();
-    assert_blocked_until_released(child, || bench.unlock().unwrap());
+    assert_blocked_until_released(&root, child, TURNSTILE, || bench.unlock().unwrap());
 }
 
 #[test]
@@ -1063,54 +1083,68 @@ fn waits_to_end(package: &str) -> String {
     )
 }
 
-const THIRD: &str = "// spec(A): One.\n#[test]\nfn third() {\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"third\"), \"\").unwrap();\n}\n";
+const LAST: &str = "// spec(A): One.\n#[test]\nfn last() {\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"last\"), \"\").unwrap();\n}\n";
 
-/// Two packages run side by side, and a bench comes while they run. Once the
-/// first ends, the run still keeps the activity lock while the second runs.
-/// The bench has it once both have ended, and before the third package runs.
+/// Three packages run side by side, and a bench comes while they run. After the
+/// first ends, the run still keeps the activity lock while the third runs.
+/// The bench has it once all three have ended, and before the last package
+/// runs.
+///
+/// The run looks for waiting work each time a package ends. It is in the last
+/// place, so it looks whether a merge reserves that place, and makes
+/// `reserved.lock` if it is gone. So once it looks a second time, all that it
+/// did as the first package ended is done.
 #[test]
 fn a_test_run_side_by_side_lets_a_waiting_bench_go_before_its_next_package() {
-    let (a, b) = (waits_to_end("a"), waits_to_end("b"));
-    let root = packages("bench-side-by-side", &[("a", &a), ("b", &b), ("c", THIRD)]);
-    for fifo in ["ready-a", "go-a", "ready-b", "go-b"] {
-        common::fifo(&root.join(fifo));
+    let (a, b, c) = (waits_to_end("a"), waits_to_end("b"), waits_to_end("c"));
+    let root = packages(
+        "bench-side-by-side",
+        &[("a", &a), ("b", &b), ("c", &c), ("d", LAST)],
+    );
+    for package in ["a", "b", "c"] {
+        common::fifo(&root.join(format!("ready-{package}")));
+        common::fifo(&root.join(format!("go-{package}")));
     }
+    let other = lock_file(&root, "place-0.lock");
+    other.lock().unwrap();
     let mut run = xtask(&root, &["score"])
         .env(PLACES_ENV, "2")
-        .env(AT_ONCE_ENV, "2")
+        .env(AT_ONCE_ENV, "3")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let lines = stderr_lines(&mut run);
-    common::meet(&root.join("ready-a"), false);
-    common::meet(&root.join("ready-b"), false);
+    for package in ["a", "b", "c"] {
+        common::meet(&root.join(format!("ready-{package}")), false);
+    }
     let pending = turnstile(&root);
     pending.lock().unwrap();
-    common::meet(&root.join("go-a"), true);
-    // a's tests end in a result line, and b's tests wait.
-    loop {
-        match lines.recv_timeout(common::LIMIT) {
-            Ok(text) if text.starts_with("test result:") => break,
-            Ok(_) => {}
-            Err(_) => kept(run, "a never ended"),
+    let (reserved, held) = (
+        lock_path(&root, "reserved.lock"),
+        lock_path(&root, "activity.lock"),
+    );
+    for package in ["a", "b"] {
+        fs::remove_file(&reserved).unwrap();
+        common::meet(&root.join(format!("go-{package}")), true);
+        common::wait_until("the run never looked for waiting work", || {
+            reserved.exists() || !common::locked(&held)
+        });
+        if !common::locked(&held) {
+            kept(run, "the run let go of the activity lock while c still ran");
         }
     }
-    if takes_within(&activity(&root), WAIT) {
-        kept(run, "the run let go of the activity lock while b still ran");
-    }
-    common::meet(&root.join("go-b"), true);
+    common::meet(&root.join("go-c"), true);
     let Some(bench) = take(activity(&root)) else {
         kept(run, "the run kept the activity lock for its next package");
     };
-    assert!(root.join("done-b").exists(), "b still ran");
+    assert!(root.join("done-c").exists(), "c still ran");
     assert!(
-        !root.join("third").exists(),
+        !root.join("last").exists(),
         "the next package ran before the bench"
     );
     drop((bench, pending));
     assert!(run.wait().unwrap().success());
-    assert!(root.join("third").exists());
+    assert!(root.join("last").exists());
 }
 
 /// A channel that gets each line of `child`'s stderr, and ends as it closes.
@@ -1261,7 +1295,6 @@ fn a_run_that_does_not_wait_says_nothing_of_waits() {
 
 /// Reads `lines` up to one that holds `text`, and returns it. The limit only
 /// ends a test that already failed.
-#[cfg(target_os = "linux")]
 fn hear(lines: &Receiver<String>, text: &str) -> String {
     let mut heard = Vec::new();
     loop {

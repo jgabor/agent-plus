@@ -37,11 +37,7 @@ fn land_waits_for_the_merge_slot() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2281 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(500));
+    common::wait_for_a_waiter(&repo.root.join(".git/xtask/merge.lock"));
     assert!(!repo.calls().contains("git fetch"), "{}", repo.calls());
     held.unlock().unwrap();
     let output = repo.ended(child);

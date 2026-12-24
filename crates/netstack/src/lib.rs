@@ -646,6 +646,9 @@ impl Stack {
     fn listen(&mut self, destination: SocketAddr) {
         let buffer = || tcp::SocketBuffer::new(vec![0; TCP_BUFFER]);
         let mut socket = tcp::Socket::new(buffer(), buffer());
+        // Nagle's algorithm would hold a small write until the guest
+        // acknowledges the last one, which it can delay.
+        socket.set_nagle_enabled(false);
         if socket.listen(destination).is_ok() {
             self.opening.push(self.sockets.add(socket));
         }

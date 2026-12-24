@@ -3855,21 +3855,22 @@ approve name the harness, not its hosts. <!-- waived: pointer -->Under
 OpenCode, this differs, as [NETWORK under OpenCode](#network-under-opencode)
 says. A build that changes the harness under `NETWORK -` asks
 again, and names the hosts the new harness adds. It leaves out a host that
-an approved host rule already allows on every connection, unless a rule or a
-secret makes the proxy decrypt its traffic, so with `+api.openai.com`
-approved, a change to `AGENT codex` names only `auth.openai.com` and
-`chatgpt.com`. When the approved rules allow every host that the new harness
-adds, the build doesn't ask. These hosts are an exfiltration path: code in the
-agent can send data to them with a key it brought itself. With `AUTH key`, the
-proxy allows only requests that carry the key's placeholder on the key's hosts.
-There, each header on the adapter's allowlist that a request carries must hold
-only the placeholder, which in an `Authorization` header can follow `Bearer` in
-any case, but never `Basic`. The proxy also refuses a request there with an
-`x-goog-api-key` header that isn't on the allowlist, because `opencode.ai` reads
-a key from it. The proxy also refuses a chunked request with trailers there,
-because they can hold a key of their own. The server can get what came before
-the last chunk of such a request, but never that chunk or the trailers. The
-other harness hosts stay an exfiltration path.
+an approved host rule already allows on every connection, unless it has a URL
+rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so
+with `+api.openai.com` approved, a change to `AGENT codex` names only
+`auth.openai.com` and `chatgpt.com`. When the approved rules allow every host
+that the new harness adds, the build doesn't ask. These hosts are an
+exfiltration path: code in the agent can send data to them with a key it
+brought itself. With `AUTH key`, the proxy allows only requests that carry the
+key's placeholder on the key's hosts. There, each header on the adapter's
+allowlist that a request carries must hold only the placeholder, which in an
+`Authorization` header can follow `Bearer` in any case, but never `Basic`. The
+proxy also refuses a request there with an `x-goog-api-key` header that isn't on
+the allowlist, because `opencode.ai` reads a key from it. The proxy also refuses
+a chunked request with trailers there, because they can hold
+a key of their own. The server can get what came before the last chunk of such
+a request, but never that chunk or the trailers. The other harness hosts stay
+an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -4092,10 +4093,9 @@ the content of `ADD`, `SHARE`, and `REPO` is.
 `~/.claude.json` is reserved, like the harness configuration directories
 (see [Paths](#paths)).
 
-`ap` sets `HOME`, `USER`, and `LOGNAME` in every
-run. <!-- waived: pointer -->[OS](#os) and [Run](#run) say what is on `PATH`,
-what `BROWSER` names, and which variables name the desktop's display, and
-[SECRET](#secret) says which certificate variables there are.
+Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the
+certificate variables that [SECRET](#secret) names, and a run in the `desktop`
+tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

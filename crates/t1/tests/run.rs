@@ -516,7 +516,7 @@ fn has_env(report: &str, name: &str) -> bool {
 // spec(Run): `/home/agent`
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(Run): **User.** The agent runs as the non-root user `agent`, with `HOME=/home/agent`.
-// spec(Guest environment): `ap` sets `HOME`, `USER`, and `LOGNAME` in every run.
+// spec(Guest environment): Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the certificate variables that [SECRET](#secret) names, and a run in the `desktop` tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 // spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.
 // spec(Agentfile reference): `ap run` starts that image in an isolated Linux microVM.
 // spec(ENV): `ENV` sets an environment variable inside the guest.
@@ -4066,6 +4066,7 @@ fn layers(scratch: &Scratch) -> Vec<(PathBuf, String)> {
 
 // spec(SECRET): The guest trusts a certificate authority generated for each run.
 // spec(SECRET): `ap` installs it in the guest's system store and Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many tools ignore the system store.
+// spec(Guest environment): Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the certificate variables that [SECRET](#secret) names, and a run in the `desktop` tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 #[test]
 fn every_run_trusts_a_certificate_authority_of_its_own() {
     let scratch = scratch("trust");

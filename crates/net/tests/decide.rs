@@ -935,12 +935,21 @@ fn equally_specific_rules_with_opposite_signs_deny() {
 // spec(NETWORK): If neither exists, the default decides.
 #[test]
 fn the_worked_example_decides_as_its_comments_say() {
-    let rules = concat!(
-        "NETWORK -\n",
-        "NETWORK +github.com\n",
-        "NETWORK -gist.github.com\n",
-        "NETWORK +https://codeberg.org/forgejo/forgejo\n",
-    );
+    let spec = include_str!("../../../SPEC.md");
+    let example = spec
+        .split("```\n")
+        .find(|fence| fence.starts_with("# Allows https://api.anthropic.com/"))
+        .unwrap();
+    for comment in [
+        "# Allows https://github.com/torvalds/linux.\nNETWORK +github.com\n",
+        "# Denies https://gist.github.com/x.\nNETWORK -gist.github.com\n",
+        "# Allows https://codeberg.org/forgejo/forgejo/issues, while the default denies\n\
+         # https://codeberg.org/other/repo.\nNETWORK +https://codeberg.org/forgejo/forgejo\n",
+    ] {
+        assert!(example.contains(comment), "{comment}{example}");
+    }
+    // `network` adds the `AGENT` line.
+    let rules = &example.replace("AGENT claude\n", "");
     decides(
         rules,
         request("https://github.com/torvalds/linux"),

@@ -1,6 +1,6 @@
 //! `ap init [dir]`, from SPEC.md's `ap init` section. The lines it writes
-//! are the ones AUTH, NETWORK, and POLICY name, after the `AGENT` line every
-//! Agentfile starts with.
+//! are the ones that section names, after the `AGENT` line every Agentfile
+//! starts with.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};

@@ -233,7 +233,7 @@ fn no_on_a_terminal_builds_nothing() {
 
 // spec(Grants): On the first `ap build` of an Agentfile, `ap` lists its grants and asks you to approve them.
 #[test]
-fn the_first_build_of_the_example_asks_for_the_grants_that_the_spec_lists() {
+fn the_first_build_of_the_example_asks_for_its_grants() {
     let scratch = Scratch::new("example");
     let agentfile = common::example(&scratch.root.join("notes"));
     let dir = scratch.project("notes", &agentfile);
@@ -409,7 +409,7 @@ fn another_provider_under_opencode_asks_again_and_lists_its_hosts_and_key() {
     grants("openai");
 }
 
-// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless a rule or a secret makes the proxy decrypt its traffic, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
+// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless it has a URL rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]
 fn another_harness_leaves_out_the_hosts_that_approved_rules_allow() {

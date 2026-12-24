@@ -506,7 +506,7 @@ fn a_host_must_be_a_host_name() {
     }
 }
 
-// spec(SECRET): A bound host is a name that a `NETWORK` host rule takes, or an IPv4 address, with an optional final dot.
+// spec(SECRET): A bound host is a name that a `NETWORK` host rule takes, with an optional final dot.
 #[test]
 fn a_bound_host_is_a_name_a_host_rule_takes_or_an_ipv4_address() {
     let label = "a".repeat(63);

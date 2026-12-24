@@ -1029,11 +1029,7 @@ fn a_meeting_at_a_fifo_does_not_wait_for_its_end() {
     let root = workspace("meet-without-end");
     let fifo = root.join("meet");
     common::fifo(&fifo);
-    let _keeps_it_open = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&fifo)
-        .unwrap();
+    let _open = common::keep_open(&fifo);
     let writer = {
         let fifo = fifo.clone();
         thread::spawn(move || common::meet(&fifo, true))
@@ -1186,6 +1182,10 @@ const LAST: &str = "// spec(A): One.\n#[test]\nfn last() {\n    let marks = std:
 /// place, so it looks whether a merge reserves that place, and makes
 /// `reserved.lock` if it is gone. So once it looks a second time, all that it
 /// did as the first package ended is done.
+///
+/// The packages get ready in any order, and any time apart. The test keeps
+/// each FIFO open, so a package that is ready long before another waits for
+/// the test, and doesn't give up on it.
 #[test]
 fn a_test_run_side_by_side_lets_a_waiting_bench_go_before_its_next_package() {
     let (a, b, c) = (waits_to_end("a"), waits_to_end("b"), waits_to_end("c"));
@@ -1193,9 +1193,13 @@ fn a_test_run_side_by_side_lets_a_waiting_bench_go_before_its_next_package() {
         "bench-side-by-side",
         &[("a", &a), ("b", &b), ("c", &c), ("d", LAST)],
     );
+    let mut open = Vec::new();
     for package in ["a", "b", "c"] {
-        common::fifo(&root.join(format!("ready-{package}")));
-        common::fifo(&root.join(format!("go-{package}")));
+        for fifo in ["ready", "go"] {
+            let fifo = root.join(format!("{fifo}-{package}"));
+            common::fifo(&fifo);
+            open.push(common::keep_open(&fifo));
+        }
     }
     let other = lock_file(&root, "place-0.lock");
     other.lock().unwrap();

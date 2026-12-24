@@ -2,20 +2,11 @@
 //! VM, with no Apple account. This is the only test in its binary, because a
 //! process can have only one VM.
 //!
-//! Cargo doesn't sign it with the entitlement, and without it the test skips.
-//! To run it, sign the binary that `cargo test --package vmm --test hypervisor
-//! --no-run` names, and start it:
-//!
-//! ```sh
-//! codesign --force --sign - --entitlements crates/ap/ap.entitlements <binary>
-//! ```
+//! Cargo starts it through `harness/sign-macos.sh`, which signs it.
 
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use std::cell::UnsafeCell;
-use std::env;
-use std::io::{self, Write};
-use std::process::Command;
 use std::ptr;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -69,33 +60,8 @@ fn ok(call: &str, result: hv_return_t) {
     assert_eq!(result, 0, "{call} failed with {result:#x}");
 }
 
-/// Whether this program's signature has the Hypervisor entitlement. It asks
-/// the signature and not the framework, so that a signed program that can't
-/// start a VM fails the test.
-fn entitled() -> bool {
-    let output = Command::new("/usr/bin/codesign")
-        .args(["--display", "--entitlements", "-", "--xml"])
-        .arg(env::current_exe().unwrap())
-        .output()
-        .unwrap();
-    // Every arm64 program has some signature, so a failure isn't an answer.
-    assert!(output.status.success(), "codesign failed: {output:?}");
-    String::from_utf8_lossy(&output.stdout).contains("com.apple.security.hypervisor")
-}
-
 #[test]
 fn an_ad_hoc_signed_program_starts_a_vm() {
-    if !entitled() {
-        // Written past the test harness, which hides what a passing test
-        // prints.
-        writeln!(
-            io::stderr(),
-            "skipped: this test isn't signed with crates/ap/ap.entitlements, so macOS lets it start no VM"
-        )
-        .unwrap();
-        return;
-    }
-
     let page = Box::new(Page(UnsafeCell::new([0; PAGE_SIZE])));
     // SAFETY: the program and the number fit in the page, are aligned, and
     // nothing else uses the page yet.

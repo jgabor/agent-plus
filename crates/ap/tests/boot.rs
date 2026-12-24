@@ -57,6 +57,33 @@ fn a_dynamically_linked_ap_refuses_to_boot_and_exits_125() {
     }
 }
 
+/// The guest is Linux, so a Mac's `ap` gives it one built for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_s_ap_has_a_static_arm64_ap_inside() {
+    const EM_AARCH64: u16 = 183;
+    let guest = boot::unpack_guest(boot::GUEST).unwrap_or_else(|error| panic!("{error}"));
+    assert!(boot::is_static(&guest));
+    assert_eq!(guest[18..20], EM_AARCH64.to_le_bytes());
+}
+
+/// macOS lets only a program with the entitlement start a VM.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_ap_that_a_test_starts_is_signed_with_the_entitlement() {
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--display", "--entitlements", "-", "--xml"])
+        .arg(env!("CARGO_BIN_EXE_ap"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let entitlements = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        entitlements.contains("com.apple.security.hypervisor"),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn only_pid_1_called_slash_init_is_the_init() {
     let init = OsStr::new("/init");

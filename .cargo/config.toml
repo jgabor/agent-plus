@@ -10,5 +10,15 @@ xtask = "run --quiet --package xtask --"
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 
+# macOS lets only a signed program start a VM, so this signs each program that
+# Cargo starts, and then runs it.
+[target.aarch64-apple-darwin]
+runner = "harness/sign-macos.sh"
+
+# The guest's `ap` that a Mac's `ap` has inside. `cargo xtask run` builds it
+# and names it here. Any other build has this empty file inside, and says so.
+[env]
+AP_GUEST = { value = "crates/ap/no-guest", relative = true }
+
 [registry]
 global-min-publish-age = "3 days"

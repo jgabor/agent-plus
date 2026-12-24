@@ -211,6 +211,98 @@ fn a_command_that_cannot_start_is_a_problem() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-program-here"));
 }
 
+/// A workspace whose `ap` prints the guest that it was built with, beside a
+/// package that `ap` isn't in. Its configuration is this repository's, which
+/// Cargo reads from the directories above it.
+#[cfg(target_os = "macos")]
+fn workspace_with_ap(name: &str) -> PathBuf {
+    let root = workspace(name);
+    let package = |name: &str, main: &str| {
+        let source = root.join(name).join("src");
+        fs::create_dir_all(&source).unwrap();
+        let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        fs::write(root.join(name).join("Cargo.toml"), manifest).unwrap();
+        fs::write(source.join("main.rs"), main).unwrap();
+    };
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"ap\", \"other\"]\nresolver = \"3\"\n",
+    )
+    .unwrap();
+    package(
+        "ap",
+        "#[cfg(target_os = \"macos\")]\n\
+         static GUEST: &[u8] = include_bytes!(env!(\"AP_GUEST\"));\n\
+         #[cfg(not(target_os = \"macos\"))]\n\
+         static GUEST: &[u8] = b\"\";\n\
+         fn main() {\n    std::io::Write::write_all(&mut std::io::stdout(), GUEST).unwrap();\n}\n",
+    );
+    package("other", "fn main() {}\n");
+    root
+}
+
+/// The same run signs the `ap` that Cargo starts, through the repository's
+/// runner, which leaves one that is signed already as it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_run_that_builds_ap_puts_the_guest_s_inside_and_signs_it() {
+    use std::os::unix::fs::MetadataExt;
+    const EM_AARCH64: u16 = 183;
+    let root = workspace_with_ap("guest-inside");
+    let output = run(&root, &["cargo", "run", "--quiet", "--package", "ap"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    let packed = root.join("inside.gz");
+    fs::write(&packed, &output.stdout).unwrap();
+    let guest = Command::new("gzip")
+        .args(["--decompress", "--stdout"])
+        .arg(&packed)
+        .output()
+        .unwrap();
+    assert!(guest.status.success(), "{guest:?}");
+    assert!(guest.stdout.starts_with(b"\x7fELF"), "{err}");
+    assert_eq!(guest.stdout[18..20], EM_AARCH64.to_le_bytes());
+
+    let ap = root.join("target/debug/ap");
+    let signature = Command::new("codesign")
+        .args(["--display", "--entitlements", "-", "--xml"])
+        .arg(&ap)
+        .output()
+        .unwrap();
+    let entitlements = String::from_utf8_lossy(&signature.stdout);
+    assert!(
+        entitlements.contains("com.apple.security.hypervisor"),
+        "{signature:?}"
+    );
+
+    // Signing puts a new file in the program's place.
+    let inode = || fs::metadata(&ap).unwrap().ino();
+    let signed = inode();
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let again = Command::new(ours.join("harness/sign-macos.sh"))
+        .arg(&ap)
+        .output()
+        .unwrap();
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(inode(), signed, "it was signed again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_guest_that_does_not_build_fails_the_run() {
+    let root = workspace_with_ap("guest-broken");
+    let main = root.join("ap/src/main.rs");
+    fs::write(
+        &main,
+        "#[cfg(target_os = \"linux\")]\ncompile_error!(\"no guest\");\nfn main() {}\n",
+    )
+    .unwrap();
+    let output = run(&root, &["cargo", "build"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("no guest"), "{err}");
+}
+
 /// macOS has nothing that limits the memory of a whole process tree, so the
 /// command runs without a limit, and the run says so.
 #[cfg(target_os = "macos")]

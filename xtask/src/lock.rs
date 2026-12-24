@@ -4,7 +4,7 @@
 //! beside the places says who held each, and for how long.
 
 use crate::json::{self, Json, quoted};
-use crate::{Problem, Verdict, limit, refresh, testrun, workspace};
+use crate::{Problem, Verdict, guest, limit, refresh, testrun, workspace};
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
@@ -932,6 +932,12 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     hold.pass_to(&mut child);
     testrun::scratch_home(&root, &mut child)?;
     let _giving_way = hold.give_way()?;
+    if cfg!(target_os = "macos") && guest::is_built_by(&root, command)? {
+        let Some(guest) = guest::build(&root, command)? else {
+            return Ok(Verdict::Fail);
+        };
+        child.env(guest::VARIABLE, guest);
+    }
     let status = child
         .status()
         .map_err(|e| limit::couldnt_start(&child, e))?;

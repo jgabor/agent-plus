@@ -9,9 +9,12 @@
 )]
 
 use std::io;
+use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(target_os = "macos")]
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 pub mod adapter;
 pub mod add;
@@ -75,6 +78,24 @@ pub(crate) fn with_newer_hint(message: &str, subject: Option<&str>) -> String {
     };
     let message = message.strip_suffix('.').unwrap_or(message);
     format!("{message}. This is {VERSION}; a later `ap` may support {subject}")
+}
+
+/// Has `command` start with no signal blocked, for a program of your host's.
+/// `ap run`, `ap acp`, and `ap api` block the signals that end them, so that
+/// one thread takes each, and a program that they start would inherit that.
+pub fn unblock_signals(command: &mut Command) -> &mut Command {
+    // SAFETY: both calls are async-signal-safe, and take only a set that
+    // `sigemptyset` initialized.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none = MaybeUninit::uninit();
+            libc::sigemptyset(none.as_mut_ptr());
+            match libc::pthread_sigmask(libc::SIG_SETMASK, none.as_ptr(), std::ptr::null_mut()) {
+                0 => Ok(()),
+                error => Err(io::Error::from_raw_os_error(error)),
+            }
+        })
+    }
 }
 
 /// Binds `port` on your host's `127.0.0.1` and listens on it, for a `PORT`
@@ -163,4 +184,33 @@ pub fn not_on_macos() -> io::Error {
 pub trait Vm {
     /// Runs a command in the guest, and returns its exit code.
     fn run(&mut self, command: &[&str]) -> io::Result<i32>;
+}
+
+/// Asserts that `git` ends by `SIGTERM` when it starts on a thread that
+/// blocks it, as each of a session's threads does.
+#[cfg(test)]
+fn assert_ends_by_a_signal(mut git: Command) {
+    // The alias runs in a shell, which inherits what git blocks, and takes
+    // the signal before `kill` returns.
+    git.args(["-c", "alias.ends=!kill -TERM $$; echo went on", "ends"]);
+    // A thread of its own, so that no other test's thread keeps the block.
+    let ran = std::thread::spawn(move || {
+        let mut term = MaybeUninit::uninit();
+        // SAFETY: `sigemptyset` initializes the set before it is used, and
+        // the old mask isn't asked for.
+        unsafe {
+            libc::sigemptyset(term.as_mut_ptr());
+            libc::sigaddset(term.as_mut_ptr(), libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, term.as_ptr(), std::ptr::null_mut());
+        }
+        git.output().unwrap()
+    });
+    let output = ran.join().unwrap();
+    assert_eq!(output.stdout, b"", "{output:?}");
+    // Git gives the status that a shell gives for a command a signal ended.
+    assert_eq!(
+        output.status.code(),
+        Some(128 + libc::SIGTERM),
+        "{output:?}"
+    );
 }

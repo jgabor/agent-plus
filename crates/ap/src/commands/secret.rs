@@ -225,11 +225,13 @@ pub fn value(name: &str, shown: &str) -> Result<Vec<u8>, String> {
 /// What `command` prints, without its trailing newlines, or how it ended
 /// when it failed or printed nothing.
 fn printed(command: &str) -> Result<Vec<u8>, String> {
-    let output = Command::new("/bin/sh")
+    let mut shell = Command::new("/bin/sh");
+    shell
         .arg("-c")
         .arg(command)
         .stdin(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    let output = ap::unblock_signals(&mut shell)
         .output()
         .map_err(|error| format!("can't start: {error}"))?;
     let ended = match (output.status.code(), output.status.signal()) {

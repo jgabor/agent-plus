@@ -1639,6 +1639,8 @@ ACP agent.
 - A signal ends `ap acp` at once, as that signal would. Each run it started
   then ends as `ap stop` would end it, even if the signal reached each
   process of its job, as a Ctrl-C at your terminal does.
+- A signal that reaches a `SECRET`'s command in a session acts on it as it
+  would in your shell.
 - If the store has no such agent, `ap acp` says so on standard error and
   exits with status 125, before it reads a message.
 - When `ap acp` can't serve for any other reason, it says why on standard

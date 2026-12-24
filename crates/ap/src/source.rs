@@ -379,6 +379,7 @@ impl Work {
     /// base, and its delta at once, beside a cache of 96 MiB.
     fn git(&self, credentials: Credentials) -> Command {
         let mut command = Command::new("git");
+        crate::unblock_signals(&mut command);
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_bytes();
             if bytes.starts_with(b"GIT_") && bytes != b"GIT_SSL_CAINFO" {
@@ -2156,6 +2157,17 @@ mod tests {
             ]
         );
         assert_eq!(yours, [None, None, None, None, None]);
+    }
+
+    #[test]
+    fn git_ends_by_a_signal_that_its_starter_blocks() {
+        let dir = std::env::temp_dir().join(format!("ap-source-signals-{}", std::process::id()));
+        let work = Work::new(&dir).unwrap();
+        for credentials in [Credentials::Off, Credentials::Yours] {
+            crate::assert_ends_by_a_signal(work.git(credentials));
+        }
+        drop(work);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

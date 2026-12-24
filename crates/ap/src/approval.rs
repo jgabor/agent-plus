@@ -19,13 +19,12 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::mem::MaybeUninit;
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::{ptr, thread};
+use std::thread;
 
 use acp::Outcome;
 use agentfile::printable;
@@ -501,8 +500,8 @@ fn open_with(opener: &str, url: &str) -> io::Result<Option<(TcpListener, u16)>> 
 
 /// Starts `opener` with `url` as its one argument, and no shell. It gets
 /// none of your terminal, so it can't draw over the harness, and a thread
-/// waits for it, so that it leaves nothing behind. It blocks none of the
-/// signals that `ap run` blocks for itself, and is a job of its own.
+/// waits for it, so that it leaves nothing behind. It blocks no signal, and
+/// is a job of its own.
 fn start_opener(opener: &str, url: &str) -> io::Result<()> {
     let mut command = Command::new(opener);
     command
@@ -513,19 +512,7 @@ fn start_opener(opener: &str, url: &str) -> io::Result<()> {
         // Out of `ap run`'s job, so that closing your terminal leaves the
         // browser it may start.
         .process_group(0);
-    // SAFETY: both calls are async-signal-safe, and take only a set that
-    // `sigemptyset` initialized.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = MaybeUninit::uninit();
-            libc::sigemptyset(none.as_mut_ptr());
-            match libc::pthread_sigmask(libc::SIG_SETMASK, none.as_ptr(), ptr::null_mut()) {
-                0 => Ok(()),
-                error => Err(io::Error::from_raw_os_error(error)),
-            }
-        })
-    };
-    let mut opener = command.spawn()?;
+    let mut opener = crate::unblock_signals(&mut command).spawn()?;
     thread::spawn(move || opener.wait());
     Ok(())
 }

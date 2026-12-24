@@ -64,14 +64,16 @@ impl Scratch {
         command
     }
 
-    /// Builds the agent `name` from [`AGENTFILE`], approving what it asks.
-    fn build(&self, name: &str) {
+    /// Builds the agent `name` from [`AGENTFILE`] and `secrets`, its `SECRET`
+    /// lines, approving what it asks.
+    fn build(&self, name: &str, secrets: &str) {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), AGENTFILE).unwrap();
+        fs::write(dir.join("Agentfile"), format!("{AGENTFILE}{secrets}")).unwrap();
         common::pin_harness(&self.home, &dir);
         let grants = self.root.join("approved-grants");
-        fs::write(&grants, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
+        let asked = format!("AGENT claude\nNETWORK -\nPOLICY -\n{secrets}");
+        fs::write(&grants, asked).unwrap();
         let approve = format!("--approve={}", grants.display());
         let built = (self.command(&["build", &approve, dir.to_str().unwrap()]))
             .stdin(Stdio::null())
@@ -85,7 +87,7 @@ impl Scratch {
 #[test]
 fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
     let scratch = Scratch::new("missing");
-    scratch.build("coder");
+    scratch.build("coder", "");
     for missing in ["writer", "../coder"] {
         // Its input holds a message, and stays open.
         let (mut editor, input) = UnixStream::pair().unwrap();
@@ -167,7 +169,7 @@ fn lines(
 #[test]
 fn the_acp_project_s_client_drives_ap_acp() {
     let scratch = Scratch::new("sdk");
-    scratch.build("coder");
+    scratch.build("coder", "");
     let file = scratch.root.join("file");
     fs::write(&file, "not a directory\n").unwrap();
     let mut acp = scratch
@@ -254,4 +256,62 @@ fn the_acp_project_s_client_drives_ap_acp() {
         warned,
         "ap: ap starts none of the 1 MCP servers that the client sent, because an agent's MCP servers come from its Agentfile\n"
     );
+}
+
+/// `ap acp` blocks the signals that end it, and its sessions' processes
+/// inherit the block. A command that one of them starts doesn't, so it ends
+/// as it would in your shell.
+// spec(ap acp): A signal that reaches a `SECRET`'s command in a session acts on it as it would in your shell.
+#[test]
+fn a_signal_ends_the_secret_s_command_that_a_session_waits_for() {
+    let scratch = Scratch::new("secret-signal");
+    scratch.build("coder", "SECRET TOKEN visible\n");
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    // It says which process it is, and then waits. The wait is a guard
+    // against a hang: if the signal doesn't end it, it prints nothing, and
+    // the session says that instead.
+    let waits = "echo $$ >&2; exec sleep 30";
+    let set = scratch
+        .command(&["secret", "set", "TOKEN", "--command", waits])
+        .output()
+        .unwrap();
+    assert_eq!(set.status.code(), Some(0), "{set:?}");
+
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let mut acp = scratch
+            .command(&["acp", "coder"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut editor = acp.stdin.take().unwrap();
+        for (id, method, params) in [
+            (1, "initialize", json!({"protocolVersion": 1})),
+            (2, "session/new", json!({"cwd": project, "mcpServers": []})),
+        ] {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            writeln!(editor, "{request}").unwrap();
+        }
+        let mut said = String::new();
+        let mut stderr = BufReader::new(acp.stderr.take().unwrap());
+        stderr.read_line(&mut said).unwrap();
+        let command: libc::pid_t = said.trim_end().parse().expect(&said);
+        // SAFETY: a plain call. The command is still waiting, so the id is
+        // its own.
+        assert_eq!(unsafe { libc::kill(command, signal) }, 0);
+
+        let answers = BufReader::new(acp.stdout.take().unwrap()).lines();
+        let refused = answers
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .find(|answer| answer["id"] == 2)
+            .expect("no answer to session/new");
+        let why = refused["error"]["message"].as_str().unwrap_or_default();
+        let ended = format!("was killed by signal {signal}");
+        assert!(why.ends_with(&ended), "{refused}");
+        drop(editor);
+        let status = acp.wait().unwrap();
+        assert_eq!(status.code(), Some(0), "{status:?}");
+    }
 }

@@ -364,7 +364,7 @@ fn sign_in() -> Vec<Widening> {
     }]
 }
 
-// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless a rule or a secret makes the proxy decrypt its traffic, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
+// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless it has a URL rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]
 fn another_harness_leaves_out_a_host_that_approved_rules_allow() {
@@ -403,7 +403,7 @@ fn another_harness_leaves_out_a_host_that_approved_rules_allow() {
     assert_eq!(codex_with(address), []);
 }
 
-// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless a rule or a secret makes the proxy decrypt its traffic, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
+// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless it has a URL rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 #[test]
 fn another_harness_names_a_host_that_approved_rules_allow_only_in_part() {
     for approved in [

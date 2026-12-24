@@ -94,6 +94,7 @@ process.exit(0);
 // spec(OS): Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in the guest, where MCP browser tools in the guest can use it.
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
 // spec(OS): XWayland starts with the compositor, at display `:0`, which `DISPLAY` names for the harness and for each command that `ap exec` runs.
+// spec(Guest environment): Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the certificate variables that [SECRET](#secret) names, and a run in the `desktop` tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 #[test]
 fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
     let scratch = Scratch::new(

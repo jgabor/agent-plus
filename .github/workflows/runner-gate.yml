@@ -52,11 +52,12 @@ jobs:
   gate:
     name: Run gate without T2
     runs-on: ubuntu-26.04
-    # A backstop for the steps around the gate. The setup and the packages
-    # take under 2 minutes, and the cache steps before and after a gate that
-    # hangs have 8, so it is the gate's limit and 10 minutes. A job that runs
-    # out of time ends as cancelled, which files no issue.
-    timeout-minutes: 60
+    # A backstop for the steps around the gate. The setup takes under 2
+    # minutes, the packages have taken 12 from a slow mirror, and the cache
+    # steps before and after a gate that hangs have 8, so it is the gate's
+    # limit and 25 minutes. A job that runs out of time ends as cancelled,
+    # which files no issue.
+    timeout-minutes: 55
     permissions:
       contents: read
     outputs:
@@ -137,10 +138,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1 dav1d ffmpeg mkvtoolnix
-      # A hang is one of the faults this job is for, so the gate has a limit.
-      # It is longer than the merge timeout, because a runner is slower than
-      # the owner's machines, and some runners are slower than others. A
-      # step that runs out of time fails, so the report below runs.
+      # The limit is the merge timeout, `TIMEOUT_SECONDS` in
+      # `xtask/src/merge.rs`, because a hang is one of the faults this job is
+      # for. A step that runs out of time fails, so the report below runs.
       #
       # On a runner's 4 vCPUs, `testrun` defaults to 2 parts of 2 threads,
       # which leaves the CPUs idle 39 to 43% of `tests` while tests wait.
@@ -154,7 +154,7 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask gate --without-t2 | tee "$RUNNER_TEMP/gate.out"
-        timeout-minutes: 50
+        timeout-minutes: 30
       # A run saves this cache only when it found none, and only once the tests
       # built, so the cache holds the tests' dependencies as well as the
       # lints'. A checkout makes each source file newer than its build, so
@@ -214,8 +214,8 @@ jobs:
   t2:
     name: Run T2 without OpenCode
     runs-on: ubuntu-26.04
-    # As for the gate job.
-    timeout-minutes: 60
+    # As for the gate job, but with no packages to install.
+    timeout-minutes: 40
     permissions:
       contents: read
     env:
@@ -248,7 +248,7 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask gate --only-t2 $T2_PROGRAMS | tee "$RUNNER_TEMP/gate.out"
-        timeout-minutes: 50
+        timeout-minutes: 30
       - name: Save T2 downloads
         if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -262,8 +262,8 @@ jobs:
   t2-opencode:
     name: Run T2 for OpenCode
     runs-on: ubuntu-26.04
-    # As for the gate job.
-    timeout-minutes: 60
+    # As for the gate job, but with no packages to install.
+    timeout-minutes: 40
     permissions:
       contents: read
     env:

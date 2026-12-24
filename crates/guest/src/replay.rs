@@ -355,8 +355,9 @@ impl PreservedFiles {
 
 /// Drives `replayer` against a spawned ACP server process group until it
 /// finishes, times out, hits `stop()`, or exits, then terminates the server
-/// and any surviving processes in its process group, and restores preserved
-/// files.
+/// and what it started, in whatever process group, and restores preserved
+/// files. A server that crashed can leave behind what it started in another
+/// group.
 fn drive(
     mut command: Command,
     preserve_files: &[PathBuf],
@@ -424,7 +425,11 @@ fn drive(
     }
 
     // Close stdin/stdout, reap the ACP server, and ensure no child processes
-    // (such as MCP servers spawned by the ACP server) outlive it.
+    // (such as MCP servers spawned by the ACP server) outlive it. `opencode
+    // acp` 2.5.1 starts the server that does its work in a process group of
+    // its own. That one doesn't end while a plugin is loading, and beside the
+    // harness it would leave the guest too little memory.
+    let groups = linux::groups_beneath(pid);
     drop(writer);
     drop(stdout);
     let completed = replayer.is_completed();
@@ -443,8 +448,10 @@ fn drive(
             let _ = status.recv_timeout(SHUTDOWN_GRACE);
         }
     }
-    if linux::group_runs(pid) {
-        let _ = linux::kill_group(pid, true);
+    for group in groups {
+        if linux::group_runs(group) {
+            let _ = linux::kill_group(group, true);
+        }
     }
     preserved.restore();
 

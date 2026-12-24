@@ -36,6 +36,29 @@ const FIRST_SCREEN: &str = "Ask anything";
 /// What the fake model answers once a tool has run.
 const ANSWER: &str = "done";
 
+/// The command line of OpenCode's private server, as [`opencode_processes`]
+/// gives it.
+const SERVER: &str = "/usr/local/bin/opencode serve --stdio --port 0 ";
+
+/// The command line of each OpenCode process in the run `name`, sorted, with a
+/// space after each argument.
+fn opencode_processes(scratch: &Scratch, name: &str) -> Vec<String> {
+    let script = r#"for process in /proc/[0-9]*; do
+  case $(readlink "$process/exe" 2>/dev/null) in
+    /usr/local/bin/opencode) tr '\0' ' ' < "$process/cmdline"; echo ;;
+  esac
+done"#;
+    let listed = scratch.ap(&["exec", name, "sh", "-c", script]);
+    if !listed.status.success() {
+        eprintln!("listing OpenCode's processes: {listed:?}");
+    }
+    let lines = String::from_utf8_lossy(&listed.stdout).into_owned();
+    // `/proc` lists a process by its number as text, so in any order.
+    let mut lines: Vec<String> = lines.lines().map(str::to_owned).collect();
+    lines.sort_unstable();
+    lines
+}
+
 /// Builds the agent `opencode` from the pin, with `lines` after its `OS`.
 fn build(scratch: &Scratch, lines: &str) {
     let pin = pin("opencode");
@@ -125,23 +148,9 @@ fn an_interactive_opencode_run_opens_at_its_first_screen_with_no_question() {
         assert!(!shown.contains(question), "{question}: {shown}");
     }
     // The one that the run started, and the server that only it talks to.
-    let script = r#"for process in /proc/[0-9]*; do
-  case $(readlink "$process/exe") in
-    /usr/local/bin/opencode) tr '\0' ' ' < "$process/cmdline"; echo ;;
-  esac
-done"#;
-    let started = scratch.ap(&["exec", &name, "sh", "-c", script]);
-    let lines = String::from_utf8_lossy(&started.stdout).into_owned();
-    // `/proc` lists a process by its number as text, so in any order.
-    let mut lines: Vec<&str> = lines.lines().collect();
-    lines.sort_unstable();
     assert_eq!(
-        lines,
-        [
-            "/usr/local/bin/opencode --standalone ",
-            "/usr/local/bin/opencode serve --stdio --port 0 ",
-        ],
-        "{started:?}"
+        opencode_processes(&scratch, &name),
+        ["/usr/local/bin/opencode --standalone ", SERVER]
     );
 }
 
@@ -2276,6 +2285,13 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
                 shown.contains(expected_model)
                     && shown.contains(marker)
                     && (shown.contains(first_prompt) || shown.contains(ANSWER))
+                    // The server of the replay before the run waits for the
+                    // same plugin. Were it left, the VM could run out of memory.
+                    && opencode_processes(&scratch, &name)
+                        .iter()
+                        .filter(|process| *process == SERVER)
+                        .count()
+                        == 1
                     && api_list(&scratch, &name, "/api/model")
                         .iter()
                         .any(|one| field(one, "providerID") == "opencode")
@@ -2754,22 +2770,9 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
 
     // Confirm `opencode acp` started a private `opencode serve` and measure
     // peak memory inside the 512 MiB VM.
-    let script = r#"for process in /proc/[0-9]*; do
-  case $(readlink "$process/exe" 2>/dev/null) in
-    /usr/local/bin/opencode) tr '\0' ' ' < "$process/cmdline"; echo ;;
-  esac
-done"#;
-    let started = scratch.ap(&["exec", &session, "sh", "-c", script]);
-    let output = String::from_utf8_lossy(&started.stdout);
-    let mut lines: Vec<&str> = output.lines().collect();
-    lines.sort_unstable();
     assert_eq!(
-        lines,
-        [
-            "/usr/local/bin/opencode acp ",
-            "/usr/local/bin/opencode serve --stdio --port 0 ",
-        ],
-        "{started:?}"
+        opencode_processes(&scratch, &session),
+        ["/usr/local/bin/opencode acp ", SERVER]
     );
     let peak = peak_kib(&scratch, &session, "opencode*", true);
     eprintln!(

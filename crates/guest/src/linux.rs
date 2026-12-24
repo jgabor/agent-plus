@@ -900,6 +900,37 @@ pub fn group_runs(group: u32) -> bool {
     }
 }
 
+/// The process groups of the process `pid`, and of each process beneath it. A
+/// process whose parent has ended is beneath it no longer, so this has to come
+/// before `pid` ends.
+pub fn groups_beneath(pid: u32) -> BTreeSet<u32> {
+    let processes: Vec<[u32; 3]> = (fs::read_dir("/proc").into_iter().flatten().flatten())
+        .filter_map(|entry| {
+            let stat = fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            // The name can hold anything, a `)` too. Its state comes after it,
+            // and then its parent and its group.
+            let (own, rest) = (stat.split_once(' ')?.0, stat.rsplit_once(") ")?.1);
+            let mut rest = rest.split(' ').skip(1);
+            let numbers = [own, rest.next()?, rest.next()?].map(|number| number.parse().ok());
+            let [Some(own), Some(parent), Some(group)] = numbers else {
+                return None;
+            };
+            Some([own, parent, group])
+        })
+        .collect();
+    let mut groups = BTreeSet::from([pid]);
+    let mut parents = vec![pid];
+    while let Some(of) = parents.pop() {
+        for [own, _, group] in processes.iter().filter(|[_, parent, _]| *parent == of) {
+            parents.push(*own);
+            // To signal group 1 is to signal every process.
+            groups.extend((*group > 1).then_some(*group));
+        }
+    }
+    groups
+}
+
 /// Starts a session whose controlling terminal is standard input, as a
 /// login does. It only makes system calls, so it can run between fork and
 /// exec too.

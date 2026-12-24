@@ -411,7 +411,11 @@ fn secret_reads_a_name_hosts_and_visible() {
 fn bound_hosts_come_from_the_host_list() {
     assert_eq!(
         secrets_of("SECRET DEPLOY @deploy.example.com @localhost\n").secrets,
-        [secret("DEPLOY", &["deploy.example.com", "localhost"], false)]
+        [secret(
+            "DEPLOY",
+            &["deploy.example.com", "localhost"],
+            false
+        )]
     );
 }
 

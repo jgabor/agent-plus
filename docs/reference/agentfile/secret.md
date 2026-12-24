@@ -96,8 +96,9 @@ The `@<host>` list names the hosts a hidden secret works on.
 - A bound host matches that exact host, not its subdomains. It matches in
   any case, with or without a final dot.
 - An `@<host>` list replaces the adapter's default hosts.
-- A bound host is a name that a `NETWORK` host rule takes, or an IPv4
-  address, with or without a final dot.
+- A bound host is a name that a `NETWORK` host rule takes, with or without
+  a final dot. It can't be an IP address, because a TLS server name can't
+  hold one.
 
 ## visible
 
@@ -122,9 +123,9 @@ A secret is hidden. These well-known names have default bound hosts, so
 - a name on more than one `SECRET` line, or in both `SECRET` and `SEAL`
 - a hidden secret with no `@<host>` and no default hosts
 - a bound host with an empty label, such as `@.` or `@a..com`
-- a bound host that is neither a name a `NETWORK` host rule takes nor an
-  IPv4 address, such as `@-a.com`, `@1.2.3`, or a name with a label
-  longer than 63 characters
+- a bound host that isn't a name a `NETWORK` host rule takes, such as
+  `@10.0.0.1`, `@-a.com`, `@1.2.3`, or a name with a label longer than 63
+  characters
 - a bound host that `NETWORK` denies
 - a bound host that is one of the harness's own hosts. Use
   [`AUTH`](auth.md) for those.

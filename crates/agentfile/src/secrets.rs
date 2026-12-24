@@ -2,6 +2,7 @@
 //! them into typed [`Secrets`].
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use crate::settings::{named, names, word, word_list};
 use crate::text::one_quoted_string;
@@ -546,9 +547,14 @@ pub(crate) fn secret(instruction: &str, arguments: &[String]) -> Result<Secret, 
             ));
         };
         if !crate::network::names_bound_host(host) {
-            return Err(format!(
-                "`{argument}` isn't `@` and a host name or an IPv4 address"
-            ));
+            let address = crate::network::normal(host).parse::<IpAddr>().is_ok();
+            return Err(if address {
+                format!(
+                    "`{argument}` can't be a bound host, because a TLS server name can't hold an IP address. Use a host name"
+                )
+            } else {
+                format!("`{argument}` isn't `@` and a host name")
+            });
         }
         hosts.push(host.to_string());
     }

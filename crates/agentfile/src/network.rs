@@ -973,10 +973,9 @@ fn port_of(digits: &str) -> Result<u16, String> {
 
 /// Whether `host` can be a `SECRET` or `SEAL` bound host, by the rule under
 /// SECRET in SPEC.md: a name that a host rule takes, as [`host_name`] reads
-/// one, or an IPv4 address, with an optional final dot.
+/// one, with an optional final dot.
 pub(crate) fn names_bound_host(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    matches!(host.parse(), Ok(IpAddr::V4(_))) || host_name(host).is_ok()
+    host_name(host.strip_suffix('.').unwrap_or(host)).is_ok()
 }
 
 /// Reads a DNS name: labels of letters, digits, and `-`, each 1 to 63

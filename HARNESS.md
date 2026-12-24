@@ -1155,7 +1155,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
-| `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive), and prints its SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
+| `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive) and its installer, and prints the archive's SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
 | `cargo xtask next` | Prints claimable issues as JSON |
 | `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
@@ -1242,9 +1242,9 @@ lines are parts of `journey`.
 
 ### Release archive
 
-`cargo xtask dist` empties `target/dist`, and writes two files there:
-`ap-<version>-x86_64-unknown-linux-musl.tar.gz`, and the same name with
-`.sha256`, which `sha256sum --check` reads. It takes a
+`cargo xtask dist` empties `target/dist`, and writes three files there:
+`ap-<version>-x86_64-unknown-linux-musl.tar.gz`, the same name with `.sha256`,
+which `sha256sum --check` reads, and `install.sh`. It takes a
 [place](#check-tiers) while it builds. The archive holds one directory, with
 the archive's name before `.tar.gz`, and these files in it:
 
@@ -1264,6 +1264,19 @@ Two builds of one commit give the same bytes, whatever directory each is in.
 Times in the archive are the commit's. Another toolchain, another system
 linker, `tar`, or `gzip`, or another `CARGO_HOME`, whose path is in `ap`'s
 panic messages, can give other bytes.
+
+The [`install.sh`](install.sh) in the repository installs nothing, because its
+`tag`, `version`, and digests are empty. `dist` writes them into the
+release's copy: the tag it was given, or `v` and the version without one, and
+the digest of the archive it built. The Mac's digest stays empty until `dist`
+builds that archive. The copy downloads the archive from the GitHub release
+with that tag. When the digest is right, it puts `ap` in `~/.local/bin`, over
+one that is there. It edits no startup file of your shell. When that directory
+isn't on your `PATH`, it prints the line to add. On any failure, it exits with
+an error, and leaves the `ap` that was there. It runs in any POSIX `sh`, and
+needs only `curl` and `tar` beyond what both hosts have. To install from
+another server, such as a local one in a test, change the one URL in the
+script.
 
 A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code

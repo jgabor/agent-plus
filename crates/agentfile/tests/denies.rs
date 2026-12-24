@@ -43,7 +43,8 @@ fn an_ip_rule_with_a_port_allows_a_name_on_that_port() {
     );
 }
 
-// spec(NETWORK): A port suffix limits a host or IP rule to that port.
+// spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
+// spec(NETWORK): | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
 #[test]
 fn a_port_suffix_limits_a_rule_to_that_port() {
     denies(

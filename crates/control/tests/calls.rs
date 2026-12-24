@@ -207,7 +207,7 @@ fn label(agent: &str, run: &str) -> String {
 }
 
 // spec(Agents calling agents): `list_agents` lists the agents that are in your store and that `POLICY` allows.
-// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it, so chains can't loop.
 // spec(POLICY): A called agent can call the agents its own `POLICY` allows, so a chain can reach further than this agent's own list.
 #[test]
 fn list_agents_lists_what_the_caller_s_policy_allows_of_the_store_but_its_chain() {
@@ -227,7 +227,7 @@ fn list_agents_lists_what_the_caller_s_policy_allows_of_the_store_but_its_chain(
 }
 
 // spec(POLICY): `POLICY` decides which other agents this agent may list, start, and message through the built-in MCP server (see [Agents calling agents](#agents-calling-agents)).
-// spec(Agents calling agents): An agent it may not call doesn't appear in the list.
+// spec(Agents calling agents): `list_agents` lists the agents that are in your store and that `POLICY` allows.
 #[test]
 fn policy_decides_which_agents_a_run_lists_starts_and_messages() {
     let fake = store(&[("boss", &[]), ("helper", &["other"]), ("other", &[])]);
@@ -272,7 +272,7 @@ fn policy_decides_which_agents_a_run_lists_starts_and_messages() {
 }
 
 // spec(Agents calling agents): `start_agent` with any other name is an error that doesn't say whether that agent exists.
-// spec(Agents calling agents): An agent can't call itself or any agent already in the chain that started it, so chains can't loop.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it, so chains can't loop.
 // spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
 #[test]
 fn start_agent_with_any_other_name_is_one_error_and_starts_nothing() {
@@ -307,7 +307,7 @@ fn start_agent_with_any_other_name_is_one_error_and_starts_nothing() {
 // spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
 // spec(Agents calling agents): It starts a run with a prompt only, never with run options such as `--share` or `--network`.
 // spec(Grants): An agent that starts another agent can pass a prompt, but no options.
-// spec(Agents calling agents): The label is a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
+// spec(Agents calling agents): So that the called agent doesn't treat a prompt from a calling agent as your instruction, `ap` labels it with a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
 // spec(Agents calling agents): A called run is a session.
 // spec(Agents calling agents): It stays open after it answers, so the caller can message it again.
 #[test]

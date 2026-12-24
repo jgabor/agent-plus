@@ -310,7 +310,7 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
             ) if agentfile::refused(*address) => {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
-            // SPEC.md's NETWORK, under **Cloud metadata** and **Local
+            // SPEC.md's NETWORK, under **Cloud metadata and local
             // addresses**.
             (None, _) => (blocked.connection())
                 .and_then(|connection| by_ip_rule_alone(&network, &harness, &connection))

@@ -292,7 +292,7 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
 }
 
 /// The addresses outside the link-local blocks where clouds serve metadata
-/// or credentials, as SPEC.md's NETWORK says under **Cloud metadata**:
+/// or credentials, as SPEC.md's NETWORK says:
 /// Alibaba Cloud's, Azure's platform address, AWS's for an instance and for
 /// EKS Pod Identity, Google Cloud's, Oracle Cloud's, Akamai's, and
 /// Scaleway's.
@@ -318,10 +318,9 @@ fn metadata(address: IpAddr) -> bool {
     link_local || METADATA.contains(&address)
 }
 
-/// The blocks of local addresses, as SPEC.md's NETWORK says under **Local
-/// addresses**, each as an address and the length of its prefix: those
-/// that IANA's special-purpose address registries mark as not globally
-/// reachable, and multicast.
+/// The blocks of local addresses, as SPEC.md's NETWORK says, each as an
+/// address and the length of its prefix: those that IANA's special-purpose
+/// address registries mark as not globally reachable, and multicast.
 const LOCAL: [(IpAddr, u8); 24] = [
     // IPv4: "this network", the private networks, shared address space,
     // loopback, link-local, IETF protocol assignments, the documentation

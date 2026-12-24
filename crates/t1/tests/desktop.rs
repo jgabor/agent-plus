@@ -31,7 +31,7 @@ fn encoded(message: &ToHost) -> Vec<u8> {
     bytes
 }
 
-// spec(OS): Screenshots come from the guest's framebuffer, and input goes through virtual keyboard and pointer devices, so capture and input happen outside the guest.
+// spec(OS): The pixel-level tools, which are for screenshots, the pointer, the keyboard, and scrolling, work outside the guest: a screenshot comes from the guest's framebuffer, and input goes through virtual keyboard and pointer devices.
 #[test]
 fn a_screen_the_guest_draws_and_flushes_is_the_vmm_s_copy() {
     let image = fs::read(kernel::vmlinux()).unwrap();
@@ -103,7 +103,7 @@ fn event(kind: u16, code: u16, value: i32) -> Event {
     Event { kind, code, value }
 }
 
-// spec(OS): Screenshots come from the guest's framebuffer, and input goes through virtual keyboard and pointer devices, so capture and input happen outside the guest.
+// spec(OS): The pixel-level tools, which are for screenshots, the pointer, the keyboard, and scrolling, work outside the guest: a screenshot comes from the guest's framebuffer, and input goes through virtual keyboard and pointer devices.
 #[test]
 fn the_guest_reads_what_the_host_sends_its_keyboard_and_pointer() {
     const KEY_A: u16 = 30;
@@ -210,7 +210,7 @@ fn answers(mut stdout: &[u8]) -> Vec<Result<Vec<u8>, String>> {
     answers
 }
 
-// spec(OS): The VMM implements the pixel-level tools: screenshots, pointer, keyboard, and scrolling.
+// spec(OS): The pixel-level tools, which are for screenshots, the pointer, the keyboard, and scrolling, work outside the guest: a screenshot comes from the guest's framebuffer, and input goes through virtual keyboard and pointer devices.
 // spec(OS): The tools' coordinates are screen pixels, counted from the top left corner.
 #[test]
 fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {

@@ -151,7 +151,7 @@ fn a_file_and_a_directory_are_copied_with_their_modes() {
     assert_eq!(all.len(), 6, "{all:?}");
 }
 
-// spec(ADD): `ADD` is the instruction for putting arbitrary files in the image.
+// spec(ADD): `ADD` copies a host file or directory into the image at build time.
 #[test]
 fn a_file_of_any_name_and_content_is_copied_as_it_is() {
     let s = Scratch::new("arbitrary");
@@ -253,7 +253,7 @@ fn the_content_belongs_to_agent_and_the_directories_above_it_to_root() {
     );
 }
 
-// spec(ADD): Without `<dest>`, the [mirror rule](#paths) decides where the content lands.
+// spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
 #[test]
 fn the_content_lands_at_the_guest_path_the_parser_resolved() {
     let s = Scratch::new("mirror");
@@ -276,7 +276,7 @@ fn the_content_lands_at_the_guest_path_the_parser_resolved() {
     );
 }
 
-// spec(ADD): The content is part of the image.
+// spec(ADD): `ADD` copies a host file or directory into the image at build time.
 #[test]
 fn the_image_needs_nothing_from_the_host_once_read() {
     let s = Scratch::new("part");
@@ -287,7 +287,7 @@ fn the_image_needs_nothing_from_the_host_once_read() {
     assert_eq!(under_home(&image)["data/a.txt"], file(0o644, "a"));
 }
 
-// spec(ADD): `<src>` itself is canonicalized like any host path, so a symlink you name is followed.
+// spec(Paths): Before any check, host paths are canonicalized: `.` and `..` are resolved and symlinks are followed, including a symlink you name directly.
 #[test]
 fn a_symlink_you_name_is_followed() {
     let s = Scratch::new("named-link");

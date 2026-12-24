@@ -1314,7 +1314,7 @@ fn a_text_path_is_read_at_build_time() {
     assert_ne!(after[3], before[3]);
 }
 
-// spec(SYSTEM): The values concatenate in file order, separated by a blank line.
+// spec(SYSTEM): The values of repeated `SYSTEM` lines concatenate in file order, separated by a blank line.
 #[test]
 fn system_values_concatenate_with_a_blank_line() {
     let scratch = Scratch::new("system-join");
@@ -1413,7 +1413,7 @@ fn an_effort_the_locked_codex_doesnt_take_is_a_warning() {
 }
 
 // spec(EFFORT): A level the harness doesn't accept is a build warning, and the adapter uses the nearest lower level, or the harness's lowest level if none is lower.
-// spec(EFFORT): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn an_effort_the_locked_version_doesnt_take_is_a_warning() {
     let scratch = Scratch::new("effort-warning");
@@ -1441,7 +1441,6 @@ fn an_effort_the_locked_version_doesnt_take_is_a_warning() {
     assert_eq!(stderr(&output), "");
 }
 
-// spec(EFFORT): `ap` doesn't know which levels each model supports, because `MODEL` is passed through unchecked.
 // spec(EFFORT): A level the model doesn't support is left to the harness, at run time.
 #[test]
 fn an_effort_with_a_model_ap_doesnt_know_builds_without_a_warning() {
@@ -2385,7 +2384,7 @@ impl Settling {
 }
 
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
-// spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
+// spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(AGENT): **Redistribution.** `ap` downloads each proprietary harness from its vendor on your machine during the build, verifies it against the lockfile, and never redistributes it.
 // spec(AGENT): | `claude` | Claude Code |
 // spec(AGENT): `<version>` is an exact version or a channel the harness publishes, such as `latest` or `stable`.
@@ -3082,7 +3081,7 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
 }
 
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
-// spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
+// spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(AGENT): | `codex` | OpenAI Codex CLI |
 // spec(AGENT): Open-source harnesses, such as Codex, ship inside images as-is.
 #[test]
@@ -4469,7 +4468,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(Build): A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
-// spec(OS): Security fixes, including Chromium's, reach an agent when you update it to an image that has them.
+// spec(OS): Images are read-only, versioned with `ap` releases, pinned by the lockfile, and updated with `ap update`.
 #[test]
 fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let scratch = Scratch::new("os-locked");

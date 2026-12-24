@@ -1717,7 +1717,6 @@ mod tests {
     }
 
     // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
-    // spec(OS): The compositor knows more than pixels, so it adds tools that replace the usual loop of screenshot, guess, click, and sleep.
     #[test]
     fn tools_list_names_each_computer_use_tool_and_its_arguments() {
         let tools = listed(DESKTOP);
@@ -2083,7 +2082,7 @@ mod tests {
         assert!(host.0.borrow().is_empty());
     }
 
-    // spec(OS): A step that calls an agent fails the same way, so a batch never waits on another agent's turn.
+    // spec(OS): A step that names no tool, names `batch` or a tool that calls an agent, or has a bad argument, fails like a step that the host refuses.
     #[test]
     fn a_step_of_a_batch_can_t_call_an_agent() {
         let both = Offered {
@@ -2126,7 +2125,6 @@ mod tests {
     }
 
     // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
-    // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
     // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
     // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
     // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
@@ -2204,7 +2202,7 @@ mod tests {
     }
 
     // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
-    // spec(OS): A step that names no tool, names `batch`, or has a bad argument, fails like a step that the host refuses.
+    // spec(OS): A step that names no tool, names `batch` or a tool that calls an agent, or has a bad argument, fails like a step that the host refuses.
     // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
     // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
     #[test]
@@ -2422,7 +2420,7 @@ mod tests {
         );
     }
 
-    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
+    // spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
     #[test]
     fn click_takes_a_count_of_1_2_or_3_and_refuses_any_other() {
         let host = FakeHost::default();
@@ -2460,7 +2458,7 @@ mod tests {
         );
     }
 
-    // spec(OS): `move` takes `width` and `height` together, or neither.
+    // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
     // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
     // spec(OS): Steps that don't fit this are a bad argument, and none of them runs.
     #[test]
@@ -2653,7 +2651,7 @@ mod tests {
 
     // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
     // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
-    // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+    // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
     // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
     #[test]
     fn the_window_tools_ask_the_compositor_and_say_what_the_screen_did() {

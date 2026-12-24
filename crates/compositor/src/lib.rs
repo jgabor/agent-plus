@@ -3128,7 +3128,7 @@ mod tests {
         assert!(hung_up(reader.as_fd()));
     }
 
-    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
     #[test]
     fn a_wait_hears_of_each_draw_though_it_looks_only_after_both() {
         let drawn = Drawn::default();

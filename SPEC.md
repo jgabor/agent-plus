@@ -1974,8 +1974,7 @@ AGENT opencode:2.5.1
 | `opencode` | OpenCode |
 
 `<version>` is an exact version or a channel the harness publishes, such as
-`latest` or `stable`. Without a version, `ap` uses `latest`. Channels
-resolve to an exact version at build time and are recorded in the lockfile.
+`latest` or `stable`. Without a version, `ap` uses `latest`.
 
 **Planned.** After v0.1.0, `claude-desktop` will run Claude Desktop's Linux
 build inside the agent's VM. It will need `OS desktop`, and since it has no
@@ -1983,20 +1982,8 @@ headless mode, it won't take `PROMPT`. ChatGPT Desktop's Linux app is in
 preview, without computer use. `ap` doesn't support it yet, and it comes
 after Claude Desktop.
 
-Each harness has an adapter. The adapter defines the following.
-
-- where configuration goes
-- which files `AUTH login` and each `PERSIST` name map to
-- how each `AUTH` method signs in
-- which permission settings `MODE` sets
-- how headless runs start
-- which first-run state it prepares, so a new VM doesn't repeat the
-  harness's setup
-- which headers secrets are injected into
-- which network hosts the harness needs (see [NETWORK](#network))
-- how the harness reports the model it uses (see [MODEL](#model))
-- how what the harness kept of a run is read as a transcript (see
-  [`ap trace`](#ap-trace))
+Each harness has an adapter. It prepares the harness's first-run state, so a
+new VM doesn't repeat the harness's setup.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -2041,12 +2028,9 @@ How the images are made:
 - The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org
   timestamp per `ap` release, so arm64 and x86_64 get the same package
   versions.
-- The kernel (built with our own configuration) and the init (part of `ap`,
-  written in Rust; there is no systemd) are ours. The VMM boots them
-  directly; there is no installer or bootloader.
+- The images have no systemd.
 - Images are read-only, versioned with `ap` releases, pinned by the
-  lockfile, and updated with `ap update`. Security fixes, including
-  Chromium's, reach an agent when you update it to an image that has them.
+  lockfile, and updated with `ap update`.
 
 The `standard` toolchains are git, bash, coreutils, curl, ripgrep, a C build
 toolchain (gcc, make, pkg-config), Rust (through rustup), Go, Python
@@ -2061,25 +2045,21 @@ on the `PATH` of the harness and of each command that `ap exec` runs.
 
 The `desktop` tier starts lazily: when a program in the guest first opens
 the display, on the first computer-use call, or when a window opens with
-`--gui`. Until then it costs disk space, not memory.
+`--gui`.
 
 In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the
-display's socket, for the harness and for each command that `ap exec` runs.
-When the compositor ends, the next program that opens the display starts it
-again. A program that opens the display while the compositor fails to start
-is refused.
+display's socket, and `DISPLAY` names `:0`, its display for X11 apps, for the
+harness and for each command that `ap exec` runs. When the compositor ends, the
+next program that opens the display, over Wayland or X11, starts it again. A
+program that opens the display, over Wayland or X11, while the compositor fails
+to start is refused.
 
 In the `desktop` tier, each run has a machine id of its own in
 `/etc/machine-id`, so a program in it can start a D-Bus session bus.
 
 **Compositor.** The desktop runs our own Wayland compositor, built on
-Smithay, with XWayland for X11 apps. XWayland starts with the compositor,
-at display `:0`, which `DISPLAY` names for the harness and for each command
-that `ap exec` runs. An X11 app that connects to display `:0` while the
-compositor isn't running starts it. An X11 app that connects while the
-compositor fails to start is refused. <!-- waived: why -->X11-only tools,
-such as `xdotool`, can't see native Wayland windows, so agents use the tools
-below.
+Smithay, with XWayland for X11 apps. <!-- waived: why -->X11-only tools, such
+as `xdotool`, can't see native Wayland windows, so agents use the tools below.
 
 **Computer use.** In the `desktop` tier, the guest's built-in MCP server
 (see [Agents calling agents](#agents-calling-agents)) gives every harness
@@ -2088,49 +2068,46 @@ section says how the server speaks MCP's versions `2026-07-28`, `2025-11-25`,
 and `2025-06-18`. <!-- waived: pointer -->An app on your host can use the same
 tools, as [ap mcp](#ap-mcp) says.
 
-**Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
-The screen refreshes 60 times a second, and the compositor tells a window
-when to draw its next frame no more often than that. The compositor draws no
-panel, no wallpaper, and no window decorations of its own. A new window opens
-inside the screen, at the size it asks for, with each side no longer than the
-screen's. New windows open at the screen's top left corner. A window's popups,
-such as its menus and tooltips, show over it, where its app puts them. As an
-X11 app moves or restacks its menus and tooltips, they move and restack on the
-screen. A click on an X11 app's menu or tooltip leaves the keyboard where it
-was. A Wayland app's menu that asks for a grab raises its window, and has the
-keyboard while it is open. Once it closes, the menu that it opened from has the
-keyboard, or else its window. A click outside the menu's window and that
-window's menus closes the menu, and goes where it would without one. A click in
-the menu's window goes to the app, which decides whether the menu closes. While
-a menu is open, the pointer reaches no other app's window until a click there
-closes the menu. A menu closes too once another window gets the keyboard. While
-a button is held, the pointer reaches only the app that it was pressed in, and
-another app's menu that asks for a grab closes at once. The tools' coordinates
-are screen pixels, counted from the top left corner.
+**Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1. The
+screen refreshes 60 times a second, and the compositor tells a window when to
+draw its next frame no more often than that. The compositor draws no panel, no
+wallpaper, and no window decorations of its own. A new window opens at the
+screen's top left corner, at the size it asks for, with each side no longer than
+the screen's. A window's popups, such as its menus and tooltips, show over it,
+where its app puts them. As an X11 app moves or restacks its menus and tooltips,
+they move and restack on the screen. A click on an X11 app's menu or tooltip
+leaves the keyboard where it was. A Wayland app's menu that asks for a grab
+raises its window, and has the keyboard while it is open. Once it closes, the
+menu that it opened from has the keyboard, or else its window. A click outside
+the menu's window and that window's menus closes the menu, and goes where it
+would without one. A click in the menu's window goes to the app, which decides
+whether the menu closes. While a menu is open, the pointer reaches no other
+app's window until a click there closes the menu. A menu closes too once another
+window gets the keyboard. While a button is held, the pointer reaches only the
+app that it was pressed in, and another app's menu that asks for a grab closes
+at once. The tools' coordinates are screen pixels, counted from the top left
+corner.
 
-The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
-and scrolling. Screenshots come from the guest's framebuffer, and input
-goes through virtual keyboard and pointer devices, so capture and input
-happen outside the guest. The pixel-level tools run one at a time, so a
-call that comes while another runs waits for it to return. A program in the
-guest that starts to ask for a pixel-level tool, and hasn't finished asking
-5 seconds later, gets no answer, so it holds up the calls after it for 5
-seconds at most. A program in the guest that hasn't read all of a pixel-level
-tool's answer 5 seconds after the host starts to send it may lose the rest, so
-an unread answer holds up the calls after it for 5 seconds at most.
+The pixel-level tools, which are for screenshots, the pointer, the keyboard, and
+scrolling, work outside the guest: a screenshot comes from the guest's
+framebuffer, and input goes through virtual keyboard and pointer devices. The
+pixel-level tools run one at a time, so a call that comes while another runs
+waits for it to return. A program in the guest that starts to ask for a
+pixel-level tool, and hasn't finished asking 5 seconds later, gets no answer, so
+it holds up the calls after it for 5 seconds at most. A program in the guest
+that hasn't read all of a pixel-level tool's answer 5 seconds after the host
+starts to send it may lose the rest, so an unread answer holds up the calls
+after it for 5 seconds at most.
 
 | Tool | Arguments | What it does |
 |---|---|---|
 | `screenshot` | none | Returns the whole screen as a PNG |
 | `pointer_move` | `x` and `y` | Moves the pointer |
-| `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+| `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
 | `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
 | `scroll` | `x`, `y`, `dx`, and `dy` | Moves the pointer there, and turns the wheel `dx` steps right and `dy` steps down, where a negative count turns it left or up |
 | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 | `type` | `text` | Types the text |
-
-`click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses
-any other count.
 
 When `key` or `type` presses keys for a keysym, those keys give it in the
 desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a
@@ -2141,77 +2118,55 @@ number or a character's code point in hexadecimal, such as `0x100002b` or
 or `Super_L` alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or
 `Super_R`.
 
-`type` is the exception, because it types any text. When a character of the
-text isn't printable ASCII, a newline, or a tab, or the desktop's layout has
-no such keys for it, the compositor, and not the virtual keyboard, types the
-whole text in a layout of its own, which gives each character a key. While a
-text field in an app such as Chromium has the keyboard, the app gets each
-character past U+FFFF, such as an emoji, as text, with no key of its own. The
-next key that isn't the text's is pressed in the desktop's layout again.
-`type` types a line feed, a carriage return, and the two together as one
-newline each, and refuses a text with any other control character but a tab.
-Once a text has more than 48 different characters, besides spaces, tabs, and
-newlines, the compositor's layout gives some keys a second character, with
-Shift. A space, a tab, or a newline is never pressed with Shift. An X11 app
-that reads a text's keys late, but before the next input or change of layout,
-still gets each character of a text with at most 96 different characters,
-besides spaces, tabs, and newlines.
+`type` is the exception, because it types any text. `type` types a line feed, a
+carriage return, and the two together as one newline each, and refuses a text
+with any other control character but a tab. A space, a tab, or a newline is
+never pressed with Shift. An X11 app that reads a text's keys late, but before
+the next input or change of layout, still gets each character of a text with at
+most 96 different characters, besides spaces, tabs, and newlines.
 
-The compositor knows more than pixels, so it adds tools that replace the
-usual loop of screenshot, guess, click, and sleep.
+**Settled results.** An action returns once the screen has stopped changing,
+which is when the compositor has drawn nothing new for 250 milliseconds. If the
+screen is still changing 3 seconds after the action sent its last input, as with
+a video or a spinner, the action returns anyway and says so. Every tool that
+sends input or changes a window waits this way, the pixel-level tools too, and
+each step of a batch waits before the next one starts. `screenshot`, `capture`,
+`windows`, and `ui_tree` don't wait, and return what is there.
 
-- **Settled results.** An action returns once the screen has stopped
-  changing, which the compositor knows from its damage tracking. The screen
-  has stopped changing once the compositor has drawn nothing new for a
-  quiet time. The quiet time is 250 milliseconds. The time limit is 3
-  seconds, counted from when the action sent its last input. If it doesn't
-  settle within a time limit, as with a video or a spinner, the action
-  returns anyway and says so. Every tool that sends input or changes a
-  window waits this way, the pixel-level tools too, and each step of a batch
-  waits before the next one starts. `screenshot`, `capture`, `windows`, and
-  `ui_tree` don't wait, and return what is there.
-- **Windows as objects.** List, launch, focus, move, and close windows by
-  ID, and capture one window instead of the whole screen.
-- **A semantic UI tree.** The agent reads apps' accessibility data and can
-  act on a named button instead of coordinates. The tree is built from each
-  app's AT-SPI data. <!-- waived: vendor -->Apps have to expose that data, and
-  support varies.
-- **Batched actions.** A sequence of clicks and keys runs in one call with
-  one result, instead of a model round trip for each step.
+The compositor adds these tools:
 
 | Tool | Arguments | What it does |
 |---|---|---|
 | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
 | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
 | `focus` | `window` | Raises the window and gives it the keyboard |
-| `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+| `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
 | `close` | `window` | Asks the window to close, as its own close button would |
 | `capture` | `window` | Returns the window as a PNG |
 | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
 | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
 | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 
-`windows` returns a JSON array, with an object for each window, whose
-fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and
-`focused`. An X11 window's app ID is its class, and its title and class each
-end before their first NUL. The compositor numbers windows from 1 as they
-open, and never reuses a number while it runs. `capture` draws the window
-from its own pixels, so a window under another comes back whole. A window's
-size in both is no larger than the screen's. A capture holds the window's
-popups too, as far as they lie over the window. An X11 app's menu or tooltip
-is a popup of the window that the app makes it transient for, directly or
-through other open menus. When the app names no window that is open, it is a
-popup of each window that the app opened on the same connection to X.
+`windows` returns a JSON array, with an object for each window, whose fields are
+`id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`. An X11
+window's app ID is its class, and its title and class each end before their
+first NUL. The compositor numbers windows from 1 as they open, and never reuses
+a number while it runs. `capture` draws the window from its own pixels, so a
+window under another comes back whole. A capture holds the window's popups too,
+as far as they lie over the window. An X11 app's menu or tooltip is a popup of
+the window that the app makes it transient for, directly or through other open
+menus. When the app names no window that is open, it is a popup of each window
+that the app opened on the same connection to X.
 
-`ui_tree` returns a JSON object for the window's element, whose fields are
-`id`, `role`, `name`, `actions`, and `children`, which holds an object of
-the same kind for each element under it. An element with a place on the
-screen has `x`, `y`, `width`, and `height` too, in the screen's pixels, as
-`click` takes them. `ui_act` takes an element's `id` as `element`, and one
-of its `actions` as `action`. A window whose app exposes no tree is a tool
-error. A window's element is the one that its app names with the window's
-title, so two windows of one app with the same title both give the first
-one's tree.
+`ui_tree` returns a JSON object for the window's element, whose fields are `id`,
+`role`, `name`, `actions`, and `children`, which holds an object of the same
+kind for each element under it. The tree is built from each app's AT-SPI
+data. <!-- waived: vendor -->Apps have to expose that data, and support varies.
+An element with a place on the screen has `x`, `y`, `width`, and `height` too,
+in the screen's pixels, as `click` takes them. A window whose app exposes no
+tree is a tool error. A window's element is the one that its app names with the
+window's title, so two windows of one app with the same title both give the
+first one's tree.
 
 When a tree has more than 2000 elements, more than 64 levels under the
 window's element, or more than a mebibyte of text in its IDs, names, and
@@ -2224,26 +2179,24 @@ that takes more than 32 actions, or an app that doesn't finish answering
 within 5 seconds.
 
 `launch` runs the program in a process group of its own, with the harness's
-environment and working directory, as `ap exec` runs a command, with an
-empty input, and its output goes nowhere. The first window that a process
-in that group opens is the program's, and `launch` waits 10 seconds at most
-for it. `launch` stops waiting once the program, and every process in its
-group, has ended, and says that the program ended, with the status that
-`ap exec` would exit with. `move` takes `width` and `height` together, or
-neither. It keeps the window's place among the windows over and under it.
-`move` refuses a point off the screen, and cuts a size larger than the
-screen's to the screen's. A window stays wholly on the screen, so one that
-is moved or grows where it wouldn't fit goes as far left and up as it must.
+environment and working directory, as `ap exec` runs a command, with an empty
+input, and its output goes nowhere. The first window that a process in that
+group opens is the program's, and `launch` waits 10 seconds at most for it.
+`launch` stops waiting once the program, and every process in its group, has
+ended, and says that the program ended, with the status that `ap exec` would
+exit with. `move` keeps the window's place among the windows over and under it.
+`move` refuses a point off the screen, and cuts a size larger than the screen's
+to the screen's. A window stays wholly on the screen, so one that is moved or
+grows where it wouldn't fit goes as far left and up as it must.
 
-`batch` takes from 1 to 32 steps, each an object with a tool's `name`, and
-its `arguments` if it has any. Steps that don't fit this are a bad argument,
-and none of them runs. A step that names no tool, names `batch`, or has a bad
-argument, fails like a step that the host refuses. A step that calls an
-agent fails the same way, so a batch never waits on another agent's turn.
-The result of a batch that ran starts with a text that says how many steps
-ran, the one that failed included, and how many were given. The last step's
-result follows, as that tool's own call returns it, and the batch fails when
-that step fails.
+`batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its
+`arguments` if it has any. Steps that don't fit this are a bad argument, and
+none of them runs. A step that names no tool, names `batch` or a tool that calls
+an agent, or has a bad argument, fails like a step that the host refuses. The
+result of a batch that ran starts with a text that says how many steps ran, the
+one that failed included, and how many were given. The last step's result
+follows, as that tool's own call returns it, and the batch fails when that step
+fails.
 
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
@@ -2258,20 +2211,22 @@ pages' elements in its tree.
 
 ### SYSTEM
 
-```
+````
 SYSTEM <text>
 SYSTEM <path>
 SYSTEM
 ```
-followed by a fenced block.
+<text>
+```
+````
 
 `SYSTEM` sets the harness's global instructions, the equivalent of a global
-`AGENTS.md`. The adapter writes it to the harness's own location.
+`AGENTS.md`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-`SYSTEM` can repeat. The values concatenate in file order, separated by a
+The values of repeated `SYSTEM` lines concatenate in file order, separated by a
 blank line.
 
 ```
@@ -2284,19 +2239,17 @@ See [Text values](#text-values) for the forms.
 
 ### PROMPT
 
-```
+````
 PROMPT <text>
 PROMPT <path>
 PROMPT
 ```
-followed by a fenced block.
+<text>
+```
+````
 
 `PROMPT` embeds your instructions in the agent, so the same task can run on
-a schedule or be repeated without retyping it. You can leave it out and give
-the prompt at run time with `-p` or `--prompt`.
-
-An agent with a `PROMPT` runs headless: `ap run <agent>` gives the prompt to
-the harness, streams the output, and exits with the harness's status.
+a schedule or be repeated without retyping it.
 
 ```
 PROMPT Review the diff on the current branch and list risks.
@@ -2308,14 +2261,14 @@ PROMPT Review the diff on the current branch and list risks.
 ap run reviewer -p "Review only the tests."
 ```
 
-An empty prompt clears `PROMPT` for that run. `ap run reviewer -p ""` opens
-the interactive interface with nothing submitted.
-
-A prompt that starts with `/` must be quoted, or it is read as a path.
+An empty prompt clears `PROMPT` for that run.
 
 ```
-PROMPT "/review"
+ap run reviewer -p ""
 ```
+
+<!-- waived: pointer -->
+See [Text values](#text-values) for the forms.
 
 ### MODEL
 
@@ -2337,18 +2290,15 @@ Without `MODEL`, the harness uses its default model.
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-A [session](#sessions) records the model that its harness reports as the
-session starts, which is the first model it reports (see [AGENT](#agent)),
-so that you see when an alias such as `opus`, or the harness's default,
-moves to another model.
+A [session](#sessions) records the model that its harness reports as the session
+starts, which is the first model it reports (see [AGENT across
+harnesses](#agent-across-harnesses)), so that you see when an alias such as
+`opus`, or the harness's default, moves to another model.
 
-- A model that the harness switches to later in the session, such as for a
-  fallback, for a subagent, or for one turn, isn't a difference. `ap`
-  records or compares once for each run.
+- `ap` records or compares once for each run.
 - When the lockfile has no `MODEL` line, the `ap` that started the session
   adds one to `Agentfile.lock` in the directory that the agent was built
   from (see [Build](#build)), and says so in one line on standard error.
-  For a called run, that is the `ap` of the first run in its chain.
 - Where that directory has no lockfile, `ap` writes nothing.
 - When `ap` can't read the lockfile or write the line, it says so on
   standard error, and the run goes on.
@@ -2381,8 +2331,7 @@ EFFORT low | medium | high | xhigh | max
 
 `EFFORT` sets how much the model reasons before it
 answers. <!-- waived: pointer -->Under Codex, this differs, as
-[EFFORT under Codex](#effort-under-codex) says. The adapter maps the level to
-the harness's own setting.
+[EFFORT under Codex](#effort-under-codex) says.
 
 ```
 EFFORT high
@@ -2396,13 +2345,9 @@ EFFORT high
   OpenCode, this differs, as [EFFORT under OpenCode](#effort-under-opencode)
   says. <!-- waived: pointer -->Under Antigravity, this differs, as
   [EFFORT under Antigravity](#effort-under-antigravity) says.
-- The adapter knows which levels each harness version accepts. A level the
-  harness doesn't accept is a build warning, and the adapter uses the
-  nearest lower level, or the harness's lowest level if none is lower.
-  `ap build --strict` makes that an error.
-- `ap` doesn't know which levels each model supports, because `MODEL` is
-  passed through unchecked. A level the model doesn't support is left to
-  the harness, at run time.
+- A level the harness doesn't accept is a build warning, and the adapter uses
+  the nearest lower level, or the harness's lowest level if none is lower.
+- A level the model doesn't support is left to the harness, at run time.
 
 ### MODE
 
@@ -2437,10 +2382,6 @@ another agent started sends its requests to whoever started the first run
 in the chain, never to the calling agent. When there is no one to ask,
 requests are denied.
 
-In a session (see [ap api](#ap-api)), the adapter sets the mode as the table
-says, and what the harness would ask you in its own interface, it asks the
-client (see [Questions](#questions)), unless `ap` answers it itself.
-
 `MODE` governs the harness's own tools. Hooks, MCP servers, and other code
 that runs outside those tools aren't bound by it. So whatever the mode, the
 agent can still change what its `rw` shares and persisted state hold, use a
@@ -2460,25 +2401,17 @@ ADD ./fixtures/database.sqlite
 ADD ./prompts /opt/prompts
 ```
 
-- Without `<dest>`, the [mirror rule](#paths) decides where the content
-  lands.
-- The content is part of the image. Writes by the agent go to the run's
-  overlay and disappear when the run ends, unless `PERSIST home` keeps them.
 - In the guest, what `ADD` copies belongs to the user `agent`, with its
   read, write, and execute bits from the host. A directory that `ADD` makes
   above it, outside `/home/agent`, belongs to root.
-- `<src>` itself is canonicalized like any host path, so a symlink you name
-  is followed. Inside a directory, symlinks are copied as symlinks and
-  never followed. Special files (devices, sockets, FIFOs) are skipped with
-  a warning.
+- Inside a directory, symlinks are copied as symlinks and never followed.
+  Special files (devices, sockets, FIFOs) are skipped with a warning.
 - When `<src>` is a directory, files ignored by git (according to the
   `.gitignore` files inside it) are skipped. A file named explicitly is
   always copied.
-- A `<src>` outside the build context is a [grant](#grants).
 
-`ADD` is the instruction for putting arbitrary files in the
-image. <!-- waived: advice -->Never use it for credentials; use
-[`SECRET`](#secret).
+<!-- waived: advice -->
+Never use `ADD` for credentials; use [`SECRET`](#secret).
 
 ### REPO
 

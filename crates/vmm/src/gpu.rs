@@ -1390,8 +1390,7 @@ mod tests {
         start + Duration::from_millis(millis)
     }
 
-    // spec(OS): The screen has stopped changing once the compositor has drawn nothing new for a quiet time.
-    // spec(OS): The quiet time is 250 milliseconds.
+    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
     #[test]
     fn the_screen_settles_once_a_quiet_time_passes_with_no_flush() {
         let start = Instant::now();
@@ -1422,7 +1421,7 @@ mod tests {
         assert_eq!(settling.at(after(start, 251)), Settle::Settled);
     }
 
-    // spec(OS): The time limit is 3 seconds, counted from when the action sent its last input.
+    // spec(OS): If the screen is still changing 3 seconds after the action sent its last input, as with a video or a spinner, the action returns anyway and says so.
     #[test]
     fn a_screen_that_keeps_changing_is_unsettled_at_the_limit() {
         let start = Instant::now();

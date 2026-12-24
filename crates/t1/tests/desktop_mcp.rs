@@ -170,7 +170,7 @@ fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
 // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
 // spec(OS): | `screenshot` | none | Returns the whole screen as a PNG |
 // spec(OS): | `pointer_move` | `x` and `y` | Moves the pointer |
-// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
 // spec(OS): | `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
 // spec(OS): | `scroll` | `x`, `y`, `dx`, and `dy` | Moves the pointer there, and turns the wheel `dx` steps right and `dy` steps down, where a negative count turns it left or up |
 // spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
@@ -384,8 +384,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
 const SETTLED: &str = "Done. The screen settled.";
 const UNSETTLED: &str = "Done. The screen was still changing when the time limit passed.";
 
-// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
-// spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
+// spec(OS): If the screen is still changing 3 seconds after the action sent its last input, as with a video or a spinner, the action returns anyway and says so.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 #[test]
 fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which() {
@@ -605,7 +605,7 @@ fn listed(result: &Value) -> Vec<String> {
 
 // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
-// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
 // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 // spec(OS): `launch` runs the program in a process group of its own, with the harness's environment and working directory, as `ap exec` runs a command, with an empty input, and its output goes nowhere.
@@ -732,7 +732,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 }
 
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
-// spec(OS): An X11 app that connects to display `:0` while the compositor isn't running starts it.
+// spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
@@ -786,8 +786,6 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 // spec(OS): | `type` | `text` | Types the text |
 // spec(OS): `type` is the exception, because it types any text.
-// spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
-// spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
 // spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
@@ -1035,7 +1033,6 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_w
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
-// spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 #[test]
 fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
@@ -1306,10 +1303,8 @@ fn browse(name: &str, script: &str, page: &str) -> (String, String) {
 // spec(OS): | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
 // spec(OS): | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
 // spec(OS): The tree is built from each app's AT-SPI data.
-// spec(OS): **A semantic UI tree.** The agent reads apps' accessibility data and can act on a named button instead of coordinates.
 // spec(OS): `ui_tree` returns a JSON object for the window's element, whose fields are `id`, `role`, `name`, `actions`, and `children`, which holds an object of the same kind for each element under it.
 // spec(OS): An element with a place on the screen has `x`, `y`, `width`, and `height` too, in the screen's pixels, as `click` takes them.
-// spec(OS): `ui_act` takes an element's `id` as `element`, and one of its `actions` as `action`.
 // spec(OS): Chromium that `launch` starts puts its pages' elements in its tree.
 #[test]
 fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree() {
@@ -1434,7 +1429,7 @@ await call("type", { text: "a👩‍💻" });
 console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
 "#;
 
-// spec(OS): While a text field in an app such as Chromium has the keyboard, the app gets each character past U+FFFF, such as an emoji, as text, with no key of its own.
+// spec(OS): `type` is the exception, because it types any text.
 #[test]
 fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
     let (stdout, stderr) = browse("writer", WRITE, FIELD);

@@ -3343,20 +3343,21 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn everything_a_finished_program_left_in_a_terminal_is_delivered() {
-        const WRITTEN: usize = 40_000;
+        // More than the 4 KiB that a terminal counts, and less than the 8 KiB
+        // that it holds with nobody reading, so this write can't block.
+        const WRITTEN: usize = 6 * 1024;
         let size = Size {
             rows: 24,
             columns: 80,
         };
+        // The terminal stays open, as a background job would keep it, so only
+        // quiet ends the output.
         let (controller, mut terminal) = linux::open_terminal(size).unwrap();
-        let writer = thread::spawn(move || terminal.write_all(&[b'x'; WRITTEN]).unwrap());
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2282 replaces it"
-        )]
-        thread::sleep(Duration::from_millis(100));
+        terminal.write_all(&[b'x'; WRITTEN]).unwrap();
+        assert!(bytes_waiting(controller.as_fd()).unwrap() < WRITTEN);
 
-        let (updates, received) = sync_channel(QUEUE);
+        // Nothing queues here, so each send waits for the host.
+        let (updates, received) = sync_channel(0);
         let (ended, program_ended) = pipe().unwrap();
         drop(program_ended);
         let left = Left::UntilQuiet(LAST_OUTPUT);
@@ -3368,7 +3369,6 @@ mod tests {
         )]
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(delivered(&received), WRITTEN);
-        writer.join().unwrap();
     }
 
     #[test]

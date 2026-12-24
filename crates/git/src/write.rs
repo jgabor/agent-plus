@@ -32,17 +32,17 @@ impl Repository {
         let packs = self.packs()?;
         // Where the packs hold each of them, so that a delta finds its base.
         let mut names: HashMap<(usize, u64), Id> = HashMap::new();
-        let mut places = Vec::with_capacity(ids.len());
-        for id in ids {
-            let mut place = None;
-            for (n, pack) in packs.iter().enumerate() {
-                if let Some(offset) = pack.find(id)? {
-                    place = Some((n, offset));
+        let mut places: Vec<_> = ids.iter().map(|id| (None, *id)).collect();
+        for (n, pack) in packs.iter().enumerate() {
+            let Some(mut index) = pack.index()? else {
+                continue;
+            };
+            for (place, id) in places.iter_mut().filter(|(place, _)| place.is_none()) {
+                if let Some(offset) = index.find(id)? {
+                    *place = Some((n, offset));
                     names.insert((n, offset), *id);
-                    break;
                 }
             }
-            places.push((place, *id));
         }
         // In the order of a pack, most deltas come soon after their base.
         places.sort_unstable();
@@ -50,14 +50,17 @@ impl Repository {
         let mut pack = b"PACK\0\0\0\x02".to_vec();
         pack.extend(count.to_be_bytes());
         let mut entries = Vec::with_capacity(ids.len());
+        // The pack read last, which stays open until another is read.
+        let mut last = None;
         for (place, id) in places {
             let start = pack.len();
-            let opened = match place {
-                Some((n, offset)) => packs[n].opened()?.map(|opened| (n, offset, opened)),
-                None => None,
-            };
-            let (object, delta) = match opened {
-                Some((n, offset, opened)) => {
+            if let Some((n, _)) = place
+                && last.as_ref().is_none_or(|(last, _)| *last != n)
+            {
+                last = packs[n].opened()?.map(|opened| (n, opened));
+            }
+            let (object, delta) = match place.zip(last.as_ref()) {
+                Some(((n, offset), (_, opened))) => {
                     let (object, delta) =
                         opened.read_stored(offset, self.limit, &self.total, &self.held)?;
                     let delta = delta.and_then(|delta| {

@@ -3645,8 +3645,8 @@ fn rank(path: &Path) -> usize {
 /// [`beneath_leads_to`] finds beneath each of its paths, ranked by the names
 /// of that path, and not by those of what it finds. A `+write` rule for a
 /// path longer than that opens what it covers, and this looks for no symlink
-/// there, because the agent could have made it. A `-read` rule needs none of this,
-/// because the guest can't read a symlink it covers.
+/// there, because the agent could have made it. A `-read` rule needs none of
+/// this, because the guest can't read a symlink it covers.
 ///
 /// A rule that covers no mount from any of `directories` is an error that
 /// names its path from the first. Every error is returned, in rule order.

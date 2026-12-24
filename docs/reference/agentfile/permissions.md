@@ -69,7 +69,8 @@ The agent can change the project, except what is in `.husky` and
   leads to. So if `docs/api` is a symlink to `../generated/api`,
   `-write:docs` covers `generated/api` too. To let the agent write there all
   the same, add a `+write` rule for a longer path than the `-write` rule's,
-  such as `+write:generated/api`.
+  such as `+write:generated/api`. When the `-write` rule's own path leads
+  through a symlink, it has to be longer than what that leads to as well.
 - In a share, paths match as your host's filesystem matches them, so on
   macOS, `-read:.env` covers `.ENV` too.
 

@@ -54,11 +54,18 @@ pub fn blit(canvas: &Canvas, image: &Image, at: (i32, i32), clip: Rect) -> Optio
         canvas.stride,
         true,
     )?;
+    let holds =
+        |start: i32, length: i32, at: i32| (start..start.saturating_add(length)).contains(&at);
+    // tiny-skia rounds -1 to 0, and draws at least a pixel each way, so it
+    // draws a buffer one pixel wide or high at -1 on the canvas's edge. What
+    // it draws outside the buffer's own rectangle doesn't count.
     let mut drawn = Vec::new();
     for y in 0..canvas.height {
         for x in 0..canvas.width {
-            let inside = (clip.x..clip.x.saturating_add(clip.width)).contains(&x)
-                && (clip.y..clip.y.saturating_add(clip.height)).contains(&y);
+            let inside = holds(clip.x, clip.width, x)
+                && holds(clip.y, clip.height, y)
+                && holds(at.0, image.width, x)
+                && holds(at.1, image.height, y);
             let from = if inside { &expected } else { &before };
             let pixel = from.pixel(x.try_into().ok()?, y.try_into().ok()?)?;
             drawn.push([pixel.red(), pixel.green(), pixel.blue()]);

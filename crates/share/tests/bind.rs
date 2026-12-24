@@ -7,6 +7,9 @@
 //! A bind mount also gives a file or a directory a second name with no
 //! second link, as vfat's short names do.
 //!
+//! A mount beneath the root is another filesystem, which numbers its files
+//! on its own.
+//!
 //! Its tests read the whole tree, because they mount file systems, which
 //! `confine` can't allow.
 
@@ -15,6 +18,7 @@
 mod guest;
 
 use guest::*;
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -24,13 +28,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// The share's mode, its root, and each path to bind and where, one to a
-/// line, for the server's process.
+/// line, for the server's process. An empty path to bind is a new tmpfs,
+/// and one that starts with [`LAYERS`] is the options of an overlayfs.
 const ARGS: &str = "AP_SHARE_BIND_ARGS";
+const LAYERS: &str = "lowerdir=";
 
 /// The share server's process, when a test below starts this program
 /// again with [`ARGS`] set. It runs before the test harness, so that it is
 /// the process's only thread, which a user namespace needs. In a mount
-/// namespace of its own, it binds each path, and serves the root. Its
+/// namespace of its own, it binds each path, and serves the root. Each new
+/// tmpfs holds one file, with the name of the directory it is mounted on,
+/// and all of them give it, and their root, the same inode numbers. Its
 /// standard input is the socket.
 #[used]
 #[unsafe(link_section = ".init_array")]
@@ -47,19 +55,40 @@ fn serve(args: String) -> u8 {
     let me = unsafe { (libc::geteuid(), libc::getegid()) };
     user_namespace(libc::CLONE_NEWNS, me)().unwrap();
     let path = |path: &str| std::ffi::CString::new(path).unwrap();
+    let mut fresh = Vec::new();
     while let Some(from) = args.next() {
-        let (from, to) = (path(from), path(args.next().unwrap()));
-        // SAFETY: both paths are valid strings, and a bind takes no data.
-        let bound = unsafe {
+        let to = args.next().unwrap();
+        let (source, target) = (path(from), path(to));
+        let none = std::ptr::null();
+        let (kind, flags, options) = match from {
+            "" => (c"tmpfs".as_ptr(), 0, none),
+            _ if from.starts_with(LAYERS) => (c"overlay".as_ptr(), 0, source.as_ptr()),
+            _ => (none, libc::MS_BIND, none),
+        };
+        // SAFETY: each path is a valid string, and so are the type of a new
+        // filesystem and its options, if it has any.
+        let mounted = unsafe {
             libc::mount(
-                from.as_ptr(),
-                to.as_ptr(),
-                std::ptr::null(),
-                libc::MS_BIND,
-                std::ptr::null(),
+                source.as_ptr(),
+                target.as_ptr(),
+                kind,
+                flags,
+                options.cast(),
             )
         };
-        assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+        assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
+        if from.is_empty() {
+            let to = Path::new(to);
+            let file = to.join(to.file_name().unwrap());
+            fs::write(&file, b"").unwrap();
+            fresh.push([file_id(to), file_id(&file)]);
+        }
+    }
+    for pair in fresh.windows(2) {
+        for (one, other) in pair[0].iter().zip(&pair[1]) {
+            assert_ne!(one.0, other.0, "the mounts are one filesystem");
+            assert_eq!(one.1, other.1, "the host's inode numbers differ");
+        }
     }
     // Opened here, so that it reaches the binds, which are in this
     // namespace alone.
@@ -68,7 +97,8 @@ fn serve(args: String) -> u8 {
 }
 
 /// A guest of the server's process, which serves `root` in `mode` with
-/// each pair of paths bound, the first at the second.
+/// each pair of paths bound, the first at the second, or a new filesystem
+/// mounted there, as [`ARGS`] says.
 fn bound(mode: &str, root: &Path, binds: &[(PathBuf, PathBuf)]) -> (Guest, Child) {
     let mut args = format!("{mode}\n{}", root.display());
     for (from, to) in binds {
@@ -176,4 +206,67 @@ fn another_name_with_no_link_of_its_own_is_protected() {
     assert_eq!(fs::read(root.join(".git/config")).unwrap(), b"host");
     drop(guest);
     assert!(server.wait().unwrap().success());
+}
+
+// spec(SHARE): In an `ro` or `rw` share, files on different filesystems or btrfs subvolumes of your host never have the same inode number.
+// spec(SHARE): In an `ro` or `rw` share, a file with the same device number on your host as the share's root keeps its inode number, if that is below 2^40.
+#[test]
+fn files_on_different_filesystems_have_different_inode_numbers() {
+    let tree = Tree::new("bind-inodes");
+    let root = tree.root.canonicalize().unwrap();
+    let [a, b, layers] = ["a", "b", "layers"].map(|name| root.join(name));
+    for mount in [&a, &b, &layers] {
+        fs::create_dir(mount).unwrap();
+    }
+    // Each file in this overlayfs is on its layer's filesystem, and the
+    // overlayfs lists it with the number it has there.
+    let options = format!("{LAYERS}{}:{},xino=off", a.display(), b.display());
+    let mounts = [
+        (PathBuf::new(), a),
+        (PathBuf::new(), b),
+        (PathBuf::from(options), layers),
+    ];
+    let host = |path: &str| file_id(&root.join(path)).1;
+    for mode in ["ro", "rw"] {
+        let (mut guest, mut server) = bound(mode, &root, &mounts);
+        let inode = |guest: &mut Guest, path: &str| {
+            let node = guest.walk(path).unwrap();
+            let (error, out) = guest.call(GETATTR, node, &[0; 16]);
+            assert_eq!(error, 0, "{path}");
+            u64::from_le_bytes(out[16..24].try_into().unwrap())
+        };
+        // Listed first, so that no lookup has told the server of a mount.
+        let listed = guest.list_inodes(1);
+        assert_eq!((listed["."], listed[".."]), (host("."), host(".")));
+        let mut seen = Vec::new();
+        for (name, files) in [
+            ("a", &["a"][..]),
+            ("b", &["b"]),
+            ("layers", &["a", "b"]),
+            ("dir", &["nested.txt"]),
+        ] {
+            let directory = inode(&mut guest, name);
+            assert_eq!(listed[name], directory, "{mode} {name}");
+            seen.push(directory);
+            let node = guest.walk(name).unwrap();
+            let listed = guest.list_inodes(node);
+            assert_eq!(listed["."], directory, "{mode} {name}");
+            // The root is on the host's own filesystem, above any mount.
+            assert_eq!(listed[".."], host("."), "{mode} {name}");
+            for file in files {
+                let number = inode(&mut guest, &format!("{name}/{file}"));
+                assert_eq!(listed[*file], number, "{mode} {name}/{file}");
+                seen.push(number);
+            }
+        }
+        // The root's own filesystem keeps the host's numbers.
+        for path in ["dir", "dir/nested.txt"] {
+            assert_eq!(inode(&mut guest, path), host(path), "{mode} {path}");
+        }
+        seen.push(host("."));
+        let different: BTreeSet<_> = seen.iter().collect();
+        assert_eq!(different.len(), seen.len(), "{mode}: {seen:?}");
+        drop(guest);
+        assert!(server.wait().unwrap().success());
+    }
 }

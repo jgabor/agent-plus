@@ -20,6 +20,7 @@
 //! host. The guest's one vCPU waits for each answer, so a lock never waits:
 //! one that would is refused with `EOPNOTSUPP`, as C virtiofsd does.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -36,6 +37,7 @@ use crate::{Mode, Root};
 use landlock::Access;
 
 mod cow;
+mod inodes;
 mod rules;
 
 #[doc(hidden)]
@@ -47,8 +49,7 @@ pub use cow::{
 thread_local! {
     /// What runs each time a walk up the tree on this thread has read the
     /// identity of a directory above the one it started from.
-    static GOING_UP: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { std::cell::RefCell::new(None) };
+    static GOING_UP: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Whether this thread takes every filesystem for vfat.
     static AS_VFAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -75,6 +76,8 @@ const ROOT: u64 = 1;
 const INIT_PID: u32 = 1;
 /// The filesystem type of vfat and msdos, from `<linux/magic.h>`.
 const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+/// The filesystem type of overlayfs, from `<linux/magic.h>`.
+const OVERLAYFS_SUPER_MAGIC: u32 = 0x794c_7630;
 /// The most one read, one write, or one directory listing holds.
 const MAX_READ: usize = 128 << 10;
 const MAX_WRITE: u32 = MAX_READ as u32;
@@ -241,14 +244,16 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
     Ok((fd, stat))
 }
 
+/// Whether `directory` is on a filesystem of the type `magic`.
+fn is_on(directory: BorrowedFd, magic: u32) -> bool {
+    sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
+}
+
 /// The name whose protection an entry made at `name` in `directory` gets. On
 /// vfat, that is the short name the entry can get. Mounted with `nonumtail`,
 /// vfat gives `co nfig` the short name `CONFIG` while no entry has it.
 fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
-    let on_vfat = || {
-        let vfat = |stat: libc::statfs| stat.f_type as u32 == MSDOS_SUPER_MAGIC;
-        AS_VFAT.get() || sys::fstatfs(directory).is_ok_and(vfat)
-    };
+    let on_vfat = || AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC);
     let name = name.to_bytes();
     match vfat_short_name(name) {
         Some(short) if on_vfat() => short.as_bytes(),
@@ -377,6 +382,8 @@ struct Share {
     nodes: BTreeMap<u64, Node>,
     /// The node each host file has, by device and inode.
     known: BTreeMap<(u64, u64), u64>,
+    /// The inode numbers the guest sees.
+    inodes: RefCell<inodes::Inodes>,
     handles: BTreeMap<u64, Handle>,
     /// The file that holds each guest lock owner's POSIX locks, by node and
     /// owner.
@@ -398,7 +405,7 @@ pub struct Server {
 /// A share, as the server serves it.
 enum Served {
     /// The host's own files, read-only or read-write.
-    Direct(Share),
+    Direct(Box<Share>),
     /// A copy-on-write share, or a share of kept state.
     CopyOnWrite(Box<cow::Cow>),
 }
@@ -680,6 +687,7 @@ impl Share {
             descriptors,
             nodes: BTreeMap::from([(ROOT, node)]),
             known: BTreeMap::from([((stat.st_dev, stat.st_ino), ROOT)]),
+            inodes: RefCell::new(inodes::Inodes::new(stat.st_dev)),
             handles: BTreeMap::new(),
             locks: BTreeMap::new(),
             next_node: ROOT + 1,
@@ -781,6 +789,13 @@ impl Share {
         Ok(())
     }
 
+    /// A file's attributes, as the guest sees them.
+    fn shown(&self, mut stat: libc::stat) -> Result<libc::stat, i32> {
+        let mut inodes = self.inodes.borrow_mut();
+        stat.st_ino = inodes.shown(stat.st_dev, stat.st_ino)?;
+        Ok(stat)
+    }
+
     /// A node's attributes, while it is beneath the root.
     fn getattr(&self, node: u64) -> Answer {
         let found = self.node(node)?;
@@ -789,7 +804,7 @@ impl Share {
             false => self.still_beneath(found)?,
         }
         let stat = sys::fstat(found.fd.as_fd()).map_err(errno)?;
-        Ok(attr_out(&stat, self.owner))
+        Ok(attr_out(&self.shown(stat)?, self.owner))
     }
 
     /// Refuses a file node that the host has moved out from under the
@@ -873,6 +888,7 @@ impl Share {
         fd: OwnedFd,
     ) -> Answer {
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+        let shown = self.shown(stat)?;
         // An `ro` share refuses every write, whatever a name is.
         let known_as = match self.read_only {
             true => name.as_bytes(),
@@ -896,7 +912,7 @@ impl Share {
                     node.place = place;
                 }
             }
-            return Ok(entry(found, &stat, self.owner));
+            return Ok(entry(found, &shown, self.owner));
         }
         let id = self.next_node;
         self.next_node += 1;
@@ -916,7 +932,7 @@ impl Share {
                 unlinked: false,
             },
         );
-        Ok(entry(id, &stat, self.owner))
+        Ok(entry(id, &shown, self.owner))
     }
 
     /// Answers with the entry for `name` in the directory `parent`.
@@ -1005,12 +1021,18 @@ impl Share {
 
     /// Lists a directory as `struct fuse_dirent`s, from the offset the last
     /// listing ended at, as many as fit in the size the guest asks for.
+    /// Each one's inode number is what `GETATTR` gives, but where the host's
+    /// own listing gives a file another number, as for one that another is
+    /// mounted on, and for an entry the server can't read the attributes of.
     fn readdir(&self, body: &[u8]) -> Answer {
         let handle = self.handle(body)?;
         self.served(&self.node(handle.node)?.fd)?;
         let fd = handle.fd.as_fd();
         let offset = u64_at(body, 8).ok_or(libc::EINVAL)?;
         let size = (u32_at(body, 16).ok_or(libc::EINVAL)? as usize).min(MAX_READ);
+        let directory = sys::fstat(fd).map_err(errno)?;
+        // A file in an overlayfs can be on the filesystem of its layer.
+        let layered = is_on(fd, OVERLAYFS_SUPER_MAGIC);
         let mut raw = vec![0; size];
         let len = sys::read_directory(fd, &mut raw, offset).map_err(errno)?;
         let mut out = Vec::new();
@@ -1030,9 +1052,29 @@ impl Share {
             if out.len() + dirent > size {
                 break;
             }
-            out.extend(&raw[at..at + 16]);
+            // The host gives the number an entry has in this directory's
+            // filesystem. A directory can be the root of another one, and
+            // so can this directory, which then has its parent in another.
+            // Above the share's root is the root itself.
+            let kind = raw[at + 18];
+            let elsewhere = match name {
+                b"." => Some(directory),
+                b".." if handle.node == ROOT => Some(directory),
+                b".." => sys::stat_above(fd, 1).ok(),
+                _ if layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) => {
+                    sys::stat_entry(fd, name).ok()
+                }
+                _ => None,
+            };
+            let (device, inode) = match elsewhere {
+                Some(stat) => (stat.st_dev, stat.st_ino),
+                None => (directory.st_dev, u64_at(&raw, at).ok_or(libc::EIO)?),
+            };
+            let inode = self.inodes.borrow_mut().shown(device, inode)?;
+            out.extend(inode.to_le_bytes());
+            out.extend(&raw[at + 8..at + 16]);
             out.extend((name.len() as u32).to_le_bytes());
-            out.extend(u32::from(raw[at + 18]).to_le_bytes());
+            out.extend(u32::from(kind).to_le_bytes());
             out.extend(name);
             out.resize(out.len().next_multiple_of(8), 0);
             at += record;
@@ -1194,7 +1236,8 @@ impl Share {
         if let Some(mode) = mode {
             sys::fchmod(fd, mode).map_err(errno)?;
         }
-        let answer = attr_out(&sys::fstat(fd).map_err(errno)?, self.owner);
+        let stat = self.shown(sys::fstat(fd).map_err(errno)?)?;
+        let answer = attr_out(&stat, self.owner);
         if let Some(mode) = mode {
             // Opening a directory again takes searching it too.
             let needed = match directory {
@@ -1600,7 +1643,9 @@ impl Server {
                         mode => {
                             let place = root_place(&directory);
                             let read_only = matches!(mode, Mode::ReadOnly);
-                            Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                            Share::new(directory, file, read_only, place, owner)
+                                .map(Box::new)
+                                .map(Served::Direct)
                         }
                     }
                 },

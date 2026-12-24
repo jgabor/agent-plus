@@ -294,7 +294,8 @@ pub const COMMANDS: &str = "/home/agent/.config/opencode/commands";
 pub const AGENTS: &str = "/home/agent/.config/opencode/agents";
 
 /// Where the adapter keeps the files of each plugin, in a directory named after
-/// it. OpenCode reads nothing there, and the plugin's servers do.
+/// it. OpenCode reads only the plugin's skills there, through a symlink to each in
+/// [`SKILLS`], and the plugin's servers run there.
 pub const PLUGINS: &str = "/usr/local/lib/ap/plugins";
 
 /// Where the data directory of each plugin is, named after it.

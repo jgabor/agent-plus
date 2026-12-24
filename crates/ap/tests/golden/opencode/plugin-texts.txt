@@ -52,7 +52,7 @@ Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap
 ---
 Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or $CLAUDE_PLUGIN_DATA.
 === /usr/local/lib/ap/plugins/tools/.claude-plugin/plugin.json
-{"name": "tools", "commands": {"about": {"content": "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or $CLAUDE_PLUGIN_DATA.\n"}, "show": {"source": "./commands/show.md"}}}
+{"name": "tools", "commands": {"about": {"content": "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or $CLAUDE_PLUGIN_DATA.\u000a"}, "show": {"source": "./commands/show.md"}}}
 === /usr/local/lib/ap/plugins/tools/agents/helper.md
 ---
 name: helper
@@ -83,3 +83,12 @@ name: other
 description: Helps.
 ---
 Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or $CLAUDE_PLUGIN_DATA.
+=== /etc/opencode/opencode.json
+{
+  "mcp": {
+    "servers": {}
+  },
+  "agents": {
+    "tools/helper": []
+  }
+}

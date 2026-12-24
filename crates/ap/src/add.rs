@@ -1021,6 +1021,27 @@ fn place_plugin(
         for path in rendering.removed {
             clear(&mut tree, path);
         }
+        if let Some(places) = &rendering.places {
+            for (from, to) in &rendering.linked {
+                let target = Data::Read(places.path(from).into_bytes());
+                put(
+                    &mut plugins.outside,
+                    to.trim_start_matches('/'),
+                    Entry::Symlink(target),
+                );
+                let file = extensions::skill::skill_md(from);
+                if let Some(Entry::File(mode, mut text)) = find(&tree, &file).cloned()
+                    && !limited
+                {
+                    let loaded = origin.load(&mut text)?;
+                    places.name_in(loaded);
+                    places.name_outside(loaded, from, |path| {
+                        find(&tree, path).is_some() || symlink_at(&tree, path, 0).is_some()
+                    });
+                    put(&mut tree, &file, Entry::File(mode, text));
+                }
+            }
+        }
         let mut place = |path: &str, entry| match path.strip_prefix('/') {
             Some(path) => put(&mut plugins.outside, path, entry),
             None => put(&mut tree, path, entry),
@@ -1041,14 +1062,14 @@ fn place_plugin(
             // it copies.
             if let Some(text) = text
                 && !limited
-                && (front.is_some() || rendering.root.is_some())
+                && (front.is_some() || rendering.places.is_some())
             {
                 let text = origin.load(text)?;
                 if let Some((_, front, rest)) = front {
                     text.splice(..*rest, front.bytes());
                 }
-                if let Some(root) = &rendering.root {
-                    crate::adapter::plugin::name_root(text, root);
+                if let Some(places) = &rendering.places {
+                    places.name_in(text);
                 }
             }
             place(&path, entry);

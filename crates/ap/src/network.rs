@@ -238,7 +238,7 @@ pub fn main(args: &[OsString]) -> u8 {
         Ok(resolver) => resolver,
         Err(_) => {
             output::eprintln(
-                "ap: every private IPv4 block meets an IP rule, so the resolver has no pool",
+                "ap: every private IPv4 block meets a `+` IP rule, so the resolver has no pool",
             );
             return 1;
         }
@@ -393,8 +393,8 @@ fn rules(args: &[OsString]) -> Result<(Network, Vec<String>), Unready> {
 
 /// The guest's resolver, at the gateway's addresses, for the `args` that
 /// [`arguments`] made. It answers a name that the rules, the default, or a
-/// harness host could allow, from a pool that overlaps no IP rule and not
-/// the guest's link.
+/// harness host could allow, from a pool that overlaps neither a `+` IP
+/// rule nor the guest's link, and a `-` IP rule only when it has to.
 pub fn resolver(args: &[OsString]) -> Result<Resolver, Unready> {
     let (network, harness) = rules(args)?;
     resolver_for(&network, &harness, None)
@@ -407,18 +407,20 @@ fn resolver_for(
     harness: &[String],
     reporter: Option<Rc<Reporter>>,
 ) -> Result<Resolver, Unready> {
-    let blocks: Vec<_> = network
-        .rules
-        .iter()
-        .filter_map(|rule| match rule.destination {
-            Destination::Address {
-                network, prefix, ..
-            } => Some((network, prefix)),
-            _ => None,
-        })
-        .collect();
-    let pool =
-        Pool::choose((net::IPV4_GATEWAY, net::IPV4_PREFIX), &blocks).ok_or(Unready::NoPool)?;
+    let blocks = |sign| -> Vec<_> {
+        (network.rules.iter())
+            .filter(|rule| rule.sign == sign)
+            .filter_map(|rule| match rule.destination {
+                Destination::Address {
+                    network, prefix, ..
+                } => Some((network, prefix)),
+                _ => None,
+            })
+            .collect()
+    };
+    let link = (net::IPV4_GATEWAY, net::IPV4_PREFIX);
+    let pool = Pool::choose(link, &blocks(Sign::Allow), &blocks(Sign::Deny));
+    let pool = pool.ok_or(Unready::NoPool)?;
     let at = [net::IPV4_GATEWAY.into(), net::IPV6_GATEWAY.into()];
     let network = network.clone();
     let harness = harness.to_vec();
@@ -437,7 +439,7 @@ fn resolver_for(
 pub enum Unready {
     /// The arguments don't read.
     Usage,
-    /// Every private block that the pool could take meets an IP rule.
+    /// Every private block that the pool could take meets a `+` IP rule.
     NoPool,
 }
 
@@ -491,7 +493,26 @@ fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+
+    /// `NETWORK` rules that deny every block the resolver's pool can be in.
+    pub(super) const PRIVATE_BLOCKS_DENIED: [&str; 5] = [
+        "-10.0.0.0/8",
+        "-172.16.0.0/12",
+        "-192.168.0.0/16",
+        "-100.64.0.0/10",
+        "-198.18.0.0/15",
+    ];
+
+    /// The address that `resolver` answers an `A` query for `example.com`
+    /// with.
+    pub(super) fn example_com(resolver: &mut Resolver) -> Ipv4Addr {
+        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+        let answer = resolver.answer(query).unwrap();
+        Ipv4Addr::from(*answer.last_chunk::<4>().unwrap())
+    }
 
     fn decrypts_under(lines: &str) -> bool {
         let instructions = agentfile::parse(&format!("AGENT claude\n{lines}")).unwrap();
@@ -507,6 +528,15 @@ mod tests {
         ));
         assert!(!decrypts_under("NETWORK -\nNETWORK +github.com\n"));
         assert!(!decrypts_under("NETWORK +\nNETWORK -gist.github.com\n"));
+    }
+
+    #[test]
+    fn a_name_gets_an_address_when_minus_rules_cover_every_private_block() {
+        let args = ["--", "+"].into_iter().chain(PRIVATE_BLOCKS_DENIED);
+        let args: Vec<OsString> = args.map(Into::into).collect();
+        let mut resolver = resolver(&args).unwrap();
+        let address = example_com(&mut resolver);
+        assert_eq!(resolver.name_of(address), Some("example.com"));
     }
 
     /// What the network process's panic says.

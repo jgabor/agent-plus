@@ -220,7 +220,7 @@ fn in_pool(address: Ipv4Addr) -> bool {
     address.octets()[..2] == [198, 18]
 }
 
-// spec(NETWORK): **Attribution.** The resolver answers each name with its own address from a private pool that `ap` chooses to overlap no IP rule, so `ap` knows which name every address belongs to.
+// spec(NETWORK): **Attribution.** The resolver answers each name with its own address from a private pool, so `ap` knows which name every address belongs to.
 #[test]
 fn an_allowed_name_gets_its_own_pool_address_every_time() {
     let mut net = Net::new(&["kagi.com", "api.kagi.com"], pool());
@@ -380,31 +380,37 @@ fn overlaps(pool: &Pool, (network, prefix): (IpAddr, u8)) -> bool {
     start.to_bits() & mask == network.to_bits() & mask
 }
 
-// spec(NETWORK): **Attribution.** The resolver answers each name with its own address from a private pool that `ap` chooses to overlap no IP rule, so `ap` knows which name every address belongs to.
+// spec(NETWORK): The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only when every private `/16` outside the guest's own network meets an IP rule.
 #[test]
-fn the_pool_overlaps_no_ip_rule_and_no_address_on_the_link() {
+fn the_pool_overlaps_a_minus_rule_only_when_no_block_is_free() {
     let link = (STACK_V4, 24);
-    let alone = Pool::choose(link, &[]).unwrap();
+    let alone = Pool::choose(link, &[], &[]).unwrap();
     assert!(!overlaps(&alone, v4(STACK_V4.octets(), 24)));
     assert!(alone.network().0.is_private() || alone.network().0.octets()[0] == 198);
 
-    // Rules over the first choices push the pool on.
+    // Rules of either sign over the first choices push the pool on.
     let rules = [
         v4([198, 18, 0, 0], 15),
         v4([100, 64, 0, 0], 10),
         v4([172, 16, 0, 5], 32),
     ];
-    let pushed = Pool::choose(link, &rules).unwrap();
-    for rule in rules {
-        assert!(
-            !overlaps(&pushed, rule),
-            "{:?} overlaps {rule:?}",
-            pushed.network()
-        );
+    for (allowed, denied) in [
+        (&rules[..], &[][..]),
+        (&[], &rules),
+        (&rules[..1], &rules[1..]),
+    ] {
+        let pushed = Pool::choose(link, allowed, denied).unwrap();
+        for rule in rules {
+            assert!(
+                !overlaps(&pushed, rule),
+                "{:?} overlaps {rule:?}",
+                pushed.network()
+            );
+        }
     }
     // So does the link, wherever it is.
     let on_the_pool = (alone.network().0, 24);
-    let moved = Pool::choose(on_the_pool, &[]).unwrap();
+    let moved = Pool::choose(on_the_pool, &[], &[]).unwrap();
     assert!(!overlaps(&moved, (IpAddr::V4(on_the_pool.0), 24)));
 
     // An IPv6 rule over IPv4-mapped addresses meets IPv4 addresses too.
@@ -412,15 +418,38 @@ fn the_pool_overlaps_no_ip_rule_and_no_address_on_the_link() {
         IpAddr::V6(Ipv4Addr::new(198, 18, 0, 0).to_ipv6_mapped()),
         111,
     );
-    let past = Pool::choose(link, &[mapped]).unwrap();
+    let past = Pool::choose(link, &[mapped], &[]).unwrap();
     assert!(!overlaps(&past, v4([198, 18, 0, 0], 15)));
     // Any other IPv6 rule doesn't.
     let other = (IpAddr::V6("2001:db8::".parse().unwrap()), 32);
     assert_eq!(
-        Pool::choose(link, &[other]).unwrap().network(),
+        Pool::choose(link, &[other], &[]).unwrap().network(),
         alone.network()
     );
 
-    // With every address under a rule, there is no pool.
-    assert!(Pool::choose(link, &[v4([0, 0, 0, 0], 0)]).is_none());
+    // The last free `/16` is the pool, and with a rule on one address in
+    // it, there is none.
+    let mut denied = vec![
+        v4([198, 18, 0, 0], 15),
+        v4([100, 64, 0, 0], 10),
+        v4([172, 16, 0, 0], 12),
+        v4([10, 0, 0, 0], 8),
+    ];
+    let last = Pool::choose(link, &[], &denied).unwrap();
+    assert_eq!(last.network(), (Ipv4Addr::new(192, 168, 0, 0), 16));
+    denied.push(v4([192, 168, 1, 1], 32));
+    let under = Pool::choose(link, &[], &denied).unwrap();
+    assert!(denied.iter().any(|&rule| overlaps(&under, rule)));
+
+    // With every address under a `-` rule, the pool overlaps that rule, but
+    // still no `+` rule, and not the link.
+    let every = v4([0, 0, 0, 0], 0);
+    for allowed in rules {
+        let under = Pool::choose(link, &[allowed], &[every]).unwrap();
+        assert!(!overlaps(&under, allowed), "{:?}", under.network());
+    }
+    let under = Pool::choose(on_the_pool, &[], &[every]).unwrap();
+    assert!(!overlaps(&under, (IpAddr::V4(on_the_pool.0), 24)));
+    // With every address under a `+` rule, there is no pool.
+    assert!(Pool::choose(link, &[every], &[]).is_none());
 }

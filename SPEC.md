@@ -4048,12 +4048,15 @@ name resolves to as one of them.
   name that a rule or the default could allow. For such a name, it gives
   every other record type an empty answer.
 - **Attribution.** The resolver answers each name with its own address
-  from a private pool that `ap` chooses to overlap no IP rule, so `ap`
-  knows which name every address belongs to. A connection is attributed to
-  the name behind the address it connects to, which is how host rules apply
-  to traffic without a server name, such as SSH. If the pool runs out, a
-  name that has no address yet gets a server failure, and every name keeps
-  the address it has.
+  from a private pool, so `ap` knows which name every address belongs to.
+  The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only
+  when every private `/16` outside the guest's own network meets an IP rule.
+  When `+` IP rules leave no private `/16` for the pool, the run fails. A
+  connection is attributed to the name behind the address it connects to,
+  which is how host rules apply to traffic without a server name, such as
+  SSH. A connection to an address in the pool that no name has is refused.
+  If the pool runs out, a name that has no address yet gets a server
+  failure, and every name keeps the address it has.
 - **Name checks.** When a host or URL rule decides a connection, the
   attributed name must agree with whatever the protocol shows without
   decrypting: the TLS server name (SNI), or the `Host` header of plain

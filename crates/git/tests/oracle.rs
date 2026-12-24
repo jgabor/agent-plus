@@ -1166,6 +1166,64 @@ fn an_object_git_packs_again_since_the_packs_were_found_still_reads() {
     assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
 }
 
+/// Git removes a pack's index first, so an object that isn't in the indexes
+/// that are left can be in a new pack. One that is in none is missing, and
+/// isn't refused because an index is gone.
+#[test]
+fn an_object_is_looked_for_again_once_an_index_is_gone() {
+    let root = init("index-gone");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let absent = id(&"a".repeat(40));
+    let found = || {
+        let repo = Repository::at(root.join(".git"));
+        assert!(!repo.contains(&absent).unwrap());
+        repo
+    };
+    let repos = [found(), found(), found()];
+    let (first, _) = only_pack(&root);
+    commit(&root, "a", b"two\n");
+    run(&root, &["repack", "-adf"]);
+    assert!(!first.exists());
+    for id in &ids {
+        assert!(repos[0].contains(id).unwrap());
+        assert!(repos[1].pack(&BTreeSet::from([*id]), u64::MAX).is_ok());
+    }
+    // Each name starts as one in the index that is gone does.
+    for id in &ids {
+        let mut absent = *id;
+        absent.0[19] ^= 1;
+        assert!(!repos[2].contains(&absent).unwrap());
+        assert!(repos[2].packed_object(&absent).unwrap().is_none());
+        assert!(repos[2].kind(&absent).unwrap().is_none());
+    }
+}
+
+/// An index is open only while it is searched, so another can take its place.
+/// It is read only while it is the one that was checked when it was found.
+#[test]
+fn an_index_that_changed_since_it_was_found_is_refused() {
+    let root = init("index-changed");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let (idx, _) = only_pack(&root);
+    let whole = fs::read(&idx).unwrap();
+    let longer = [&whole[..], &[0; 8]].concat();
+    let mut other = whole.clone();
+    // The first byte of the pack's checksum.
+    other[whole.len() - 40] ^= 1;
+    for changed in [&whole[..whole.len() - 1], &longer, &other] {
+        fs::write(&idx, &whole).unwrap();
+        let repo = Repository::at(root.join(".git"));
+        repo.packed_object(&ids[0]).unwrap().unwrap();
+        fs::write(&idx, changed).unwrap();
+        let why = format!("{} changed while it was read", idx.display());
+        assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+    }
+}
+
 /// A pack that is gone, with no other that holds its objects, or cut short
 /// since its index was read, is refused.
 #[test]

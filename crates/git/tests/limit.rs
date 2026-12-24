@@ -552,6 +552,46 @@ fn a_sparse_pack_index_is_refused_before_it_is_read() {
     assert_refused(result, held);
 }
 
+/// From #1912: an index takes 28 bytes for each object, and git reads only the
+/// pages that its search for one touches.
+#[test]
+fn an_object_in_a_large_pack_is_found_without_holding_its_index() {
+    const COUNT: u32 = 50_000;
+    const HELD: usize = 256 << 10;
+    // An odd factor gives each its own name, spread over all of them.
+    let name = |n: u32| {
+        let mut name = [0; 20];
+        name[..4].copy_from_slice(&n.wrapping_mul(0x9e37_79b9).to_be_bytes());
+        Id(name)
+    };
+    let same = whole(3, b"four");
+    let entries: Vec<_> = (0..COUNT)
+        .map(|n| match n % 1000 {
+            0 => (name(n), whole(3, &n.to_be_bytes())),
+            _ => (name(n), same.clone()),
+        })
+        .collect();
+    let root = scratch("large-index");
+    plant_pack(&root, &entries);
+    let git = root.join(".git");
+    let index = fs::metadata(git.join("objects/pack/pack-planted.idx")).unwrap();
+    assert!(index.len() > 1_400_000);
+    for n in (0..COUNT).step_by(1000) {
+        let (kind, held) = peak(|| Repository::at(&git).kind(&name(n)));
+        assert_eq!(kind.unwrap(), Some(Kind::Blob));
+        assert!(held < HELD, "held {held} bytes");
+        let (object, held) = peak(|| Repository::at(&git).object(&name(n)));
+        assert_eq!(object.unwrap().unwrap().data, n.to_be_bytes());
+        assert!(held < HELD, "held {held} bytes");
+    }
+    // One that no pack has, beside one that this has.
+    let mut absent = name(1000);
+    absent.0[19] = 1;
+    let (object, held) = peak(|| Repository::at(&git).object(&absent));
+    assert!(object.unwrap().is_none());
+    assert!(held < HELD, "held {held} bytes");
+}
+
 #[test]
 fn sparse_refs_are_refused_before_they_are_read() {
     let root = scratch("sparse-refs");

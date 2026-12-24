@@ -6,7 +6,7 @@ rustls 0.23.46 An empty main, unless the nightly-only read_buf feature sets one 
 heapless 0.9.3 Sets cfgs from the target name, and runs only rustc on a Rust probe for the ARM clrex instruction. Compiles no C.
 smoltcp 0.14.0 Writes a config.rs of size constants from its defaults, SMOLTCP_ variables, and features. Runs and compiles nothing.
 httparse 1.10.1 Runs only `rustc --version`, and sets SIMD cfgs from it and the target's features. Compiles nothing.
-serde_core 1.0.229 Writes a module that re-exports its private items, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
+serde_core 1.0.230 Writes a module that re-exports its private items, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 serde_json 1.0.154 Reads the target's arch and pointer width, and sets one cfg for the width of its arithmetic. Runs and compiles nothing.
 zmij 1.0.23 Runs only `rustc --version`, and sets cfgs from it and OPT_LEVEL. Compiles nothing.
 smithay 0.7.0 Writes GL bindings only with backend_egl or renderer_gl, and runs pkg-config and cc on its two C probes only with backend_gbm. crates/compositor enables none, so it runs and compiles nothing.
@@ -26,7 +26,7 @@ rustversion 1.0.23 Runs only `rustc --version`, and writes the version into OUT_
 thiserror 2.0.21 Writes a module into OUT_DIR, and runs rustc on its own Rust probe for a nightly feature. Compiles no C.
 zerocopy 0.8.66 Reads its own Cargo.toml, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 crc32fast 1.5.6 Runs only `rustc --version`, and sets cfgs for intrinsics from it. Compiles nothing.
-serde 1.0.229 Writes a module that re-exports serde_core's private items into OUT_DIR, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
+serde 1.0.230 Writes a module that re-exports serde_core's private items into OUT_DIR, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 anyhow 1.0.105 Runs rustc on its own Rust probe for a nightly feature, runs `rustc --version`, and sets cfgs from both. Compiles no C. Only the ACP project's crates that crates/acp tests against need it.
 rmcp 3.15.0 Checks for `.githooks` and `.git` two levels above `CARGO_MANIFEST_DIR` and sets `core.hooksPath` only in its own checkout, never as a dependency. Compiles nothing. Only crates/mcp dev-dependencies need it.
 unicode-general-category 1.1.0 Compiles `src/tables.rs` into a Rust lookup table in `OUT_DIR/category.rs`. Runs and compiles nothing else. Only rmcp under crates/mcp dev-dependencies needs it.

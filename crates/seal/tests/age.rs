@@ -158,6 +158,21 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
+/// One bit of the length of the kind is wrong in each. `age` then calls the
+/// kind and what follows it, which is most of the secret key, a kind of key.
+#[test]
+fn the_error_for_a_damaged_private_key_shows_no_part_of_it() {
+    for (name, length, damaged) in [
+        ("ed25519", "\nKQAAAAtz", "\nKQAAAEtz"),
+        ("rsa", "+QAAAAdz", "+QAAAgdz"),
+    ] {
+        let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
+        assert_eq!(file.matches(length).count(), 1, "{name}");
+        let error = PrivateKey::parse(&file.replace(length, damaged), None).err();
+        assert_eq!(error, Some(BadKey::NotAKey), "{name}");
+    }
+}
+
 // spec(SEAL): For a PKCS#8 file, an encrypted `ssh-rsa` `PEM` one, or another cipher, the error says instead that `ssh-keygen -p` rewrites the file.
 #[test]
 fn a_private_key_in_a_format_that_does_not_work_can_be_rewritten() {

@@ -84,8 +84,8 @@ impl Scratch {
     }
 
     /// Builds the agent `notes`, which may reach `github.com` and its
-    /// harness's hosts, and keeps a command for the secret `TOKEN`, so that each of
-    /// [`PRINTS`] has something to print.
+    /// harness's hosts, and keeps a command for the secret `TOKEN`, so that
+    /// [`PRINTS`] and [`ALLOWED`] have something to print.
     fn fill(&self) {
         common::seed_os(&self.store);
         let dir = self.home.join("notes");

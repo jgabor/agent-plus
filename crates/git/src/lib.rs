@@ -284,7 +284,7 @@ pub trait Reader: Send + Sync {
 
 /// Reads a git directory by its path, and follows each symlink on the way,
 /// as git does.
-struct ByPath;
+pub struct ByPath;
 
 impl Reader for ByPath {
     fn open(&self, path: &Path) -> io::Result<fs::File> {

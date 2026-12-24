@@ -230,10 +230,10 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
 }
 
 /// The entries of a pack of `count` blobs of `size` bytes, which end in
-/// `first`, the number after it, and so on, and are zeros otherwise. Each but
-/// the first is a delta against the one before.
+/// `first`, the number after it, and so on, and are all `first` before that.
+/// Each but the first is a delta against the one before.
 fn blobs(first: u8, count: u8, size: usize) -> Vec<(Id, Vec<u8>)> {
-    let mut data = vec![0; size];
+    let mut data = vec![first; size];
     let mut entries: Vec<(Id, Vec<u8>)> = Vec::new();
     for last in first..first + count {
         data[size - 1] = last;
@@ -278,9 +278,9 @@ fn least(fits: impl Fn(u64) -> bool) -> u64 {
 /// A repository that holds the objects it read last applies a delta to the
 /// first beneath it that it holds. A pack is made in the order that its
 /// objects are stored in, so each of these is read right after its base.
-// spec(REPO): Beneath a delta, one that it still keeps counts as its size alone.
+// spec(REPO): Beneath a delta, one that it still keeps counts without its own delta and what is beneath that.
 #[test]
-fn an_object_that_is_held_counts_as_its_size_alone_beneath_a_delta() {
+fn an_object_that_is_held_counts_without_what_is_beneath_it() {
     const LEAST: u64 = 16 << 10;
     const SIZE: usize = 20_000;
     let root = scratch("held-total");
@@ -312,6 +312,15 @@ fn an_object_that_is_held_counts_as_its_size_alone_beneath_a_delta() {
     let all: BTreeSet<Id> = ids.iter().copied().collect();
     let packed = least(|total| holding(&git).with_total(total).pack(&all, u64::MAX).is_ok());
     assert_eq!(packed, 4 * size + 3 * delta);
+    // One that is held counts as 16 KiB at least, as any other does.
+    let root = scratch("held-least");
+    let entries = blobs(0, 3, 100);
+    plant_pack(&root, &entries);
+    let small = least(|total| {
+        let repo = holding(root.join(".git")).with_total(total);
+        entries.iter().all(|(id, _)| repo.object(id).is_ok())
+    });
+    assert_eq!(small, 5 * LEAST);
 }
 
 /// The objects are 128 MiB in all, and the repository holds 11 of them, those
@@ -369,8 +378,8 @@ fn the_objects_that_are_held_take_a_bounded_amount_of_memory() {
     assert!(most < 2 * HELD, "held {most} bytes");
 }
 
-/// Two packs can have an object at the same offset, and a delta is applied to
-/// the one in its own pack.
+/// Two packs have an object at the same offset, and a delta is applied to the
+/// one in its own pack.
 #[test]
 fn an_object_is_held_apart_from_those_in_other_packs() {
     let root = scratch("held-packs");
@@ -385,7 +394,9 @@ fn an_object_is_held_apart_from_those_in_other_packs() {
         }
     }
     let repo = holding(&git);
-    for (id, _) in packs.concat() {
+    // Each reads its base, and the second must not find the first one's.
+    for entries in &packs {
+        let id = entries[1].0;
         assert_eq!(repo.object(&id).unwrap().unwrap().id(), id);
     }
 }

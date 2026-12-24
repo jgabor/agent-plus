@@ -820,6 +820,9 @@ fn func_name(line: &[u8]) -> Option<&[u8]> {
 
 fn emit(one: &Side, two: &Side, changes: &[Change]) -> Vec<u8> {
     let mut out = Vec::new();
+    let mut name = None;
+    // The lines before this one were searched for an earlier hunk's name.
+    let mut searched = 0;
     let mut first = 0;
     while first < changes.len() {
         let mut last = first;
@@ -837,7 +840,12 @@ fn emit(one: &Side, two: &Side, changes: &[Change]) -> Vec<u8> {
         let e1 = end.i1 + end.len1 + context;
         let e2 = end.i2 + end.len2 + context;
         out.extend(format!("@@ -{} +{} @@", range(s1, e1 - s1), range(s2, e2 - s2)).bytes());
-        if let Some(name) = (0..s1).rev().find_map(|line| func_name(one.lines[line])) {
+        // With no name since the previous hunk's start, that hunk's name stays.
+        name = (one.lines[searched..s1].iter().rev())
+            .find_map(|line| func_name(line))
+            .or(name);
+        searched = s1;
+        if let Some(name) = name {
             out.push(b' ');
             out.extend(name);
         }

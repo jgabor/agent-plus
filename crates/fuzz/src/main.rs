@@ -1778,6 +1778,10 @@ const TARGETS: [Target; 53] = [
                 "2 3 12 0 -1 -1 0 0 20 15\n",
                 four!("\x10\x20\x30\x7f\0\0\0\0\x01\x02\x03\x04"),
             ),
+            // A buffer of one row just above the canvas, and one of a single
+            // column just left of it, where tiny-skia draws them inside it.
+            "2 1 8 0 1 -1 0 0 40 30\n\x10\x20\x30\x7f\x10\x20\x30\x7f",
+            "1 2 4 0 -1 1 0 0 40 30\n\x10\x20\x30\x7f\x10\x20\x30\x7f",
         ],
         words: &[
             " 0",
@@ -9813,7 +9817,7 @@ mod tests {
     fn tiny_skia_judges_each_blit_in_the_corpus_but_the_empty_one() {
         let blit = TARGETS.iter().find(|target| target.name == "blit").unwrap();
         let judged: Vec<bool> = blit.corpus.iter().map(|input| blit_input(input)).collect();
-        assert_eq!(judged, [false, true, true]);
+        assert_eq!(judged, [false, true, true, true, true]);
     }
 
     #[cfg(target_os = "linux")]

@@ -3187,6 +3187,15 @@ Every `SEAL` is a [grant](#grants).
   ciphertext in its own layer. The recipients are the SSH public keys in
   `~/.config/ap/recipients`, one per line. Without that file, `ap build`
   asks for a passphrase, and fails if there is no terminal to ask on.
+- The SSH keys that work are `ssh-ed25519` ones, and `ssh-rsa` ones of 2048 to
+  8192 bits. For another kind of key, the error names it and the kinds that
+  work, and for an `ssh-rsa` key of another size, the size that it needs.
+- A private key works in OpenSSH's own format, with no encryption or a cipher
+  that age reads, such as `aes256-ctr`, the default of `ssh-keygen`. An
+  `ssh-rsa` one also works in an unencrypted `PEM` file. For a PKCS#8 file, an
+  encrypted `ssh-rsa` `PEM` one, or another cipher, the error says instead that
+  `ssh-keygen -p` rewrites the file. No error shows a private key's secret
+  bytes.
 - The layer is keyed by the ciphertext, never by the plaintext.
 - A rebuild reuses the stored ciphertext while the value and the recipients
   are unchanged, checked against a keyed hash that `ap` keeps on the host,

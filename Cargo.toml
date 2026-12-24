@@ -20,6 +20,15 @@ todo = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 
+# `age` translates its messages with these three, and they bring in `walkdir`,
+# whose package holds a C file. `seal` shows none of the messages, so stand-ins
+# that do nothing take their place. When `Cargo.lock` moves to a version that no
+# stand-in has, the published package comes back, and the gate fails.
+[patch.crates-io]
+i18n-embed = { path = "crates/seal/stand-ins/i18n-embed" }
+i18n-embed-fl = { path = "crates/seal/stand-ins/i18n-embed-fl" }
+rust-embed = { path = "crates/seal/stand-ins/rust-embed" }
+
 [profile.release]
 strip = true
 
@@ -43,4 +52,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.sha1_smol]
+opt-level = 3
+
+# Opening what is sealed to a passphrase takes about half a second of scrypt
+# on purpose, and many times that unoptimized.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
 opt-level = 3

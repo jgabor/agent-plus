@@ -31,3 +31,5 @@ anyhow 1.0.105 Runs rustc on its own Rust probe for a nightly feature, runs `rus
 rmcp 3.15.0 Checks for `.githooks` and `.git` two levels above `CARGO_MANIFEST_DIR` and sets `core.hooksPath` only in its own checkout, never as a dependency. Compiles nothing. Only crates/mcp dev-dependencies need it.
 unicode-general-category 1.1.0 Compiles `src/tables.rs` into a Rust lookup table in `OUT_DIR/category.rs`. Runs and compiles nothing else. Only rmcp under crates/mcp dev-dependencies needs it.
 bpe-openai 0.3.3 Decompresses its bundled tiktoken vocabularies and writes serialized dictionaries into OUT_DIR with pure-Rust flate2, bpe, and rmp-serde. Runs and compiles nothing.
+cpufeatures 0.3.2 Runs only `rustc --print target-features`, and writes a Rust macro from it into OUT_DIR. Compiles nothing. Only age under crates/seal needs it.
+curve25519-dalek 5.1.0 Runs only `rustc -vV`, through rustc_version, and sets cfgs for the word size and the backend from it and the target. Compiles nothing. Only age under crates/seal needs it.

@@ -1,0 +1,9 @@
+[package]
+name = "i18n-embed"
+version = "0.16.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[features]
+fluent-system = []

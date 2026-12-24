@@ -364,7 +364,7 @@ fn what_sets_a_codex_subagents_effort() {
     }
 }
 
-// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(NETWORK): `NETWORK` decides which destinations the agent can reach.
 // spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
 #[test]
 fn codex_loads_a_project_s_mcp_servers_and_the_network_rules_bind_each() {
@@ -865,7 +865,7 @@ fn app_server(scratch: &Scratch, name: &str, mode: Mode, requests: &[(&str, &str
         .collect()
 }
 
-// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[test]
 fn codex_lists_the_skill_and_the_mcp_server_it_was_given() {
@@ -1541,7 +1541,7 @@ fn signed_in_with_the_placeholder(scratch: &Scratch, name: &str, upstream: &Path
     assert!(stored.contains(placeholder), "{stored}");
 }
 
-// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH): With **`AUTH key`**, the agent sees only a placeholder, and the adapter signs the harness in with it.
 // spec(AUTH under Codex): With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`, because an interactive Codex and `codex app-server` don't read `CODEX_API_KEY`.
 #[test]
 fn a_codex_session_signs_in_with_the_key() {
@@ -1641,7 +1641,7 @@ fn a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start() {
 
 // Without a sign-in, an interactive Codex shows its sign-in screen, and
 // sends the model nothing.
-// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH): With **`AUTH key`**, the agent sees only a placeholder, and the adapter signs the harness in with it.
 // spec(AUTH under Codex): With `AUTH key`, each run holds the placeholder in `~/.codex/auth.json`, because an interactive Codex and `codex app-server` don't read `CODEX_API_KEY`.
 #[test]
 fn an_interactive_codex_signs_in_with_the_key() {

@@ -2555,11 +2555,17 @@ mod tests {
         an_attach_between("\x1b(0q\x1b(", "Bq");
         an_attach_between("\x1b(0q\x1b[!pq", "q");
         // A saved cursor has its sets, which `avt` doesn't follow.
-        let drawn = drawn_after("\x1b(0\x1b7\x1b(Bq\x1b8\nq");
-        assert!(
-            drawn.contains('─') && drawn.ends_with("\x1b(0"),
-            "{drawn:?}"
-        );
+        for (before, after) in [
+            ("\x1b(0\x1b7\x1b(B", "\x1b8"),
+            ("\x1b(0\x1b7\x1b(B\x1b8", ""),
+        ] {
+            let drawn = drawn_after(before);
+            assert!(drawn.contains("\x1b(0\x1b7"), "{drawn:?}");
+            assert_eq!(
+                drawn.ends_with("\x1b(0\x1b>\x1b[?1l\x1b[?2004l"),
+                after.is_empty()
+            );
+        }
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
@@ -2592,11 +2598,11 @@ mod tests {
         for mode in [47, 1047, 1049] {
             let (enter, leave) = (format!("\x1b[?{mode}h"), format!("\x1b[?{mode}l"));
             // The cursor is shared, so the text goes on from where it was.
-            let entered = format!("\x1b[3;5Hnormal\x1b[31m{enter}alternate");
+            let entered = format!("\x1b[3;5Hnormal{enter}\x1b[31malternate");
             an_attach_between(&entered, &format!("more{leave}normal again"));
             an_attach_between(&format!("{entered}{leave}normal again"), "more");
             // Each screen has its own saved cursor.
-            let saved = format!("\x1b[9;9H\x1b[1m\x1b7{enter}\x1b[7;7H\x1b[0;32m\x1b7");
+            let saved = format!("\x1b[9;9H\x1b[1m\x1b7\x1b[0m{enter}\x1b[7;7H\x1b[0;32m\x1b7");
             an_attach_between(&saved, &format!("\x1b[H\x1b8a{leave}\x1b8b"));
             // The scroll region is shared too.
             let region = format!("\x1b[5;10r\x1b[?6h{enter}\x1b[6;1Hlast");
@@ -2660,11 +2666,27 @@ mod tests {
         other_keys: Option<String>,
     }
 
+    /// Synchronized output has no time limit here, because none is sent.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct Never;
+
+    #[cfg(target_os = "linux")]
+    impl vte::ansi::Timeout for Never {
+        fn set_timeout(&mut self, _: Duration) {}
+
+        fn clear_timeout(&mut self) {}
+
+        fn pending_timeout(&self) -> bool {
+            false
+        }
+    }
+
     #[cfg(target_os = "linux")]
     impl Keyboard {
         fn after(shown: &str) -> Keyboard {
             let mut keyboard = Keyboard::default();
-            let mut parser: vte::ansi::Processor = vte::ansi::Processor::new();
+            let mut parser = vte::ansi::Processor::<Never>::new();
             parser.advance(&mut keyboard, shown.as_bytes());
             keyboard
         }

@@ -4,9 +4,8 @@
 use lint::cost::{Mode, Row, TOTAL_NOTE, summary_tokens, table};
 use lint::{MAX_FILE, tokens};
 
-// spec(ap lint): The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that order.
-// spec(ap lint): `START` is what the harness loads when a session begins, and `ON USE` is what it loads only when the agent uses the part.
-// spec(ap lint): `LINE` is the line of the part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and `WHAT` names the part.
+// spec(ap lint): The table's first column, `START`, is what the harness loads when a session begins, and its second, `ON USE`, is what it loads only when the agent uses the part.
+// spec(ap lint): Then come `LINE`, the line of the part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and `WHAT`, which names the part.
 // spec(ap lint): The table has a row for each part that the harness takes, in the order of their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each skill, command, and subagent, and each MCP server.
 // spec(ap lint): An MCP server's row counts nothing, and says that its tools aren't counted, because a server lists its tools only when it runs.
 // spec(ap lint): After the parts comes a row for the tools of `ap`'s own server.

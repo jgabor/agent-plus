@@ -899,8 +899,7 @@ How it prints what it finds:
   a name that a source chose, as approval prompts do.
 - Findings come in the order of their lines, then of their messages, so two
   runs print the same bytes.
-- With no finding, `ap lint` prints nothing. With findings, it prints no
-  summary. Without `--cost`, it prints nothing on standard output.
+- Without `--cost`, `ap lint` prints only its findings.
 - `ap lint` exits 0 when it found no error, and 1 when it found one, so
   warnings alone leave it at 0.
 - `ap lint --strict` prints the same lines, and exits 1 when it printed any.
@@ -919,11 +918,9 @@ What it reads:
 
 - `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and
   `PROMPT` value and the file that a bare path names, and each `SKILL`,
-  `PLUGIN`, and `MCP` source, as `ap build` reads them. It also reads each
-  skill's body.
-- It reads a local source from your disk. It reads a remote source at the
-  commit that `Agentfile.lock` records, from the download cache, where
-  `ap build` keeps what it fetched.
+  `PLUGIN`, and `MCP` source, as `ap build` reads them.
+- It reads a remote source at the commit that `Agentfile.lock` records, from
+  the download cache, where `ap build` keeps what it fetched.
 - It reads a host path outside the build context only when the Agentfile's
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
@@ -936,7 +933,7 @@ What it reads:
   variable that an `ENV` value reads.
 - It writes nothing, so the directory, `Agentfile.lock`, the store, and the
   download cache stay as they were.
-- It reads each file only up to a fixed size. The size is 1 MiB.
+- It reads each file only up to 1 MiB.
 
 When a file is past that size:
 
@@ -950,15 +947,11 @@ What it can't read:
 
 - What `ap lint` can't read as above gets a warning whose message starts
   with `not checked:` and says why.
-- A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't
-  in the download cache, gets one. So does a host path, or a source that
-  needs your git credentials, that the stored approval doesn't cover.
 - A rule that needs the harness's version gets one when neither the
   lockfile nor `AGENT` gives an exact version.
 - A `not checked` warning names `ap build` when a build would supply what
   is missing.
 - One thing gets one `not checked` warning, however many rules needed it.
-- Like every warning, it makes `ap lint --strict` exit 1.
 
 Its rules:
 
@@ -968,21 +961,12 @@ Its rules:
 | `system-unread` | The `SYSTEM` text, as the adapter writes it, is longer than the harness reads | The harness's publisher |
 | `skill-size` | A skill's `SKILL.md` has more than 500 lines | [The Agent Skills specification](https://agentskills.io/specification): "Keep your main `SKILL.md` under 500 lines" |
 | `duplicate-text` | A paragraph of 20 words or more is twice in the `SYSTEM` text and the skills' bodies | Ours |
-| `trigger-overlap` | Two skills' descriptions share too large a part of their words | Ours |
+| `trigger-overlap` | Two skills' descriptions share two thirds or more of their words | Ours |
 | `rule-conflict` | Two lines contradict each other | No limit |
 
-- `system-size` and `system-unread` have the line of the first `SYSTEM`.
-
-For `system-unread`, each harness's limit on the `SYSTEM` text, as the
-adapter writes it:
-
-| Harness | Limit | Source |
-|---|---|---|
-| `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
-| `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
-| `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
-| `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
-
+- `system-size` and `system-unread` have the line of the first
+  `SYSTEM`. <!-- waived: pointer -->Each harness's limit for `system-unread`
+  is in [ap lint across harnesses](#ap-lint-across-harnesses).
 - `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body
   of each skill that the harness takes, because those can be in one context
   together.
@@ -1001,7 +985,6 @@ adapter writes it:
 - For `trigger-overlap`, a word is a run of letters and digits, in
   lowercase, and each word counts once. The share is the number of words
   that both descriptions have, divided by the number that either has.
-  `trigger-overlap` flags a pair whose share is two thirds or more.
 
 **Cost.** `ap lint --cost` prints no rule's finding. In their place, it
 prints a table on standard output of what each part of the agent adds to
@@ -1018,17 +1001,13 @@ START  ON USE  LINE  WHAT
  6033                total at start, estimated, without the harness's own prompt and tools
 ```
 
-- The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that
-  order.
-- `START` is what the harness loads when a session begins, and `ON USE` is
-  what it loads only when the agent uses the part. `LINE` is the line of the
-  part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and
-  `WHAT` names the part.
+- The table's first column, `START`, is what the harness loads when a session
+  begins, and its second, `ON USE`, is what it loads only when the agent uses
+  the part. Then come `LINE`, the line of the part's instruction, or for the
+  `SYSTEM` text, of the first `SYSTEM`, and `WHAT`, which names the part.
 - The table has a row for each part that the harness takes, in the order of
   their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each
   skill, command, and subagent, and each MCP server.
-- A part that the harness doesn't take, such as a command under
-  `AGENT codex`, has no row.
 - An MCP server's row counts nothing, and says that its tools aren't
   counted, because a server lists its tools only when it runs.
 - After the parts comes a row for the tools of `ap`'s own server. It counts
@@ -1042,17 +1021,13 @@ START  ON USE  LINE  WHAT
   so, with `-` for its counts.
 - A source that is not checked has a row that says so, beside its
   `not checked` warning.
-- Each count is an estimate of the tokens that the Agentfile adds, and the
-  same text gets the same count under every `AGENT` and `MODEL`. A text's
-  token count is its byte length divided by 4, rounded up.
-- No count gives a finding, and neither does the total.
-- `ap lint --cost` exits 0 unless it found an error. `--cost` with
-  `--strict` is bad usage.
+- A text's token count is its byte length divided by 4, rounded up.
+- `--cost` with `--strict` is bad usage.
 
 ### ap check
 
 `ap check [--strict] [dir]` checks the agent in `dir` in one pass, without
-building it, and changes nothing. `dir` defaults to the current directory.
+building it, and changes nothing.
 
 ```
 $ ap check
@@ -1075,34 +1050,20 @@ It runs three parts, in this order:
    store, a download, an approval, or a secret's value, which `ap build`
    reads for a `SEAL`.
 
+- Except as this section says, `ap check` does as [ap lint](#ap-lint) does:
+  what it reads, how it prints and orders what a part finds, when it exits 1,
+  and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 - `ap check` runs every part, whatever an earlier part found, unless the
   Agentfile is missing or `ap fmt` can't read it.
 - It prints each finding once, in the first part that finds it.
-- Within a part, findings come in the order of their lines, then of their
-  messages.
-- Each finding is one line of standard error. The format part's finding is
-  an error, and every other finding has a shape that [ap lint](#ap-lint)
-  gives. A contract finding has the level that `ap build` gives it.
-- An Agentfile that `ap fmt` can't read, because of an error in it, gets the
-  errors that `ap fmt` prints for it, once, and `ap check` exits 1 without
-  running anything else.
-- A missing Agentfile gets what `ap fmt` prints for it, and `ap check`
-  exits 1.
-- `ap check` exits 0 when it found no error, and 1 when it found one.
-- `ap check --strict` prints the same lines, and exits 1 when it printed
-  any.
-- With no finding, `ap check` prints nothing. With findings, it prints no
-  summary. It prints nothing on standard output.
-- It reads what [ap lint](#ap-lint) reads, in the same way. It also checks
-  each `ADD` and `SHARE` path as `ap build` does. One outside the build
-  context that the stored approval doesn't cover gets a `not checked`
-  warning in place of what `ap build` says about it.
+- The format part's finding is an error.
+- It also checks each `ADD` and `SHARE` path as `ap build` does. One outside
+  the build context that the stored approval doesn't cover gets a
+  `not checked` warning in place of what `ap build` says about it.
 - A file past the size that `ap lint` reads gets what `ap lint` gives it,
   and no contract finding.
 - It never does what `ap lint` never does, and never reads what `ap lint`
-  never reads, such as a secret's value. It writes nothing.
-- What it can't read gets one `not checked` warning, as `ap lint` says,
-  however many parts needed it.
+  never reads, such as a secret's value.
 
 ### ap ls
 
@@ -4373,6 +4334,18 @@ extension.
 <!-- waived: intro -->
 This section says what differs between harnesses, and what only one harness
 does.
+
+### ap lint across harnesses
+
+For `system-unread`, each harness's limit on the `SYSTEM` text, as the
+adapter writes it:
+
+| Harness | Limit | Source |
+|---|---|---|
+| `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
+| `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
+| `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
+| `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
 
 ### ap acp across harnesses
 

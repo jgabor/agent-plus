@@ -2,7 +2,8 @@
 //! writes a run's log the way `ap run` does, and reads it back with `ap
 //! logs`.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -33,15 +34,49 @@ impl Scratch {
 
     /// Runs `ap` with only `HOME` in its environment and no terminal.
     fn ap(&self, args: &[&str]) -> Output {
+        self.ap_writing_to(args, Stdio::piped(), Stdio::piped())
+    }
+
+    /// Runs `ap` as [`Scratch::ap`] does, with its output going to `stdout`
+    /// and `stderr`.
+    fn ap_writing_to(&self, args: &[&str], stdout: Stdio, stderr: Stdio) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ap"))
             .args(args)
             .current_dir(&self.home)
             .env_clear()
             .env("HOME", &self.home)
             .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .output()
             .unwrap()
     }
+
+    /// Makes a run whose log holds output on both streams, and a decision.
+    fn logged_run(&self) -> String {
+        let runs = self.runs();
+        let run = runs.create("notes", 1).unwrap();
+        let mut log = runs.create_log(&run.name).unwrap();
+        runs::write_log(&mut log, false, b"out\n").unwrap();
+        runs::write_log(&mut log, true, b"err\n").unwrap();
+        runs::write_decision(&mut log, 0, "deny   denied.example  the default").unwrap();
+        run.name
+    }
+}
+
+/// A file that every write to fails, as on a full disk.
+#[cfg(target_os = "linux")]
+fn full() -> Stdio {
+    File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap()
+        .into()
+}
+
+/// A pipe that nothing reads.
+fn unread() -> Stdio {
+    io::pipe().unwrap().1.into()
 }
 
 // spec(Run): A command that takes a run accepts a name of any length, so names can get longer later.
@@ -102,4 +137,46 @@ fn a_name_the_agent_chose_prints_with_controls_and_overrides_escaped() {
             "\n",
         )
     );
+}
+
+// spec(ap logs): On any other failed write, it says so on standard error and exits 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn logs_fails_when_it_cannot_write() {
+    let scratch = Scratch::new("full");
+    let run = scratch.logged_run();
+
+    let output = scratch.ap_writing_to(&["logs", &run], full(), Stdio::piped());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("ap: can't write the log of run {run}: No space left on device (os error 28)\n")
+    );
+
+    // A failed write to standard error leaves nowhere to say so.
+    let output = scratch.ap_writing_to(&["logs", &run], Stdio::piped(), full());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    // So does one of the decisions alone.
+    let runs = scratch.runs();
+    let run = runs.create("notes", 1).unwrap();
+    let mut log = runs.create_log(&run.name).unwrap();
+    runs::write_decision(&mut log, 0, "deny   denied.example  the default").unwrap();
+    let output = scratch.ap_writing_to(&["logs", &run.name], Stdio::piped(), full());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+// spec(ap logs): If what reads `ap logs`'s standard output or standard error goes away, as `head` does once it has its lines, `ap logs` exits 0.
+#[test]
+fn logs_is_done_when_its_reader_goes_away() {
+    let scratch = Scratch::new("unread");
+    let run = scratch.logged_run();
+
+    let output = scratch.ap_writing_to(&["logs", &run], unread(), Stdio::piped());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+
+    let output = scratch.ap_writing_to(&["logs", &run], Stdio::piped(), unread());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "out\n");
 }

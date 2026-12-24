@@ -1342,8 +1342,10 @@ fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
     run.wait_for("\x1b[10;1Hlqk");
 
     let mut attached = Interactive::attach(&scratch, &name, screen);
-    let same = |shown: &str| terminal_after(shown, screen) == terminal_after(&run.screen(), screen);
-    attached.wait_until("the run's terminal", same);
+    let same = |run: &Interactive, shown: &str| {
+        terminal_after(shown, screen) == terminal_after(&run.screen(), screen)
+    };
+    attached.wait_until("the run's terminal", |shown| same(&run, shown));
     // The region scrolls, and the line below it stays. The letters are still
     // lines, until the harness leaves the set and the screen.
     for line in ["mqj", "\x0fletters", "\x1b[r\x1b[?1047l"] {
@@ -1351,7 +1353,7 @@ fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
         let typed = format!("typed {line}");
         run.wait_for(&typed);
         attached.wait_until("what the harness drew later", |shown| {
-            shown.contains(&typed) && same(shown)
+            shown.contains(&typed) && same(&run, shown)
         });
     }
 

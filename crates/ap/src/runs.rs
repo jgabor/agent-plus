@@ -2524,6 +2524,8 @@ mod tests {
         // The cursor waits past the last column, and what comes next wraps.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[5;10r\x1b[10;1H\x1b[31m{full}"), "wrapped");
+        // So it does once that row is blank.
+        an_attach_between(&format!("\x1b[5;10r\x1b[10;1H{full}\x1b[2K"), "wrapped");
         // A region that isn't one changes nothing.
         an_attach_between("\x1b[5;10r\x1b[9;4r\x1b[10;1Hlast", "\nscrolled");
         // The whole screen scrolls again.
@@ -2587,6 +2589,11 @@ mod tests {
         // Nothing is saved, so it goes home.
         an_attach_between("\x1b[4;7H\x1b[31mred", "\x1b8home");
         an_attach_between("\x1b[4;7H\x1b[31mred\x1b8home", "more");
+        // The region has moved away from it.
+        an_attach_between(
+            "\x1b[?6h\x1b[2;4H\x1b7\x1b[?6l\x1b[3;5r\x1b[9;9H",
+            "\x1b[r\x1b8back",
+        );
         // Past the last column.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[4;1H{full}\x1b7\x1b[H"), "\x1b8wrapped");

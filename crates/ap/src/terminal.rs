@@ -103,7 +103,7 @@ impl Terminal {
             || cursor.origin
             || cursor.sets != Sets::default()
         {
-            state.place(&mut drawn, &cursor, screen);
+            place(&mut drawn, &cursor, screen, state.region);
         }
         drawn.push_str(&screen.input_mode_formatted());
         push_flags(&mut drawn, &state.flags[active]);
@@ -114,7 +114,7 @@ impl Terminal {
             drawn.push_str("\x1b[?1004h");
         }
         // Last, because what comes next goes on with it.
-        drawn.push_str(&self.unfinished.begun());
+        drawn.push_str(self.unfinished.begun());
         drawn
     }
 }
@@ -210,53 +210,12 @@ impl State {
         }
     }
 
-    /// Sets the scroll region, then puts the cursor at `cursor`, in a
-    /// terminal that is [`PLAIN`] and shows `screen`.
-    fn place(&self, out: &mut String, cursor: &Cursor, screen: &vt100::Screen) {
-        let (rows, columns) = screen.size();
-        let mut row = cursor.row.min(rows.get() - 1);
-        let mut column = cursor.column.min(columns.get() - 1);
-        // Only drawing the last character of the row again leaves the cursor
-        // past it, so that the next one wraps.
-        let mut last = None;
-        if cursor.column >= columns.get() {
-            let wide =
-                |column| (screen.cell(row, column)).is_some_and(|c| c.is_wide_continuation());
-            let start = column - u16::from(column > 0 && wide(column));
-            if screen.cell(row, start).is_some_and(|c| c.has_contents()) {
-                column = start;
-                last = screen
-                    .rows_formatted(start, columns.get() - start)
-                    .nth(row.into());
-            }
-        }
-        if let Some((top, bottom)) = self.region {
-            push(out, format_args!("\x1b[{top};{bottom}r"));
-            if cursor.origin {
-                row = row.saturating_sub(top - 1);
-            }
-        }
-        if cursor.origin {
-            out.push_str("\x1b[?6h");
-        }
-        push(out, format_args!("\x1b[{};{}H\x1b[m", row + 1, column + 1));
-        out.push_str(&last.unwrap_or_default());
-        out.push_str(&cursor.attributes);
-        for (slot, name) in ['(', ')'].into_iter().zip(cursor.sets.names) {
-            if name != b'B' {
-                push(out, format_args!("\x1b{slot}{}", char::from(name)));
-            }
-        }
-        if cursor.sets.shifted {
-            out.push('\x0e');
-        }
-    }
-
     /// Saves the cursor that `screen`, the normal or the alternate one, has
-    /// saved, if it has one, and leaves the cursor there.
+    /// saved, if it has one, and leaves the cursor there. Its row can be
+    /// outside the scroll region by now, so no region is set.
     fn draw_saved(&self, out: &mut String, index: usize, screen: &vt100::Screen) {
         if let Some(saved) = &self.saved[index] {
-            self.place(out, saved, screen);
+            place(out, saved, screen, None);
             out.push_str("\x1b7");
         }
     }
@@ -268,7 +227,7 @@ impl State {
         self.origin = cursor.origin;
         self.sets = cursor.sets;
         let mut placed = PLAIN.to_owned();
-        self.place(&mut placed, &cursor, self.model.screen());
+        place(&mut placed, &cursor, self.model.screen(), self.region);
         self.pending = placed;
     }
 
@@ -540,6 +499,48 @@ impl Unfinished {
             Reading::String if self.begun.len() > MAX_STRING => "\x1b^",
             _ => &self.begun,
         }
+    }
+}
+
+/// Sets the scroll `region`, then puts the cursor at `cursor`, in a terminal
+/// that is [`PLAIN`] and shows `screen`.
+fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Option<(u16, u16)>) {
+    let (rows, columns) = screen.size();
+    let mut row = cursor.row.min(rows.get() - 1);
+    let mut column = cursor.column.min(columns.get() - 1);
+    // Only drawing the last character of the row again leaves the cursor
+    // past it, so that the next one wraps.
+    let mut last = String::new();
+    if cursor.column >= columns.get() {
+        let cell = |column| screen.cell(row, column);
+        if column > 0 && cell(column).is_some_and(vt100::Cell::is_wide_continuation) {
+            column -= 1;
+        }
+        let mut drawn = screen.rows_formatted(column, columns.get() - column);
+        last = drawn.nth(row.into()).unwrap_or_default();
+        if !cell(column).is_some_and(vt100::Cell::has_contents) {
+            last.push(' ');
+        }
+    }
+    if let Some((top, bottom)) = region {
+        push(out, format_args!("\x1b[{top};{bottom}r"));
+        if cursor.origin {
+            row = row.saturating_sub(top - 1);
+        }
+    }
+    if cursor.origin {
+        out.push_str("\x1b[?6h");
+    }
+    push(out, format_args!("\x1b[{};{}H\x1b[m", row + 1, column + 1));
+    out.push_str(&last);
+    out.push_str(&cursor.attributes);
+    for (slot, name) in ['(', ')'].into_iter().zip(cursor.sets.names) {
+        if name != b'B' {
+            push(out, format_args!("\x1b{slot}{}", char::from(name)));
+        }
+    }
+    if cursor.sets.shifted {
+        out.push('\x0e');
     }
 }
 

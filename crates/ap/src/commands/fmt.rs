@@ -57,7 +57,7 @@ pub fn shown(dir: Option<&Path>) -> PathBuf {
 pub fn formatted(source: &str, context: &Path, shown: &impl Display) -> Result<String, String> {
     let errors = super::build::text_errors(source, context);
     let formatted = match errors.is_empty() {
-        true => agentfile::format(source),
+        true => agentfile::format(source, ap::adapter::reserved),
         false => Err(errors),
     };
     formatted.map_err(|errors| {

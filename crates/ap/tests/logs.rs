@@ -150,7 +150,7 @@ fn logs_fails_when_it_cannot_write() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        format!("ap: can't write the log of run {run}: No space left on device (os error 28)\n")
+        format!("ap: can't print the log of run {run}: No space left on device (os error 28)\n")
     );
 
     // A failed write to standard error leaves nowhere to say so.

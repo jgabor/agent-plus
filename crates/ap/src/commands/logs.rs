@@ -24,7 +24,8 @@ pub fn run(name: &str) -> u8 {
     match print(name) {
         Ok(()) => 0,
         Err(message) => {
-            output::eprintln(format_args!("ap: {message}"));
+            // Standard error can be what failed, and `eprintln` would panic.
+            let _ = writeln!(output::stderr(), "ap: {message}");
             1
         }
     }
@@ -55,24 +56,40 @@ fn print(name: &str) -> Result<(), String> {
     // An active run's log ends where it was when it was opened.
     let length = log.metadata().map_err(|error| error.to_string())?.len();
     let log = BufReader::new(log).take(length);
-    let unreadable = |error: io::Error| format!("can't read the log of run {name}: {error}");
-    show(
+    let shown = show(
         log,
         &mut output::stdout().lock(),
         &mut output::stderr().lock(),
-    )
-    .map_err(unreadable)
+    );
+    match shown {
+        // A reader that went away has nothing more to see.
+        Err(Failed::Write(error)) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(Failed::Write(error)) => Err(format!("can't print the log of run {name}: {error}")),
+        Err(Failed::Read(error)) => Err(format!("can't read the log of run {name}: {error}")),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// What stopped [`show`].
+#[derive(Debug)]
+enum Failed {
+    Read(io::Error),
+    Write(io::Error),
 }
 
 /// Writes the output in `log` to `stdout` and `stderr`, each part where it
 /// was shown, then the network decisions to `stderr`, each on a line of its
-/// own with its time. A reader that went away has nothing more to see.
-fn show(mut log: impl Read, stdout: &mut impl Write, stderr: &mut impl Write) -> io::Result<()> {
+/// own with its time.
+fn show(
+    mut log: impl Read,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), Failed> {
     let mut decisions = Vec::new();
     // Whether the output shown last on standard output, and on standard
     // error, ended its line, as no output does.
     let mut ended = [true, true];
-    while let Some(part) = runs::read_log(&mut log)? {
+    while let Some(part) = runs::read_log(&mut log).map_err(Failed::Read)? {
         let shown = match &part {
             Logged::Stdout(bytes) => Some((0, bytes)),
             Logged::Stderr(bytes) => Some((1, bytes)),
@@ -83,7 +100,7 @@ fn show(mut log: impl Read, stdout: &mut impl Write, stderr: &mut impl Write) ->
         {
             ended[stream] = last == b'\n';
         }
-        let written = match part {
+        match part {
             Logged::Stdout(bytes) => stdout.write_all(&bytes),
             Logged::Stderr(bytes) => stdout.flush().and_then(|()| stderr.write_all(&bytes)),
             Logged::Decision(at, line) => {
@@ -91,19 +108,16 @@ fn show(mut log: impl Read, stdout: &mut impl Write, stderr: &mut impl Write) ->
                 decisions.push(format!("{}  {line}\n", super::ps::utc(at.into())));
                 Ok(())
             }
-        };
-        if written.is_err() {
-            return Ok(());
         }
+        .map_err(Failed::Write)?;
     }
-    if stdout.flush().is_err() {
-        return Ok(());
-    }
+    stdout.flush().map_err(Failed::Write)?;
     if ended.contains(&false) && !decisions.is_empty() {
         decisions.insert(0, "\n".to_owned());
     }
-    let _ = stderr.write_all(decisions.concat().as_bytes());
-    Ok(())
+    stderr
+        .write_all(decisions.concat().as_bytes())
+        .map_err(Failed::Write)
 }
 
 /// A decision's line, with each word printed the way an Agentfile argument

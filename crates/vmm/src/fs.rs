@@ -489,8 +489,9 @@ mod tests {
     #[test]
     fn the_relay_frames_a_request_and_reads_the_answer() {
         let (mine, theirs) = UnixStream::pair().unwrap();
-        let deadline = Deadline::after(Duration::from_secs(30));
-        let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
+        let start = Instant::now();
+        let deadline = Deadline::starting(Duration::from_secs(30), start);
+        let mut relay = Relay::new(OwnedFd::from(mine), deadline.clone()).unwrap();
         let server = thread::spawn(move || {
             let mut theirs = theirs;
             let mut header = [0; 8];
@@ -499,13 +500,23 @@ mod tests {
             let share = u32::from_le_bytes(header[4..].try_into().unwrap());
             let mut request = vec![0; len];
             theirs.read_exact(&mut request).unwrap();
-            // The answer arrives in two pieces, a poll apart.
+            // The answer arrives in two pieces, and the second waits until
+            // the relay has read the first and found nothing after it. With
+            // its request sent, the relay looks at the deadline only after a
+            // read that found nothing. The first look can follow a read from
+            // before the first piece, but the read before the second can't.
             theirs.write_all(&[3, 0]).unwrap();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "waits for a set time, until #2283 replaces it"
-            )]
-            thread::sleep(POLL * 2);
+            // A guard against a hang, far past the slowest run.
+            let guard = Instant::now() + Duration::from_secs(60);
+            for _ in 0..2 {
+                // Asked about its start, a deadline says what the last look
+                // left, and counts nothing.
+                let left = deadline.left_at(start);
+                while deadline.left_at(start) == left {
+                    assert!(Instant::now() < guard, "the relay stopped reading");
+                    thread::yield_now();
+                }
+            }
             theirs.write_all(&[0, 0, b'o', b'k', b'!']).unwrap();
             (share, request)
         });

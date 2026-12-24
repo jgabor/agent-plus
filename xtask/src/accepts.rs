@@ -2133,8 +2133,7 @@ mod tests {
     /// What merging a PR accepts when it is an exact revert, under `prepare`,
     /// of a commit that changed `path`.
     fn accepted_by_reverting(name: &str, path: &str) -> Vec<String> {
-        let levels: [&[(&str, &str)]; 2] =
-            [&[("harness/budgets.toml", "")], &[(path, "// bad\n")]];
+        let levels: [&[(&str, &str)]; 2] = [&[("harness/budgets.toml", "")], &[(path, "// bad\n")]];
         let (tree, commits) = stack_of(name, &levels);
         let git = |args: &[&str]| base::git_text(&tree, args).unwrap().trim().to_string();
         let main = &commits[1];
@@ -2154,7 +2153,10 @@ mod tests {
         let revert = base::is_exact_revert(&tree, main).unwrap();
         assert!(revert);
         assert!(!proves_with_its_own(&tree, main, Mode::Prepare).unwrap());
-        let pr = pull_request();
+        let pr = PullRequest {
+            body: NO_HILL.to_string(),
+            ..pull_request()
+        };
         let scoring = Scoring {
             mode: Mode::Prepare,
             ..merging(&pr, &gated).remove(0)

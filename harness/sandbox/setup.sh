@@ -15,6 +15,32 @@
 # each setting is written where a boot reads it, as well as set now.
 set -eu
 
+# The gate's `shell` check needs ShellCheck. Ubuntu 24.04 has 0.9.0, and
+# 26.04 has 0.11.0, whose rules fail scripts that pass on the Linux machine, so
+# this is the release that the Linux machine has. It goes in /usr/bin, where
+# Ubuntu's package would put it, because boat.dev's image has a `boat` in
+# /usr/local/bin, and the tests of `--sandbox` leave each directory that has
+# one out of `PATH`.
+install_shellcheck() {
+  shellcheck=0.12.0
+  archive="$HOME/shellcheck.tar.gz"
+  curl --proto '=https' --fail --silent --show-error --location --retry 3 \
+    --output "$archive" \
+    "https://github.com/koalaman/shellcheck/releases/download/v$shellcheck/shellcheck-v$shellcheck.linux.x86_64.tar.gz"
+  echo "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e  $archive" |
+    sha256sum --check --quiet
+  sudo tar -xzf "$archive" -C /usr/bin --no-same-owner \
+    --strip-components=1 "shellcheck-v$shellcheck/shellcheck"
+  rm "$archive"
+}
+
+# The runner gate runs `setup.sh shellcheck` on a GitHub-hosted runner, which
+# needs this release and nothing else from here.
+if [ "${1-}" = shellcheck ]; then
+  install_shellcheck
+  exit
+fi
+
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
 # git agree with. This PPA has git's newest stable release. The tests of
 # `ap apply` need strace. The gate needs the video tools: dav1d, ffmpeg with
@@ -28,21 +54,7 @@ sudo DEBIAN_FRONTEND=noninteractive \
 sudo apt-get clean
 sudo rm -rf /var/lib/apt/lists/*
 
-# The gate's `shell` check needs ShellCheck. Ubuntu 24.04 has 0.9.0, whose
-# rules fail scripts that pass on the Linux machine, so this is the release
-# that the Linux machine has. It goes in /usr/bin, where Ubuntu's package
-# would put it, because the image has a `boat` in /usr/local/bin, and the
-# tests of `--sandbox` leave each directory that has one out of `PATH`.
-shellcheck=0.12.0
-archive="$HOME/shellcheck.tar.gz"
-curl --proto '=https' --fail --silent --show-error --location --retry 3 \
-  --output "$archive" \
-  "https://github.com/koalaman/shellcheck/releases/download/v$shellcheck/shellcheck-v$shellcheck.linux.x86_64.tar.gz"
-echo "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e  $archive" |
-  sha256sum --check --quiet
-sudo tar -xzf "$archive" -C /usr/bin --no-same-owner \
-  --strip-components=1 "shellcheck-v$shellcheck/shellcheck"
-rm "$archive"
+install_shellcheck
 
 # boat.dev's image holds rustup, and the cloud image doesn't. Ubuntu's own is
 # too old to install what rust-toolchain.toml pins. Its programs are linked

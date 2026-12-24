@@ -2,7 +2,7 @@
 # checks out the repository before it uses this, and it runs this from that
 # checkout.
 name: Runner setup
-description: Opens KVM, lets the runner's user map ids, and starts a systemd user session
+description: Opens KVM, lets the runner's user map ids, starts a systemd user session, and installs ShellCheck
 
 runs:
   using: composite
@@ -26,3 +26,9 @@ runs:
         sudo loginctl enable-linger "$USER"
         sudo systemctl start "user@$(id -u).service"
         echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+    # In place of the image's own, for the reason that setup.sh gives.
+    - name: Install the ShellCheck release that the sandbox pins
+      shell: bash
+      run: |
+        sh harness/sandbox/setup.sh shellcheck
+        shellcheck --version

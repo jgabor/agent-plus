@@ -433,7 +433,8 @@ fn ap_attach_gui_opens_the_desktop_of_a_run_started_without_a_window() {
     display.stop().unwrap();
 }
 
-// spec(Host requirements): On Linux, `ap run --gui` and `ap attach --gui` need a Wayland session (see [Run](#run)).
+// spec(ap attach): With `--gui`, `ap attach` also opens the run's desktop in a window, as `ap run --gui` does (see [Run](#run)), and fails with status 125 where `ap run --gui` does.
+// spec(Run): On a session with no Wayland socket, `--gui` fails with status 125 before the run starts, and says that it needs one.
 #[test]
 fn ap_attach_gui_needs_a_wayland_socket_and_a_desktop_run() {
     let scratch = scratch("attach-gui-fails");

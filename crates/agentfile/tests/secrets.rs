@@ -1271,7 +1271,6 @@ fn rules_that_decrypt_no_harness_host_pass() {
 }
 
 // spec(NETWORK): The narrower rule is a `-` rule that covers the connection's port: one for a name under the `+` rule's, a URL rule for the `+` rule's own name, or a rule for that name on one port when the `+` rule names no port.
-// spec(NETWORK): Only a connection on a port that the `+` rule covers is decrypted for it.
 #[test]
 fn a_narrower_rule_counts_only_on_the_ports_it_covers() {
     for rules in [
@@ -1309,7 +1308,6 @@ fn claude_errors(lines: &str) -> Vec<Error> {
 }
 
 // spec(NETWORK): The narrower rule is a `-` rule that covers the connection's port: one for a name under the `+` rule's, a URL rule for the `+` rule's own name, or a rule for that name on one port when the `+` rule names no port.
-// spec(NETWORK): Only a connection on a port that the `+` rule covers is decrypted for it.
 #[test]
 fn claude_code_hosts_are_decrypted_only_on_the_ports_a_narrower_rule_covers() {
     let errors = claude_errors("NETWORK +api.anthropic.com\nNETWORK -api.anthropic.com:80");

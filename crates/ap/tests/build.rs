@@ -335,7 +335,6 @@ fn build_reads_the_agentfile_in_path() {
 // spec(Agentfile reference): `ap build` turns an Agentfile into an image in the local store.
 // spec(Overview): **Build** instructions are resolved when you run `ap build`.
 // spec(Overview): Their content is captured into the image.
-// spec(Example): The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the harness sends the placeholder, and the proxy swaps in the real token on connections to `api.githubcopilot.com`.
 #[test]
 fn the_example_builds_into_an_image_that_holds_what_it_names() {
     let scratch = Scratch::new("example");
@@ -5736,8 +5735,7 @@ fn git_fetches_only_over_https_or_ssh_into_a_bare_repository_and_runs_no_hook() 
     }
 }
 
-// spec(Host requirements): On every host, `ap build` needs `git` to fetch a remote source (see [Sources](#sources)).
-// spec(Host requirements): Without it, a build with a remote source fails and says that it needs `git`.
+// spec(Host requirements): With no `git` on your host, a build with a remote source (see [Sources](#sources)) fails and says that it needs `git`.
 #[test]
 fn a_build_with_a_remote_source_and_no_git_says_it_needs_git() {
     let scratch = Scratch::new("repo-no-git");

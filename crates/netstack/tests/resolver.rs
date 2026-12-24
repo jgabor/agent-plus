@@ -269,9 +269,7 @@ fn a_name_no_rule_could_allow_gets_no_address() {
     assert!(addresses.is_empty());
 }
 
-// spec(NETWORK): The resolver removes HTTPS and SVCB records, so clients can't use Encrypted Client Hello to hide the server name.
-// spec(NETWORK): It answers only `A` queries, and only for a name that a rule or the default could allow.
-// spec(NETWORK): For such a name, it gives every other record type an empty answer.
+// spec(NETWORK): For a name it answers, only an `A` query gets an address, and every other record type, such as HTTPS or SVCB, gets an empty answer, so clients can't use Encrypted Client Hello to hide the server name.
 #[test]
 fn every_query_but_a_gets_an_empty_answer() {
     let mut net = Net::new(&["kagi.com"], pool());

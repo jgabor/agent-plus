@@ -81,7 +81,7 @@ fn started(scratch: &Scratch, agentfile: &str) -> Run {
     )
 }
 
-// spec(Agents calling agents): Inside every guest, a built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
+// spec(Agents calling agents): The guest's built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
 // spec(Agents calling agents): It refuses a request that carries an `Origin` header, as a web page's request does, so a page in the guest's browser can't use it.
 // spec(Agents calling agents): Outside the `desktop` tier, the guest serves the server only when `POLICY` allows an agent.
@@ -227,7 +227,6 @@ fn the_harness_a_plugin_and_other_code_call_what_policy_allows_and_no_more() {
     assert_eq!(why, "agent other isn't one that this agent may call");
 }
 
-// spec(Agents calling agents): An agent it may call acts with that agent's own grants, including its network, so `NETWORK -` doesn't stop an agent from sending data anywhere an agent it may call can reach.
 // spec(NETWORK): The agent can ask an agent it may call to connect for it (see [POLICY](#policy)), and a harness's hosted tools, such as web search, run on the vendor's servers, so a query can carry data out even under `NETWORK -`.
 // spec(AUTH): Under `NETWORK -`, that is the hosts you allowed and the harness's own, other sites those servers also serve (see the limits under [NETWORK](#network)), and anywhere an agent it may call can reach (see [POLICY](#policy)).
 #[test]

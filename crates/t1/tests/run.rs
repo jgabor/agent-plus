@@ -516,15 +516,13 @@ fn has_env(report: &str, name: &str) -> bool {
 // spec(Run): `/home/agent`
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(Run): **User.** The agent runs as the non-root user `agent`, with `HOME=/home/agent`.
-// spec(Guest environment): The agent runs as `agent`, a non-root user.
-// spec(Guest environment): | `HOME`, `USER`, and `LOGNAME` | Every run |
-// spec(Guest environment): | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
+// spec(Guest environment): `ap` sets `HOME`, `USER`, and `LOGNAME` in every run.
+// spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.
 // spec(Agentfile reference): `ap run` starts that image in an isolated Linux microVM.
 // spec(ENV): `ENV` sets an environment variable inside the guest.
 // spec(Variables): `${NAME:-default}` uses `default` when `NAME` is unset or empty.
 // spec(PROMPT): `PROMPT` embeds your instructions in the agent, so the same task can run on a schedule or be repeated without retyping it.
 // spec(PROMPT): `-p` replaces `PROMPT` for that run.
-// spec(Guest environment): | `/home/agent` | `$HOME`, and the working directory when nothing else sets one |
 #[test]
 fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     let scratch = scratch("headless");
@@ -744,7 +742,7 @@ fn private_source(scratch: &Scratch, name: &str) {
 // spec(Run): Everything the image puts in `/home/agent` belongs to `agent`.
 // spec(ADD): In the guest, what `ADD` copies belongs to the user `agent`, with its read, write, and execute bits from the host.
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
-// spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
+// spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
 #[test]
 fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
     let scratch = scratch("owned");
@@ -2366,7 +2364,7 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     drop((held, moved, reserved));
 }
 
-// spec(PORT): With `<host port>`, a taken port is an error.
+// spec(PORT): Any other port that `ap` can't bind, such as a taken `<host port>`, or one below 1024 that your user may not bind, is an error.
 #[test]
 fn port_with_a_host_port_that_is_taken_fails_the_run() {
     let scratch = scratch("port-taken");
@@ -4067,7 +4065,7 @@ fn layers(scratch: &Scratch) -> Vec<(PathBuf, String)> {
 }
 
 // spec(SECRET): The guest trusts a certificate authority generated for each run.
-// spec(Guest environment): | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
+// spec(SECRET): `ap` installs it in the guest's system store and Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many tools ignore the system store.
 #[test]
 fn every_run_trusts_a_certificate_authority_of_its_own() {
     let scratch = scratch("trust");
@@ -4553,7 +4551,7 @@ fn cached_commit(scratch: &Scratch, url: &str, name: &str) -> (String, String) {
 // spec(REPO): The repository is image content.
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
 // spec(REPO): Changes the agent makes disappear when the run ends, unless `PERSIST home` keeps them.
-// spec(Guest environment): | `~/git/<repo>` | Repositories from `REPO` |
+// spec(REPO): Without `<dest>`, the repository lands in `~/git/<repository name>`.
 #[test]
 fn a_repo_is_clean_at_its_commit_in_every_run() {
     let scratch = scratch("repo");

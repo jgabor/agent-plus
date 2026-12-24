@@ -148,7 +148,7 @@ fn stop(scratch: &Scratch, run: Started, name: &str) {
 // spec(SHARE): | `ro` | Fail with a read-only error | Unchanged |
 // spec(SHARE): Edits still work through copy-on-write and `ap apply`.
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
-// spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
+// spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
 #[test]
 fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
     let scratch = scratch("modes");
@@ -322,8 +322,9 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
 /// The `REPO`, `SHARE`, and `WORKDIR` lines of SPEC.md's Example, with a
 /// repository and a file in the build context in place of the ones it names.
 /// The check that builds the Example sees that its `WORKDIR` is this one.
-// spec(Example): The agent starts in `~/git/agent-plus`, because of `WORKDIR`.
-// spec(Example): Without it, the agent would start in `/home/agent`, since `SHARE ./references` is a second directory.
+// spec(Run): the [`WORKDIR`](#workdir)
+// spec(Run): the Agentfile's only directory `SHARE` or `REPO`
+// spec(Run): `/home/agent`
 #[test]
 fn the_example_starts_in_its_repository_because_of_its_workdir() {
     let scratch = scratch("example");

@@ -66,7 +66,6 @@ fn the_default_is_never_a_broader_rule() {
 }
 
 // spec(NETWORK): The narrower rule is a `-` rule that covers the connection's port: one for a name under the `+` rule's, a URL rule for the `+` rule's own name, or a rule for that name on one port when the `+` rule names no port.
-// spec(NETWORK): Only a connection on a port that the `+` rule covers is decrypted for it.
 #[test]
 fn a_narrower_rule_is_under_the_plus_rule_by_name_path_or_port() {
     for narrower in [

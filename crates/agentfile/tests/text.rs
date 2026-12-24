@@ -179,7 +179,7 @@ fn a_quoted_path_is_text() {
     );
 }
 
-// spec(PROMPT): A prompt that starts with `/` must be quoted, or it is read as a path.
+// spec(Text values): **Bare path.** A value that is one argument and starts with an unquoted `./`, `../`, `/`, or `~/` is a path.
 #[test]
 fn a_slash_prompt_is_a_path_unless_quoted() {
     assert_eq!(text_of("PROMPT \"/review\"\n"), literal("/review"));
@@ -199,7 +199,6 @@ fn a_partly_quoted_path_is_one_path_without_its_quotes() {
 
 // spec(Text values): **Fenced block.** For multi-line text, use a CommonMark-style code fence.
 // spec(Format): Text values may continue in a fenced block (see [Text values](#text-values)).
-// spec(SYSTEM): followed by a fenced block.
 #[test]
 fn system_takes_a_fenced_block() {
     let source = "SYSTEM\n```\nYou are a careful reviewer.\n\n# Rules\nPrefer small diffs.\n```\n";
@@ -209,7 +208,7 @@ fn system_takes_a_fenced_block() {
     );
 }
 
-// spec(PROMPT): followed by a fenced block.
+// spec(Text values): **Fenced block.** For multi-line text, use a CommonMark-style code fence.
 #[test]
 fn prompt_takes_a_fenced_block() {
     assert_eq!(
@@ -386,7 +385,7 @@ fn a_block_keeps_the_lines_of_what_follows() {
     assert_eq!(error_line("SYSTEM\n```\na\n```\nBOGUS\n"), 6);
 }
 
-// spec(SYSTEM): `SYSTEM` can repeat.
+// spec(SYSTEM): The values of repeated `SYSTEM` lines concatenate in file order, separated by a blank line.
 #[test]
 fn system_can_repeat_in_any_form() {
     let source =

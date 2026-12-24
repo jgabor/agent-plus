@@ -442,7 +442,7 @@ fn pressed() -> Vec<Event> {
     ]
 }
 
-// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
 #[test]
 fn a_click_reaches_the_window_under_a_pointer_that_did_not_move() {
     let compositor = Compositor::start("compositor-pointer");
@@ -501,8 +501,7 @@ fn press_keys(compositor: &Compositor, codes: &[u16]) {
     compositor.input(pressed.collect());
 }
 
-// spec(OS): `type` is the exception, because it types any text.
-// spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layout_before_it() {
     let compositor = Compositor::start("compositor-type");
@@ -550,7 +549,7 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
     compositor.stop();
 }
 
-// spec(OS): While a text field in an app such as Chromium has the keyboard, the app gets each character past U+FFFF, such as an emoji, as text, with no key of its own.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
     let compositor = Compositor::start("compositor-text-input");
@@ -651,10 +650,10 @@ fn a_click_where_a_drag_ended_reaches_the_window_under_the_pointer() {
 }
 
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
-// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
 // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
-// spec(OS): It keeps the window's place among the windows over and under it.
+// spec(OS): `move` keeps the window's place among the windows over and under it.
 // spec(OS): `move` refuses a point off the screen, and cuts a size larger than the screen's to the screen's.
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
@@ -753,7 +752,7 @@ fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
     compositor.stop();
 }
 
-// spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
+// spec(OS): If the screen is still changing 3 seconds after the action sent its last input, as with a video or a spinner, the action returns anyway and says so.
 #[test]
 fn a_change_to_a_window_that_keeps_drawing_returns_at_the_limit_and_says_so() {
     let compositor = Compositor::start("compositor-spinner");
@@ -1279,7 +1278,11 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     compositor.stop();
 }
 
-// spec(OS): **Windows as objects.** List, launch, focus, move, and close windows by ID, and capture one window instead of the whole screen.
+// spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
+// spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
+// spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
+// spec(OS): | `capture` | `window` | Returns the window as a PNG |
 #[test]
 fn the_init_acts_on_a_launched_window_by_its_id_until_it_closes() {
     let compositor = Compositor::start("compositor-objects");

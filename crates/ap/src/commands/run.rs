@@ -5562,7 +5562,7 @@ mod tests {
     // spec(MODEL): When `ap` can't read the lockfile or write the line, it says so on standard error, and the run goes on.
     // spec(MODEL): `ap` neither records nor compares any other report, and says so on standard error.
     // spec(MODEL): An interactive or a headless `ap run` neither records nor compares a model.
-    // spec(MODEL): For a called run, that is the `ap` of the first run in its chain.
+    // spec(MODEL): When the lockfile has no `MODEL` line, the `ap` that started the session adds one to `Agentfile.lock` in the directory that the agent was built from (see [Build](#build)), and says so in one line on standard error.
     #[test]
     fn relay_handles_session_model_reports_and_continues_and_ignores_non_session_reports() {
         let root = std::env::temp_dir().join(format!("ap-run-model-{}", std::process::id()));

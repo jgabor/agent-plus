@@ -131,12 +131,10 @@ fn decoded(png: &[u8]) -> Vec<u8> {
     pixels
 }
 
-// spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
-// spec(OS): XWayland starts with the compositor, at display `:0`, which `DISPLAY` names for the harness and for each command that `ap exec` runs.
+// spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, and `DISPLAY` names `:0`, its display for X11 apps, for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
-// spec(OS): When the compositor ends, the next program that opens the display starts it again.
-// spec(OS): An X11 app that connects to display `:0` while the compositor isn't running starts it.
-// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+// spec(OS): When the compositor ends, the next program that opens the display, over Wayland or X11, starts it again.
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
 // spec(Guest environment): | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
@@ -216,8 +214,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     );
 }
 
-// spec(OS): A program that opens the display while the compositor fails to start is refused.
-// spec(OS): An X11 app that connects while the compositor fails to start is refused.
+// spec(OS): A program that opens the display, over Wayland or X11, while the compositor fails to start is refused.
 #[test]
 fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_start() {
     let booted = boot(Compositor::Missing, &["alone"], &Input::new([-1, -1]));

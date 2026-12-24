@@ -439,8 +439,7 @@ fn typed(text: &str) -> String {
         .collect()
 }
 
-// spec(OS): `type` is the exception, because it types any text.
-// spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     // Each character of the Latin, Greek, and Cyrillic blocks, and some of
@@ -500,7 +499,6 @@ fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
     }
 }
 
-// spec(OS): Once a text has more than 48 different characters, besides spaces, tabs, and newlines, the compositor's layout gives some keys a second character, with Shift.
 // spec(OS): A space, a tab, or a newline is never pressed with Shift.
 #[test]
 fn a_text_presses_shift_only_past_48_different_characters() {

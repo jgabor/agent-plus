@@ -1477,8 +1477,7 @@ mod tests {
         format!("LOCK 1\nHARNESS {harness} 2.1.3 {sha}\n")
     }
 
-    // spec(MODEL): A [session](#sessions) records the model that its harness reports as the session starts, which is the first model it reports (see [AGENT](#agent)), so that you see when an alias such as `opus`, or the harness's default, moves to another model.
-    // spec(MODEL): A model that the harness switches to later in the session, such as for a fallback, for a subagent, or for one turn, isn't a difference.
+    // spec(MODEL): A [session](#sessions) records the model that its harness reports as the session starts, which is the first model it reports (see [AGENT across harnesses](#agent-across-harnesses)), so that you see when an alias such as `opus`, or the harness's default, moves to another model.
     // spec(MODEL): `ap` records or compares once for each run.
     // spec(MODEL): When the lockfile has no `MODEL` line, the `ap` that started the session adds one to `Agentfile.lock` in the directory that the agent was built from (see [Build](#build)), and says so in one line on standard error.
     // spec(MODEL): When the harness reports the model that the lockfile holds, `ap` changes nothing, and says nothing about the model.
@@ -1758,7 +1757,7 @@ mod tests {
         );
     }
 
-    // spec(MODEL): For a called run, that is the `ap` of the first run in its chain.
+    // spec(MODEL): When the lockfile has no `MODEL` line, the `ap` that started the session adds one to `Agentfile.lock` in the directory that the agent was built from (see [Build](#build)), and says so in one line on standard error.
     #[test]
     fn called_run_started_with_chain_inherits_stderr_from_first_run() {
         let scratch = Scratch::new("called-stderr");

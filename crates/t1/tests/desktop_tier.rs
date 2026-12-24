@@ -318,7 +318,7 @@ const ONLINE: &str = "blocks=$(grep -lx 1 /sys/devices/system/memory/memory*/onl
 /// What SPEC.md's Run section gives every run's VM at boot.
 const BOOT_MEMORY: &str = "536870912";
 
-// spec(OS): Until then it costs disk space, not memory.
+// spec(Run): In the `desktop` tier, the VM's memory grows when the desktop starts, and not before.
 #[test]
 fn an_os_desktop_run_has_no_compositor_and_no_more_memory_until_first_use() {
     let scratch = scratch("lazy");

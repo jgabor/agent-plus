@@ -4464,7 +4464,7 @@ mod tests {
         assert!(driver.was_reset(COMPUTING));
     }
 
-    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
+    // spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
     #[test]
     fn each_tool_s_reports_go_to_its_device_in_order() {
         let pointer = |events: &[(u16, u16, i32)]| {
@@ -4523,7 +4523,7 @@ mod tests {
         assert_eq!(typed, [key(1), key(0)]);
     }
 
-    // spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
+    // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);
@@ -4571,7 +4571,7 @@ mod tests {
         assert_eq!(*input.layout(), Layout::default());
     }
 
-    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
+    // spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
     #[test]
     fn a_tool_with_a_point_outside_the_screen_or_a_bad_count_does_nothing() {
         let outside = [at(1280, 0), at(0, 800), at(u16::MAX, u16::MAX)];

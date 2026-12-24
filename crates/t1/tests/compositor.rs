@@ -81,8 +81,7 @@ fn run(args: &[&str], mut heard: impl FnMut(&str, &Input)) -> (String, Vec<u8>) 
 
 // spec(OS): **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 // spec(OS): The compositor draws no panel, no wallpaper, and no window decorations of its own.
-// spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
-// spec(OS): New windows open at the screen's top left corner.
+// spec(OS): A new window opens at the screen's top left corner, at the size it asks for, with each side no longer than the screen's.
 #[test]
 fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard_and_pointer() {
     let (stdout, screen) = run(&[], |line, input| {
@@ -123,7 +122,7 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     );
 }
 
-// spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
+// spec(OS): A new window opens at the screen's top left corner, at the size it asks for, with each side no longer than the screen's.
 #[test]
 fn a_window_that_grows_past_the_screen_keeps_the_side_it_was_limited_on() {
     // The client asks for 1600 by 300, and is limited to the screen's

@@ -279,8 +279,7 @@ fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
     }
 }
 
-// spec(OS): The kernel (built with our own configuration) and the init (part of `ap`, written in Rust; there is no systemd) are ours.
-// spec(OS): The VMM boots them directly; there is no installer or bootloader.
+// spec(OS): The images have no systemd.
 #[test]
 fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
     let script = "PATH=/usr/bin:/bin && uname -r && sha256sum /proc/1/exe \

@@ -380,6 +380,8 @@ How approval works:
   - a new secret, a new bound host, or a secret that becomes `visible` or
     moves from `SECRET` to `SEAL`
   - adding `AUTH key` or `AUTH token`, or changing one to the other
+  - removing `AUTH key`, or changing it to `AUTH login`, because the agent can
+    then send data to the key's hosts with a key it brought itself
   - a source that newly needs your git credentials
   - any network change other than adding a `-` rule or removing a `+` rule
     outside the next two cases, including a change in the harness hosts that

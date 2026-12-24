@@ -254,8 +254,8 @@ each variable that `ENV` reads from your host. The first build lists them,
 and asks you to approve them. A later build asks again when one widens:
 a new secret or bound host, a secret that becomes `visible` or moves from
 `SECRET` to `SEAL`, an `AUTH key` or `AUTH token` that is added or changed to
-the other, or with OpenCode, an `AUTH key` that reads another variable. To see
-what you approved:
+the other, an `AUTH key` that is removed, or with OpenCode, an `AUTH key` that
+reads another variable. To see what you approved:
 
 ```sh
 ap inspect coder

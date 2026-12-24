@@ -14,7 +14,12 @@ fn pinned(key: &str) -> &'static str {
 }
 
 fn digest_matches(path: &Path) -> bool {
-    crate::digest_matches(path, pinned("sha256"))
+    crate::digest_matches(path, sha256())
+}
+
+/// The SHA-256 digest the kernel is pinned to, in hex.
+pub fn sha256() -> &'static str {
+    pinned("sha256")
 }
 
 /// The release the pinned kernel reports.

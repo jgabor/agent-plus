@@ -227,9 +227,12 @@ downloads, the runner also seeds `target/journey/cache/ap` with verified
 copies, from `xtask/harnesses/<digest>` in the shared git directory, of the
 harness files that `crates/t2/harnesses.lock` pins. Missing or corrupt entries
 are left out, no `Agentfile.lock` is prewritten, and steps 8, 19, and 22
-resolve versions and check their lockfile pins. The gate keeps each pinned
+resolve versions and check their lockfile pins. When GitHub's API refuses to
+resolve one, as it does past its limit for an address, the step says so on
+stderr, and builds from the pin's line instead. The gate keeps each pinned
 harness file in the shared git directory when T2 runs. The nightly job's
-`harnesses` channel check keeps its own fresh cache under `target/harnesses`.
+`harnesses` channel check keeps its own fresh cache under `target/harnesses`,
+and fails when the API refuses it.
 
 The steps, with their `needs` and milestones, are listed only in
 `harness/journey.toml`, in the format under

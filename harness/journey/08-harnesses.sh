@@ -11,6 +11,11 @@ set -eu
 # `channel`, which is the nightly job's check, each comes from its channel
 # instead, `claude:stable` and `codex:latest`, and its lockfile is what that
 # channel gave.
+#
+# `ap build` asks GitHub's API for a pin's release, which GitHub limits by
+# address. When the API refuses a pin, the build says so and starts from the
+# pin's line instead. A channel has no line to start from, so the nightly job
+# still fails unless `ap build` resolves every harness.
 
 pins="$(dirname "$0")/../../crates/t2/harnesses.lock"
 
@@ -22,11 +27,36 @@ pinned() {
   fi
 }
 
+# Builds the agent `$1`, and writes what the build says to `$1.build`.
+attempt() {
+  ap build --approve="$1.grants" "$1" </dev/null >/dev/null 2>"$1.build"
+}
+
+# Whether that build failed because GitHub's API refused to say what the agent
+# `$1` pins. Past its limit, the API answers with status 403 or 429. Claude
+# Code isn't published there.
+refused() {
+  [ "$1" != claude ] &&
+    grep -Eq "resolving \`AGENT $1:[^\`]*\`: the server sent status (403|429)\$" \
+      "$1.build"
+}
+
+# Builds the agent `$1` with its pin's line `$2` as its lockfile, so that the
+# build doesn't ask GitHub's API, and says what that leaves unchecked.
+from_pin() {
+  echo "note: GitHub's API refused this address, as it does past its limit," \
+    "so $1 is built from its pin, and how ap resolves it isn't checked here:" >&2
+  cat "$1.build" >&2
+  echo "$2" >"$1/Agentfile.lock"
+  attempt "$1"
+}
+
 # Builds the agent `$1` from the harness and channel or version `$2`, and
 # fails unless the lockfile pins that harness by an exact version and a
 # digest, which for Codex the digests of the code-mode host and of
 # bubblewrap, each or `-`, follow. When a third argument is given, the
-# lockfile's harness line has to be that line. Each agent is named for its
+# lockfile's harness line has to be that line, which is also the lockfile that
+# the build starts from if GitHub's API refuses it. Each agent is named for its
 # harness, which its grants name under `NETWORK -`, with `provider` after it
 # when a script that sources this one sets that. More lines of the Agentfile
 # can follow the version in `$2`, and the grants have each of them that asks
@@ -39,7 +69,8 @@ build() {
     grep -E '^(AUTH key$|NETWORK |SECRET )' "$1/Agentfile"
     echo 'POLICY -'
   } >"$1.grants"
-  if ! ap build --approve="$1.grants" "$1" </dev/null >/dev/null 2>"$1.build"; then
+  if ! attempt "$1" &&
+    { [ $# -lt 3 ] || ! refused "$1" || ! from_pin "$1" "$3"; }; then
     echo "ap build $1 failed for AGENT $2:" >&2
     cat "$1.build" >&2
     exit 1

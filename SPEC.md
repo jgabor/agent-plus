@@ -4092,6 +4092,12 @@ name resolves to as one of them.
   `AUTH key` is the one case where the proxy decrypts a harness host's
   traffic.
 - **IP rules** are checked against the real destination address.
+- **Several addresses.** The proxy opens a TCP connection to a name through
+  the first to answer of the name's addresses that the rules allow. It tries
+  them in the order your host's resolver gives, but with IPv6 and IPv4
+  addresses in turn. It starts on the next address 250 milliseconds after it
+  started on the last one, or as soon as that one fails, and the earlier ones
+  can still answer.
 - **UDP** follows the same rules, with names attributed through the
   resolver. QUIC to a host that needs decrypting is blocked, so clients
   fall back to TCP. UDP port 443 is denied to a host the proxy decrypts.

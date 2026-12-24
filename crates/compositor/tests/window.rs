@@ -16,10 +16,11 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
+use std::slice::from_ref;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{env, mem};
+use std::{env, fs, mem};
 use vmm::gpu::{LIMIT, QUIET};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -208,12 +209,87 @@ impl Opened {
         self.queue.roundtrip(&mut self.client).unwrap();
     }
 
+    /// Hears all that the compositor tells the client, once it has handled
+    /// everything it already has.
+    fn hear(&mut self, compositor: &Compositor) {
+        compositor.windows();
+        self.queue.roundtrip(&mut self.client).unwrap();
+    }
+
     /// What the pointer told the window since this last asked, once the
     /// compositor has handled everything it already has.
     fn pointed(&mut self, compositor: &Compositor) -> Vec<&'static str> {
-        compositor.windows();
-        self.queue.roundtrip(&mut self.client).unwrap();
+        self.hear(compositor);
         mem::take(&mut self.client.pointed)
+    }
+
+    /// The surface that has the keyboard, if it is one of the client's, once
+    /// the compositor has handled everything it already has.
+    fn focus(&mut self, compositor: &Compositor) -> Option<WlSurface> {
+        self.hear(compositor);
+        self.client.focus.clone()
+    }
+
+    /// The popups that the compositor dismissed since this last asked, in
+    /// order, once it has handled everything it already has.
+    fn dismissed(&mut self, compositor: &Compositor) -> Vec<XdgPopup> {
+        self.hear(compositor);
+        mem::take(&mut self.client.dismissed)
+    }
+
+    /// Makes a popup of `parent`, `width` by `height` at `x` and `y` of it,
+    /// which has no buffer yet, and asks for a grab when `grabs`. Returns
+    /// once the compositor has handled its first commit.
+    fn popup(
+        &mut self,
+        parent: &XdgSurface,
+        (x, y, width, height): (i32, i32, i32, i32),
+        grabs: bool,
+    ) -> Popup {
+        let surface = self.wl_compositor.create_surface(&self.handle, ());
+        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let placed = positioner(self, x, y, width, height);
+        let popup = xdg_surface.get_popup(Some(parent), &placed, &self.handle, ());
+        if grabs {
+            popup.grab(&self.seat, self.client.pressed);
+        }
+        surface.commit();
+        self.queue.roundtrip(&mut self.client).unwrap();
+        Popup {
+            surface,
+            xdg_surface,
+            popup,
+        }
+    }
+
+    /// Shows `buffer` in `popup`, which the compositor just configured.
+    /// Returns once the compositor has handled it.
+    fn show_popup(&mut self, popup: &Popup, buffer: &WlBuffer) {
+        self.client.popup = None;
+        let serial = self.client.configured.take().unwrap();
+        popup.xdg_surface.ack_configure(serial);
+        popup.surface.attach(Some(buffer), 0, 0);
+        popup.surface.commit();
+        self.queue.roundtrip(&mut self.client).unwrap();
+    }
+
+    /// Opens a menu of `parent`, 50 by 40 at `x` and `y` of it, which asks
+    /// for a grab, as a menu does, and shows a buffer from the file at
+    /// `pool`.
+    fn menu(&mut self, parent: &XdgSurface, (x, y): (i32, i32), pool: &Path) -> Popup {
+        let menu = self.popup(parent, (x, y, 50, 40), true);
+        let buffer = self.buffer(pool, 50, 40, 0x0077_8899);
+        self.show_popup(&menu, &buffer);
+        fs::remove_file(pool).unwrap();
+        menu
+    }
+
+    /// Destroys `popup`. Returns once the compositor has handled it.
+    fn close_popup(&mut self, popup: &Popup) {
+        popup.popup.destroy();
+        popup.xdg_surface.destroy();
+        popup.surface.destroy();
+        self.queue.roundtrip(&mut self.client).unwrap();
     }
 
     /// Destroys the window. Returns once the compositor has handled it.
@@ -223,6 +299,13 @@ impl Opened {
         self.surface.destroy();
         self.queue.roundtrip(&mut self.client).unwrap();
     }
+}
+
+/// A popup of a client's window.
+struct Popup {
+    surface: WlSurface,
+    xdg_surface: XdgSurface,
+    popup: XdgPopup,
 }
 
 #[test]
@@ -319,22 +402,27 @@ fn click(compositor: &Compositor, x: i32, y: i32) {
     compositor.input(events);
 }
 
-/// Drags with the left button from `from` to `to`, as the `drag` tool does,
-/// with each step in a report of its own.
+/// Drags with the left button from `from` to `to`, as the `drag` tool does.
 fn drag(compositor: &Compositor, from: (i32, i32), to: (i32, i32)) {
-    let report = event(EV_SYN, SYN_REPORT, 0);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, from.0),
-        event(EV_ABS, ABS_Y, from.1),
-        report,
-        event(EV_KEY, BTN_LEFT, 1),
-        report,
-        event(EV_ABS, ABS_X, to.0),
-        event(EV_ABS, ABS_Y, to.1),
-        report,
-        event(EV_KEY, BTN_LEFT, 0),
-        report,
-    ]);
+    compositor.input([moved_and(from, 1), moved_and(to, 0)].concat());
+}
+
+/// The pointer's move to `x` and `y`, in a report of its own.
+fn moved_to((x, y): (i32, i32)) -> Vec<Event> {
+    vec![
+        event(EV_ABS, ABS_X, x),
+        event(EV_ABS, ABS_Y, y),
+        event(EV_SYN, SYN_REPORT, 0),
+    ]
+}
+
+/// The pointer's move to `to`, and then its left button's press or release,
+/// as `value` says, each in a report of its own.
+fn moved_and(to: (i32, i32), value: i32) -> Vec<Event> {
+    let mut events = moved_to(to);
+    events.push(event(EV_KEY, BTN_LEFT, value));
+    events.push(event(EV_SYN, SYN_REPORT, 0));
+    events
 }
 
 /// Clicks the left button where the pointer is, as the kernel reports a
@@ -777,18 +865,11 @@ fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() 
     // A popup that its positioner puts at 70 and 50 of the window, 50 by
     // 40, which reaches past the window's corner. Its first commit gets
     // the place and the size.
-    let surface = window.wl_compositor.create_surface(&handle, ());
-    let xdg_surface = window.wm_base.get_xdg_surface(&surface, &handle, ());
-    let placed = positioner(&window, 70, 50, 50, 40);
-    let popup = xdg_surface.get_popup(Some(&window.xdg_surface), &placed, &handle, ());
-    surface.commit();
-    window.queue.roundtrip(&mut window.client).unwrap();
+    let popup = window.popup(&window.xdg_surface.clone(), (70, 50, 50, 40), false);
     assert_eq!(window.client.popup.take(), Some((70, 50, 50, 40)));
-    xdg_surface.ack_configure(window.client.configured.take().unwrap());
     let buffer = window.buffer(&directory.join("popup"), 50, 40, 0x0077_8899);
-    surface.attach(Some(&buffer), 0, 0);
-    surface.frame(&handle, ());
-    surface.commit();
+    popup.surface.frame(&handle, ());
+    window.show_popup(&popup, &buffer);
     window.told();
 
     // The popup is the window's, and not a window of its own, and the
@@ -811,10 +892,243 @@ fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() 
     assert!(decoded(&png) == (expected, 100, 80));
 
     // A reposition gets the new place.
-    popup.reposition(&positioner(&window, 5, 15, 50, 40), 7);
+    (popup.popup).reposition(&positioner(&window, 5, 15, 50, 40), 7);
     window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(window.client.repositioned.take(), Some(7));
     assert_eq!(window.client.popup.take(), Some((5, 15, 50, 40)));
+    compositor.stop();
+}
+
+// spec(OS): A Wayland app's menu that asks for a grab raises its window, and has the keyboard while it is open.
+// spec(OS): Once it closes, the menu that it opened from has the keyboard, or else its window.
+#[test]
+fn a_menu_that_asks_for_a_grab_has_the_keyboard_until_it_closes() {
+    let compositor = Compositor::start("compositor-menu");
+    let pool = &compositor.directory.link.join("menu");
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&compositor.directory.link.join("window"), 100, 80, 0);
+    let (parent, surface) = (window.xdg_surface.clone(), window.surface.clone());
+    let one = [(1, 0, 0, 100, 80, true)];
+    assert_eq!(window.focus(&compositor), Some(surface.clone()));
+
+    // A popup that asks for no grab, as a tooltip, leaves the keyboard.
+    let tooltip = window.popup(&parent, (10, 10, 50, 40), false);
+    assert_eq!(window.focus(&compositor), Some(surface.clone()));
+    window.close_popup(&tooltip);
+
+    // A menu that opens under a pointer that doesn't move gets the keys, and
+    // the next click.
+    click(&compositor, 20, 20);
+    assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
+    let menu = window.menu(&parent, (10, 10), pool);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    assert_eq!(listed(&compositor), one);
+    press_keys(&compositor, &[KEY_Y]);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    assert_eq!(window.client.typed, "y");
+    press(&compositor);
+    let on_menu = ["leave", "enter", "press", "release"];
+    assert_eq!(window.pointed(&compositor), on_menu);
+
+    // A menu that opens from it, for the same click, takes the keyboard, and
+    // gives it back.
+    let submenu = window.menu(&menu.xdg_surface, (60, 0), pool);
+    assert_eq!(window.focus(&compositor), Some(submenu.surface.clone()));
+    press_keys(&compositor, &[KEY_Y]);
+    assert_eq!(window.focus(&compositor), Some(submenu.surface.clone()));
+    window.close_popup(&submenu);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    window.close_popup(&menu);
+    assert_eq!(window.focus(&compositor), Some(surface.clone()));
+    assert_eq!(listed(&compositor), one);
+    window.pointed(&compositor);
+    press(&compositor);
+    assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
+
+    // A menu that opens while the button is held gets the release over it.
+    compositor.input(moved_and((5, 5), 1));
+    assert_eq!(window.pointed(&compositor), ["motion", "press"]);
+    let menu = window.menu(&parent, (10, 10), pool);
+    compositor.input(moved_and((20, 20), 0));
+    assert_eq!(window.pointed(&compositor), ["leave", "enter", "release"]);
+    window.close_popup(&menu);
+    assert!(window.dismissed(&compositor).is_empty());
+
+    // A menu of a window under another, as `ui_act` can open, raises its
+    // window, so a click where both windows are goes to it.
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&compositor.directory.link.join("over"), 100, 80, 0);
+    assert_eq!(over.focus(&compositor), Some(over.surface.clone()));
+    let menu = window.menu(&parent, (10, 10), pool);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    assert_eq!(over.focus(&compositor), None);
+    window.close_popup(&menu);
+    window.pointed(&compositor);
+    click(&compositor, 5, 70);
+    assert_eq!(window.pointed(&compositor), ["enter", "press", "release"]);
+    compositor.stop();
+}
+
+// spec(OS): A click outside the menu's window and that window's menus closes the menu, and goes where it would without one.
+// spec(OS): A click in the menu's window goes to the app, which decides whether the menu closes.
+// spec(OS): While a menu is open, the pointer reaches no other app's window until a click there closes the menu.
+// spec(OS): A menu closes too once another window gets the keyboard.
+// spec(OS): While a button is held, the pointer reaches only the app that it was pressed in, and another app's menu that asks for a grab closes at once.
+#[test]
+fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu() {
+    let compositor = Compositor::start("compositor-dismiss");
+    let directory = &compositor.directory.link;
+    let pool = &directory.join("menu");
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&directory.join("window"), 100, 80, 0);
+    let (parent, surface) = (window.xdg_surface.clone(), window.surface.clone());
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 40, 40, 0);
+    let away = ask(&compositor, moved(2, 200, 200, None));
+    assert_eq!(away, Ok(Carried::Settled));
+    // Opens a menu once the app hears of a click in its window.
+    let open = |window: &mut Opened| {
+        click(&compositor, 5, 70);
+        window.hear(&compositor);
+        window.menu(&parent, (10, 10), pool)
+    };
+
+    // A click in the menu's window goes to the app, and so does one in a
+    // menu that lies past the window's edge. Neither dismisses a menu.
+    let menu = open(&mut window);
+    let submenu = window.menu(&menu.xdg_surface, (60, 0), pool);
+    window.pointed(&compositor);
+    click(&compositor, 6, 70);
+    assert_eq!(window.pointed(&compositor), ["motion", "press", "release"]);
+    click(&compositor, 115, 20);
+    let on_menu = ["leave", "enter", "press", "release"];
+    assert_eq!(window.pointed(&compositor), on_menu);
+    assert!(window.dismissed(&compositor).is_empty());
+    assert_eq!(window.focus(&compositor), Some(submenu.surface.clone()));
+
+    // One where no window is dismisses each menu, the topmost first, and the
+    // window has the keyboard again.
+    click(&compositor, 600, 600);
+    let both = [submenu.popup.clone(), menu.popup.clone()];
+    assert_eq!(window.dismissed(&compositor), both);
+    assert_eq!(window.focus(&compositor), Some(surface.clone()));
+
+    // A menu of a dismissed one, which the app opened before it heard, is
+    // dismissed at once.
+    let late = window.popup(&menu.xdg_surface, (60, 0, 50, 40), true);
+    assert_eq!(window.dismissed(&compositor), from_ref(&late.popup));
+    assert_eq!(window.focus(&compositor), Some(surface.clone()));
+    for popup in [&late, &submenu, &menu] {
+        window.close_popup(popup);
+    }
+
+    // One on another window dismisses the menu, and reaches that window,
+    // which gets the keyboard.
+    let menu = open(&mut window);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    other.pointed(&compositor);
+    compositor.input(moved_to((210, 210)));
+    assert!(other.pointed(&compositor).is_empty());
+    press(&compositor);
+    assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
+    assert_eq!(window.focus(&compositor), None);
+    window.close_popup(&menu);
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+
+    // A press in the menu's window keeps the pointer with its app until the
+    // button is up over another window, while the menu stays open.
+    let mut menu = open(&mut window);
+    compositor.input(moved_and((6, 70), 1));
+    window.pointed(&compositor);
+    other.pointed(&compositor);
+    compositor.input(moved_and((210, 210), 0));
+    assert_eq!(window.pointed(&compositor), ["motion", "release", "leave"]);
+    assert!(other.pointed(&compositor).is_empty());
+    assert!(window.dismissed(&compositor).is_empty());
+
+    // So it does when the app closes the menu before the pointer leaves its
+    // window, or after.
+    for closes_first in [true, false] {
+        compositor.input(moved_and((6, 70), 1));
+        window.hear(&compositor);
+        if !closes_first {
+            compositor.input(moved_to((210, 210)));
+            window.hear(&compositor);
+        }
+        window.close_popup(&menu);
+        if closes_first {
+            compositor.input(moved_to((210, 210)));
+        }
+        window.pointed(&compositor);
+        assert!(other.pointed(&compositor).is_empty());
+        compositor.input(moved_and((210, 210), 0));
+        assert_eq!(window.pointed(&compositor), ["release", "leave"]);
+        assert_eq!(other.pointed(&compositor), ["enter"]);
+        menu = open(&mut window);
+        other.pointed(&compositor);
+    }
+    window.close_popup(&menu);
+
+    // A menu that asks for a grab while the button is held where no window
+    // is, or on another app's window, is dismissed, and that window gets the
+    // release.
+    for (at, heard) in [
+        ((600, 600), &[][..]),
+        ((210, 210), &["enter", "press", "release"]),
+    ] {
+        compositor.input(moved_and(at, 1));
+        window.hear(&compositor);
+        let denied = window.popup(&parent, (10, 10, 50, 40), true);
+        assert_eq!(window.dismissed(&compositor), from_ref(&denied.popup));
+        assert_eq!(window.client.popup, None);
+        window.close_popup(&denied);
+        compositor.input(moved_and(at, 0));
+        assert_eq!(other.pointed(&compositor), heard);
+    }
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+
+    // The `focus` tool dismisses the menu for another window, and not for
+    // its own.
+    let menu = open(&mut window);
+    let own = ask(&compositor, ToCompositor::Focus(1));
+    assert_eq!(own, Ok(Carried::Settled));
+    assert!(window.dismissed(&compositor).is_empty());
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    let another = ask(&compositor, ToCompositor::Focus(2));
+    assert_eq!(another, Ok(Carried::Settled));
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+    window.close_popup(&menu);
+
+    // A window that opens gets the keyboard, and dismisses the menu.
+    let menu = open(&mut window);
+    let mut opened = Opened::new(&compositor, "opened", None);
+    opened.show(&directory.join("opened"), 40, 40, 0);
+    assert_eq!(opened.focus(&compositor), Some(opened.surface.clone()));
+    assert_eq!(window.dismissed(&compositor), from_ref(&menu.popup));
+    window.close_popup(&menu);
+
+    // A window that goes away with its menu open leaves the pointer and the
+    // keyboard to the rest.
+    let menu = open(&mut window);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    window.close();
+    other.pointed(&compositor);
+    click(&compositor, 210, 210);
+    assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
+    assert_eq!(other.focus(&compositor), Some(other.surface.clone()));
+
+    // One that goes away while a button is held on it leaves the release to
+    // no other.
+    compositor.input(moved_and((20, 20), 1));
+    opened.hear(&compositor);
+    assert_eq!(opened.client.pointed.last(), Some(&"press"));
+    opened.close();
+    other.pointed(&compositor);
+    compositor.input(moved_and((210, 210), 0));
+    assert_eq!(other.pointed(&compositor), ["enter"]);
     compositor.stop();
 }
 
@@ -1144,6 +1458,12 @@ struct Client {
     /// What the pointer told the window: `enter`, `leave`, `motion`,
     /// `press`, and `release`.
     pointed: Vec<&'static str>,
+    /// The serial of the last press of a button.
+    pressed: u32,
+    /// The client's surface that has the keyboard.
+    focus: Option<WlSurface>,
+    /// The popups that the compositor dismissed, in order.
+    dismissed: Vec<XdgPopup>,
     /// The keyboard, under the keymap it last got, with the modifiers and
     /// the layout it was last told of.
     keyboard: Option<xkb::State>,
@@ -1172,7 +1492,7 @@ struct Client {
 impl Dispatch<XdgPopup, ()> for Client {
     fn event(
         client: &mut Self,
-        _: &XdgPopup,
+        popup: &XdgPopup,
         event: xdg_popup::Event,
         _: &(),
         _: &Connection,
@@ -1186,6 +1506,7 @@ impl Dispatch<XdgPopup, ()> for Client {
                 height,
             } => client.popup = Some((x, y, width, height)),
             xdg_popup::Event::Repositioned { token } => client.repositioned = Some(token),
+            xdg_popup::Event::PopupDone => client.dismissed.push(popup.clone()),
             _ => {}
         }
     }
@@ -1234,8 +1555,11 @@ impl Dispatch<WlPointer, ()> for Client {
             wl_pointer::Event::Enter { .. } => "enter",
             wl_pointer::Event::Leave { .. } => "leave",
             wl_pointer::Event::Motion { .. } => "motion",
-            wl_pointer::Event::Button { state, .. } => match state.into_result() {
-                Ok(ButtonState::Pressed) => "press",
+            wl_pointer::Event::Button { state, serial, .. } => match state.into_result() {
+                Ok(ButtonState::Pressed) => {
+                    client.pressed = serial;
+                    "press"
+                }
                 _ => "release",
             },
             _ => return,
@@ -1261,6 +1585,8 @@ impl Dispatch<WlKeyboard, ()> for Client {
                 let keymap = common::compiled(text.trim_end_matches('\0'));
                 client.keyboard = Some(xkb::State::new(&keymap));
             }
+            wl_keyboard::Event::Enter { surface, .. } => client.focus = Some(surface),
+            wl_keyboard::Event::Leave { .. } => client.focus = None,
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
                 mods_latched,

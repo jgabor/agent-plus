@@ -4335,8 +4335,8 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
     }
 }
 
-/// From #1844: the agent's pack is a few KiB, and holds 20 trees of 40 MiB
-/// that each name one blob 1.7 million times, and then the next tree. No
+/// From #1844: the agent's pack is a few KiB, and holds 40 trees of 2.5 MiB
+/// that each name one blob 109,200 times, and then the next tree. No
 /// pack holds the blob, and `ap apply` says so, within a fixed memory, which
 /// holds the largest of the trees, and not every entry of them all.
 // spec(SHARE): If the branch import fails, everything stays pending.
@@ -4344,14 +4344,14 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
 fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
     let repository = Repository::new("nested", true, &[]);
     let missing = "1".repeat(40);
-    repo::commit_nested(&repository.guest, "nested", 20, 640, &missing);
+    repo::commit_nested(&repository.guest, "nested", 40, 40, &missing);
     repository.land();
     let before = repository.objects_and_refs();
 
     let path = std::env::var_os("PATH").unwrap();
     let mut command = repository.scratch.command(&["apply", &repository.run]);
     repo::limit_cpu(command.env("PATH", path), 600);
-    repo::limit_memory(&mut command, 1 << 30);
+    repo::limit_memory(&mut command, 128 << 20);
     let output = command.output().unwrap();
 
     let error =

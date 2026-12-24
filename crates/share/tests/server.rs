@@ -1260,9 +1260,10 @@ fn another_name_of_a_protected_entry_is_protected_beside_it() {
     assert_eq!(guest.remove(UNLINK, 1, b"AGENTF~2"), 0);
 }
 
+// spec(SHARE): An entry named `Agentfile` or `Agentfile.lock` can't be created, changed, removed, or renamed, so an agent can't change what a later build does.
 // spec(SHARE): On vfat, a new name counts as the short name that vfat could give it, such as `co nfig`, which opens as `config` too when vfat is mounted with `nonumtail`.
 #[test]
-fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
+fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
     // Mounting vfat takes root, so the server takes the filesystem beneath
     // its first share for vfat.
     for vfat in [true, false] {
@@ -1279,30 +1280,45 @@ fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
         let refused = |error: i32| if vfat { error } else { 0 };
         let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
         let git = guest.walk(".git").unwrap();
-        for name in ["co nfig", ".config", "conf\u{131}g", "ho oks", "git dir"] {
-            let path = root.join(".git").join(name);
+        for (dir, name) in [
+            (".git", "co nfig"),
+            (".git", ".config"),
+            (".git", "conf\u{131}g"),
+            (".git", "ho oks"),
+            (".git", "git dir"),
+            // Mounted with `uni_xlate`, vfat reads each escape as a character.
+            (".git", "c:006fnfig"),
+            (".git", "co:0020nfig"),
+            (".git", "config:002Eworktree"),
+            ("staged", ":002egit"),
+            ("staged", "A:0067entfile"),
+            ("staged", "Agentfile.loc:006B"),
+            ("bare", "H:0045AD"),
+        ] {
+            let path = root.join(dir).join(name);
             let name = name.as_bytes();
+            let parent = guest.walk(dir).unwrap();
             let gone = |step: &str| {
                 assert_eq!(path.symlink_metadata().is_err(), vfat, "{step} {path:?}");
                 let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir(&path));
             };
-            let created = guest.create(git, name, 0).map(|(node, handle)| {
+            let created = guest.create(parent, name, 0).map(|(node, handle)| {
                 guest.release(handle);
                 node
             });
             assert_eq!(error(created), refused(EPERM), "{path:?}");
             gone("create");
-            assert_eq!(error(guest.mkdir(git, name)), refused(EPERM), "{path:?}");
+            assert_eq!(error(guest.mkdir(parent, name)), refused(EPERM), "{path:?}");
             gone("mkdir");
-            let linked = guest.symlink(git, name, b"/x");
+            let linked = guest.symlink(parent, name, b"/x");
             assert_eq!(error(linked), refused(EPERM), "{path:?}");
             gone("symlink");
             let hello = guest.walk("hello.txt").unwrap();
-            let linked = guest.link(hello, git, name);
+            let linked = guest.link(hello, parent, name);
             assert_eq!(error(linked), refused(EPERM), "{path:?}");
             gone("link");
             fs::write(root.join("own"), b"agent").unwrap();
-            let renamed = guest.rename(1, b"own", git, name, 0);
+            let renamed = guest.rename(1, b"own", parent, name, 0);
             assert_eq!(renamed, refused(EPERM), "{path:?}");
             gone("rename");
         }
@@ -1315,7 +1331,7 @@ fn a_name_that_vfat_could_shorten_to_a_protected_one_is_not_made_there() {
         assert_eq!(made.err().unwrap_or(0), refused(EPERM));
         assert_eq!(root.join("bare/H EAD").exists(), !vfat);
         // A name with an extension, or one vfat shortens to another, is free.
-        for name in [&b"con.fig"[..], b"config 2", b"common dir"] {
+        for name in [&b"con.fig"[..], b"config 2", b"common dir", b"c:006f"] {
             let (_, handle) = guest.create(git, name, 0).unwrap();
             guest.release(handle);
         }

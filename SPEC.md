@@ -2851,8 +2851,8 @@ ENV EDITOR ${EDITOR:-vi}
   `HOME`, `USER`, `LOGNAME`, or a certificate variable under
   [SECRET](#secret), or a name that the harness reads for sign-in, because only
   [`AUTH`](#auth) signs the harness in.
-- An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, and its value
-  replaces `ap`'s.
+- An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, in place of `ap`'s
+  value.
 - A name the harness reads only to reach a model through another provider,
   such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
   `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it

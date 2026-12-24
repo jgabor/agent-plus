@@ -682,7 +682,7 @@ fn codex_starts_with_the_codex_home_its_adapter_sets() {
     );
 }
 
-// spec(ENV): An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, and its value replaces `ap`'s.
+// spec(ENV): An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, in place of `ap`'s value.
 #[test]
 fn env_and_a_secret_replace_the_path_and_the_browser_that_ap_sets() {
     let scratch = scratch("own-path");

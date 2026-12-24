@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, PipeWriter, Read};
+use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read};
 use std::net::SocketAddr;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
@@ -23,7 +23,7 @@ use acp::{Message, Notification, Request};
 use ap::fetch;
 use ap::store::Store;
 use extensions::json::{self, Value};
-use guest::linux::{open_terminal, program_has_ended, take_terminal};
+use guest::linux::{open_terminal, program_has_ended, readable_within, take_terminal};
 use guest::protocol::Size;
 use t1::client::{Client, at};
 use t1::started::Started;
@@ -230,8 +230,8 @@ pub struct Interactive {
     exited: bool,
     /// Everything the terminal has shown.
     shown: Arc<Mutex<Vec<u8>>>,
-    /// Closing this stops the reader, which lets go of its side of the
-    /// terminal.
+    /// Closing this stops the reader once it has read what is left in the
+    /// terminal. It then lets go of its side of the terminal.
     stop_reading: Option<PipeWriter>,
     reader: Option<thread::JoinHandle<()>>,
     /// The controller side of the terminal, kept open to send input until the
@@ -243,7 +243,16 @@ pub struct Interactive {
 
 impl Interactive {
     /// Starts `command`, an `ap run`, in a terminal.
-    pub fn start(mut command: Command) -> Interactive {
+    pub fn start(command: Command) -> Interactive {
+        Interactive::start_held(command, |_| {})
+    }
+
+    /// Starts `command` as [`Interactive::start`] does. Its reader calls
+    /// `hold`, with what closes to stop it, before it reads anything.
+    fn start_held(
+        mut command: Command,
+        hold: impl FnOnce(&PipeReader) + Send + 'static,
+    ) -> Interactive {
         let size = Size {
             rows: 48,
             columns: 120,
@@ -263,8 +272,14 @@ impl Interactive {
         let run = command.spawn().unwrap();
         drop(command);
         let reader = thread::spawn(move || {
+            hold(&stopped);
             let mut buffer = [0; 4096];
-            while let Ok(false) = program_has_ended(side.as_fd(), stopped.as_fd()) {
+            while let Ok(stopping) = program_has_ended(side.as_fd(), stopped.as_fd()) {
+                // Asks again, because output can come after the first answer
+                // looked at the terminal, and before it looked at `stopped`.
+                if stopping && !matches!(readable_within(side.as_fd(), 0), Ok(true)) {
+                    return;
+                }
                 match side.read(&mut buffer) {
                     Ok(count @ 1..) => screen.lock().unwrap().extend_from_slice(&buffer[..count]),
                     _ => return,
@@ -294,8 +309,9 @@ impl Interactive {
     }
 
     /// Waits until `done`, given what the terminal has shown, returns true,
-    /// and asks it again every 100 ms. Fails, naming `what` it waited for,
-    /// if the run exits first, or `within` passes.
+    /// and asks it again every 100 ms. Once the run has exited, asks one last
+    /// time, with everything the terminal was given. Fails, naming `what` it
+    /// waited for, if `done` is still false then, or once `within` passes.
     pub fn wait_until(&mut self, what: &str, within: Duration, mut done: impl FnMut(&str) -> bool) {
         let deadline = Instant::now() + within;
         loop {
@@ -304,6 +320,7 @@ impl Interactive {
             let exited = self.run.try_wait().unwrap();
             if exited.is_some() {
                 self.exited = true;
+                self.finish_reading();
             }
             let shown = self.shown();
             if done(&shown) {
@@ -324,6 +341,15 @@ impl Interactive {
             thread::sleep(Duration::from_millis(100));
         }
     }
+
+    /// Stops the reader, and waits until `shown` has everything the terminal
+    /// was given.
+    fn finish_reading(&mut self) {
+        drop(self.stop_reading.take());
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
 }
 
 impl Drop for Interactive {
@@ -337,11 +363,24 @@ impl Drop for Interactive {
             wait_for_group_exit(pgid);
         }
         let _ = self.run.wait();
-        drop(self.stop_reading.take());
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.finish_reading();
     }
+}
+
+/// The reader is held until the wait stops it, which it does only once the run
+/// has exited. The output takes more than one read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_sees_the_last_output_of_a_run_that_has_exited() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf '%8192s' 'the last output'"]);
+    let mut run = Interactive::start_held(command, |stopped| {
+        guest::linux::readable([stopped.as_fd()]).unwrap();
+    });
+    run.run.wait().unwrap();
+    run.wait_until("the last output", ENDS_WITHIN, |shown| {
+        shown.ends_with("the last output")
+    });
 }
 
 /// Waits until the unreaped `ap run` that led process group `pgid` and every

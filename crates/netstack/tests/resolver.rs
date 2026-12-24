@@ -253,7 +253,7 @@ fn the_resolver_answers_on_its_ipv6_address_too() {
     assert_eq!(addresses.len(), 1);
 }
 
-// spec(NETWORK): It answers a name only if some rule, or the default, could allow a connection to it.
+// spec(NETWORK): It answers a name only if a host or URL rule, the harness hosts, or the default could allow a connection to it.
 // spec(NETWORK): For a name it doesn't answer, it says that the name doesn't exist.
 #[test]
 fn a_name_no_rule_could_allow_gets_no_address() {

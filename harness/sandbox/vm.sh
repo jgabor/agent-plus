@@ -228,6 +228,10 @@ in_network() {
   local closed=$1 mode=$2
   token=$3
   local setup=$4 command=$6 network disk qemu alive work cgroup old status=0
+  # Once the connection is lost, a write to it fails, and doesn't signal this
+  # shell. A second SIGPIPE would end it in the trap below, before it deletes
+  # the build's disk, because it reports there each job that it killed.
+  trap '' PIPE
   for network in $closed; do
     ip route replace unreachable "$network"
   done

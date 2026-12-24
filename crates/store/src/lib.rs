@@ -23,7 +23,9 @@ pub use agents::{
     valid_name,
 };
 pub use approvals::{Approvals, Subject};
-pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, is_digest, sha256};
+pub use layers::{
+    LayerLock, LayerWriter, Layers, WrittenLayer, create_private_dir, hex, is_digest, sha256,
+};
 pub use repositories::{Repositories, state};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, TranscriptMark, moved,

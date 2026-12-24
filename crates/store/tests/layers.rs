@@ -3,12 +3,13 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use store::{Agent, Agents, DEFAULT_EDITION, Layer, Layers};
+use store::{Agent, Agents, Approvals, DEFAULT_EDITION, Layer, Layers, Runs, TranscriptMark};
 
 // `printf 'a layer, more or less' | sha256sum`
 const DATA: &[u8] = b"a layer, more or less";
@@ -62,6 +63,72 @@ fn a_layer_lives_in_its_own_directory_under_the_store_root() {
     assert_eq!(store::decompress(&frame).unwrap(), DATA);
     // The kernel store keeps its downloads in `layers`, as plain files.
     assert!(!root.join("layers").exists());
+}
+
+// spec(Build): Only you can read a store that `ap` makes, because its directory has mode `0700`.
+#[test]
+fn a_store_is_made_for_only_you_to_read() {
+    let dir = empty_root("private");
+    let root = store_root(&dir);
+    let layers = Layers::new(&root);
+
+    let digest = layers.put(DATA, 3).unwrap();
+    layers.open(&digest).unwrap();
+    let _unfinished = layers.writer(3).unwrap();
+    let _lock = layers.lock(&digest).unwrap();
+    record(&root, "notes", std::slice::from_ref(&digest));
+    Approvals::new(&root)
+        .put(
+            Path::new("/work/Agentfile"),
+            &"NETWORK -\nPOLICY -\n".parse().unwrap(),
+        )
+        .unwrap();
+    let runs = Runs::new(&root);
+    let run = runs.create("notes", 7).unwrap().name;
+    runs.create_log(&run).unwrap();
+    runs.create_transcript(&run).unwrap();
+    runs.mark_transcript(&run, TranscriptMark::Limited).unwrap();
+    runs.create_pending(&run).unwrap();
+    runs.create_pending_share(&run, Path::new("/work")).unwrap();
+
+    assert_eq!(mode(&root), 0o700);
+    let mut open_to_others = Vec::new();
+    let mut unread = vec![root];
+    while let Some(dir) = unread.pop() {
+        for name in files(&dir) {
+            let path = dir.join(name);
+            if mode(&path) & 0o077 != 0 {
+                open_to_others.push(format!("{:o} {}", mode(&path), path.display()));
+            }
+            if path.is_dir() {
+                unread.push(path);
+            }
+        }
+    }
+    assert_eq!(open_to_others, Vec::<String>::new());
+}
+
+// spec(Build): `ap` makes each missing directory above it with that mode too, and a directory that is already there keeps its mode.
+#[test]
+fn a_store_changes_no_directory_that_is_already_there() {
+    let dir = empty_root("already-there");
+    let root = store_root(&dir);
+    let local = dir.join("home/.local");
+    fs::create_dir(&local).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o755)).unwrap();
+
+    Layers::new(&root).put(DATA, 3).unwrap();
+
+    assert_eq!(mode(&local), 0o755);
+    assert_eq!(mode(&local.join("share")), 0o700);
+
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    Layers::new(&root).put(b"another layer", 3).unwrap();
+    assert_eq!(mode(&root), 0o755);
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 #[test]

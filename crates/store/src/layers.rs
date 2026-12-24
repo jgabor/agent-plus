@@ -10,7 +10,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,7 +60,7 @@ impl Layers {
     /// held. It isn't in the store until it is finished and kept, and
     /// dropping it first leaves the store as it was.
     pub fn writer(&self, level: i8) -> io::Result<LayerWriter> {
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let (partial, file) = create_locked(&self.dir, UNNAMED)?;
         Ok(LayerWriter {
             dir: self.dir.clone(),
@@ -84,13 +84,14 @@ impl Layers {
     /// miss the layer at once download it once between them.
     pub fn lock(&self, digest: &str) -> io::Result<LayerLock> {
         check_digest(digest)?;
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let path = self.dir.join(format!(".{digest}.lock"));
         loop {
             let file = OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(false)
+                .mode(0o600)
                 .open(&path)?;
             file.lock()?;
             // A holder removes the file before it lets go, so a lock on a
@@ -135,7 +136,7 @@ impl Layers {
             Err(error) => return Err(error),
         }
         let frame = BufReader::new(File::open(self.dir.join(digest))?);
-        fs::create_dir_all(&self.plain)?;
+        create_private_dir(&self.plain)?;
         let (partial, mut file) = create_locked(&self.plain, digest)?;
         let mut hash = Sha256Context::new();
         let mut writing_failed = false;
@@ -351,16 +352,30 @@ impl Drop for LayerLock {
     }
 }
 
-/// Creates a file in `dir` for `stem`, with a name no other writer holds and
-/// that starts with a dot. A killed writer can leave a name behind, and its
-/// process id can come round again.
+/// Makes `dir`, and each directory above it that is missing, yours alone. A
+/// directory that is there keeps its mode.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Creates a file in `dir` for `stem`, yours alone, with a name no other
+/// writer holds and that starts with a dot. A killed writer can leave a name
+/// behind, and its process id can come round again.
 pub(crate) fn create_partial(dir: &Path, stem: &str) -> io::Result<(Partial, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!(".{stem}.{}.{id}", std::process::id());
         let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let created = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        match created {
             Ok(file) => return Ok((Partial(path), file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),

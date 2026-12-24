@@ -361,10 +361,7 @@ pub fn remove_ended_run_states(root: &Path, agent: &str) {
 /// `dir`, made with the directories above it if they are missing, each
 /// yours alone.
 fn made(dir: PathBuf) -> io::Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    ::store::create_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -432,7 +429,7 @@ impl Store {
     /// final name complete and synced, or not at all.
     pub fn put(&self, sha256: &str, mut content: impl Read) -> io::Result<PathBuf> {
         let path = self.path(sha256)?;
-        fs::create_dir_all(&self.layers)?;
+        ::store::create_private_dir(&self.layers)?;
 
         let (partial, mut file) = self.create_partial(sha256)?;
 
@@ -481,5 +478,24 @@ impl Drop for Partial {
     fn drop(&mut self) {
         // After the rename there's nothing here to remove.
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // spec(Build): Only you can read a store that `ap` makes, because its directory has mode `0700`.
+    #[test]
+    fn a_download_makes_the_store_for_only_you_to_read() {
+        let dir = std::env::temp_dir().join(format!("ap-store-private-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("ap");
+        let digest = ::store::sha256(b"kernel");
+        Store::new(&root).put(&digest, &b"kernel"[..]).unwrap();
+        let mode = fs::metadata(&root).unwrap().permissions().mode();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

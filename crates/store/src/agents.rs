@@ -39,11 +39,12 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
-use crate::layers::{create_partial, is_digest, remove_if_there, sync_up_from};
+use crate::layers::{create_partial, create_private_dir, is_digest, remove_if_there, sync_up_from};
 use crate::{Layers, Repositories};
 
 /// The default Agentfile edition for records written before editions were
@@ -471,11 +472,12 @@ impl Agents {
     }
 
     fn lock_file(&self) -> io::Result<File> {
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
+            .mode(0o600)
             .open(self.dir.join(".lock"))
     }
 

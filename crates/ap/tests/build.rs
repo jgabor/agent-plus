@@ -13241,8 +13241,8 @@ fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
     let skills = format!("\"skills\": [{folders}]");
     let commands = format!("\"commands\": [{folders}]");
     for (case, keys, entry, code, why) in [
-        ("skills", skills.as_str(), "\"version\": \"1\"", 0, ""),
-        ("commands", hello, &commands, 1, "longer than 262144 bytes"),
+        ("skills", &*skills, "\"version\": \"1\"", 0, ""),
+        ("commands", hello, &*commands, 1, "longer than 262144"),
     ] {
         let scratch = Scratch::new(&format!("plugin-named-{case}"));
         let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {

@@ -1212,8 +1212,8 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
 - If the run doesn't exist, or its log was deleted, `ap logs` says so on
   standard error and exits 1.
 - If what reads `ap logs`'s standard output or standard error goes away, as
-  `head` does once it has its lines, `ap logs` exits 0. On any other failed
-  write, it says so on standard error and exits 1.
+  `head` does once it has its lines, `ap logs` stops there and exits 0. On
+  any other failed write, it says so on standard error and exits 1.
 - It prints the run's network decisions after its output, on standard
   error. Each line has the time, `allow` or `deny`, the destination, and
   the rule that decided.

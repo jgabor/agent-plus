@@ -73,8 +73,8 @@ agent.
 
 | Status | When |
 |---|---|
-| 0 | It printed the log |
-| 1 | The run doesn't exist, or its log was deleted. `ap logs` says so on standard error |
+| 0 | It printed the log, or what reads its output went away, as `head` does once it has its lines |
+| 1 | The run doesn't exist, its log was deleted, or `ap logs` can't write its output, as on a full disk. It says so on standard error |
 
 ## Examples
 

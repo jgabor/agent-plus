@@ -5068,6 +5068,11 @@ ends then, with status 1.
 - OpenCode also loads the servers in a project's `opencode.json` and
   `.opencode` directory. Where one has the name of a server in the adapter's
   file, OpenCode takes the adapter's, because it reads that file last.
+- In a headless OpenCode run, and in an OpenCode session, the first prompt sees
+  each server that starts within 15 seconds of OpenCode opening the working
+  directory, a project's own included, because the adapter's plugin holds the
+  prompt while a server is starting. A server that neither starts nor fails
+  holds the first prompt until those 15 seconds have passed.
 - Under OpenCode, `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`,
   `${PLUGIN_DATA}`, and a relative `cwd` name the directories that
   [MCP](#mcp) says, because `ap` writes each directory's path in the guest in

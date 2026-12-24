@@ -2900,6 +2900,8 @@ fn opencode_gets_the_images_servers_at_every_start() {
 // spec(Run under OpenCode): A new run sends no prompt that is only white space.
 // spec(Run under OpenCode): As in a resumed run, a slash command that OpenCode's server knows runs as a command, and any other prompt that starts with `/`, such as `/exit`, is sent as it is.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
+// spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
+// spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // This is the adapter's share: OpenCode loads the plugin from a directory
@@ -2938,8 +2940,9 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
 
     // `prepare_run` installs `first_prompt` only for a new interactive run with
     // `MODEL` and a prompt that OpenCode's input takes, `session_prompt` for one
-    // that it doesn't and when resuming with a prompt, and `keep_alive`
-    // alone otherwise. Every variant disables `keepAliveTimeout`.
+    // that it doesn't and when resuming with a prompt, and `keep_alive` alone
+    // for any other. A headless run and a session get `held_prompt`. Every
+    // variant disables `keepAliveTimeout`.
     let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
         let source = format!("AGENT opencode\n{model_line}");
@@ -3061,15 +3064,18 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         plugin_of(&word),
         Some(opencode::session_prompt(b"exit\n").as_slice())
     );
-    let keep_alive = opencode::keep_alive();
+    let (keep_alive, held_prompt) = (opencode::keep_alive(), opencode::held_prompt());
     for (name, script) in [
         ("keep_alive", keep_alive.as_slice()),
+        ("held_prompt", held_prompt.as_slice()),
         ("first_prompt", opencode::first_prompt(b"hi").as_slice()),
         ("session_prompt", opencode::session_prompt(b"hi").as_slice()),
     ] {
         let text = std::str::from_utf8(script).unwrap();
         assert!(text.contains("server.keepAliveTimeout = 0"), "{name}");
     }
+    let held = std::str::from_utf8(&held_prompt).unwrap();
+    assert_eq!(held.lines().next(), Some("const within = 15000"));
     for (model, taking, resume, prompt) in [
         (None, Taking::Interactive, false, Some(&b"hi"[..])),
         (None, Taking::Interactive, true, None),
@@ -3080,11 +3086,16 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         (None, Taking::Interactive, false, Some(&b"\r\n"[..])),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
         (None, Taking::Headless, true, Some(&b"hi"[..])),
+        (Some("a/b"), Taking::Session, false, None),
     ] {
         let prepared = prepare(model, taking, resume, prompt);
+        let expected = match taking {
+            Taking::Interactive => &keep_alive,
+            Taking::Headless | Taking::Session => &held_prompt,
+        };
         assert_eq!(
             plugin_of(&prepared),
-            Some(keep_alive.as_slice()),
+            Some(expected.as_slice()),
             "{model:?} {taking:?} {resume} {prompt:?}"
         );
     }

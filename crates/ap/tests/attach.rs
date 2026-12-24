@@ -208,7 +208,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     // the cursor is then: where the harness left it, unless either was on.
     for (drawn, leaves, homes, cursor) in [
         (title, "", "", (4, 6)),
-        (&alternate, "\x1b[?1049l", "", (0, 0)),
+        (&alternate, "\x1b[?6l\x1b[?1049l", "", (0, 0)),
         (region, "", "", (2, 6)),
         (&origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
     ] {

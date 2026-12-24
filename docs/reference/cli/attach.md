@@ -51,7 +51,9 @@ For an interactive run:
   Keys from `ap attach` still reach the harness while it asks.
 - When `ap attach` ends, your terminal leaves the alternate screen, shows
   its cursor, and turns off mouse and focus reports, bracketed paste, and
-  the application cursor keys and keypad.
+  the application cursor keys and keypad. It also turns off the
+  harness's keyboard protocol, and goes back to its default colors, scroll
+  region, and cursor shape.
 
 Ending `ap attach` in any way, such as by closing its terminal, leaves the
 run running.

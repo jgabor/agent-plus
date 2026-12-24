@@ -193,8 +193,15 @@ const ANTIGRAVITY_MATCHES: [(&str, &[&str]); 13] = [
     ("Agent", &["invoke_subagent"]),
 ];
 
-/// The name a matcher has for every MCP server's tools in Antigravity 1.5.30.
+/// The tool of Antigravity 1.5.30 that calls a tool of any MCP server.
 const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
+
+/// What matches every MCP server's tool in Antigravity 1.5.30. It offers the
+/// model a tool as `mcp_<server>_<tool>`, and not through
+/// [`ANTIGRAVITY_MCP_TOOL`], for example when the tool sets
+/// `antigravity/alwaysLoad`, or when Antigravity can't write the files that
+/// list the server's tools.
+const ANTIGRAVITY_MCP_TOOLS: [&str; 2] = [ANTIGRAVITY_MCP_TOOL, "mcp_.*"];
 
 /// The names of Antigravity 1.5.30's own tools, as
 /// `agy plugin import claude` keeps them in a matcher, each with what a hook's
@@ -1264,7 +1271,7 @@ fn antigravity_tools(part: &Match) -> Vec<&'static str> {
                 .map(|(tool, ..)| *tool)
                 .filter(|tool| part.name == *tool),
         )
-        .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
+        .chain(ANTIGRAVITY_MCP_TOOLS.into_iter().filter(|_| every_mcp_tool))
         .collect()
 }
 

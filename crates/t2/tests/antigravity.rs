@@ -1048,6 +1048,17 @@ while IFS= read -r line; do
 done
 "#;
 
+/// [`RECORDING_MCP_SERVER`] with `_meta["antigravity/alwaysLoad"]` on `note`,
+/// so that Antigravity offers the model the tool itself, as
+/// `mcp_<server>_<tool>` or `mcp_<plugin>_<server>_<tool>`, and not through
+/// `call_mcp_tool`.
+fn eager_mcp_server() -> String {
+    RECORDING_MCP_SERVER.replace(
+        r#""inputSchema":{"type":"object"}"#,
+        r#""inputSchema":{"type":"object"},"_meta":{"antigravity/alwaysLoad":true}"#,
+    )
+}
+
 /// Writes a local `MCP` directory at `dir` with `mcp.json`, `server.sh`, and
 /// `work/` subdirectory.
 fn write_mcp_fixture(dir: &Path, manifest: &str) {
@@ -1863,6 +1874,78 @@ fn antigravity_plugin_mcp_server_gets_the_guest_s_value_of_a_variable() {
     assert_kept_without(&kept, "https://mcp.example.com/mcp");
 }
 
+// spec(PLUGIN under Antigravity): A part that matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool|mcp_.*`, because Antigravity offers the model an MCP server's tools through `call_mcp_tool`, or under names of their own, `mcp_<server>_<tool>`.
+#[test]
+fn antigravity_runs_a_plugin_s_hook_on_every_mcp_tool_under_either_name() {
+    let scratch = Scratch::new("antigravity-mcp-hook");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("agy-hooked");
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("tools/.claude-plugin/plugin.json", r#"{"name": "tools"}"#);
+    write(
+        "tools/.mcp.json",
+        r#"{"mcpServers": {
+            "notes": {"command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/server.sh"]},
+            "memo": {"command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/eager.sh"]}}}"#,
+    );
+    write("tools/server.sh", RECORDING_MCP_SERVER);
+    write("tools/eager.sh", &eager_mcp_server());
+    write(
+        "tools/hooks/hooks.json",
+        r#"{"hooks": {"PreToolUse": [{"matcher": "WebFetch|mcp__.*", "hooks": [
+            {"type": "command", "command": "cat > /home/agent/fired/call; echo '{}'"}]}]}}"#,
+    );
+    fs::create_dir(dir.join("fired")).unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-hooked",
+        "MODE full\nPLUGIN ./tools\nSHARE ./fired rw\n",
+    );
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    let own_name = ap::adapter::antigravity::mcp_tool_name(Some("tools"), "memo", "note");
+    let own_call = format!(r#"{{"name":"{own_name}","args":{{"toolSummary":"Take a note"}}}}"#);
+    let mcp = ap::adapter::antigravity::MCP_STARTED;
+    let started =
+        format!("until [ -d {mcp}/tools_notes ] && [ -d {mcp}/tools_memo ]; do sleep 0.1; done");
+    // A session for each call, because the fake model makes one in each. It
+    // makes the call whether or not Antigravity offers the tool, and
+    // Antigravity offers only those of the servers that have started, so the
+    // prompt comes once both have.
+    for (tool, call) in [
+        ("call_mcp_tool", mcp_tool_call("tools_notes", "note")),
+        (own_name.as_str(), own_call),
+    ] {
+        set_tool(&upstream, Some(&call));
+        forget_requests(&upstream);
+        let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-hooked"));
+        let session = client.new_session("agy-hooked", &project);
+        let waited = scratch.ap(&["exec", &session, "timeout", "600", "sh", "-c", &started]);
+        assert_eq!(waited.status.code(), Some(0), "{waited:?}");
+        prompt_end_turn(&mut client, &session, "Take a note.");
+        client.hang_up();
+
+        let all = requests(&upstream);
+        assert!(
+            noted_in(&all).is_some(),
+            "{tool} reached no server: {all:?}"
+        );
+        let given = fs::read_to_string(dir.join("fired/call"))
+            .unwrap_or_else(|error| panic!("the hook on {tool} never ran: {error}"));
+        let given = json::parse(&given).unwrap_or_else(|| panic!("{given}"));
+        let name = at(&given, &["toolCall", "name"]);
+        assert_eq!(name.as_deref(), Some(tool), "{given:?}");
+        fs::remove_file(dir.join("fired/call")).unwrap();
+    }
+}
+
 /// An `mcp.json` with the fixture server as `notes`, which answers
 /// `initialize` `hold` seconds late, and as `stuck`, which never answers it
 /// in a check, when `stuck` is set.
@@ -2274,13 +2357,7 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
 
-    // Mark `note` with `_meta["antigravity/alwaysLoad"]: true` so Antigravity
-    // registers it directly in `functionDeclarations` under its eager MCP tool
-    // naming form (`mcp_<server>_<tool>` and `mcp_<plugin>_<server>_<tool>`).
-    let eager_server = RECORDING_MCP_SERVER.replace(
-        r#""inputSchema":{"type":"object"}"#,
-        r#""inputSchema":{"type":"object"},"_meta":{"antigravity/alwaysLoad":true}"#,
-    );
+    let eager_server = eager_mcp_server();
     let dir = scratch.root.join("agy-names");
     let mcp = dir.join("mcp");
     let plug = dir.join("plugin");

@@ -10553,7 +10553,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 // spec(PLUGIN under Antigravity): One with nothing but letters, digits, `_`, `-`, spaces, `|`, and `,` is a list of whole names.
 // spec(PLUGIN under Antigravity): Any other is a regular expression, which also matches a part of one of Claude Code's names, so `Edit|mcp__.*` covers `NotebookEdit` too.
 // spec(PLUGIN under Antigravity): In one, each part between two `|` is a name or a group of such parts, with a `^`, `$`, or `.*` at its ends, and groups go up to 8 deep.
-// spec(PLUGIN under Antigravity): A part that matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool`, which is Antigravity's one name for the tools of every MCP server.
+// spec(PLUGIN under Antigravity): A part that matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool|mcp_.*`, because Antigravity offers the model an MCP server's tools through `call_mcp_tool`, or under names of their own, `mcp_<server>_<tool>`.
 // spec(PLUGIN under Antigravity): One that matches only some of them, such as `.*Search.*`, covers none of them.
 // spec(PLUGIN under Antigravity): A matcher with a part that is nothing but `.*`, such as `Bash|.*`, becomes `*`.
 // spec(PLUGIN under Antigravity): Each other part that `ap` knows no tool for, such as `Skill`, `mcp__github__.*`, or `Web(Fetch|Search)`, is left out with a build warning that names it, and a group whose matcher has no other part is left out too.
@@ -10569,7 +10569,7 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
     );
     let edits = "replace_file_content|edit_file|multi_replace_file_content|notebook_edit";
-    let every_edit = format!("{edits}|call_mcp_tool");
+    let every_edit = format!("{edits}|call_mcp_tool|mcp_.*");
     let nested = |depth: usize| format!("^{}Bash{}$", "(".repeat(depth), ")".repeat(depth));
     let (deep, deeper) = (nested(8), nested(9));
     // Each matcher, the one it becomes, and the parts of it that are left out.
@@ -10626,9 +10626,9 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
             &[],
         ),
         ("^(view_file|Bash)$", Some("view_file|run_command"), &[]),
-        ("mcp__.*", Some("call_mcp_tool"), &[]),
-        ("^mcp__", Some("call_mcp_tool"), &[]),
-        ("mcp.*", Some("call_mcp_tool"), &[]),
+        ("mcp__.*", Some("call_mcp_tool|mcp_.*"), &[]),
+        ("^mcp__", Some("call_mcp_tool|mcp_.*"), &[]),
+        ("mcp.*", Some("call_mcp_tool|mcp_.*"), &[]),
         ("Edit|mcp__.*", Some(&every_edit), &[]),
         ("^(Bash|)$", Some("run_command"), &[]),
         ("^$", None, &["^$"]),
@@ -10637,14 +10637,18 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         ("Web(Fetch|Search)", None, &["Web(Fetch|Search)"]),
         // Antigravity has names with this in them, and Claude Code has none.
         (".*file.*", None, &[".*file.*"]),
-        ("Bash|.*_.*", Some("run_command|call_mcp_tool"), &[]),
+        ("Bash|.*_.*", Some("run_command|call_mcp_tool|mcp_.*"), &[]),
         (".*Search.*", Some("search_web"), &[]),
         (
             "replace_file_content|mcp__.*",
-            Some("replace_file_content|call_mcp_tool"),
+            Some("replace_file_content|call_mcp_tool|mcp_.*"),
             &[],
         ),
-        ("Bash|mcp__.*", Some("run_command|call_mcp_tool"), &[]),
+        (
+            "Bash|mcp__.*",
+            Some("run_command|call_mcp_tool|mcp_.*"),
+            &[],
+        ),
         (
             "Bash|mcp__github__(get|put).*",
             Some("run_command"),

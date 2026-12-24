@@ -794,9 +794,17 @@ fn changes(one: &Side, two: &Side) -> Vec<Change> {
     changes
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many lines this thread has read for a function name.
+    static NAMES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// git's default function name: a line that starts with a letter, `_`, or
 /// `$`, cut to 80 bytes, without trailing whitespace.
 fn func_name(line: &[u8]) -> Option<&[u8]> {
+    #[cfg(test)]
+    NAMES_READ.set(NAMES_READ.get() + 1);
     let first = *line.first()?;
     if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
         return None;
@@ -870,5 +878,29 @@ fn range(start: usize, len: usize) -> String {
         0 => format!("{start},0"),
         1 => format!("{}", start + 1),
         _ => format!("{},{len}", start + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunk_headers_read_each_line_for_a_name_at_most_once() {
+        let lines = 200_000;
+        let text = |changed: &str| -> String {
+            (0..lines)
+                .map(|i| format!(" {i}: {}\n", if i % 40 == 20 { changed } else { "same" }))
+                .collect()
+        };
+
+        let hunks = hunks(text("old").as_bytes(), text("new").as_bytes());
+
+        let headers = hunks
+            .split(|&byte| byte == b'\n')
+            .filter(|line| line.starts_with(b"@@"));
+        assert_eq!(headers.count(), lines / 40);
+        let read = NAMES_READ.get();
+        assert!(read <= lines, "read {read} lines of {lines}");
     }
 }

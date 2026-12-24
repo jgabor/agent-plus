@@ -330,6 +330,18 @@ fn hunks_of_large_files_are_the_ones_git_prints() {
         }
         same_as_git(&scratch.root, case, &old.concat(), &new.concat());
     }
+    // One line near the top names every hunk after it, and none before it.
+    let old: Vec<Vec<u8>> = (0..20_000)
+        .map(|i| match i {
+            60 => b"name,count\n".to_vec(),
+            _ => format!("{i},1\n").into_bytes(),
+        })
+        .collect();
+    let mut new = old.clone();
+    for line in new.iter_mut().skip(10).step_by(40) {
+        *line = b"0,2\n".to_vec();
+    }
+    same_as_git(&scratch.root, 3, &old.concat(), &new.concat());
 }
 
 // spec(SHARE): `ap diff <agent | run>` shows what changed, during a run or after it.

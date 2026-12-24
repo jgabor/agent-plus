@@ -2214,10 +2214,13 @@ It proves each approved PR alone, as follows:
 3. Run `cargo xtask prepare <pr> --keep-budgets` for each as its own process.
    When the tip of the branch is its record, as a proof leaves it, it runs no
    bench. The new record has the sizes of the pinned layer and kernel that the
-   rebased tree pins, so it follows a pin that `main` changed. It keeps the
-   reason and the other budget values of the record at the tip. A tip with no
-   record, as of a PR that a worker's `prepare` didn't prove because it waits
-   for the owner, has nothing to keep, so the bench runs.
+   rebased tree pins, so it follows a pin that `main` changed. When the PR's
+   diff can affect a budget, and it isn't an exact revert, the new record keeps
+   the reason and the bench's results of the record at the tip. Otherwise it
+   has the bench's results of the newest record on `main`, and keeps no reason.
+   A tip with no record, as of a PR that a worker's `prepare` didn't prove
+   because it waits for the owner, has nothing to keep, so the bench runs if
+   the diff can affect a budget.
 4. Once a PR's head has `success`, `refresh` squashes it, if its auto-merge is
    still armed, its head is the one that was proven, it still closes the issue
    this run found it with, and no review requests changes. Any other PR stays

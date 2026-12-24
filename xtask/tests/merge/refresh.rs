@@ -607,6 +607,45 @@ fn a_refresh_keeps_the_branchs_budgets_and_runs_no_bench() {
     assert!(record.contains(&format!("base = \"{main}\"\n")), "{record}");
 }
 
+/// A record at the tip of a branch that can't change a budget only carried over
+/// the budgets of the `main` it was proven on, so the refresh takes those of
+/// the `main` it merges onto, and no count falls.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_of_a_pr_that_can_not_change_a_budget_records_those_of_the_newest_main() {
+    let budgets = BUDGETS.replace("name = \"v\"\n", "name = \"v\"\ntarget = 10.0\n");
+    let base = record(0, 1, KEPT);
+    let repo = Repo::with(
+        "refresh-main-budgets",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", budgets.as_str()),
+        ],
+        &[("docs.txt", "x\n")],
+    );
+    repo.prepared(BRANCH, 7, "earlier");
+    // What another PR's bench measured, which meets the target.
+    let newest = "version_ms = 5\n";
+    repo.advance_main("harness/ledger/3.toml", &record(0, 1, newest));
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
+    repo.set_land_needed(&[7]);
+
+    let output = repo.refresh();
+    let (out, calls) = (stdout(&output), repo.calls());
+    let head = repo.head();
+    let record = repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]);
+    assert!(
+        record.contains(&format!("\n[budgets]\n{newest}")),
+        "{record}"
+    );
+    assert!(record.contains("reason = \"\"\n"), "{record}");
+    for said in [&out, &repo.pr_comments()] {
+        assert!(!said.contains("budgets fell"), "{said}");
+    }
+    assert_eq!(output.status.code(), Some(0), "{out}{}", stderr(&output));
+    assert!(calls.contains(&merged(9, &head)), "{calls}");
+}
+
 /// A kernel that the fixture's tests fetch where a record reads it.
 fn fetching(kernel: &str) -> String {
     format!(
@@ -634,7 +673,7 @@ fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
             ("guest/kernel/pin.toml", old_pin.as_str()),
             ("crates/demo/src/lib.rs", old_fetch.as_str()),
         ],
-        &[("docs.txt", "x\n")],
+        &[("crates/ap/src/main.rs", SLOW)],
     );
     let kept = format!("kernel_bytes = {}\n{KEPT}", old.len());
     repo.change_branch("harness/ledger/7.toml", &record(0, 1, &kept));
@@ -2180,6 +2219,7 @@ fn a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too() {
 #[test]
 fn a_refresh_proves_and_squashes_an_armed_revert_pr_behind_main() {
     let (repo, _) = revert_of_a_check("refresh-revert", None);
+    repo.advance_main("harness/ledger/3.toml", &record(0, 1, KEPT));
     repo.set_pr(&Pr {
         body: "Hill: none, this is a revert.\n\nCloses #7.\n",
         ..Pr::default()
@@ -2188,8 +2228,11 @@ fn a_refresh_proves_and_squashes_an_armed_revert_pr_behind_main() {
     assert_prepared(&repo, &prepared);
     let comments = repo.pr_comments();
     assert!(comments.contains("exact revert"), "{comments}");
-    // Another PR merges to `main`, leaving the revert PR behind.
+    // Another PR merges to `main`, leaving the revert PR behind. Its bench
+    // measured what no proof of the revert does.
+    let newest = "version_ms = 5\n";
     repo.advance_main("later.txt", "x\n");
+    repo.advance_main("harness/ledger/3.toml", &record(0, 1, newest));
     repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
     repo.arm_again(9);
     repo.set_land_needed(&[7]);
@@ -2228,7 +2271,11 @@ fn a_refresh_proves_and_squashes_an_armed_revert_pr_behind_main() {
     );
     assert_eq!(repo.origin(&["show", &format!("{main}:later.txt")]), "x");
     repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/8.toml")]);
-    repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/7.toml")]);
+    let record = repo.origin(&["show", &format!("{main}:harness/ledger/7.toml")]);
+    assert!(
+        record.contains(&format!("\n[budgets]\n{newest}")),
+        "{record}"
+    );
 }
 
 /// GitHub's combined status can still show an older `pending` a moment after

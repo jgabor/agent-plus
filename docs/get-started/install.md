@@ -42,6 +42,11 @@ newer with Landlock on.
 On Linux, `ap run --gui`, which shows an agent's desktop in a window, also
 needs a Wayland session.
 
+A Mac needs macOS 15 or newer on Apple Silicon, and an `ap` whose code
+signature has the `com.apple.security.hypervisor` entitlement.
+[Host requirements](../reference/host-requirements.md#macos) says how to
+check both.
+
 ## CPU
 
 `ap` needs a reasonably modern CPU, because of the cryptography that its

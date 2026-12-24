@@ -2459,7 +2459,7 @@ mod tests {
         }
     }
 
-    // spec(ap trace): A replay under Antigravity starts none of the agent's MCP servers.
+    // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
     #[test]
     fn a_replay_of_antigravity_reads_its_sessions_and_not_its_configuration() {
         let replay = super::replay(Harness::Antigravity, false, false, None, |_| false).unwrap();

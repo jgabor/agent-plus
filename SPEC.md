@@ -1396,7 +1396,6 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - A replay has no network but a loopback of its own, so neither the harness's
   ACP server nor an MCP server that it starts reaches the internet, your
   network, or a port on your host.
-- A replay under Antigravity starts none of the agent's MCP servers.
 - When a replay fails or runs out of time, `ap trace` says on standard error
   that the transcript leaves something out, and the run still exits with the
   harness's status.
@@ -5419,6 +5418,8 @@ The only channel for `antigravity` is `latest`.
   directory start only once Antigravity takes the first prompt, so that prompt
   may not see them. One with the same name as a server that `ap` lists doesn't
   start.
+- When `ap` replays an Antigravity run into its [transcript](#ap-trace), it
+  starts none of the agent's MCP servers.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
   server with either transport gets the build warning that [MCP](#mcp) gives
   for a transport the harness doesn't have, and isn't registered.

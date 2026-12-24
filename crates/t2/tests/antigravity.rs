@@ -2561,7 +2561,7 @@ const NOTE_START: &str = "\
 if grep -v ' lo:' /proc/net/dev | grep -q :; then echo run; else echo replay; fi \
 >> /home/agent/work/starts\n";
 
-// spec(ap trace): A replay under Antigravity starts none of the agent's MCP servers.
+// spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
 #[test]
 fn antigravity_replays_start_no_mcp_server() {
     let scratch = Scratch::new("antigravity-trace-mcp");

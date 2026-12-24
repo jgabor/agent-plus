@@ -1414,7 +1414,7 @@ impl Execs {
 
 /// The next connection that `accept` takes, however often it fails first. It
 /// calls `pause` after each failure that isn't the connection's own.
-fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, _pause: impl FnMut()) -> T {
+fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, mut pause: impl FnMut()) -> T {
     loop {
         match accept() {
             Ok(connection) => return connection,
@@ -1423,7 +1423,7 @@ fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, _pause: impl FnMut(
                     error.kind(),
                     io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
                 ) => {}
-            Err(_) => {}
+            Err(_) => pause(),
         }
     }
 }

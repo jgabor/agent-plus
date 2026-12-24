@@ -985,13 +985,7 @@ fn a_url_rule_decides_each_request_on_a_connection_the_proxy_decrypts() {
 fn a_destination_that_ends_before_its_handshake_still_resets_a_denied_guest() {
     let (root, _) = server();
     // It takes the connection, and closes it at once.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            drop(stream);
-        }
-    });
+    let (port, _) = serving(|_, _| {});
     let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
     let mut guest = Guest::new(&rules, vec![root], port);
     let handle = guest.connect();
@@ -1089,6 +1083,7 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
             until_noted(&mut guest, &ended, 1);
         }
     }
+    assert_eq!(settled(ended), ["ended"]);
 }
 
 #[test]
@@ -1126,6 +1121,8 @@ fn a_denied_request_resets_the_guest_while_the_destination_stays_silent() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/denied"));
     assert_eq!(answer, Err("reset".to_owned()));
     until_noted(&mut guest, &ended, 1);
+    drop(guest);
+    assert_eq!(settled(ended), ["ended"]);
 }
 
 /// Sends `bytes` as they are on `handle`, and returns once the proxy has
@@ -1955,8 +1952,9 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
     let silent = guest.connect();
     send_raw(&mut guest, silent, b"GET /al");
     // The proxy has connected before the request is whole, and the server
-    // has sent its greeting.
+    // has sent its greeting, which stays unread however long the guest waits.
     until_noted(&mut guest, &seen, 1);
+    guest.stay_silent();
     // Each piece is a turn of the proxy's, and the second comes after all
     // that the first sent.
     for piece in [b"l", b"o"] {

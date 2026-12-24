@@ -270,6 +270,7 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
     let (kind, answer) = ask(false, false);
     let message = whole(&kind, &answer);
     check(&message, &[bash(&message, COMMAND)], "tool_use");
+    let first = message["id"].clone();
     // The command goes into JSON twice, so its quotes are escaped twice.
     let other = r#"printf '%s\n' "another \"command\"""#;
     fs::write(directory.join("command"), other).unwrap();
@@ -277,10 +278,13 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
     let message = streamed(&kind, &answer);
     check(&message, &[bash(&message, other)], "tool_use");
 
-    // Once the request holds the tool's result, the model sends a message.
+    // Once the request holds the tool's result, the model sends a message,
+    // which has an ID of its own.
     let text = [json!({"type": "text", "text": "done"})];
     let (kind, answer) = ask(false, true);
-    check(&whole(&kind, &answer), &text, "end_turn");
+    let message = whole(&kind, &answer);
+    check(&message, &text, "end_turn");
+    assert_ne!(message["id"], first);
     let (kind, answer) = ask(true, true);
     check(&streamed(&kind, &answer), &text, "end_turn");
 

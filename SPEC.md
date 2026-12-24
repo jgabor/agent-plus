@@ -4587,6 +4587,11 @@ goes through a symlink.
   reasoning.
 - A prompt that Claude Code gets during a turn waits for that turn to end, so
   each `session/prompt` answers for its own turn.
+- Claude Code starts a turn of its own when a command or an agent that it left
+  in the background ends, and that turn answers no `session/prompt`, unless a
+  prompt joins it.
+- A `session/cancel` for a prompt that waits behind such a turn stops that turn
+  too, and the prompt never runs.
 
 #### OS under Claude Code
 

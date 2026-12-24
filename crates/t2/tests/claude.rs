@@ -867,8 +867,8 @@ fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, S
     (upstream, started_upstream, client, session)
 }
 
-// The fake model calls `Bash` until it has a tool's result, so the first
-// turn calls it, and the second, whose history holds that result, doesn't.
+// The fake model calls `Bash` in the first turn. The second turn's prompt
+// names how the model's message stops, so the model calls nothing.
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 #[cfg(target_os = "linux")]
@@ -953,7 +953,7 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
 
-    let (second, reason, second_answer) = client.turn(&session, "Say that it's done.");
+    let (second, reason, second_answer) = client.turn(&session, "stop: end_turn");
     assert_eq!(reason, "end_turn", "{second:?}\nanswer={second_answer:?}");
     let second_kinds = kinds(&second);
     assert_eq!(
@@ -1000,14 +1000,7 @@ fn claude_code_starts_a_turn_of_its_own_which_answers_no_prompt() {
     assert_eq!(go.status.code(), Some(0), "{go:?}");
     while at(&client.next(), &["method"]).as_deref() != Some("session/request_permission") {}
 
-    let params = |text: &str| {
-        format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(&session),
-            json::string(text),
-        )
-    };
-    let withdrawn = client.request("session/prompt", &params("Never run this."));
+    let withdrawn = client.prompt(&session, "Never run this.");
     client.send(&format!(
         r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
         json::string(&session),
@@ -1198,15 +1191,20 @@ impl Client {
         }
     }
 
-    /// Takes a turn of `session` with `text`, and returns its updates and
-    /// questions, its stop reason, and its raw prompt answer.
-    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String, Value) {
+    /// Prompts `session` with `text`, and returns the request's ID.
+    fn prompt(&mut self, session: &str, text: &str) -> i64 {
         let params = format!(
             r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
             json::string(session),
             json::string(text),
         );
-        let id = self.request("session/prompt", &params);
+        self.request("session/prompt", &params)
+    }
+
+    /// Takes a turn of `session` with `text`, and returns its updates and
+    /// questions, its stop reason, and its raw prompt answer.
+    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String, Value) {
+        let id = self.prompt(session, text);
         let (before, answer) = self.answer(id);
         let reason = at(&answer, &["result", "stopReason"]);
         (

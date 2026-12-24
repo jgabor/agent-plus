@@ -2309,6 +2309,23 @@ const TARGETS: [Target; 53] = [
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error"}"#,
             ),
+            // A turn whose `result` names its prompt, and a turn of Claude
+            // Code's own, which leaves the prompt behind it waiting until a
+            // cancel withdraws it.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","stop_reason":"end_turn","user_message_uuids":["00000000-0000-4000-8000-000000000001"]}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"b"}]}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","stop_reason":"end_turn","origin":{"kind":"task-notification"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"ap-1","response":{"cancelled":true}}}"#,
+                "\n>!",
+            ),
         ],
         words: &[
             "\n",
@@ -2325,6 +2342,10 @@ const TARGETS: [Target; 53] = [
             "\"type\":\"result\",",
             "\"type\":\"control_request\",",
             "\"type\":\"control_cancel_request\",",
+            "\"type\":\"control_response\",",
+            "\"response\":{\"request_id\":\"ap-1\",\"response\":{\"cancelled\":true}}",
+            "\"origin\":{},",
+            "\"user_message_uuids\":[\"00000000-0000-4000-8000-000000000001\"],",
             "\"type\":\"tool_use\",",
             "\"type\":\"tool_result\",",
             "\"type\":\"text\",",
@@ -5077,8 +5098,12 @@ struct Drove {
     /// How many of the host's prompts haven't reached Claude Code, or
     /// ended without it.
     unsent: usize,
-    /// Whether a prompt has reached Claude Code that no `result` has ended.
+    /// Whether a prompt has reached Claude Code whose answer hasn't reached
+    /// the host.
     turn: bool,
+    /// Whether the last line played is one that can end that prompt: a
+    /// `result`, or Claude Code's answer to a request.
+    ends: bool,
     /// Whether the host has cancelled since the last prompt reached Claude
     /// Code.
     cancelled: bool,
@@ -5094,6 +5119,7 @@ struct Drove {
 
 impl Drove {
     fn host_sends(&mut self, message: &str) {
+        self.ends = false;
         match acp::read(message.as_bytes()) {
             Ok(acp::Message::Request {
                 id,
@@ -5110,6 +5136,7 @@ impl Drove {
     }
 
     fn claude_says(&mut self, line: &str) {
+        self.ends = false;
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
         };
@@ -5117,7 +5144,7 @@ impl Drove {
             return;
         }
         match message.get("type").and_then(acp::Value::as_str) {
-            Some("result") => self.turn = false,
+            Some("result" | "control_response") => self.ends = true,
             Some("control_request") => {
                 if let Some(id) = message.get("request_id") {
                     self.asked.push(extensions::json::line(id).unwrap());
@@ -5130,9 +5157,11 @@ impl Drove {
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that
     /// Claude Code gets only a line of JSON each time: one of the host's
-    /// prompts, when no other turn runs, an interrupt after a cancel, and
-    /// an answer to a request it made, once. Its input ends once, after the
-    /// host's has, and once no prompt waits.
+    /// prompts, when it has answered the one before, a withdrawal and an
+    /// interrupt after a cancel, and an answer to a request it made, once. A
+    /// prompt that Claude Code got ends only at a line that can end it, and
+    /// one that waits only at a cancel. Its input ends once, after the host's
+    /// has, and once no prompt waits.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -5146,6 +5175,10 @@ impl Drove {
                         }) => {}
                         Ok(acp::Message::Response { id, .. }) => {
                             answered(&mut self.prompts, &id, input);
+                            match self.ends {
+                                true => assert!(std::mem::take(&mut self.turn), "{input:?}"),
+                                false => assert!(self.cancelled, "{input:?}"),
+                            }
                         }
                         other => panic!("the host got {other:?} from {input:?}"),
                     }
@@ -5175,8 +5208,10 @@ impl Drove {
                             self.unsent -= 1;
                         }
                         Some("control_request")
-                            if text(request.and_then(|r| r.get("subtype")))
-                                == Some("interrupt") =>
+                            if matches!(
+                                text(request.and_then(|r| r.get("subtype"))),
+                                Some("cancel_async_message" | "interrupt")
+                            ) =>
                         {
                             assert!(self.turn && self.cancelled, "{input:?}");
                         }
@@ -10523,7 +10558,10 @@ mod tests {
         let drove: Vec<_> = (target.corpus.iter())
             .map(|input| claude_input(input))
             .collect();
-        assert_eq!(drove, [(0, true), (6, true), (3, true), (2, true)]);
+        assert_eq!(
+            drove,
+            [(0, true), (6, true), (3, true), (2, true), (2, true)]
+        );
     }
 
     #[test]

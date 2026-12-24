@@ -1867,7 +1867,7 @@ const TARGETS: [Target; 53] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/home/me","mcpServers":[],"_meta":{"ap/agent":"coder"}}}"#,
                 "\n",
-                r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run1","prompt":[{"type":"text","text":"hi"}]}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run1","prompt":[{"type":"text","text":"hi"},{"type":"resource_link","uri":"file:///srv/work/a%20b/caf%C3%A9.md","name":"a"},{"type":"resource_link","uri":"file:///srv/work/","name":"b"},{"type":"resource_link","uri":"file:///srv/work/%2e%2e/c","name":"c"},{"type":"resource_link","uri":"https://example.com/d","name":"d"}]}}"#,
                 "\n>",
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","locations":[{"path":"/home/agent/work/a.rs"},{"path":"/etc/passwd"}],"content":[{"type":"diff","path":"/home/agent/work/../b","newText":"b"}]}}}"#,
                 "\n>",
@@ -1953,6 +1953,10 @@ const TARGETS: [Target; 53] = [
             "\"stopReason\":\"end_turn\"",
             "\"outcome\":{\"outcome\":\"cancelled\"}",
             "\"locations\":[{\"path\":\"/home/agent/work/x\"}]",
+            "{\"type\":\"resource_link\",\"uri\":\"file:///srv/work/x\",\"name\":\"x\"}",
+            "file:///srv/work",
+            "%2e%2e",
+            "%2F",
             "/home/agent/work",
             "/../",
             "//",
@@ -4494,6 +4498,10 @@ struct Connected {
     /// many answers the server wrote.
     asked: BTreeMap<String, usize>,
     answered: BTreeMap<String, usize>,
+    /// The URI of each link in the client's prompts, and how many links a
+    /// run got that the server rewrote.
+    links: BTreeSet<String>,
+    rewritten: usize,
 }
 
 /// Feeds a connection of the control API's server the lines of `input`. Each
@@ -4505,8 +4513,10 @@ struct Connected {
 /// sessions it started, with each file inside the share, and answers.
 /// Once it hangs up and each run has ended, each request it sent has been
 /// answered once. A run gets only prompts, cancels, and answers to its
-/// questions. Returns how many sessions started.
-fn control_input(input: &str) -> usize {
+/// questions, and each link in a prompt is as the client sent it, or inside
+/// the share. Returns how many sessions started, and how many links the
+/// server rewrote.
+fn control_input(input: &str) -> (usize, usize) {
     let host = ControlHost(AtomicU64::new(0));
     let (agent, input) = match input.strip_prefix('@') {
         Some(input) => (Some("coder"), input),
@@ -4539,6 +4549,13 @@ fn control_input(input: &str) -> usize {
             if let Some(id) = id.filter(|id| **id != acp::Id::Null) {
                 *served.asked.entry(format!("{id:?}")).or_default() += 1;
             }
+            if let Ok(acp::Message::Request {
+                request: acp::Request::Prompt { prompt, .. },
+                ..
+            }) = &message
+            {
+                served.links.extend(links(prompt).cloned());
+            }
             connection.from_client(message)
         };
         served.perform(&host, &mut connection, effects);
@@ -4550,7 +4567,7 @@ fn control_input(input: &str) -> usize {
         served.perform(&host, &mut connection, effects);
     }
     assert_eq!(served.answered, served.asked, "{input:?}");
-    served.started.len()
+    (served.started.len(), served.rewritten)
 }
 
 impl Connected {
@@ -4563,7 +4580,7 @@ impl Connected {
         for effect in effects {
             match effect {
                 control::Effect::Write(line) => self.client_gets(&line),
-                control::Effect::Send(_, line) => run_gets(&line),
+                control::Effect::Send(_, line) => self.run_gets(&line),
                 control::Effect::Agents(id) | control::Effect::Runs(id) => self.answers(&id),
                 control::Effect::Warn(_) => {}
                 control::Effect::Start(id, start) => {
@@ -4608,6 +4625,41 @@ impl Connected {
             _ => panic!("the client gets {written}"),
         }
     }
+
+    /// Checks that a run gets only a prompt, a cancel, or an answer to its
+    /// question, and that each link in a prompt is one the client sent, or
+    /// is at a guest path inside the share.
+    fn run_gets(&mut self, written: &str) {
+        match read_line(written) {
+            acp::Message::Request {
+                request: acp::Request::Prompt { prompt, .. },
+                ..
+            } => {
+                for uri in links(&prompt).filter(|uri| !self.links.contains(*uri)) {
+                    // A link to a directory may end with `/`.
+                    let path = uri.strip_suffix('/').unwrap_or(uri);
+                    assert!(inside(path, "/home/agent/work"), "{uri} in {written}");
+                    self.rewritten += 1;
+                }
+            }
+            acp::Message::Notification(acp::Notification::Cancel { .. }) => {}
+            acp::Message::Response {
+                result: Ok(result), ..
+            } => {
+                let answer = acp::Answer::read(acp::Method::RequestPermission, &result);
+                assert!(answer.is_ok(), "{written}");
+            }
+            _ => panic!("a run gets {written}"),
+        }
+    }
+}
+
+/// The URI of each link in `prompt`.
+fn links(prompt: &[acp::Content]) -> impl Iterator<Item = &String> {
+    prompt.iter().filter_map(|content| match content {
+        acp::Content::Link { uri, .. } => Some(uri),
+        _ => None,
+    })
 }
 
 /// Checks each file that `update` names, as [`on_host`] does.
@@ -4639,38 +4691,25 @@ fn on_host(
         .flatten()
         .map(|location| &location.path);
     for path in found.chain(diffs) {
-        let inside = path == "/srv/work" || path.starts_with("/srv/work/");
-        let normal = !path
-            .split('/')
-            .skip(1)
-            .any(|name| matches!(name, "" | "." | ".."));
-        assert!(inside && normal, "{path} in {written}");
+        assert!(inside(path, "/srv/work"), "{path} in {written}");
     }
+}
+
+/// Whether `path` is `share` or a path inside it, with no `.`, `..`, or
+/// empty name.
+fn inside(path: &str, share: &str) -> bool {
+    path.strip_prefix(share).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('/')
+                .is_some_and(|names| !names.split('/').any(|name| matches!(name, "" | "." | "..")))
+    })
 }
 
 /// The message on `line`, which a client or a run gets.
 fn read_line(line: &str) -> acp::Message {
     assert!(!line.contains('\n'), "{line}");
     acp::read(line.as_bytes()).unwrap_or_else(|refusal| panic!("{refusal:?}: {line}"))
-}
-
-/// Checks that a run gets only a prompt, a cancel, or an answer to its
-/// question.
-fn run_gets(written: &str) {
-    match read_line(written) {
-        acp::Message::Request {
-            request: acp::Request::Prompt { .. },
-            ..
-        }
-        | acp::Message::Notification(acp::Notification::Cancel { .. }) => {}
-        acp::Message::Response {
-            result: Ok(result), ..
-        } => {
-            let answer = acp::Answer::read(acp::Method::RequestPermission, &result);
-            assert!(answer.is_ok(), "{written}");
-        }
-        _ => panic!("a run gets {written}"),
-    }
 }
 
 /// The tag of a frame that holds one ACP message, either way, as
@@ -10471,11 +10510,31 @@ mod tests {
     }
 
     #[test]
-    fn the_control_corpus_starts_a_session_and_ap_acp_starts_two() {
+    fn the_control_corpus_starts_sessions_and_rewrites_the_links_inside_the_share() {
         let corpus = TARGETS[31].corpus;
         assert_eq!(TARGETS[31].name, "control");
-        let started: Vec<usize> = corpus.iter().map(|input| control_input(input)).collect();
-        assert_eq!(started, [0, 1, 2, 0]);
+        let read: Vec<(usize, usize)> = corpus.iter().map(|input| control_input(input)).collect();
+        assert_eq!(read, [(0, 0), (1, 2), (2, 0), (0, 0)]);
+    }
+
+    /// The prompt that a run gets, whose one link is to `uri`.
+    fn linked(uri: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{{"sessionId":"x","prompt":[{{"type":"resource_link","uri":"{uri}","name":"a"}}]}}}}"#
+        )
+    }
+
+    /// The target finds a server that rewrites a link to outside the share.
+    #[test]
+    #[should_panic(expected = "/home/agent/work/../c in")]
+    fn a_link_rewritten_to_outside_the_share_is_found() {
+        Connected::default().run_gets(&linked("/home/agent/work/../c"));
+    }
+
+    #[test]
+    #[should_panic(expected = "/home/agent/workshop in")]
+    fn a_link_rewritten_to_beside_the_share_is_found() {
+        Connected::default().run_gets(&linked("/home/agent/workshop"));
     }
 
     /// The target finds a server that writes a host path outside the share.

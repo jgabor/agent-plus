@@ -26,6 +26,7 @@
 //! such header, with a query parameter that it refuses, or with trailers.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
@@ -158,6 +159,9 @@ pub(super) struct Decrypted {
     /// secrets.
     injects: bool,
     stage: Stage,
+    /// What the guest had sent, and nothing had read, when its connection
+    /// closed.
+    left: VecDeque<u8>,
     /// Bytes for the guest that the stack has no room for yet.
     to_guest: Vec<u8>,
     /// Bytes for the destination that it hasn't taken yet.
@@ -222,6 +226,7 @@ impl Decrypted {
             address: to.ip(),
             port: to.port(),
             stage: Stage::First,
+            left: VecDeque::new(),
             to_guest: Vec::new(),
             to_upstream: Vec::new(),
             guest_closed: false,
@@ -269,7 +274,8 @@ impl Decrypted {
     /// Moves what it can both ways, decrypting with `decryption`, without
     /// which TLS is refused, and asks `decide` about each request. Requests
     /// get the secrets of `injection`. Returns whether the connection goes
-    /// on. Once it doesn't, the stack has forgotten the connection.
+    /// on, which it does until the destination's side has all that the guest
+    /// sent. Once it doesn't, the stack has forgotten the connection.
     pub(super) fn pump(
         &mut self,
         stack: &mut Stack,
@@ -284,7 +290,7 @@ impl Decrypted {
             allows
         };
         match self.moved(stack, decryption, injection, &mut deciding) {
-            Ok(()) if !stack.closed(self.id) => true,
+            Ok(()) if !stack.closed(self.id) || !self.shut => true,
             Ok(()) => {
                 stack.forget(self.id);
                 false
@@ -327,11 +333,23 @@ impl Decrypted {
         if matches!(self.stage, Stage::Hello(..)) && self.since.elapsed() >= HELLO_WAIT {
             return Err(not_http("a client hello that doesn't end"));
         }
+        // What the guest sent before its connection closed is taken at once,
+        // because the stack keeps it only for a while.
+        let closed = stack.closed(self.id);
+        while closed {
+            match stack.recv(self.id, &mut buffer) {
+                0 => break,
+                n => self.left.extend(&buffer[..n]),
+            }
+        }
         loop {
             let mut moved = false;
             // From the guest.
             if self.takes_from_guest() {
-                let n = stack.recv(self.id, &mut buffer);
+                let n = match closed {
+                    true => self.left.read(&mut buffer)?,
+                    false => stack.recv(self.id, &mut buffer),
+                };
                 if n > 0 {
                     moved = true;
                     self.guest_sent(&buffer[..n], decryption, injection, decide)?;
@@ -420,6 +438,12 @@ impl Decrypted {
                 self.closed = true;
             }
             if !moved {
+                // Nothing more reaches the guest, so what the destination
+                // sent is dropped, and one that sends before it reads
+                // doesn't wait for good.
+                if closed {
+                    self.to_guest.clear();
+                }
                 return Ok(());
             }
         }

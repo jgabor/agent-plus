@@ -456,7 +456,9 @@ directory) and writes an image into the local store.
   with that try's error. When a server answers a download with status 618,
   which GitHub sends for a download link that has expired, `ap` asks for it
   again from its first URL, at most 3 more times. If the last try gets
-  status 618 too, the error says that the download link expired. `ap rm`
+  status 618 too, the error says that the download link expired. When a
+  connected server sends nothing for too long, the download fails, and the
+  error says how long that was and names the URL `ap` asked for first. `ap rm`
   and rebuilds free a layer only when no agent or active run still needs it,
   and no repository an agent kept still depends on it (see [REPO](#repo)). A
   run reads each layer from an uncompressed copy in the store, which the

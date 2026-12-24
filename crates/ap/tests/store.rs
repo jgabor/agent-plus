@@ -4,13 +4,18 @@ mod common;
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use agentfile::Os;
 use ap::fetch::{self, Client, Pin};
 use ap::store::{self, Store};
-use common::{RESET, Server, ends_early, ok, redirect, trusting_client};
+use common::{RESET, Server, ends_early, ok, redirect, tls_config, trusting_client};
 use counting_alloc::{Counting, peak};
+use rustls::{ServerConnection, StreamOwned};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -317,6 +322,41 @@ fn a_download_link_that_always_expires_fails_after_4_tries_and_says_so() {
         "the server sent status 618, for a download link that expired",
     );
     assert_eq!(server.requests(), 8);
+}
+
+/// The port of an HTTPS server that answers one connection with the head of a
+/// response, and then sends nothing until the client hangs up.
+fn stalls() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let connection = ServerConnection::new(tls_config()).unwrap();
+        let mut tls = StreamOwned::new(connection, stream);
+        let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n");
+        let _ = io::copy(&mut tls, &mut io::sink());
+    });
+    port
+}
+
+// spec(Build): When a connected server sends nothing for too long, the download fails, and the error says how long that was and names the URL `ap` asked for first.
+#[test]
+fn a_download_that_stalls_says_that_the_server_sent_nothing_and_names_its_url() {
+    let asset = format!("https://localhost:{}/asset?sig=abc", stalls());
+    let server = Server::start(|_| vec![("/release", redirect(&asset))]);
+    let root = empty_root("stalls");
+    let url = server.url("/release");
+    let pin = Pin {
+        url: &url,
+        sha256: BODY_SHA256,
+    };
+    let client = trusting_client().with_read_timeout(Duration::from_millis(500));
+    let error = fetch::fetch(&Store::new(&root), &client, &pin).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("the server for {url} sent nothing for 500ms")
+    );
+    assert_eq!(files(&root), Vec::<PathBuf>::new());
 }
 
 #[test]

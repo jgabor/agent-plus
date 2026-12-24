@@ -33,6 +33,9 @@
 //! `ap run` then sends it the run's hidden secrets on that socket, as
 //! [`Injection`] says, and it decrypts TLS to their bound hosts too.
 //!
+//! Each flow holds a socket of its own, so it raises its limit on open
+//! files first, since it can't once confined.
+//!
 //! It confines itself before it reads a frame. It can then make IPv4 and
 //! IPv6 sockets, unless its rules can reach nothing, but it can't start a
 //! process or open a host file. So it can't read your host's resolver
@@ -299,6 +302,7 @@ pub fn main(args: &[OsString]) -> u8 {
         ));
         return 1;
     }
+    share::raise_descriptor_limit();
     let mut stack = stack();
     // A proxy that can reach nothing asks for no lookups, so it needs no
     // socket but its link.

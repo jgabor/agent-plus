@@ -575,6 +575,64 @@ fn a_network_that_reaches_nothing_still_answers_the_guest() {
     scratch.stop(&name, run);
 }
 
+/// The soft limit on open files that the run below starts with.
+const FEW_FILES: libc::rlim_t = 256;
+
+// spec(NETWORK): The guest's connections and UDP flows together can outnumber your host's soft limit on open files.
+#[test]
+fn a_guest_holds_more_flows_than_the_soft_limit_on_open_files() {
+    let scratch = scratch("open-files");
+    scratch.build(
+        "holding",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
+    let (tcp, _, udp) = one_port();
+    let port = tcp.local_addr().unwrap().port();
+    tcp_echo(tcp, "host");
+    udp_echo(udp, "host");
+
+    let mut command = scratch.command(&["run", "holding", "-p", "Try the network."]);
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the call writes only `limit`.
+    let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(got, 0);
+    assert!(limit.rlim_max > 2 * FEW_FILES, "the hard limit is too low");
+    limit.rlim_cur = FEW_FILES;
+    // SAFETY: `setrlimit` is async-signal-safe, and touches nothing but the
+    // child.
+    unsafe {
+        command.pre_exec(
+            move || match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            },
+        );
+    }
+    let run = Run::start(&scratch, &mut command);
+    // Each flow is answered before the next one opens, so no datagram is
+    // lost to a full buffer. The proxy holds them all when the TCP
+    // connection opens, unless the loop outlasts its 60 seconds for an idle
+    // flow, which only makes the check weaker.
+    let lines = scratch.try_network(
+        &run.name,
+        &format!(
+            "held=0\n\
+             while [ $held -lt 300 ]; do\n\
+               exec {{flow}}<>/dev/udp/host.ap.internal/{port} && echo ping >&$flow\n\
+               [ \"$(timeout 20 dd bs=512 count=1 status=none <&$flow)\" = host:ping ] || break\n\
+               held=$((held + 1))\n\
+             done\n\
+             echo \"held $held\"\n\
+             tcp tcp host.ap.internal {port}\n"
+        ),
+    );
+    assert_eq!(lines, ["held 300", "tcp host:ping"]);
+    scratch.stop(&run.name, run.process);
+}
+
 /// Runs `agent` headless, as [`Runs::run`] does, tries `script` in its
 /// guest, and stops it. Returns the lines the script printed, the run's
 /// standard output after its harness's report, its standard error, and

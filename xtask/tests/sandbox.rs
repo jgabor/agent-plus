@@ -2248,12 +2248,14 @@ fn a_vm_lost_halfway_sends_the_command_on_to_boat() {
 }
 
 /// Nothing in `xtask` can act on a kill, so the script notices that the
-/// connection is gone. A build's disk goes with its VM, even when the script's
-/// shell reports the jobs that it killed, to nobody, before it deletes the disk.
+/// connection is gone. A build's disk goes with its VM, even when the shell
+/// reports the jobs that it killed, to nobody, before it deletes the disk.
 #[test]
 fn a_killed_command_leaves_no_vm_and_no_half_made_disk() {
     common::each(&[&["gate", "--sandbox"][..], &["warm"][..]], |&arguments| {
         let machine = Machine::new(&format!("vm-killed-{}", arguments[0]));
+        // Bash imports this as a function, whose `wait` makes the shell report
+        // its jobs before `rm` starts.
         machine.add_pasta("env 'BASH_FUNC_rm%%=() { wait; command rm \"$@\"; }'");
         machine.add_image();
         let xtask = machine.hold(arguments);

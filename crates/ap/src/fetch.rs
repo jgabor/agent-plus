@@ -39,7 +39,7 @@ pub struct Pin<'a> {
 /// The guest kernel named in `guest/kernel/pin.toml`, for a guest of this
 /// host's architecture: at the top level for x86_64, and in a table for arm64.
 pub fn kernel() -> Pin<'static> {
-    let table = cfg!(target_arch = "aarch64").then_some("arm64");
+    let table = ARM64.then_some("arm64");
     Pin {
         url: value_in(KERNEL_PIN, table, "url"),
         sha256: value_in(KERNEL_PIN, table, "sha256"),

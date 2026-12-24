@@ -1106,9 +1106,8 @@ fn open(to: SocketAddr, kind: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: `fd` is new, and nothing else owns it.
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     let socket = if kind == libc::SOCK_STREAM {
-        // The guest can't turn Nagle's algorithm off on this leg, and it
-        // would hold a small write until the destination acknowledges the
-        // last one.
+        // Nagle's algorithm would hold a small write until the destination
+        // acknowledges the last one, and the guest can't turn it off here.
         let stream = TcpStream::from(socket);
         stream.set_nodelay(true)?;
         stream.into()

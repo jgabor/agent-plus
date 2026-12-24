@@ -16,6 +16,10 @@ use std::process::Output;
 mod checkout;
 mod common;
 
+/// The notice in the protocol that `noted` ships, as text.
+#[cfg(target_os = "linux")]
+const DRAWN: &str = "    Copyright 2021 A & B <ab@example.com>\n\n    Keep it.\n";
+
 /// Refused, saying `message`, before anything was built.
 #[track_caller]
 fn assert_refused(checkout: &Checkout, output: &Output, message: &str) {

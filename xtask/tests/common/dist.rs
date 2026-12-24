@@ -31,7 +31,6 @@ pub const TAKEN: &str = "Copyright 2020 The authors noted took a table from.\n";
 const PROTOCOL: &str = "<protocol name=\"drawn\">\n  <copyright>\n    \
      Copyright 2021 A &amp; B &lt;ab@example.com&gt;\n\n    Keep it.\n  </copyright>\n  \
      <interface name=\"drawn\"/>\n</protocol>\n";
-pub const DRAWN: &str = "    Copyright 2021 A & B <ab@example.com>\n\n    Keep it.\n";
 /// What each checkout's own license says, which stands in for Apache-2.0's.
 pub const LICENSE: &str = "The license of this checkout.\n";
 pub const MUSL: &str = "Copyright 2005 The musl authors.\n";

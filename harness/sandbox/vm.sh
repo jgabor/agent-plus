@@ -227,7 +227,7 @@ guest() {
 in_network() {
   local closed=$1 mode=$2
   token=$3
-  local setup=$4 command=$6 network disk qemu alive work cgroup old status=0
+  local setup=$4 command=$6 network disk cgroup old status=0
   # Once the connection is lost, a write to it fails, and doesn't signal this
   # shell. The shell reports each job that the trap below kills, so a second
   # SIGPIPE could end it before it deletes the build's disk.
@@ -263,7 +263,9 @@ in_network() {
   alive=$!
   work "$mode" "$command" "$qemu" 3<&- &
   work=$!
-  # A build's disk goes too, unless it has become the warm one.
+  # A build's disk goes too, unless it has become the warm one. The jobs' ids
+  # aren't local, because bash drops this function's variables before it runs
+  # the trap for a command that failed.
   trap 'kill -KILL -- "-$qemu" "-$alive" "-$work" 2>/dev/null || true
     clear_build
     [ ! -e off ] || say "refused checks were turned off there"' EXIT

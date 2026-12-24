@@ -13224,6 +13224,41 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
     }
 }
 
+/// Below 490 nested folders, the source has a tree of 119,164 files that are
+/// one empty blob, and a key of its Claude Code manifest names each folder.
+/// `ap build` reads the tree about once, however many folders the key names.
+/// The CPU limit is far above what that takes, and far below what listing the
+/// files again for each folder does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
+    let folders: Vec<String> = (0..490)
+        .map(|depth| format!("\"./wide{}\"", "/0".repeat(depth)))
+        .collect();
+    let folders = folders.join(",");
+    for key in ["skills", "commands"] {
+        let scratch = Scratch::new(&format!("plugin-named-{key}"));
+        let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
+            claude_plugin(work, Some("tools"));
+            let manifest = format!("{{\"name\": \"tools\", \"{key}\": [{folders}]}}");
+            fs::write(work.join(".claude-plugin/plugin.json"), manifest).unwrap();
+            fs::write(work.join("README"), "").unwrap();
+        });
+        let mut widths = vec![62, 62, 31];
+        widths.resize(widths.len() + 489, 1);
+        common::repo::commit_wide(&remote.work, "wide", &widths);
+        remote.push();
+        let dir = scratch.project("notes", &with_repo(&format!("PLUGIN {}\n", remote.url)));
+
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_cpu(&mut command, 30);
+        let output = command.output().unwrap();
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{key}: {message}");
+    }
+}
+
 /// The plugin is Claude Code's, which Codex gets a rendering of, and holds
 /// directories about as deep as git's own default, 2048, lets a remote send
 /// them. No reader of the tree runs out of stack.

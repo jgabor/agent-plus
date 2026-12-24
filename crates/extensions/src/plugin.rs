@@ -520,7 +520,8 @@ struct Source<'a, O> {
     target: Harness,
     files: BTreeSet<&'a str>,
     open: O,
-    /// The paths that manifests named. One named again adds nothing.
+    /// The files, and the folders of skills, that manifests named. One named
+    /// again adds nothing.
     named: BTreeSet<String>,
     /// The files read as components. Each is read as one at most, so no
     /// manifest can make the reader hold one file's components many times
@@ -671,9 +672,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
-                        if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                            self.commands_in(&dir, &mut markdown)?;
-                        }
+                        // `skills` may have named it too.
+                        self.commands_in(&path, &mut markdown)?;
                         continue;
                     }
                     if let Some(file) = self.markdown(raw).map_err(at)? {
@@ -1346,9 +1346,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         Ok(self.named.insert(path.clone()).then_some(path))
     }
 
-    /// The directory a manifest names as `raw`, which must be there, or
-    /// `None` if a manifest named it before. With `dot`, `.` is the plugin's
-    /// root.
+    /// The folder of skills a manifest names as `raw`, which must be there,
+    /// or `None` if a manifest named it before. With `dot`, `.` is the
+    /// plugin's root.
     fn dir(&mut self, raw: &str, dot: bool) -> Result<Option<String>, Problem> {
         let path = path(raw, dot)?;
         if self.named.contains(&path) {

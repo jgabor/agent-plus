@@ -2,6 +2,9 @@
 //! a run active the way a run process does, by holding the lock on its
 //! record, and gives it a socket in the runtime directory. The boots are in
 //! `t1`.
+//!
+//! The checks of what each command that only prints does when it can't are
+//! here too, for `ap ps` and the others.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -32,6 +35,10 @@ const PRINTS: [(&[&str], i32, i32); 7] = [
     (&["secret", "ls"], 0, 1),
     (&["--version"], 0, 1),
 ];
+
+/// As in [`PRINTS`], for a name the agent may reach, whose answer has a note
+/// after it on standard error.
+const ALLOWED: (&[&str], i32, i32) = (&["inspect", "notes", "--network=github.com"], 0, 125);
 
 /// A test's own home, and the runtime directory `ap` uses without
 /// `XDG_RUNTIME_DIR`.
@@ -76,17 +83,25 @@ impl Scratch {
         command
     }
 
-    /// Builds the agent `notes`, which may reach nothing but its harness's
-    /// hosts, and keeps a command for the secret `TOKEN`, so that each of
+    /// Builds the agent `notes`, which may reach `github.com` and its
+    /// harness's hosts, and keeps a command for the secret `TOKEN`, so that each of
     /// [`PRINTS`] has something to print.
     fn fill(&self) {
         common::seed_os(&self.store);
         let dir = self.home.join("notes");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), "AGENT claude\nOS minimal\n").unwrap();
+        fs::write(
+            dir.join("Agentfile"),
+            "AGENT claude\nOS minimal\nNETWORK +github.com\n",
+        )
+        .unwrap();
         common::pin_harness(&self.home, &dir);
         let grants = self.home.join("approved-grants");
-        fs::write(&grants, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
+        fs::write(
+            &grants,
+            "AGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY -\n",
+        )
+        .unwrap();
         let approve = format!("--approve={}", grants.display());
         for args in [
             &["build", &approve, dir.to_str().unwrap()][..],
@@ -391,21 +406,27 @@ fn other_arguments_print_usage() {
     }
 }
 
-// spec(Commands): If `ap ls`, `ap inspect`, `ap ps`, `ap secret`, or `ap --version` can't write its output, it says so on standard error and exits with status 1, or 125 for `ap inspect --network`.
+// spec(Commands): If `ap ls`, `ap inspect`, `ap ps`, `ap secret`, or `ap --version` can't write its standard output, it says so on standard error and exits with status 1, or 125 for `ap inspect --network`.
 #[cfg(target_os = "linux")]
 #[test]
 fn output_that_can_t_be_written_is_an_error() {
     let scratch = Scratch::new("full");
     scratch.fill();
-    for (args, _, failed) in PRINTS {
-        let full = fs::File::options().write(true).open("/dev/full").unwrap();
-        let output = scratch.command(args).stdout(full).output().unwrap();
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    for (args, _, failed) in PRINTS.into_iter().chain([ALLOWED]) {
+        let mut command = scratch.command(args);
+        command.stdout(full.try_clone().unwrap());
+        let output = command.output().unwrap();
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             "ap: can't write to standard output: No space left on device (os error 28)\n",
             "{args:?}"
         );
         assert_eq!(output.status.code(), Some(failed), "{args:?}");
+        // The message can meet the same full disk, as with `&>`.
+        command.stderr(full.try_clone().unwrap());
+        let status = command.status().unwrap();
+        assert_eq!(status.code(), Some(failed), "{args:?}");
     }
 }
 
@@ -414,11 +435,21 @@ fn output_that_can_t_be_written_is_an_error() {
 fn a_reader_that_went_away_is_no_error() {
     let scratch = Scratch::new("no-reader");
     scratch.fill();
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
     for (args, status, _) in PRINTS {
-        let (reader, writer) = io::pipe().unwrap();
-        drop(reader);
-        let output = scratch.command(args).stdout(writer).output().unwrap();
+        let mut command = scratch.command(args);
+        command.stdout(writer.try_clone().unwrap());
+        let output = command.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
         assert_eq!(output.status.code(), Some(status), "{args:?}");
+    }
+    // Standard error can be the same pipe, as with `2>&1 | head`.
+    for (args, status, _) in PRINTS.into_iter().chain([ALLOWED]) {
+        let mut command = scratch.command(args);
+        command.stdout(writer.try_clone().unwrap());
+        command.stderr(writer.try_clone().unwrap());
+        let exited = command.status().unwrap();
+        assert_eq!(exited.code(), Some(status), "{args:?}");
     }
 }

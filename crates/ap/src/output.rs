@@ -11,7 +11,6 @@
 
 #![expect(
     clippy::print_stdout,
-    clippy::print_stderr,
     clippy::disallowed_methods,
     reason = "this is the module that writes to your terminal"
 )]
@@ -59,9 +58,11 @@ pub fn write(bytes: impl AsRef<[u8]>) -> Result<(), String> {
     }
 }
 
-/// Writes `text` and a newline to standard error, as `eprintln!` does.
+/// Writes `text` and a newline to standard error. Unlike `eprintln!`, it goes
+/// on when it can't, because a failure has nowhere left to show, and the
+/// command still has its exit status to give.
 pub fn eprintln(text: impl Display) {
-    eprintln!("{text}");
+    let _ = writeln!(stderr(), "{text}");
 }
 
 /// Standard output, for a caller that writes bytes, or that handles a write

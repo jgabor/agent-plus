@@ -23,7 +23,7 @@ ap ls
 | Status | When |
 |---|---|
 | 0 | It listed the agents |
-| other than 0 | It couldn't |
+| 1 | It couldn't list the agents, or write the list. It says so on standard error |
 
 ## Examples
 

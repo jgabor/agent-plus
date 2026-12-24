@@ -765,10 +765,10 @@ This section lists every `ap` command. <!-- waived: intro -->Where another
 section specifies a command, its entry points there.
 
 If `ap ls`, `ap inspect`, `ap ps`, `ap secret`, or `ap --version` can't write
-its output, it says so on standard error and exits with status 1, or 125 for
-`ap inspect --network`. If what reads that output goes away, as `head` does
-once it has its lines, the command says nothing about it and exits as if it had
-written it all.
+its standard output, it says so on standard error and exits with status 1, or
+125 for `ap inspect --network`. If what reads that output goes away, as `head`
+does once it has its lines, the command says nothing about it and exits as if
+it had written it all.
 
 ### ap init
 

@@ -10874,8 +10874,7 @@ fn if_warning(harness: &str, event: &str, rule: &str) -> String {
     )
 }
 
-// spec(PLUGIN under Codex): One with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Codex ignores an `if` and would run the handler on every call.
-// spec(PLUGIN under Codex): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A handler with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Codex ignores an `if` and would run the handler on every call.
 #[test]
 fn a_hook_handler_with_an_if_is_left_out_for_codex() {
     let scratch = Scratch::new("plugin-hook-if-to-codex");

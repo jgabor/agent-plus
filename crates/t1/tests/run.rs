@@ -28,6 +28,7 @@ use extensions::json;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
+use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, stopped};
@@ -4587,6 +4588,93 @@ fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
     );
     assert_eq!(lines[1], "notes ran as agent", "{output:?}");
     assert!(!marker.exists(), "the MCP server ran on the host");
+}
+
+// spec(MCP): `MCP` registers Model Context Protocol servers with the harness.
+// spec(MCP): A server that has to live on your host is reached over the network, as `host.ap.internal`, with a `+` rule (see [NETWORK](#network)).
+// spec(MCP): Remote servers are reached through the egress proxy, under `NETWORK`.
+#[test]
+fn a_remote_mcp_server_on_your_host_is_reached_only_with_a_network_rule() {
+    let scratch = scratch("mcp-remote");
+    let server = Remote::start();
+    let host = format!("host.ap.internal:{}", server.port);
+    scratch.build("desk", &fake(&format!("MCP desk http://{host}/mcp\n")));
+    let prompt = "call desk note {}";
+
+    // The harness has the server either way, but no rule lets it connect.
+    let denied = scratch.ap(&["run", "desk", "-p", prompt]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("couldn't call the MCP server desk"),
+        "{stderr}"
+    );
+    assert_eq!(server.heard(), Vec::<String>::new());
+
+    let allowed = scratch.ap(&["run", "desk", "--network=+host.ap.internal", "-p", prompt]);
+    assert_eq!(allowed.status.code(), Some(STATUS), "{allowed:?}");
+    let stdout = String::from_utf8(allowed.stdout).unwrap();
+    assert!(
+        (stdout.lines())
+            .any(|line| line.starts_with("called desk note ") && line.contains("noted")),
+        "{stdout}"
+    );
+    assert_eq!(server.heard(), ["connected", "tools/call"]);
+
+    // The egress proxy decided each run's connection.
+    let mut decided: Vec<String> = (scratch.ps_all().iter())
+        .flat_map(|run| {
+            let logs = scratch.ap(&["logs", &run[0]]);
+            let logs = String::from_utf8(logs.stderr).unwrap();
+            let lines = logs
+                .lines()
+                .filter(|line| line.contains("host.ap.internal"));
+            let decision = |line: &str| line.split_whitespace().nth(1).map(str::to_owned);
+            lines.filter_map(decision).collect::<Vec<_>>()
+        })
+        .collect();
+    decided.sort();
+    assert_eq!(decided, ["allow", "deny"]);
+}
+
+// The fake harness finds a project's servers as Claude Code does. Real
+// harnesses prove each of the other places in T2.
+// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
+#[test]
+fn the_network_rules_bind_a_server_that_the_harness_finds_in_a_project() {
+    let scratch = scratch("mcp-found");
+    let (open, shut) = (Remote::start(), Remote::start());
+    let project = scratch.root.join("found/project");
+    fs::create_dir_all(&project).unwrap();
+    let server = |name: &str, port: u16| {
+        format!(r#""{name}":{{"type":"http","url":"http://host.ap.internal:{port}/mcp"}}"#)
+    };
+    let servers = [server("open", open.port), server("shut", shut.port)].join(",");
+    fs::write(
+        project.join(".mcp.json"),
+        format!(r#"{{"mcpServers":{{{servers}}}}}"#),
+    )
+    .unwrap();
+    // The server from `MCP` has `ap` point the harness at its own file too.
+    let lines = format!(
+        "MCP desk http://host.ap.internal/mcp\nSHARE ./project\nWORKDIR ~/project\n\
+         NETWORK +host.ap.internal\nNETWORK -host.ap.internal:{}\n",
+        shut.port
+    );
+    scratch.build("found", &fake(&lines));
+
+    let called = scratch.ap(&["run", "found", "-p", "call open note {}"]);
+    assert_eq!(called.status.code(), Some(STATUS), "{called:?}");
+    assert_eq!(open.heard(), ["connected", "tools/call"]);
+    let denied = scratch.ap(&["run", "found", "-p", "call shut note {}"]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("couldn't call the MCP server shut"),
+        "{stderr}"
+    );
+    assert_eq!(shut.heard(), Vec::<String>::new());
 }
 
 /// A file of conversation history, as [`sessions`] lists it.

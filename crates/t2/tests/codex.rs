@@ -23,6 +23,7 @@ use ap::adapter::Taking;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
 use t1::client::{Client, at};
+use t1::remote::Remote;
 use t1::started::Started;
 
 mod common;
@@ -360,6 +361,50 @@ fn what_sets_a_codex_subagents_effort() {
             }
         }
     }
+}
+
+// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
+#[test]
+fn codex_loads_a_project_s_mcp_servers_and_the_network_rules_bind_each() {
+    let scratch = Scratch::new("codex-found-servers");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (open, shut) = (Remote::start(), Remote::start());
+    let line = format!("NETWORK -host.ap.internal:{}\n", shut.port);
+    let (_run, name) = start_codex(&scratch, &upstream, "full", &line);
+    let project = "/home/agent/project";
+    let servers: String = [("open", &open), ("shut", &shut)]
+        .map(|(server, at)| {
+            let url = format!("http://host.ap.internal:{}/mcp", at.port);
+            format!("[mcp_servers.{server}]\nurl = \"{url}\"\nstartup_timeout_sec = 300\n")
+        })
+        .concat();
+    let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/config.toml\"";
+    let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, &servers]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    let version = pin("codex").version;
+    let mut arguments = ap::adapter::codex::arguments(version, None, None, Mode::Full, false);
+    arguments.extend(["--cd".to_owned(), project.to_owned()]);
+    arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
+    // Codex leaves out a server that takes more than a second to start. With
+    // 0, it waits for each server's own timeout.
+    arguments.extend(["-c", "mcp_optional_startup_grace_ms=0"].map(str::to_owned));
+    let shown = exec_codex(&scratch, &name, port, arguments);
+    let heard = open.heard();
+    assert!(
+        heard.iter().any(|heard| heard == "tools/list"),
+        "{heard:?}: {shown}"
+    );
+    assert_eq!(shut.heard(), Vec::<String>::new(), "{shown}");
+    // Codex did try the other, and the rule turned it away.
+    let logs = scratch.ap(&["logs", &name]);
+    let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+    let refused = format!("host.ap.internal:{}", shut.port);
+    assert!(
+        (logs.lines()).any(|line| line.contains("deny") && line.contains(&refused)),
+        "{logs}: {shown}"
+    );
 }
 
 /// A model catalog that gives Codex's reviewer a policy, a policy template,

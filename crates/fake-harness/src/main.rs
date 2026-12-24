@@ -21,10 +21,11 @@
 //!   objects itself, because a guest may have no `git`, and leaves the index
 //!   as it was.
 //! - `mcp <name>` starts the stdio MCP server `<name>` from the file that
-//!   `--mcp-config` names in its arguments, as a harness would, and waits
-//!   for it to exit 0. The server's output follows the report.
+//!   `--mcp-config` names in its arguments, or from the project's own
+//!   `.mcp.json`, as a harness would, and waits for it to exit 0. The
+//!   server's output follows the report.
 //! - `call <name> <tool> <arguments>` calls `<tool>` of the MCP server
-//!   `<name>` from that file, at its `http://` URL, with `<arguments>`, a
+//!   `<name>` from those files, at its `http://` URL, with `<arguments>`, a
 //!   JSON object, and prints `called <name> <tool>` and the tool's result,
 //!   as JSON on that line. It fails when the tool answers with an error,
 //!   and says the error's text.

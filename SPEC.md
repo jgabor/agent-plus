@@ -5545,9 +5545,13 @@ The first `ap build` of this Agentfile asks you to approve its grants.
 |---|---|---|
 | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
 | macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
-| Linux arm64 | next | Read and write access to `/dev/kvm` |
-| Windows x86_64 | next | Windows Hypervisor Platform enabled |
-| macOS on Intel | not planned | |
+
+**Planned.** After v0.1.0, `ap` will run on Linux arm64, which will need read
+and write access to `/dev/kvm`, and on Windows x86_64, which will need Windows
+Hypervisor Platform enabled.
+
+<!-- waived: policy -->
+Support for macOS on Intel isn't planned.
 
 <!-- waived: why -->
 macOS 15 is the first with an interrupt controller for arm64 guests in

@@ -57,6 +57,7 @@
 //! command that checks an agent without building it finds them as the build
 //! does, and reads outside the build context only what you approved.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
@@ -242,7 +243,7 @@ pub struct Located {
     /// The Agentfile's path, as errors show it.
     pub path: PathBuf,
     /// The build context: the canonical directory that holds the Agentfile.
-    context: PathBuf,
+    pub context: PathBuf,
     /// The Agentfile's text.
     pub source: String,
 }
@@ -454,8 +455,8 @@ pub struct Texts {
     /// sources that were read.
     pub skills: Vec<SkillText>,
     /// Each error that stopped the reading of what a rule reads: an error
-    /// in the Agentfile, in a `SYSTEM` file, or in a `SKILL` or `PLUGIN`
-    /// source.
+    /// in a `SYSTEM` file, or in a `SKILL` or `PLUGIN` source. One in the
+    /// Agentfile itself is in [`text_errors`].
     pub errors: Vec<Finding>,
     /// Whether a `SYSTEM` value wasn't read.
     system_unread: bool,
@@ -619,23 +620,10 @@ pub fn read(
         })
     };
     let context = &located.context;
-    let dir_name = context
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let (instructions, mut errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
+    let dir_name = &directory_name(context);
+    let (instructions, errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
     if !errors.is_empty() {
-        // The other checks go on without the host. They find the errors of
-        // one line again, and take a line that wasn't split for an empty one.
-        let lines = Lines::read(&instructions, dir_name);
-        let split =
-            |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
-        for error in lines.errors {
-            if split(error.line) && !errors.contains(&error) {
-                errors.push(error);
-            }
-        }
-        errors.sort_by_key(|error| error.line);
+        let errors = with_line_errors(&instructions, errors, dir_name);
         return Ok(Reading {
             findings: found(Level::Error, errors).collect(),
             unread: Vec::new(),
@@ -750,10 +738,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let Some(directory) = context.to_str() else {
         return Err(format!("ap: {} isn't UTF-8", context.display()));
     };
-    let dir_name = context
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
+    let dir_name = &directory_name(context);
     let name = match &args.name {
         Some(name) if !::store::valid_name(name) => {
             return Err(format!("ap: `{name}` isn't a name. {NAME_RULE}"));
@@ -1819,9 +1804,6 @@ struct Lines {
     files: Files,
     guest: Option<Vec<GuestPath>>,
     errors: Vec<Error>,
-    /// The errors that planning stops at, which stop the reading of what an
-    /// `ap lint` rule reads too.
-    stopping: Vec<Error>,
 }
 
 impl Lines {
@@ -1833,7 +1815,6 @@ impl Lines {
         let settings = take(&mut errors, Settings::read(instructions));
         // This gives the errors of the sources and the files too.
         let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
-        let stopping = errors.clone();
         errors.extend(level_conflict(instructions));
         let (sources, _) = Sources::read_each(instructions);
         let (files, _) = Files::read_each(instructions);
@@ -1859,9 +1840,42 @@ impl Lines {
             files,
             guest,
             errors,
-            stopping,
         }
     }
+}
+
+/// Every error in the text of the Agentfile `source`, from the directory
+/// `context`, in line order: those that `ap build` finds without reading
+/// another file. A `SEAL` isn't one, because `ap` is what lacks it. A
+/// `PERMISSIONS` rule outside every share is left to [`plan`], which knows
+/// whether each share is a directory.
+pub fn text_errors(source: &str, context: &Path) -> Vec<Error> {
+    let (instructions, errors) = agentfile::parse_lines(source, ap::adapter::reserved);
+    with_line_errors(&instructions, errors, &directory_name(context))
+}
+
+/// The name of the directory `context`, which the mirror rule uses for `.`.
+fn directory_name(context: &Path) -> Cow<'_, str> {
+    context.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// `errors`, which parsing found in `instructions`, with those of
+/// [`Lines::read`], in line order.
+fn with_line_errors(
+    instructions: &[Instruction],
+    mut errors: Vec<Error>,
+    dir_name: &str,
+) -> Vec<Error> {
+    // These checks find the errors of one line again, and take a line that
+    // wasn't split for an empty one.
+    let split = |line| (instructions.iter()).any(|it| it.line == line && !it.arguments.is_empty());
+    for error in Lines::read(instructions, dir_name).errors {
+        if split(error.line) && !errors.contains(&error) {
+            errors.push(error);
+        }
+    }
+    errors.sort_by_key(|error| error.line);
+    errors
 }
 
 /// The error of an MCP server on `line`, from `plugin` if it has one, whose
@@ -1893,7 +1907,6 @@ fn plan(
         files,
         guest,
         mut errors,
-        stopping,
     } = Lines::read(instructions, dir_name);
     // The line of the `OS` instruction, if there is one.
     let os_line = line_of(instructions, "OS");
@@ -2003,7 +2016,6 @@ fn plan(
     }
     // Checking `ADD` and `SHARE` on the host needs their guest paths.
     let (Some(settings), Some(guest)) = (settings, guest) else {
-        resolved.stopped(&stopping);
         errors.sort_by_key(|error| error.line);
         return Err(errors);
     };

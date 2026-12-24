@@ -2,6 +2,7 @@
 //! [`agentfile::format`]'s. This reads the file, and replaces it.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,23 @@ pub fn shown(dir: Option<&Path>) -> PathBuf {
     dir.map_or_else(|| PathBuf::from("Agentfile"), |dir| dir.join("Agentfile"))
 }
 
+/// `source`, the text of an Agentfile in the canonical directory `context`,
+/// formatted. It fails with what `ap fmt` prints for the errors in it, where
+/// `shown` is the Agentfile's path.
+pub fn formatted(source: &str, context: &Path, shown: &impl Display) -> Result<String, String> {
+    let errors = super::build::text_errors(source, context);
+    let formatted = match errors.is_empty() {
+        true => agentfile::format(source, ap::adapter::reserved),
+        false => Err(errors),
+    };
+    formatted.map_err(|errors| {
+        let lines: Vec<String> = (errors.iter())
+            .map(|error| ap::format_agentfile_error(shown, error))
+            .collect();
+        lines.join("\n")
+    })
+}
+
 fn format(args: &Args) -> Result<(), String> {
     if let Some(dir) = &args.dir
         && !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir())
@@ -58,36 +76,33 @@ fn format(args: &Args) -> Result<(), String> {
     }
     let path = shown(args.dir.as_deref());
     let shown = path.display();
-    let bytes = fs::read(&path).map_err(|error| match error.kind() {
+    let failed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => match &args.dir {
             Some(dir) => format!("ap: no Agentfile in {}", dir.display()),
             None => "ap: no Agentfile in the current directory".to_string(),
         },
         _ => format!("ap: {shown}: {error}"),
-    })?;
+    };
+    // A symlink stays, and its target is read and replaced.
+    let target = fs::canonicalize(&path).map_err(failed)?;
+    let bytes = fs::read(&target).map_err(failed)?;
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    let formatted = agentfile::format(&source, ap::adapter::reserved).map_err(|errors| {
-        let lines: Vec<String> = errors
-            .iter()
-            .map(|error| ap::format_agentfile_error(&shown, error))
-            .collect();
-        lines.join("\n")
-    })?;
+    let context = target.parent().unwrap_or(Path::new("/"));
+    let formatted = formatted(&source, context, &shown)?;
     if formatted == source {
         return Ok(());
     }
     if args.check {
         return Err(format!("ap: {shown} isn't formatted"));
     }
-    replace(&path, formatted.as_bytes()).map_err(|error| format!("ap: {shown}: {error}"))
+    replace(&target, formatted.as_bytes()).map_err(|error| format!("ap: {shown}: {error}"))
 }
 
-/// Replaces a file with new contents in one rename, so a reader sees the old
-/// file or the new one, and never part of either. The new file keeps the old
-/// one's mode. A symlink stays, and its target is replaced.
-fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let target = fs::canonicalize(path)?;
-    let permissions = fs::metadata(&target)?.permissions();
+/// Replaces `target`, a file at its canonical path, with new contents in one
+/// rename, so a reader sees the old file or the new one, and never part of
+/// either. The new file keeps the old one's mode.
+fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
+    let permissions = fs::metadata(target)?.permissions();
     let mut name = OsString::from(".");
     name.push(target.file_name().unwrap_or_default());
     name.push(format!(".ap-fmt-{}", std::process::id()));
@@ -101,7 +116,7 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
         // After the write, which can clear setuid and setgid bits.
         file.set_permissions(permissions)?;
         file.sync_all()?;
-        fs::rename(&temporary, &target)
+        fs::rename(&temporary, target)
     })();
     // Only a file this run created is removed.
     if written.is_err() {

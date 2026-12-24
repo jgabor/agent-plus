@@ -5157,7 +5157,7 @@ impl Drove {
                 let of_turn = of_turn(message.get("command_uuid"));
                 match text(message.get("state")) {
                     Some("started") => self.started |= of_turn,
-                    Some("cancelled") => self.ends = of_turn,
+                    Some("cancelled") => self.ends = of_turn && !self.started,
                     _ => {}
                 }
             }

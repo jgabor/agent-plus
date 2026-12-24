@@ -4590,8 +4590,9 @@ goes through a symlink.
 - Claude Code starts a turn of its own when a command that it left in the
   background ends. That turn answers no `session/prompt`, except one that Claude
   Code lets join it, which ends with it.
-- A `session/cancel` for a prompt that waits behind such a turn stops that turn
-  too, and the prompt never runs.
+- A `session/cancel` for a prompt that waits behind such a turn stops both.
+- With a version of Claude Code that doesn't say when it starts a prompt, such
+  as 2.1.190, the end of such a turn answers the `session/prompt` that waits.
 
 #### OS under Claude Code
 

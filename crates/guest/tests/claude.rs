@@ -326,7 +326,7 @@ fn prompts_take_turns() {
 
 // spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command that it left in the background ends.
 // spec(ap acp under Claude Code): That turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
-// spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops that turn too, and the prompt never runs.
+// spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops both.
 #[test]
 fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
     let sent = golden("own_turns");
@@ -341,6 +341,8 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
             Ok(StopReason::Refusal),
             Ok(StopReason::Cancelled),
             Err("The session failed".to_string()),
+            Err("API Error: 529 Overloaded".to_string()),
+            Ok(StopReason::Cancelled),
         ]
     );
 }
@@ -349,6 +351,7 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
 /// that joined a turn of its own, so its `result` answers the prompt that
 /// waits, which might get no other. It says that it dropped a prompt only
 /// when it answers the request to withdraw it.
+// spec(ap acp under Claude Code): With a version of Claude Code that doesn't say when it starts a prompt, such as 2.1.190, the end of such a turn answers the `session/prompt` that waits.
 #[test]
 fn a_version_that_reports_no_prompt_answers_the_one_that_waits() {
     let mut driver = Claude::new();

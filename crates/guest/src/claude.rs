@@ -16,7 +16,8 @@
 //! it. A `result` answers a prompt only once that has started, whether in a
 //! turn of its own or by joining one of Claude Code's. An interrupt leaves a
 //! prompt that hasn't started to run later, so a cancel withdraws it first. A
-//! prompt that Claude Code drops gets no `result`, and ends as cancelled.
+//! prompt that Claude Code drops before it starts gets no `result`, and ends
+//! as cancelled.
 //! 2.1.217 writes these lines, and 2.1.190 doesn't. The `result` of a version
 //! that never wrote one answers the prompt that waits, even if it ends a turn
 //! of Claude Code's own.
@@ -372,42 +373,46 @@ impl Claude {
         let mut sent: Vec<Out> = (self.queued.drain(..))
             .filter_map(|(id, _)| answer(id, Ok(StopReason::Cancelled)))
             .collect();
-        if let Some(turn) = &mut self.turn
-            && !turn.cancelled
-        {
+        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.cancelled) {
             turn.cancelled = true;
-            self.sent += 1;
-            let request = |id: &str, members| {
-                to_harness(&object(vec![
-                    ("type", text("control_request")),
-                    ("request_id", text(id)),
-                    ("request", object(members)),
-                ]))
-            };
             let withdrawal = vec![
                 ("subtype", text("cancel_async_message")),
                 ("message_uuid", text(&turn.uuid)),
             ];
             sent.extend(request(&turn.uuid, withdrawal));
-            let interrupt = vec![("subtype", text("interrupt"))];
-            sent.extend(request(&format!("ap-{}", self.sent), interrupt));
+            sent.extend(self.interrupt());
         }
         sent
     }
 
-    /// What Claude Code's news of a prompt sends: the end of the one it has,
-    /// if it dropped that.
+    /// Interrupts the turn that runs.
+    fn interrupt(&mut self) -> Option<Out> {
+        self.sent += 1;
+        let interrupt = vec![("subtype", text("interrupt"))];
+        request(&format!("ap-{}", self.sent), interrupt)
+    }
+
+    /// What Claude Code's news of a prompt sends. If the prompt it has starts
+    /// after a cancel, that came as the prompt was about to join a turn, and
+    /// stopped only the turn, so it takes another interrupt. If that prompt is
+    /// `cancelled` before it starts, Claude Code dropped it. Once it has
+    /// started, that means that its turn failed or was interrupted, which the
+    /// `result` says too.
     fn progress(&mut self, message: &Value) -> Vec<Out> {
         self.reports = true;
         let uuid = string(message, "command_uuid");
+        let Some(turn) = self.turn.as_mut().filter(|turn| uuid == Some(&turn.uuid)) else {
+            return Vec::new();
+        };
         match string(message, "state") {
             Some("started") => {
-                if let Some(turn) = self.turn.as_mut().filter(|turn| uuid == Some(&turn.uuid)) {
-                    turn.started = true;
+                turn.started = true;
+                match turn.cancelled {
+                    true => self.interrupt().into_iter().collect(),
+                    false => Vec::new(),
                 }
-                Vec::new()
             }
-            Some("cancelled") => self.dropped(uuid),
+            Some("cancelled") if !turn.started => self.dropped(uuid),
             _ => Vec::new(),
         }
     }
@@ -773,6 +778,15 @@ fn failure(result: &Value, signed_out: bool) -> Error {
         message,
         data: None,
     }
+}
+
+/// The driver's request `id` to Claude Code, with these members.
+fn request(id: &str, members: Vec<(&str, Value)>) -> Option<Out> {
+    to_harness(&object(vec![
+        ("type", text("control_request")),
+        ("request_id", text(id)),
+        ("request", object(members)),
+    ]))
 }
 
 /// The `uuid` of the user message that brings Claude Code its prompt

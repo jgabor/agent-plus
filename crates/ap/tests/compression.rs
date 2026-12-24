@@ -200,6 +200,29 @@ fn changing_back_to_a_level_another_agent_recorded_recompresses_the_layer() {
     assert!(file.starts_with(&store::compress(data, 3)));
 }
 
+// spec(COMPRESSION): A layer that agents at different levels share is kept at the level of the last of them to build it, and a build with nothing changed leaves it there.
+#[test]
+fn agents_at_different_levels_leave_a_layer_they_share_as_it_is() {
+    let scratch = Scratch::new("alternate");
+    let dir = scratch.project("");
+    let build = |name: &str, level: i8| {
+        let source = format!("AGENT claude\nOS minimal\nCOMPRESSION {level}\nADD ./data\n");
+        fs::write(dir.join("Agentfile"), source).unwrap();
+        scratch.build_as(&dir, &["-t", name])
+    };
+    for (name, level) in [("coder", 3), ("review", 19)] {
+        let out = build(name, level);
+        assert!(out.contains("built ADD ./data\n"), "{out}");
+    }
+
+    for (name, level) in [("coder", 3), ("review", 19)] {
+        let out = build(name, level);
+        assert!(!out.contains("built"), "{name}: {out}");
+        let (_, data, file) = &scratch.layers_of(name)[0];
+        assert!(file.starts_with(&store::compress(data, 19)), "{name}");
+    }
+}
+
 // spec(COMPRESSION): Base layers (the OS and the harness) keep the level their publisher chose.
 #[test]
 fn compression_leaves_the_os_layer_as_it_is() {

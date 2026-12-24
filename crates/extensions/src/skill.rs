@@ -27,7 +27,7 @@ const SKILL_MD: &str = "SKILL.md";
 /// folders, and finds one in the deepest, as `MAX_SCAN_DEPTH` and
 /// `discover_skills` in `codex-rs/ext/skills/src/loader/` say at
 /// `rust-v0.171.0`.
-const CODEX_DEPTH: usize = 6;
+pub(crate) const CODEX_DEPTH: usize = 6;
 
 /// The most characters each value may have, by the specification.
 const MAX_NAME: usize = 64;

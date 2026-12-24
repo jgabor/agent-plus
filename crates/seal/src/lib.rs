@@ -86,9 +86,11 @@ pub enum BadKey {
 impl From<ParseRecipientKeyError> for BadKey {
     fn from(error: ParseRecipientKeyError) -> BadKey {
         match error {
-            // age says this of a damaged key of a kind that works too.
+            // age says this of a damaged key too, whose kind can be one that
+            // works, or can run on into the secret key.
             ParseRecipientKeyError::Unsupported(kind)
-                if !["ssh-ed25519", "ssh-rsa"].contains(&&*kind) =>
+                if kind.bytes().all(|byte| byte.is_ascii_graphic())
+                    && !["ssh-ed25519", "ssh-rsa"].contains(&&*kind) =>
             {
                 BadKey::Kind(kind)
             }

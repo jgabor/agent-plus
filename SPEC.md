@@ -3365,7 +3365,8 @@ those can run commands.
     A mode change line shows any change to a file's permission bits.
     A directory gets no line of its own, as in `git diff`.
     A file of yours that is special, or that you can't read, gets one line
-    when the agent removed or replaced it, before what replaced it.
+    that says so when the agent changed, removed, or replaced it, before all
+    that the agent has there.
   - For a share whose root holds a `.git` directory, the first line says how
     many commits the branch would carry. It counts the commits the agent's
     `HEAD` reaches that your repository doesn't have. If `ap` can't read the
@@ -3460,7 +3461,8 @@ those can run commands.
     `ap apply` reports it.
   - A shared file is applied as a file, even if a `.git` directory or a
     `.gitignore` file lies beside it, because neither is in its share.
-  - `ap diff` shows a file of yours larger than 512 MiB as a binary file.
+  - `ap diff` shows a file of yours larger than 512 MiB as a binary file, if
+    you can read it.
     Neither it nor `ap apply` reads such a file to compare it with the
     agent's.
   - A file you changed or added beneath a directory after the agent

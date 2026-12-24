@@ -409,7 +409,7 @@ fn another_provider_under_opencode_asks_again_and_lists_its_hosts_and_key() {
     grants("openai");
 }
 
-// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless it has a URL rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
+// spec(NETWORK): It leaves out a host that an approved host rule already allows on every connection, unless it has a URL rule, a narrower `-` rule beneath a `+` rule that covers it, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]
 fn another_harness_leaves_out_the_hosts_that_approved_rules_allow() {

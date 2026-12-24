@@ -12,7 +12,7 @@ fn denies(lines: &str, host: &str, expected: bool) {
     assert_eq!(network.denies(host), expected, "{host} under {lines:?}");
 }
 
-// spec(NETWORK): It answers a name only if some rule, or the default, could allow a connection to it.
+// spec(NETWORK): It answers a name only if a host or URL rule, the harness hosts, or the default could allow a connection to it.
 #[test]
 fn a_port_that_no_rule_names_can_still_be_allowed() {
     denies(

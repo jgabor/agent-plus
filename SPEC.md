@@ -3856,8 +3856,8 @@ OpenCode, this differs, as [NETWORK under OpenCode](#network-under-opencode)
 says. A build that changes the harness under `NETWORK -` asks
 again, and names the hosts the new harness adds. It leaves out a host that
 an approved host rule already allows on every connection, unless it has a URL
-rule, a narrower `-` rule beneath that `+` rule, or a secret bound to it, so
-with `+api.openai.com` approved, a change to `AGENT codex` names only
+rule, a narrower `-` rule beneath a `+` rule that covers it, or a secret bound
+to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only
 `auth.openai.com` and `chatgpt.com`. When the approved rules allow every host
 that the new harness adds, the build doesn't ask. These hosts are an
 exfiltration path: code in the agent can send data to them with a key it
@@ -3907,11 +3907,11 @@ address that a name resolves to as one of them.
 **Enforcement.**
 
 - **DNS.** The guest's only resolver is inside `ap`. It answers a name only
-  if some rule, or the default, could allow a connection to it. For a name
-  it doesn't answer, it says that the name doesn't exist. For a name it
-  answers, only an `A` query gets an address, and every other record type,
-  such as HTTPS or SVCB, gets an empty answer, so clients can't use Encrypted
-  Client Hello to hide the server name.
+  if a host or URL rule, the harness hosts, or the default could allow a
+  connection to it. For a name it doesn't answer, it says that the name
+  doesn't exist. For a name it answers, only an `A` query gets an address, and
+  every other record type, such as HTTPS or SVCB, gets an empty answer, so
+  clients can't use Encrypted Client Hello to hide the server name.
 - **Attribution.** The resolver answers each name with its own address
   from a private pool, so `ap` knows which name every address belongs to.
   The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only

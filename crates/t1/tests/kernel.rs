@@ -16,8 +16,9 @@ fn two_fetches_in_one_process_both_return_the_pinned_kernel() {
         fetches.map(|fetch| fetch.join().unwrap())
     });
 
+    let digest = ap::fetch::kernel().sha256;
     for path in paths {
-        assert_eq!(t1::sha256(&path), t1::kernel::sha256());
+        assert_eq!(t1::sha256(&path), digest);
     }
     fs::remove_dir_all(&directory).unwrap();
 }

@@ -2525,7 +2525,10 @@ mod tests {
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[5;10r\x1b[10;1H\x1b[31m{full}"), "wrapped");
         // So it does once that row is blank.
-        an_attach_between(&format!("\x1b[5;10r\x1b[10;1H{full}\x1b[2K"), "wrapped");
+        an_attach_between(
+            &format!("\x1b[5;10r\x1b7\x1b[10;1H{full}\x1b[2K"),
+            "wrapped",
+        );
         // A region that isn't one changes nothing.
         an_attach_between("\x1b[5;10r\x1b[9;4r\x1b[10;1Hlast", "\nscrolled");
         // The whole screen scrolls again.

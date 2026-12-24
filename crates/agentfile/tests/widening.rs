@@ -599,6 +599,7 @@ fn shown(approved: &str, now: &str) -> Vec<String> {
         .collect()
 }
 
+// spec(Grants): removing a host's last URL rule, when the host stays allowed
 #[test]
 fn removing_the_last_url_rule_of_a_host_that_stays_allowed_widens() {
     let gone = "NETWORK +https://github.com/x is gone, so the proxy checks less of what goes to github.com";
@@ -635,6 +636,7 @@ fn removing_the_last_url_rule_of_a_host_that_stays_allowed_widens() {
     );
 }
 
+// spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
 fn removing_a_url_rule_narrows_when_its_host_keeps_another_or_is_denied() {
     let url = "NETWORK +https://github.com/x\n";
@@ -651,6 +653,7 @@ fn removing_a_url_rule_narrows_when_its_host_keeps_another_or_is_denied() {
     }
 }
 
+// spec(Grants): removing a `+` rule with a narrower `-` rule under it, when a connection that the `+` rule covered stays allowed, and the proxy no longer decrypts it for a rule
 #[test]
 fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
     let broad = "NETWORK +github.com\n";
@@ -664,11 +667,31 @@ fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
         "NETWORK +\nNETWORK +github.com:22\nNETWORK -gist.github.com\n",
         // A `+` rule below the one that went has no narrower `-` rule.
         "NETWORK -\nNETWORK +api.github.com\nNETWORK -gist.github.com\n",
+        // A URL rule keeps its own host decrypted, but not the names under it.
+        "NETWORK -\nNETWORK +api.github.com\nNETWORK +https://api.github.com/x\nNETWORK -gist.github.com\n",
     ] {
         assert_eq!(shown(&format!("{rest}{broad}"), rest), [gone], "{rest}");
     }
+    // The rule for port 22 keeps the name resolving, so the IP rule still
+    // allows connections to 443.
+    let by_address = "NETWORK -\nNETWORK +github.com:22\nNETWORK +140.82.112.0/20\nNETWORK -gist.github.com:443\n";
+    assert_eq!(
+        shown(
+            &format!("{by_address}NETWORK +github.com:443\n"),
+            by_address
+        ),
+        ["NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com"]
+    );
+    // New `-` rules for some ports leave the others allowed.
+    let rest = "NETWORK +\nNETWORK -gist.github.com\n";
+    let ports = "NETWORK -github.com:1\nNETWORK -github.com:80\nNETWORK -github.com:443\n";
+    assert_eq!(
+        shown(&format!("{rest}{broad}"), &format!("{rest}{ports}")),
+        [gone]
+    );
 }
 
+// spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
 fn removing_an_allow_rule_narrows_without_a_connection_that_loses_decryption() {
     let broad = "NETWORK +github.com\n";
@@ -683,6 +706,10 @@ fn removing_an_allow_rule_narrows_without_a_connection_that_loses_decryption() {
         "NETWORK +\nNETWORK +com\nNETWORK -gist.github.com\n",
         // The more specific `-` rule already denied what the rule covers.
         "NETWORK +\nNETWORK -github.com\nNETWORK -gist.github.com\n",
+        // All that stays allowed is the URL rule's host, still decrypted,
+        // whether that rule allows it or an IP rule does.
+        "NETWORK -\nNETWORK +https://github.com/x\nNETWORK -gist.github.com\n",
+        "NETWORK -\nNETWORK +https://github.com/x\nNETWORK +140.82.112.0/20\nNETWORK -gist.github.com\n",
     ] {
         assert_eq!(shown(&format!("{rest}{broad}"), rest), [""; 0], "{rest}");
     }
@@ -690,6 +717,13 @@ fn removing_an_allow_rule_narrows_without_a_connection_that_loses_decryption() {
     let ports = "NETWORK +\nNETWORK -gist.github.com:80\n";
     assert_eq!(
         shown(&format!("{ports}NETWORK +github.com:443\n"), ports),
+        [""; 0]
+    );
+    // The IP rules deny every address on the only port that was decrypted.
+    let denied =
+        "NETWORK +\nNETWORK -gist.github.com:443\nNETWORK -0.0.0.0/0:443\nNETWORK -::/0:443\n";
+    assert_eq!(
+        shown(&format!("{denied}NETWORK +github.com:443\n"), denied),
         [""; 0]
     );
 }

@@ -4721,8 +4721,10 @@ the Codex version it locks again.
 - In a plugin rendered for Codex, a hook handler whose `type` names a type
   Codex doesn't have, such as Claude Code's `http`, is left out with a build
   warning that names it, because Codex loads no hooks from a hooks file that
-  has one. A hook left with no handlers is left out too, and doesn't count as
-  a hook on an event Codex fires.
+  has one. One with text in its `if`, such as `Bash(git push *)`, is left out
+  with a build warning that names it too, because Codex ignores an `if` and
+  would run the handler on every call. A hook left with no handlers is left
+  out too, and doesn't count as a hook on an event Codex fires.
 - In a Codex agent, a plugin's hook runs without asking you to review it,
   in a headless and an interactive run, because the Codex adapter passes
   `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex)

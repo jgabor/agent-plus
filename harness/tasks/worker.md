@@ -49,10 +49,10 @@ search to load any T3 Code tool below that isn't already available.
    command goes on`, and ends as it would have. A pause isn't a failure, but a
    time limit inside the command counts it.
 
-   Before the review, read what `cargo xtask gate --sandbox` says about the
-   spec count. If the count is level, and neither the journey nor a budget
-   rises, write the `Hill: none, <reason>` line for the PR body now. The reason
-   says why the PR can't raise a count.
+   On Linux, before the review and after any later gate, read what `cargo xtask
+   gate --sandbox` says about the spec count. If the count is level, and neither
+   the journey nor a budget rises, write the `Hill: none, <reason>` line for the
+   PR body now. The reason says why the PR can't raise a count.
 4. For each status update, pipe the whole comment to `cargo xtask status
    <issue> --thread <id>`. Keep its format. It sets `Thread` and `Lease until`
    itself. If it exits 1, this thread no longer holds the issue, so stop and

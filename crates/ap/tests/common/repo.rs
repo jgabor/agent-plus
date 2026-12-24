@@ -308,7 +308,7 @@ fn entry(mode: u32, name: &[u8], id: git::Id) -> git::TreeEntry {
 
 /// Commits `tree` at `path` in the repository `dir`, beside what its `HEAD`
 /// holds.
-fn commit_beside(dir: &Path, path: &str, tree: &str) {
+pub fn commit_beside(dir: &Path, path: &str, tree: &str) {
     let listing = run(dir, &["ls-tree", "HEAD"]);
     let root = format!("{listing}\n040000 tree {tree}\t{path}\n");
     let root = run_with(dir, &["mktree"], root.as_bytes());

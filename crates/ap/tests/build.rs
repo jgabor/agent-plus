@@ -13224,50 +13224,60 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
     }
 }
 
-/// Below 480 nested folders, the source has a tree of 119,164 files that are
-/// one empty blob, and a key of its Claude Code manifest, or of its entry in a
-/// marketplace, names each folder. `ap build` reads the tree about once,
-/// however many folders the key names. The CPU limit is far above what that
-/// takes, and far below what listing the files again for each folder does.
+/// Below 480 nested folders, the source has 30,000 Markdown files that are one
+/// empty blob. The `skills` of its Claude Code manifest names each folder, and
+/// then the `commands` of its entry in a marketplace does, which makes a
+/// manifest that is too long. `ap build` lists the files about once either way.
+/// The CPU limit is far above what that takes, and far below what listing them
+/// again for each folder does.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
     let folders: Vec<String> = (0..480)
-        .map(|depth| format!("\"./wide{}\"", "/0".repeat(depth)))
+        .map(|depth| format!("\"./wide{}\"", "/d".repeat(depth)))
         .collect();
     let folders = folders.join(",");
-    let named = |key: &str| format!("\"{key}\": [{folders}]");
-    let command = "\"commands\": {\"hi\": {\"source\": \"./commands/hello.md\"}}";
-    for (case, keys, entry) in [
-        ("skills", named("skills"), None),
-        ("commands", named("commands"), None),
-        ("entry", command.to_string(), Some(named("commands"))),
+    let hello = "\"commands\": {\"hello\": {\"source\": \"./commands/hello.md\"}}";
+    let skills = format!("\"skills\": [{folders}]");
+    let commands = format!("\"commands\": [{folders}]");
+    for (case, keys, entry, code, why) in [
+        ("skills", skills.as_str(), "\"version\": \"1\"", 0, ""),
+        ("commands", hello, &commands, 1, "longer than 262144 bytes"),
     ] {
         let scratch = Scratch::new(&format!("plugin-named-{case}"));
         let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
             claude_plugin(work, Some("tools"));
             let manifest = format!("{{\"name\": \"tools\", {keys}}}");
             fs::write(work.join(".claude-plugin/plugin.json"), manifest).unwrap();
-            if let Some(entry) = &entry {
-                let entry = format!("{{\"name\": \"tools\", \"source\": \"./\", {entry}}}");
-                listing(work, "claude", &[entry]);
-            }
+            let entry = format!("{{\"name\": \"tools\", \"source\": \"./\", {entry}}}");
+            listing(work, "claude", &[entry]);
             fs::write(work.join("README"), "").unwrap();
         });
-        let mut widths = vec![62, 62, 31];
-        widths.resize(widths.len() + 479, 1);
-        common::repo::commit_wide(&remote.work, "wide", &widths);
+        let work = &remote.work;
+        let mktree = |text: String| common::repo::run_with(work, &["mktree"], text.as_bytes());
+        let blob = common::repo::run(work, &["rev-parse", "HEAD:README"]);
+        let files = (0..1000).map(|at| format!("100644 blob {blob}\t{at}.md\n"));
+        let files = mktree(files.collect());
+        let mut tree = mktree(
+            (0..30)
+                .map(|at| format!("040000 tree {files}\t{at}\n"))
+                .collect(),
+        );
+        for _ in 1..480 {
+            tree = mktree(format!("040000 tree {tree}\td\n"));
+        }
+        common::repo::commit_beside(work, "wide", &tree);
         remote.push();
-        let name = if entry.is_some() { " tools" } else { "" };
-        let line = format!("PLUGIN {}{name}\n", remote.url);
+        let line = format!("PLUGIN {} tools\n", remote.url);
         let dir = scratch.project("notes", &with_repo(&line));
 
         let mut command = scratch.command(&dir, &["build"], &[], "");
-        common::repo::limit_cpu(&mut command, 30);
+        common::repo::limit_cpu(&mut command, 20);
         let output = command.output().unwrap();
 
         let message = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{case}: {message}");
+        assert_eq!(output.status.code(), Some(code), "{case}: {message}");
+        assert!(message.contains(why), "{case}: {message}");
     }
 }
 

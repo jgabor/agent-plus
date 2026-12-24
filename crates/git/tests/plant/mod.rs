@@ -5,8 +5,15 @@ pub mod reftable;
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
-use git::Id;
+use git::{ByPath, Id, Repository};
+
+/// The repository at `git_dir`, which holds the objects it read last.
+#[allow(dead_code, reason = "only the tests of `git` hold objects")]
+pub fn holding(git_dir: impl AsRef<Path>) -> Repository {
+    Repository::at(git_dir.as_ref()).read_by(Arc::new(ByPath))
+}
 
 /// An entry's header: its type and size, as a pack writes them.
 pub fn entry_header(kind: u8, size: usize) -> Vec<u8> {

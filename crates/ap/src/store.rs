@@ -483,3 +483,22 @@ impl Drop for Partial {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // spec(Build): Only you can read a store that `ap` makes, because its directory has mode `0700`.
+    #[test]
+    fn a_download_makes_the_store_for_only_you_to_read() {
+        let dir = std::env::temp_dir().join(format!("ap-store-private-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("ap");
+        let digest = ::store::sha256(b"kernel");
+        Store::new(&root).put(&digest, &b"kernel"[..]).unwrap();
+        let mode = fs::metadata(&root).unwrap().permissions().mode();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}

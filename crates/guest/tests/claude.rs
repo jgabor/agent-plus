@@ -324,7 +324,8 @@ fn prompts_take_turns() {
     );
 }
 
-// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command or an agent that it left in the background ends, and that turn answers no `session/prompt`, unless a prompt joins it.
+// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command that it left in the background ends.
+// spec(ap acp under Claude Code): That turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
 // spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops that turn too, and the prompt never runs.
 #[test]
 fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
@@ -332,6 +333,7 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
     assert_eq!(
         answers(&sent),
         [
+            Ok(StopReason::Cancelled),
             Ok(StopReason::EndTurn),
             Ok(StopReason::MaxTokens),
             Ok(StopReason::EndTurn),
@@ -343,19 +345,27 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
     );
 }
 
-/// Claude Code 2.1.190 names no prompt in a `result`, not even one that
-/// joined a turn of its own, so its `result` answers the prompt that waits,
-/// which might get no other.
+/// Claude Code 2.1.190 doesn't say when it starts a prompt, not even one
+/// that joined a turn of its own, so its `result` answers the prompt that
+/// waits, which might get no other. It says that it dropped a prompt only
+/// when it answers the request to withdraw it.
 #[test]
-fn a_version_that_names_no_prompt_answers_the_one_that_waits() {
+fn a_version_that_reports_no_prompt_answers_the_one_that_waits() {
     let mut driver = Claude::new();
-    driver.host_message(
-        br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
-    );
-    let mut result = br#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","origin":{"kind":"task-notification"}}"#.to_vec();
-    result.push(b'\n');
-    let sent = driver.harness_output(&result);
-    assert_eq!(answers(&host_messages(sent)), [Ok(StopReason::EndTurn)]);
+    let prompt = br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#;
+    let says = |driver: &mut Claude, line: &str| {
+        let sent = driver.harness_output(format!("{line}\n").as_bytes());
+        answers(&host_messages(sent))
+    };
+    driver.host_message(prompt);
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","origin":{"kind":"task-notification"}}"#;
+    assert_eq!(says(&mut driver, result), [Ok(StopReason::EndTurn)]);
+
+    driver.host_message(prompt);
+    driver
+        .host_message(br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#);
+    let withdrew = r#"{"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000002","response":{"cancelled":true}}}"#;
+    assert_eq!(says(&mut driver, withdrew), [Ok(StopReason::Cancelled)]);
 }
 
 // spec(AGENT across harnesses): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |

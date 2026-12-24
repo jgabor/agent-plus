@@ -985,13 +985,18 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
 // Once that ends, no prompt waits, so only a turn of Claude Code's own can
 // call the model, which then asks to run its tool. That holds the turn open
 // for a prompt and a cancel to come behind it.
-// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command or an agent that it left in the background ends, and that turn answers no `session/prompt`, unless a prompt joins it.
+// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command that it left in the background ends.
+// spec(ap acp under Claude Code): That turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
 // spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops that turn too, and the prompt never runs.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_starts_a_turn_of_its_own_which_answers_no_prompt() {
     let scratch = Scratch::new("claude-own-turn");
     let (upstream, _upstream, mut client, session) = start_session(&scratch);
+    // Claude Code most likely still starts, and then drops this prompt with no
+    // `result`. If its turn has started, it ends as cancelled too.
+    client.withdraw(&session, "Never start this.");
+
     let waits = r#"calls: [{"name":"Bash","input":{"command":"until [ -e /home/agent/go ]; do sleep 0.1; done","run_in_background":true}}]"#;
     let (first, reason, _) = client.turn(&session, waits);
     assert_eq!(reason, "end_turn", "{first:?}");
@@ -1000,14 +1005,7 @@ fn claude_code_starts_a_turn_of_its_own_which_answers_no_prompt() {
     assert_eq!(go.status.code(), Some(0), "{go:?}");
     while at(&client.next(), &["method"]).as_deref() != Some("session/request_permission") {}
 
-    let withdrawn = client.prompt(&session, "Never run this.");
-    client.send(&format!(
-        r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
-        json::string(&session),
-    ));
-    let (_, answer) = client.answer(withdrawn);
-    let reason = at(&answer, &["result", "stopReason"]);
-    assert_eq!(reason.as_deref(), Some("cancelled"), "{answer:?}");
+    client.withdraw(&session, "Never run this.");
 
     let (last, reason, _) = client.turn(&session, "thinking: the last turn");
     assert_eq!(reason, "end_turn", "{last:?}");
@@ -1054,11 +1052,7 @@ fn claude_code_session_records_its_model_in_the_lockfile() {
     let started = client.answer(id).1;
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
 
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
-        json::string(&session),
-    );
-    let id = client.request("session/prompt", &prompt);
+    let id = client.prompt(&session, "Say hi.");
     let (_before, answer) = client.answer(id);
     drop(client);
 
@@ -1199,6 +1193,19 @@ impl Client {
             json::string(text),
         );
         self.request("session/prompt", &params)
+    }
+
+    /// Prompts `session` with `text`, cancels that at once, and waits for it
+    /// to end as cancelled.
+    fn withdraw(&mut self, session: &str, text: &str) {
+        let id = self.prompt(session, text);
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
+            json::string(session),
+        ));
+        let (_, answer) = self.answer(id);
+        let reason = at(&answer, &["result", "stopReason"]);
+        assert_eq!(reason.as_deref(), Some("cancelled"), "{answer:?}");
     }
 
     /// Takes a turn of `session` with `text`, and returns its updates and

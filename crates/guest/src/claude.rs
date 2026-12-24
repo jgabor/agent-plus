@@ -11,12 +11,15 @@
 //! the turn, and the prompts that wait behind it end as cancelled at once.
 //!
 //! Claude Code also starts turns of its own, as when a command that it left
-//! in the background ends. So each user message has a `uuid`, and a
-//! `result` answers the prompt whose `uuid` it names, which can be one that
-//! joined a turn of Claude Code's own. A prompt that still waits behind such
-//! a turn outlives an interrupt, so a cancel withdraws it first, and it ends
-//! once Claude Code says that it did. Claude Code names prompts from 2.1.216
-//! on, so a `result` of an earlier version answers the prompt that waits.
+//! in the background ends. So each user message has a `uuid`, by which Claude
+//! Code's `command_lifecycle` lines say that it started a prompt, or dropped
+//! it. A `result` answers a prompt only once that has started, whether in a
+//! turn of its own or by joining one of Claude Code's. An interrupt leaves a
+//! prompt that hasn't started to run later, so a cancel withdraws it first. A
+//! prompt that Claude Code drops gets no `result`, and ends as cancelled.
+//! 2.1.217 writes these lines, and 2.1.190 doesn't. The `result` of a version
+//! that never wrote one answers the prompt that waits, even if it ends a turn
+//! of Claude Code's own.
 //!
 //! When the host's input ends, so does Claude Code's, once every prompt
 //! that waits has reached it, and nothing more reaches Claude Code.
@@ -80,8 +83,8 @@ pub struct Claude {
     turn: Option<Turn>,
     /// How many prompts Claude Code got.
     prompted: u64,
-    /// Whether a `result` has named the prompts that it answers.
-    names_prompts: bool,
+    /// Whether Claude Code says when it starts or drops a prompt.
+    reports: bool,
     /// Whether Claude Code said, since the last turn ended, that it couldn't
     /// sign in.
     signed_out: bool,
@@ -111,9 +114,10 @@ struct Turn {
     id: Id,
     /// The `uuid` of its user message.
     uuid: String,
-    /// The ID of the driver's request to withdraw it, once the host
-    /// cancelled it.
-    withdrawal: Option<String>,
+    /// Whether Claude Code said that it started.
+    started: bool,
+    /// Whether the host cancelled it.
+    cancelled: bool,
 }
 
 /// Tracks open tool calls and plan tasks across Claude Code's `assistant` and
@@ -270,7 +274,7 @@ impl Claude {
             queued: VecDeque::new(),
             turn: None,
             prompted: 0,
-            names_prompts: false,
+            reports: false,
             signed_out: false,
             blocks: Blocks::default(),
             asked: BTreeMap::new(),
@@ -350,7 +354,8 @@ impl Claude {
             self.turn = Some(Turn {
                 id,
                 uuid,
-                withdrawal: None,
+                started: false,
+                cancelled: false,
             });
             if self.queued.is_empty() && self.ended {
                 sent.push(Out::End);
@@ -368,45 +373,66 @@ impl Claude {
             .filter_map(|(id, _)| answer(id, Ok(StopReason::Cancelled)))
             .collect();
         if let Some(turn) = &mut self.turn
-            && turn.withdrawal.is_none()
+            && !turn.cancelled
         {
-            let mut request = |members| {
-                self.sent += 1;
-                let id = format!("ap-{}", self.sent);
-                sent.extend(to_harness(&object(vec![
+            turn.cancelled = true;
+            self.sent += 1;
+            let request = |id: &str, members| {
+                to_harness(&object(vec![
                     ("type", text("control_request")),
-                    ("request_id", text(&id)),
+                    ("request_id", text(id)),
                     ("request", object(members)),
-                ])));
-                id
+                ]))
             };
-            turn.withdrawal = Some(request(vec![
+            let withdrawal = vec![
                 ("subtype", text("cancel_async_message")),
                 ("message_uuid", text(&turn.uuid)),
-            ]));
-            request(vec![("subtype", text("interrupt"))]);
+            ];
+            sent.extend(request(&turn.uuid, withdrawal));
+            let interrupt = vec![("subtype", text("interrupt"))];
+            sent.extend(request(&format!("ap-{}", self.sent), interrupt));
         }
         sent
     }
 
+    /// What Claude Code's news of a prompt sends: the end of the one it has,
+    /// if it dropped that.
+    fn progress(&mut self, message: &Value) -> Vec<Out> {
+        self.reports = true;
+        let uuid = string(message, "command_uuid");
+        match string(message, "state") {
+            Some("started") => {
+                if let Some(turn) = self.turn.as_mut().filter(|turn| uuid == Some(&turn.uuid)) {
+                    turn.started = true;
+                }
+                Vec::new()
+            }
+            Some("cancelled") => self.dropped(uuid),
+            _ => Vec::new(),
+        }
+    }
+
     /// What Claude Code's answer to a request of the driver's sends: the end
-    /// of the prompt that it withdrew, which gets no `result`, and the next
-    /// prompt.
+    /// of the prompt it has, if it withdrew that. A version that says nothing
+    /// of a prompt's progress says only here that it dropped one.
     fn withdrawn(&mut self, message: &Value) -> Vec<Out> {
-        let response = message.get("response");
-        let id = response.and_then(|response| string(response, "request_id"));
-        let cancelled = response
-            .and_then(|response| response.get("response"))
-            .and_then(|response| response.get("cancelled"));
-        let withdrew = |turn: &mut Turn| {
-            turn.withdrawal.as_deref() == id && cancelled == Some(&Value::Bool(true))
-        };
-        let Some(turn) = self.turn.take_if(withdrew) else {
+        let Some(response) = message.get("response") else {
             return Vec::new();
         };
-        let mut sent: Vec<Out> = answer(turn.id, Ok(StopReason::Cancelled))
-            .into_iter()
-            .collect();
+        let cancelled = (response.get("response")).and_then(|response| response.get("cancelled"));
+        match cancelled {
+            Some(Value::Bool(true)) => self.dropped(string(response, "request_id")),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Ends the prompt that Claude Code has as cancelled, if it is the one
+    /// with this `uuid`, and sends the next.
+    fn dropped(&mut self, uuid: Option<&str>) -> Vec<Out> {
+        let Some(turn) = self.turn.take_if(|turn| uuid == Some(&turn.uuid)) else {
+            return Vec::new();
+        };
+        let mut sent = Vec::from_iter(answer(turn.id, Ok(StopReason::Cancelled)));
         sent.extend(self.next_turn());
         sent
     }
@@ -446,6 +472,7 @@ impl Claude {
             }
             Some("result") => self.finished(&message),
             Some("control_request") => self.asks(&message),
+            Some("command_lifecycle") => self.progress(&message),
             Some("control_response") => self.withdrawn(&message),
             Some("control_cancel_request") => {
                 let request = message.get("request_id");
@@ -481,26 +508,18 @@ impl Claude {
 
     /// What a `result` sends: a `usage_update` when cost or context window is
     /// reported, the answer to the prompt whose turn it ends (carrying
-    /// `ap/usage` when tokens were reported), and the next prompt. It sends
-    /// nothing when it ends a turn of Claude Code's own that no prompt joined,
-    /// which has an `origin`. A `result` with neither a prompt nor an
-    /// `origin`, such as a failure of the whole session, ends the turn too.
+    /// `ap/usage` when tokens were reported), and the next prompt. Nothing,
+    /// when it ends a turn of Claude Code's own that no prompt joined.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
         self.blocks.clear_calls();
         let signed_out = mem::take(&mut self.signed_out);
-        let named = prompts(result);
-        self.names_prompts |= !named.is_empty();
-        let own = self.names_prompts && result.get("origin").is_some();
-        let answers = |turn: &mut Turn| match named.is_empty() {
-            true => !own,
-            false => named.contains(&&*turn.uuid),
-        };
-        let Some(turn) = self.turn.take_if(answers) else {
+        let reports = self.reports;
+        let Some(turn) = self.turn.take_if(|turn| turn.started || !reports) else {
             return Vec::new();
         };
         let failed = matches!(result.get("is_error"), Some(Value::Bool(true)));
         let stopped = match string(result, "stop_reason") {
-            _ if turn.withdrawal.is_some() => Ok(StopReason::Cancelled),
+            _ if turn.cancelled => Ok(StopReason::Cancelled),
             Some("max_tokens") => Ok(StopReason::MaxTokens),
             Some("refusal") => Ok(StopReason::Refusal),
             _ if failed => Err(failure(result, signed_out)),
@@ -762,16 +781,6 @@ fn failure(result: &Value, signed_out: bool) -> Error {
 /// its own.
 fn uuid(number: u64) -> String {
     format!("00000000-0000-4000-8000-{number:012x}")
-}
-
-/// The `uuid` of each prompt that `result` says it answers. Claude Code
-/// 2.1.216 names only the last, and later versions name each.
-fn prompts(result: &Value) -> Vec<&str> {
-    let each = result.get("user_message_uuids").and_then(Value::as_array);
-    (each.unwrap_or_default().iter())
-        .chain(result.get("user_message_uuid"))
-        .filter_map(Value::as_str)
-        .collect()
 }
 
 /// The user message that brings `prompt` to Claude Code, as a line.

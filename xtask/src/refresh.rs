@@ -1033,21 +1033,13 @@ fn prove_main(root: &Path) -> Result<(), String> {
         .map_err(|Problem(why)| why)
 }
 
-/// How long the gate of `main` may run, which is the merge timeout. A PR's
-/// proof stops there, and a gate that hangs would otherwise hold the refresh,
-/// and every refresh after it, for good.
-const MAIN_SECONDS: u64 = 30 * 60;
-/// Replaces the merge timeout, and this one with it.
-const MAIN_SECONDS_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
-
-/// What failed in the gate of `main`, if anything did.
+/// What failed in the gate of `main`, if anything did. The gate gets the
+/// merge timeout, as a PR's proof does, because one that hangs would otherwise
+/// hold the refresh, and every refresh after it, for good.
 fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
     let main = merge::fetch_main(root)?;
     let tree = merge::Tree::of_main(root, &main)?;
-    let seconds = env::var(MAIN_SECONDS_OVERRIDE)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(MAIN_SECONDS);
+    let seconds = merge::timeout_seconds();
     Ok(match gate_within(&tree.path, seconds)? {
         Gated::Passed => None,
         Gated::Failed(why) => Some(why),

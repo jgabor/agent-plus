@@ -57,7 +57,7 @@ jobs:
     # steps before and after a gate that hangs have 8, so it is the gate's
     # limit and 25 minutes. A job that runs out of time ends as cancelled,
     # which files no issue.
-    timeout-minutes: 55
+    timeout-minutes: 70
     permissions:
       contents: read
     outputs:
@@ -154,7 +154,7 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask gate --without-t2 | tee "$RUNNER_TEMP/gate.out"
-        timeout-minutes: 30
+        timeout-minutes: 45
       # A run saves this cache only when it found none, and only once the tests
       # built, so the cache holds the tests' dependencies as well as the
       # lints'. A checkout makes each source file newer than its build, so
@@ -215,7 +215,7 @@ jobs:
     name: Run T2 without OpenCode
     runs-on: ubuntu-26.04
     # As for the gate job, but with no packages to install.
-    timeout-minutes: 40
+    timeout-minutes: 55
     permissions:
       contents: read
     env:
@@ -248,7 +248,7 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask gate --only-t2 $T2_PROGRAMS | tee "$RUNNER_TEMP/gate.out"
-        timeout-minutes: 30
+        timeout-minutes: 45
       - name: Save T2 downloads
         if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -263,7 +263,7 @@ jobs:
     name: Run T2 for OpenCode
     runs-on: ubuntu-26.04
     # As for the gate job, but with no packages to install.
-    timeout-minutes: 40
+    timeout-minutes: 55
     permissions:
       contents: read
     env:

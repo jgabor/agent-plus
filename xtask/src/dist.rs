@@ -174,9 +174,20 @@ fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>,
     }
     for file in files {
         let text = read(&package.directory.join(&file))?;
-        texts.push((file, text));
+        if is_license(&file) || is_notice(&file) {
+            texts.push((file, text));
+        } else if let Some(notice) = protocol_notice(&text) {
+            texts.push((file, notice));
+        }
     }
     Ok(texts)
+}
+
+/// The notice inside a Wayland protocol, which a crate generates code from.
+fn protocol_notice(xml: &str) -> Option<String> {
+    let (_, rest) = xml.split_once("<copyright>")?;
+    let (notice, _) = rest.split_once("</copyright>")?;
+    Some(plain(notice))
 }
 
 /// Whether `license`, an SPDX expression or Cargo's older form with `/`, lets
@@ -199,9 +210,9 @@ fn covers_the_crate(path: &str) -> bool {
         && is_license(path)
 }
 
-/// Adds the files under `directory` that hold a license or a notice, each by
-/// its path from the crate's root, where `within` is the directory's. No crate
-/// is built from its `tests/`.
+/// Adds the files under `directory` that hold a license or a notice, or can, as
+/// a protocol's XML does, each by its path from the crate's root, where `within`
+/// is the directory's. No crate is built from its `tests/`.
 fn find_notices(directory: &Path, within: &str, files: &mut Vec<String>) -> Result<(), Problem> {
     let problem = |e: io::Error| Problem(format!("couldn't read {}: {e}", directory.display()));
     for entry in fs::read_dir(directory).map_err(problem)? {
@@ -212,7 +223,9 @@ fn find_notices(directory: &Path, within: &str, files: &mut Vec<String>) -> Resu
             if path != "tests" {
                 find_notices(&entry.path(), &format!("{path}/"), files)?;
             }
-        } else if !path.ends_with(".rs") && (is_license(&path) || is_notice(&path)) {
+        } else if path.ends_with(".xml")
+            || !path.ends_with(".rs") && (is_license(&path) || is_notice(&path))
+        {
             files.push(path);
         }
     }
@@ -317,8 +330,8 @@ impl Notices {
     }
 }
 
-/// The text of an HTML page that Rust's own tool wrote, with no more than one
-/// blank line in a row.
+/// The text of an HTML page that Rust's own tool wrote, or of an XML element,
+/// with no more than one blank line in a row.
 fn plain(html: &str) -> String {
     let mut text = String::new();
     let mut rest = html;
@@ -328,6 +341,9 @@ fn plain(html: &str) -> String {
     }
     text += rest;
     for (entity, character) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&#38;"),
         ("&#60;", "<"),
         ("&#62;", ">"),
         ("&#34;", "\""),

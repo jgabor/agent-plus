@@ -2395,6 +2395,13 @@ by the morning after the commit that brought it, and it blocks no PR.
   `.claude/settings.local.json`. The task stops before the tests when `gh`
   can't reach GitHub. It starts the tests once, and takes its result from that
   run.
+- Before the tests start, and never while they run, the task deletes
+  `target/debug`, so each run builds everything from nothing. Cargo never
+  removes the output of an older build, so the checkout would otherwise grow
+  each night, until the Mac's free disk fell below the minimum that the
+  dispatcher needs to start work. `target/macos.log` stays until the new run
+  replaces it, and `target/tmp` stays because the tests replace what they
+  leave there.
 - The run has the Mac check limit. Its `perl` wrapper checks `setpgrp`, gives
   the outer command timeout at least 60 seconds of headroom past the 60-minute
   alarm, and runs the same `SIGTERM`, 5-second wait, `SIGKILL`, and `waitpid`

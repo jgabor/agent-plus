@@ -149,8 +149,7 @@ fn putting_the_same_bytes_again_stores_nothing_new() {
     assert_eq!(after.ino(), before.ino(), "the file wasn't replaced");
 }
 
-// spec(COMPRESSION): `COMPRESSION` sets the zstd level for the layers this Agentfile builds.
-// spec(Build): **Store.** Layers are stored by the digest of their uncompressed content and shared across every agent in the store.
+// spec(COMPRESSION): Layers are addressed by their uncompressed content, so changing the level recompresses layers without changing what is inside them.
 #[test]
 fn putting_the_same_bytes_at_another_level_recompresses_them() {
     let dir = empty_root("level");

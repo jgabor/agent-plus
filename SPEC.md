@@ -2531,12 +2531,13 @@ order. A root `plugin.json` with neither the Agent Plugins 1.0 `$schema`
 nor Antigravity's, in a plugin with no other manifest, is an error that
 names the `$schema` it has, if any.
 
-The first manifest in that order, and a `.codex-plugin/plugin.json` that `ap`
-reads together with an Agent Plugins 1.0 `plugin.json`, is an error that names
-it when it is a symlink, or is in a folder that is one, such as
-`.antigravity-plugin -> x`, whether or not the folder has one, because `ap`
-reads no manifest through a symlink. A root `plugin.json` that is a symlink
-counts as one with either `$schema`, because `ap` can't see which it has.
+The first manifest in that order, and a `.codex-plugin/plugin.json` beside an
+Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which
+`ap` reads together, is an error that names it when it is a symlink, or is in a
+folder that is one, such as `.antigravity-plugin -> x`, whether or not the
+folder has one, because `ap` reads no manifest through a symlink. A root
+`plugin.json` that is a symlink counts as one with either `$schema`, because
+`ap` can't see which it has.
 
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default
@@ -2602,8 +2603,8 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
 - A plugin in the harness's own format gets the same warning for a component
   that the harness wouldn't load or run as written, and keeps the component,
   because `ap` installs such a plugin as it is.
-- A component that the harness doesn't take gets no other build warning, and
-  neither does an MCP server that it doesn't register.
+- A skill, a command, or a subagent that the harness doesn't take gets no
+  other build warning, and neither does an MCP server that it doesn't register.
 - Two components that the harness shows by the same name, from any
   combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 - A plugin's skill may share its name with one from another plugin or from
@@ -2806,6 +2807,8 @@ COMPRESSION -3
   fast modes, like `zstd --fast=N`.
 - Base layers (the OS and the harness) keep the level their publisher
   chose.
+- Layers are addressed by their uncompressed content, so changing the level
+  recompresses layers without changing what is inside them.
 - A layer that agents at different levels share is kept at the level of the
   last of them to build it, and a later build leaves it there if its
   agent's last build had the layer and was at the same level.
@@ -2838,11 +2841,11 @@ ENV EDITOR ${EDITOR:-vi}
   `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand
   the agent the value that the other line hides.
 - A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
-- None of the three can use a name that `ap` or the adapter sets, such as
-  `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables
-  under [SECRET](#secret), because the run would replace its value, or a name
-  that the harness reads for sign-in, because only [`AUTH`](#auth) signs the
-  harness in.
+- None of the three can use a name that the adapter sets, such as
+  `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as
+  `HOME`, `USER`, `LOGNAME`, or a certificate variable under
+  [SECRET](#secret), or a name that the harness reads for sign-in, because only
+  [`AUTH`](#auth) signs the harness in.
 - A name the harness reads only to reach a model through another provider,
   such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
   `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it

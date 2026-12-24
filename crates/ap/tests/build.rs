@@ -3759,7 +3759,7 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
     let scratch = Scratch::new("env-reserved");
@@ -3825,7 +3825,7 @@ fn only_the_desktop_tier_keeps_the_display_variables() {
 }
 
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error.
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]
 fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
@@ -3933,7 +3933,7 @@ fn a_bound_host_with_an_empty_label_is_an_error() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn env_cannot_set_what_every_run_sets() {
     let scratch = Scratch::new("env-run-set");
@@ -3952,7 +3952,7 @@ fn env_cannot_set_what_every_run_sets() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
     let scratch = Scratch::new("secret-set");
@@ -9301,7 +9301,7 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(PLUGIN): The first manifest in that order, and a `.codex-plugin/plugin.json` that `ap` reads together with an Agent Plugins 1.0 `plugin.json`, is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
+// spec(PLUGIN): The first manifest in that order, and a `.codex-plugin/plugin.json` beside an Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which `ap` reads together, is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
 // spec(PLUGIN): A root `plugin.json` that is a symlink counts as one with either `$schema`, because `ap` can't see which it has.
 #[test]
 fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
@@ -14617,7 +14617,7 @@ fn remote_mcp_denied_by_network_gets_a_build_warning() {
 
 // spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.
 // spec(MCP): Neither does a server on the guest's own loopback.
-// spec(PLUGIN): A component that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
     let scratch = Scratch::new("mcp-network-exempt");
@@ -14693,7 +14693,7 @@ fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
 }
 
 // spec(SECRET): A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as `${NAME}`, gets a build warning that names the server, the header, and the secret when the server's host isn't one of the secret's bound hosts, or when the header isn't on the adapter's allowlist, because the server would get the placeholder.
-// spec(PLUGIN): A component that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() {
     let scratch = Scratch::new("mcp-secret-headers");
@@ -15160,7 +15160,8 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     }
 }
 
-// spec(PLUGIN): A component that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(MCP): A `${VAR}` without a default, in a server's configuration, gets a build warning that names the server and the variable, unless an `ENV` key, a `SECRET`, or a `SEAL` names it, or [Guest environment](#guest-environment) lists it for this agent.
 #[test]
 fn unregistered_mcp_server_gets_no_unbound_variable_warning_and_codex_keeps_both() {
     let scratch = Scratch::new("mcp-unbound-codex");
@@ -15891,7 +15892,7 @@ fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() 
     assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
 }
 
-// spec(PLUGIN): A component that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn skipped_components_such_as_commands_under_codex_get_no_mcp_tool_warnings() {
     let scratch = Scratch::new("mcp-tool-skipped");

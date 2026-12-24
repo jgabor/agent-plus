@@ -840,7 +840,7 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     }
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn an_agentfile_cannot_move_codex_home() {

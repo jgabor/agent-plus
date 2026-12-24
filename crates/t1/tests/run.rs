@@ -664,7 +664,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
     assert_eq!(seen(&report, "CLAUDE_CODE_EFFORT_LEVEL"), "max", "{report}");
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {

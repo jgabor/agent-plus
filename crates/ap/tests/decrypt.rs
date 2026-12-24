@@ -2436,7 +2436,7 @@ fn sent_to(guest: &mut Guest, target: &str, headers: &str) -> Result<String, Str
 // spec(SECRET): on TLS connections to the secret's bound hosts
 // spec(SECRET): in request headers on the adapter's allowlist (for example, `Authorization` and `x-api-key`), never in query strings or bodies
 // spec(SECRET): In an `Authorization: Basic` header, which git sends over HTTPS, the proxy decodes the credentials, replaces the placeholder in them, and encodes them again.
-// spec(SECRET): Injection requires decrypting TLS to the bound hosts (see [Enforcement](#network)).
+// spec(NETWORK): on a hidden secret's bound hosts and on the hosts of `AUTH key`, to inject the value
 // spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
 #[test]
 fn a_bound_host_gets_the_value_in_the_allowed_headers_alone() {

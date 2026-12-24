@@ -150,7 +150,8 @@ fn a_build_without_compression_uses_level_3() {
     scratch.assert_level(3);
 }
 
-// spec(COMPRESSION): Layers are addressed by their uncompressed content, so changing the level recompresses layers without changing what is inside them.
+// spec(COMPRESSION): `COMPRESSION` sets the zstd level for the layers this Agentfile builds.
+// spec(Build): **Store.** Layers are stored by the digest of their uncompressed content and shared across every agent in the store.
 #[test]
 fn changing_the_level_recompresses_layers_under_the_same_digests() {
     let scratch = Scratch::new("change");
@@ -179,7 +180,8 @@ fn changing_the_level_recompresses_layers_under_the_same_digests() {
     assert_eq!(files.count(), before.len() + 2);
 }
 
-// spec(COMPRESSION): Layers are addressed by their uncompressed content, so changing the level recompresses layers without changing what is inside them.
+// spec(COMPRESSION): `COMPRESSION` sets the zstd level for the layers this Agentfile builds.
+// spec(Build): **Store.** Layers are stored by the digest of their uncompressed content and shared across every agent in the store.
 #[test]
 fn changing_back_to_a_level_another_agent_recorded_recompresses_the_layer() {
     let scratch = Scratch::new("shared");

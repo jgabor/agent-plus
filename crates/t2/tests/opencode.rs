@@ -1224,7 +1224,7 @@ fn lists_servers(
     assert_eq!(names, expected, "{found:?}");
 }
 
-// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
 // spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.
@@ -1949,7 +1949,7 @@ fn stop(scratch: &Scratch, name: &str) {
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
 }
 
-// spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
+// spec(AUTH): | `login` | Through its own login flow, inside the agent, with your subscription, such as Claude Max or ChatGPT Pro, or your account. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
 // spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.

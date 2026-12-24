@@ -1103,7 +1103,7 @@ fn mcp_tool_call(server: &str, tool: &str) -> String {
     )
 }
 
-// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
 // spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 // spec(MCP): MCP servers run inside the guest, never on your host.

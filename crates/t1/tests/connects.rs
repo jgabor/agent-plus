@@ -975,7 +975,7 @@ fn a_url_rule_decides_each_https_request_to_your_host() {
 const SECRET_VALUE: &str = "real-secret-0c4e7f";
 
 // spec(SECRET): on TLS connections to the secret's bound hosts
-// spec(SECRET): Injection requires decrypting TLS to the bound hosts (see [Enforcement](#network)).
+// spec(NETWORK): on a hidden secret's bound hosts and on the hosts of `AUTH key`, to inject the value
 // spec(Example): The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the harness sends the placeholder, and the proxy swaps in the real token on connections to `api.githubcopilot.com`.
 #[test]
 fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone() {

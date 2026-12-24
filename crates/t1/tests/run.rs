@@ -664,7 +664,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
     assert_eq!(seen(&report, "CLAUDE_CODE_EFFORT_LEVEL"), "max", "{report}");
 }
 
-// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {
@@ -4818,8 +4818,8 @@ fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
 }
 
 // spec(MCP): `MCP` registers Model Context Protocol servers with the harness.
-// spec(MCP): A server that has to live on your host is reached over the network, as `host.ap.internal`, with a `+` rule (see [NETWORK](#network)).
-// spec(MCP): Remote servers are reached through the egress proxy, under `NETWORK`.
+// spec(NETWORK): **Your host.** Services on your host's loopback interface are reachable only as `host.ap.internal`, and only when a `+` rule names it.
+// spec(NETWORK): `NETWORK` decides which destinations the agent can reach.
 #[test]
 fn a_remote_mcp_server_on_your_host_is_reached_only_with_a_network_rule() {
     let scratch = scratch("mcp-remote");
@@ -4866,7 +4866,7 @@ fn a_remote_mcp_server_on_your_host_is_reached_only_with_a_network_rule() {
 
 // The fake harness finds a project's servers as Claude Code does. Real
 // harnesses prove each of the other places in T2.
-// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(NETWORK): `NETWORK` decides which destinations the agent can reach.
 // spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
 #[test]
 fn the_network_rules_bind_a_server_that_the_harness_finds_in_a_project() {
@@ -5779,8 +5779,8 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
     report
 }
 
-// spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
-// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH): | `login` | Through its own login flow, inside the agent, with your subscription, such as Claude Max or ChatGPT Pro, or your account. The sign-in is kept between runs | The harness's credential file |
+// spec(AUTH): With **`AUTH login`**, `ap` never reads, parses, or sends the credentials that the harness's login flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 // spec(AUTH under Claude Code): With `AUTH login` under Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
 // spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
@@ -5789,7 +5789,6 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 // spec(Guest environment under Claude Code): | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
-// spec(AUTH): **`AUTH login`** signs in to your subscription (for example, Claude Max or ChatGPT Pro) or account through the harness's own flow.
 #[test]
 fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     let scratch = scratch("login-claude");
@@ -5854,7 +5853,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
 }
 
 // spec(PROMPT): An empty prompt clears `PROMPT` for that run.
-// spec(AUTH): **`AUTH login`** signs in to your subscription (for example, Claude Max or ChatGPT Pro) or account through the harness's own flow.
+// spec(AUTH): | `login` | Through its own login flow, inside the agent, with your subscription, such as Claude Max or ChatGPT Pro, or your account. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH): Sign an agent with a `PROMPT` in with `ap run <agent> -p ""`.
 #[test]
 fn an_empty_prompt_opens_an_agent_with_a_prompt_to_sign_it_in() {
@@ -6507,7 +6506,7 @@ fn fake_antigravity(more: &str) -> String {
 }
 
 // spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
-// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH): With **`AUTH login`**, `ap` never reads, parses, or sends the credentials that the harness's login flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 // spec(AUTH under Antigravity): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
 // spec(PERSIST across harnesses): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
@@ -6875,7 +6874,7 @@ impl Opened {
 }
 
 // spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
-// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH): With **`AUTH login`**, `ap` never reads, parses, or sends the credentials that the harness's login flow creates.
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
 // spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
 // spec(MODE under OpenCode): OpenCode saves a rule in its database when you answer a request with `allow_always`.

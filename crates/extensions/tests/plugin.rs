@@ -266,7 +266,7 @@ fn reads_the_codex_examples() {
     }
 }
 
-// spec(PLUGIN): The plugin is parsed into a neutral model with these components: skills, commands, subagents, hooks, and MCP servers.
+// spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 #[test]
 fn reads_the_claude_code_example() {
     let source = Source::new(&[
@@ -641,7 +641,7 @@ fn an_antigravity_plugin_with_no_name_is_named_after_its_directory() {
     assert!(plugin.hooks.is_empty(), "{:?}", plugin.hooks);
 }
 
-// spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
 #[test]
 fn an_antigravity_plugin_whose_name_cant_be_a_folders_is_an_error() {
     for name in ["..", ".", "a/b", "a\\b", &"x".repeat(256)] {
@@ -828,7 +828,6 @@ fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
 }
 
 // spec(PLUGIN): It has no hooks, because Codex loads none from it.
-// spec(PLUGIN): `ap` reads no hooks from that key or from `hooks/hooks.json`.
 #[test]
 fn a_root_plugin_json_reads_hooks_as_codex_does() {
     let openai = |hooks: &str| {
@@ -1925,7 +1924,7 @@ fn a_plugin_with_none_of_those_parts_has_none_left_out() {
     }
 }
 
-// spec(PLUGIN): A plugin with a broken component, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file.
+// spec(PLUGIN): A broken component of a plugin or of an [`MCP`](#mcp) source, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
 #[test]
 fn a_broken_component_fails_the_whole_plugin_and_names_its_file() {
     // Each beside a sound component of its kind.
@@ -1964,7 +1963,7 @@ fn a_broken_component_fails_the_whole_plugin_and_names_its_file() {
     }
 }
 
-// spec(PLUGIN): A manifest, a hooks file, or an MCP file with a key twice in any one object is an error that names the key.
+// spec(PLUGIN): A manifest, a hooks file, or an MCP file, a plugin's or an `MCP` source's, with a key twice in any one object, even one that `ap` doesn't read, is an error that names the file and the key.
 #[test]
 fn a_key_twice_in_any_object_is_an_error_that_names_it() {
     let group = r#"{"Stop": [{"matcher": "a", "matcher": "b", "hooks": []}]}"#;

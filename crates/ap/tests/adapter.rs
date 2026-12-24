@@ -840,7 +840,7 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     }
 }
 
-// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn an_agentfile_cannot_move_codex_home() {
@@ -873,7 +873,7 @@ fn one_harness_may_use_what_the_other_keeps() {
     assert_eq!(reserved_errors("codex", claude).len(), 4);
 }
 
-// spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
+// spec(ENV): An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`, or the one that [`AUTH key`](#auth) takes its key from, is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value that the other line hides.
 #[test]
 fn an_env_value_cannot_read_the_key_auth_key_hides() {
     for (agent, key, model) in [
@@ -1561,7 +1561,6 @@ fn no_adapter_output_limits_how_the_harness_signs_in() {
 
 // spec(ENV): A name the harness reads only to reach a model through another provider, such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it reads for sign-in, because `AUTH key` and `AUTH token` hold a credential only for the harness's own provider.
 // spec(ENV under Claude Code): Claude Code's `ANTHROPIC_CUSTOM_HEADERS` is a name the harness reads for sign-in, because an `Authorization` or `x-api-key` header in it signs Claude Code in.
-// spec(SECRET): A name the harness reads only to reach a model through another provider can be a `SECRET`, as it can be an [`ENV`](#env) key, and Claude Code's `ANTHROPIC_CUSTOM_HEADERS` can't.
 #[test]
 fn another_providers_names_are_not_claude_codes_sign_in() {
     // Claude Code 2.1.330 reads each of these to reach Foundry, Bedrock, or
@@ -2046,7 +2045,7 @@ fn listed(image: &[u8]) -> String {
     listing
 }
 
-// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format, in the harness's skills directory.
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
 // spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
@@ -2224,7 +2223,7 @@ fn installed_plugin(root: &Path, harness: agentfile::Harness) -> Vec<u8> {
     listing.into_bytes()
 }
 
-// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]

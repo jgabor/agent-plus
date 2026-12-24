@@ -56,32 +56,35 @@ impl Pool {
         }
     }
 
-    /// The first free `/16` of a private block that overlaps neither the
-    /// guest's `link` nor any block in `rules`, or `None` if every one does.
-    /// An IPv6 block meets IPv4 addresses only inside the IPv4-mapped block.
-    pub fn choose(link: (Ipv4Addr, u8), rules: &[(IpAddr, u8)]) -> Option<Pool> {
-        let taken: Vec<(Ipv4Addr, u8)> = rules
+    /// The first `/16` of a private block that overlaps neither the guest's
+    /// `link` nor any block in `allowed` or `denied`, or else the first that
+    /// overlaps only blocks in `denied`, or `None` if there is neither. An
+    /// IPv6 block meets IPv4 addresses only inside the IPv4-mapped block.
+    pub fn choose(
+        link: (Ipv4Addr, u8),
+        allowed: &[(IpAddr, u8)],
+        denied: &[(IpAddr, u8)],
+    ) -> Option<Pool> {
+        let mut never = ipv4_blocks(allowed);
+        never.push(link);
+        let denied = ipv4_blocks(denied);
+        let mut pools = BLOCKS
             .iter()
-            .filter_map(|&(network, prefix)| match network {
-                IpAddr::V4(v4) => Some((v4, prefix)),
-                IpAddr::V6(v6) if prefix >= 96 => Some((v6.to_ipv4_mapped()?, prefix - 96)),
-                IpAddr::V6(_) => None,
+            .flat_map(|&(block, length)| {
+                let block = u32::from_be_bytes(block);
+                (0..1u32 << (POOL_PREFIX - length)).map(move |at| {
+                    let network = Ipv4Addr::from_bits(block | at << (32 - POOL_PREFIX));
+                    Pool::new(network, POOL_PREFIX)
+                })
             })
-            .chain([link])
-            .collect();
-        BLOCKS.iter().find_map(|&(block, length)| {
-            let block = u32::from_be_bytes(block);
-            (0..1u32 << (POOL_PREFIX - length)).find_map(|at| {
-                let pool = Pool::new(
-                    Ipv4Addr::from_bits(block | at << (32 - POOL_PREFIX)),
-                    POOL_PREFIX,
-                );
-                let free = taken.iter().all(|&(network, prefix)| {
-                    let shorter = mask(prefix.min(pool.prefix));
-                    pool.network.to_bits() & shorter != network.to_bits() & shorter
-                });
-                free.then_some(pool)
-            })
+            .filter(|pool| !pool.overlaps_any(&never));
+        (pools.clone().find(|pool| !pool.overlaps_any(&denied))).or_else(|| pools.next())
+    }
+
+    fn overlaps_any(&self, blocks: &[(Ipv4Addr, u8)]) -> bool {
+        blocks.iter().any(|&(network, prefix)| {
+            let shorter = mask(prefix.min(self.prefix));
+            self.network.to_bits() & shorter == network.to_bits() & shorter
         })
     }
 
@@ -99,6 +102,18 @@ impl Pool {
             _ => (first + 1, last - 1),
         }
     }
+}
+
+/// The IPv4 addresses that `blocks` meet, as blocks.
+fn ipv4_blocks(blocks: &[(IpAddr, u8)]) -> Vec<(Ipv4Addr, u8)> {
+    blocks
+        .iter()
+        .filter_map(|&(network, prefix)| match network {
+            IpAddr::V4(v4) => Some((v4, prefix)),
+            IpAddr::V6(v6) if prefix >= 96 => Some((v6.to_ipv4_mapped()?, prefix - 96)),
+            IpAddr::V6(_) => None,
+        })
+        .collect()
 }
 
 fn mask(prefix: u8) -> u32 {

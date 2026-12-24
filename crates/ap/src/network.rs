@@ -238,7 +238,7 @@ pub fn main(args: &[OsString]) -> u8 {
         Ok(resolver) => resolver,
         Err(_) => {
             output::eprintln(
-                "ap: every private IPv4 block meets an IP rule, so the resolver has no pool",
+                "ap: every private IPv4 block meets a `+` IP rule, so the resolver has no pool",
             );
             return 1;
         }
@@ -393,8 +393,8 @@ fn rules(args: &[OsString]) -> Result<(Network, Vec<String>), Unready> {
 
 /// The guest's resolver, at the gateway's addresses, for the `args` that
 /// [`arguments`] made. It answers a name that the rules, the default, or a
-/// harness host could allow, from a pool that overlaps no IP rule and not
-/// the guest's link.
+/// harness host could allow, from a pool that overlaps neither a `+` IP
+/// rule nor the guest's link, and a `-` IP rule only when it has to.
 pub fn resolver(args: &[OsString]) -> Result<Resolver, Unready> {
     let (network, harness) = rules(args)?;
     resolver_for(&network, &harness, None)
@@ -407,18 +407,20 @@ fn resolver_for(
     harness: &[String],
     reporter: Option<Rc<Reporter>>,
 ) -> Result<Resolver, Unready> {
-    let blocks: Vec<_> = network
-        .rules
-        .iter()
-        .filter_map(|rule| match rule.destination {
-            Destination::Address {
-                network, prefix, ..
-            } => Some((network, prefix)),
-            _ => None,
-        })
-        .collect();
-    let pool =
-        Pool::choose((net::IPV4_GATEWAY, net::IPV4_PREFIX), &blocks).ok_or(Unready::NoPool)?;
+    let blocks = |sign| -> Vec<_> {
+        (network.rules.iter())
+            .filter(|rule| rule.sign == sign)
+            .filter_map(|rule| match rule.destination {
+                Destination::Address {
+                    network, prefix, ..
+                } => Some((network, prefix)),
+                _ => None,
+            })
+            .collect()
+    };
+    let link = (net::IPV4_GATEWAY, net::IPV4_PREFIX);
+    let pool = Pool::choose(link, &blocks(Sign::Allow), &blocks(Sign::Deny));
+    let pool = pool.ok_or(Unready::NoPool)?;
     let at = [net::IPV4_GATEWAY.into(), net::IPV6_GATEWAY.into()];
     let network = network.clone();
     let harness = harness.to_vec();
@@ -437,7 +439,7 @@ fn resolver_for(
 pub enum Unready {
     /// The arguments don't read.
     Usage,
-    /// Every private block that the pool could take meets an IP rule.
+    /// Every private block that the pool could take meets a `+` IP rule.
     NoPool,
 }
 

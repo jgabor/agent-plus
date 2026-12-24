@@ -896,12 +896,12 @@ fn every_process_in_the_vm_can_read_an_env_value() {
 #[test]
 fn what_the_network_process_says_shows_before_ap_run_s_own_message() {
     let scratch = scratch("no-pool");
-    // An IP rule that meets every private block leaves the resolver no pool.
+    // A `+` IP rule that meets every private block leaves the resolver no pool.
     scratch.build("closed", &fake("NETWORK +0.0.0.0/0\n"));
     let output = scratch.ap(&["run", "closed", "-p", PROMPT]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(FAILED), "{stderr}");
-    let said = "ap: every private IPv4 block meets an IP rule, so the resolver has no pool\n";
+    let said = "ap: every private IPv4 block meets a `+` IP rule, so the resolver has no pool\n";
     let own = "ap: can't start the network process: ";
     let at = |text| stderr.find(text).unwrap_or_else(|| panic!("{stderr}"));
     assert!(at(said) < at(own), "{stderr}");

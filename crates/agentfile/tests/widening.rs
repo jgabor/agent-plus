@@ -657,11 +657,12 @@ fn removing_a_url_rule_narrows_when_its_host_keeps_another_or_is_denied() {
 #[test]
 fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
     let broad = "NETWORK +github.com\n";
-    let gone = "NETWORK +github.com is gone, so the proxy checks less of what goes to github.com";
+    let gone = "NETWORK +github.com is gone, so the proxy checks less of what goes to github.com or its subdomains";
     for rest in [
-        // The default still allows github.com, and never decrypts it.
+        // The default still allows them all, and never decrypts them.
         "NETWORK +\nNETWORK -gist.github.com\n",
         "NETWORK +\nNETWORK -gist.github.com:443\n",
+        // github.com keeps a URL rule, but its subdomains have none.
         "NETWORK +\nNETWORK -https://github.com/x\n",
         // A `+` rule for another port doesn't cover the connections to 443.
         "NETWORK +\nNETWORK +github.com:22\nNETWORK -gist.github.com\n",
@@ -688,11 +689,43 @@ fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
         ],
         [
             [
-                "NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com"
+                "NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com or its subdomains"
             ],
             [gone],
         ]
     );
+    // Your host's name, which only a `+` rule allows, meets the IP rules for
+    // its loopback, so it can stay allowed where no other name does.
+    let yours = "NETWORK -\nNETWORK +ap.internal\nNETWORK -x.internal\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +127.0.0.1\n";
+    assert_eq!(
+        shown(&format!("{yours}NETWORK +internal\n"), yours),
+        [
+            "NETWORK +internal is gone, so the proxy checks less of what goes to internal or its subdomains"
+        ]
+    );
+}
+
+// spec(Grants): removing a host's last URL rule, when the host stays allowed
+// spec(Grants): removing a `+` rule with a narrower `-` rule under it, when a connection that the `+` rule covered stays allowed, and the proxy no longer decrypts it for a rule
+#[test]
+fn a_host_that_stays_allowed_as_the_new_harness_s_own_widens() {
+    let narrower = "NETWORK -x.codex.test\n";
+    for (gone, rest, to) in [
+        ("+https://sign-in.codex.test/x", "", "sign-in.codex.test"),
+        ("+codex.test", narrower, "codex.test or its subdomains"),
+    ] {
+        let approved = format!("NETWORK +\n{rest}NETWORK {gone}\n");
+        let now = |more: &str| {
+            let now = format!("NETWORK -\n{rest}{more}");
+            (widened_with(("claude", &approved), ("codex", &now)).iter())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let line = format!("NETWORK {gone} is gone, so the proxy checks less of what goes to {to}");
+        assert_eq!(now(""), [line]);
+        // A `-` rule denies a harness host too.
+        assert_eq!(now("NETWORK -sign-in.codex.test\n"), [""; 0], "{gone}");
+    }
 }
 
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.

@@ -272,6 +272,9 @@ fn queries_for_the_terminals_own_state_pass() {
     assert_passes(b"\x1b]11;?\x07");
     assert_passes(b"\x1b]10;?\x1b\\");
     assert_passes(b"\x1b]4;1;?\x07");
+    assert_passes(b"\x1b]701;?\x07");
+    assert_passes(b"\x1b]701;?\x1b\\");
+    assert_passes(b"\xc2\x9d701;?\x07");
 }
 
 #[test]
@@ -461,6 +464,9 @@ fn an_unfinished_sequence_is_never_written() {
         b"\x1bP$",
         b"\x1b%",
         b"\x1b%/",
+        b"\x1b]701;",
+        b"\x1b]701;?",
+        b"\x1b]701;?\x1b",
         b"\x9b2",
         b"\xc2",
         b"\xc3",
@@ -506,6 +512,16 @@ fn the_streams_together_bring_nothing_past_the_filter() {
     assert_eq!(filtered(&terminal), terminal, "{terminal:?}");
 }
 
+#[test]
+fn a_stream_cannot_make_the_others_query_a_locale() {
+    let mut stdout = Filter::default();
+    let mut stderr = Filter::default();
+    let mut terminal = stdout.push(b"\x1b]701;?");
+    terminal.extend(stderr.push(b".ISO-8859-1\x07"));
+    terminal.extend(stdout.push(b"\x07"));
+    assert_eq!(terminal, b".ISO-8859-1\x07\x1b]701;?\x07");
+}
+
 // spec(Run): A UTF-8 character that another byte cuts short becomes U+FFFD, the replacement character, which is what your terminal would show for it.
 #[test]
 fn a_character_cut_short_becomes_a_replacement_character() {
@@ -536,11 +552,13 @@ fn an_escape_before_a_character_past_ascii_is_removed() {
     assert_filters("a\x1b]52;c;aGk=\x1béb".as_bytes(), "aéb".as_bytes());
 }
 
+/// A clipboard write for a terminal that reads Latin-1, where the second byte
+/// of U+015D is the 8-bit OSC.
+const HIDDEN: &[u8] = "ŝ52;c;aGk=\x07".as_bytes();
+
 // spec(Run): Any `ESC %` sequence except `ESC % G`, which selects UTF-8, is removed, with any control characters inside it, because some of these sequences switch your terminal to an encoding in which part of a character starts a sequence.
 #[test]
 fn a_switch_out_of_utf8_is_removed() {
-    // In Latin-1, the second byte of U+015D is the 8-bit OSC.
-    let hidden = "ŝ52;c;aGk=\x07".as_bytes();
     for (switch, rest) in [
         (&b"\x1b%@"[..], &b""[..]),
         // kitty 0.32 and older drop the raw 0x85, and join what is around it.
@@ -558,13 +576,63 @@ fn a_switch_out_of_utf8_is_removed() {
         (b"\x1b]52;c;aGk=\x1b%@", b""),
         (b"\x1b]0;a\x1b%@", b"\x1b]0;a\x1b\\"),
     ] {
-        let expected = [rest, hidden].concat();
-        assert_filters(&[switch, hidden].concat(), &expected);
+        let expected = [rest, HIDDEN].concat();
+        assert_filters(&[switch, HIDDEN].concat(), &expected);
         assert_eq!(kitty_obeys(&expected), [""; 0], "{expected:?}");
     }
     assert_eq!(kitty_obeys(b"\x1b%@"), ["%@"]);
     assert_eq!(kitty_obeys(b"\x1b%\x85@"), ["%@"]);
     assert_passes(b"\x1b%G");
+}
+
+// spec(Run): Any OSC 701 is removed too, except the query `701;?` that BEL or `ESC \` ends, because the locale it sets can switch your terminal to such an encoding.
+#[test]
+fn a_locale_that_could_leave_utf8_is_removed() {
+    for (switch, rest) in [
+        (&b"\x1b]701;en_US.ISO-8859-1\x07"[..], &b""[..]),
+        (b"\x1b]701;en_US.ISO-8859-1\x1b\\", b""),
+        (b"\x9d701;en_US.ISO-8859-1\x9c", b""),
+        // No locale, which is the terminal's own default.
+        (b"\x1b]701\x07", b""),
+        (b"\x1b]701;\x07", b""),
+        // mintty takes the encoding after the dot, whatever is before it.
+        (b"\x1b]701;?.ISO-8859-1\x07", b""),
+        (b"\x1b]701;??\x07", b""),
+        (b"\x1b]701;?\n\x07", b""),
+        ("\x1b]701;?é.ISO-8859-1\x07".as_bytes(), b""),
+        // A terminal can add these to a query that has already passed.
+        (
+            "\x1b]701;?\x1bé.ISO-8859-1\x07".as_bytes(),
+            "é.ISO-8859-1\x07".as_bytes(),
+        ),
+        (b"\x1b]701;?\x1b\x85.ISO-8859-1\x07", b"\x85.ISO-8859-1\x07"),
+        (b"\x1b]701;?\x85.ISO-8859-1\x07", b"\x85.ISO-8859-1\x07"),
+        // mintty ends a string at BEL and ESC, and not at an 8-bit ST.
+        (b"\x1b]701;?\x9c.ISO-8859-1\x07", b"\x9c.ISO-8859-1\x07"),
+        (
+            b"\x1b]701;?\xc2\x9c.ISO-8859-1\x07",
+            b"\xc2\x9c.ISO-8859-1\x07",
+        ),
+        (b"\x1b]701;?\x1b[1m", b"\x1b[1m"),
+        (b"\x1b]701;?\x18", b"\x18"),
+        // 2^32 + 701, which wraps at 32 bits.
+        (b"\x1b]4294967997;C\x07", b""),
+        (b"\x1b]701\n;C\x07", b""),
+        (b"\x1b]0;a\x1b]701;C\x07", b"\x1b]0;a\x1b\\"),
+    ] {
+        assert_filters(&[switch, HIDDEN].concat(), &[rest, HIDDEN].concat());
+    }
+}
+
+#[test]
+fn a_query_for_the_locale_ends_the_string_only_at_st() {
+    let removed = b"\x1b]52;c;aGk=\x07";
+    for (query, closed) in [
+        (&b"\x1b]701;?\x1b\\"[..], &b""[..]),
+        (b"\x1b]701;?\x07", b"\x1b\\"),
+    ] {
+        assert_filters(&[query, removed].concat(), &[query, closed].concat());
+    }
 }
 
 #[test]

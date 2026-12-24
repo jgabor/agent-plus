@@ -1482,8 +1482,8 @@ fn plain_cargo(worktree: &Path, args: &[&str]) -> Output {
 /// before it compiles, lints, or runs a test, even one that is already built,
 /// and takes no place. One under `cargo xtask run` takes that run's place and
 /// no other. The same holds in a copy of the worktree whose files lost their
-/// permission to run, as `cargo mutants` makes on btrfs. Setting up the main
-/// checkout changes nothing there.
+/// permission to run, as `cargo mutants` makes on btrfs, and in a worktree
+/// inside another. Setting up the main checkout changes nothing there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
@@ -1512,14 +1512,16 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     git(&main, &["commit", "-q", "-m", "x"]);
     let worktree = main.join("target/7 x");
     git(&main, &["worktree", "add", "-q", "-b", "7-x", "target/7 x"]);
-    for checkout in [&main, &worktree] {
+    let set_up = |checkout: &Path| {
         let status = Command::new("sh")
             .arg("scripts/setup-worktree.sh")
             .current_dir(checkout)
             .status()
             .unwrap();
         assert!(status.success());
-    }
+    };
+    set_up(&main);
+    set_up(&worktree);
     assert!(!main.join(".cargo/worktree.toml").exists());
     // The fixture's own, because it can be inside a worktree that has one too.
     assert!(worktree.join(".cargo/worktree.toml").exists());
@@ -1574,4 +1576,27 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     let err = refused(&worktree, &["test", "--package", "demo"]);
     assert!(!err.contains("Compiling"), "it was built already: {err}");
     assert_eq!(takes(), 2);
+
+    let nested = worktree.join("target/8 x");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "8-x",
+            "target/7 x/target/8 x",
+        ],
+    );
+    set_up(&nested);
+    let output = plain_cargo(
+        &nested,
+        &["xtask", "run", "cargo", "test", "--package", "demo"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(takes(), 3);
+    let err = refused(&nested, &["test", "--package", "demo"]);
+    assert!(!err.contains("Compiling"), "it was built already: {err}");
+    assert_eq!(takes(), 3);
 }

@@ -2569,7 +2569,7 @@ mod tests {
         execs.show(false, format!("{}\x1b7\r", "x".repeat(80)).as_bytes());
         execs.resize(Size { rows: 30, ..SIZE }).unwrap();
         let mut terminal = avt::Terminal::new(SIZE.columns.into(), 30).unwrap();
-        terminal.feed(&String::from_utf8(execs.drawn()).unwrap());
+        terminal.feed(String::from_utf8(execs.drawn()).unwrap());
         terminal.feed("\x1b8wrapped");
         let second = terminal.screen().visible_rows().nth(1).unwrap().text();
         assert_eq!(second.trim_end(), "wrapped");

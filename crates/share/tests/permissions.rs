@@ -250,6 +250,32 @@ fn check_casefold_shares(mount: &Path) {
     assert_eq!(guest.create(1, ".\u{200b}env".as_bytes(), 0), Err(EACCES));
     drop(guest);
 
+    // A rule for a path that isn't there covers each spelling the filesystem
+    // would open it by: composed or decomposed, with its marks in any order,
+    // and folded in full.
+    for (rule, spelling) in [
+        ("caf\u{00e9}", "cafe\u{0301}"),
+        ("cafe\u{0301}", "CAF\u{00c9}"),
+        ("a\u{0323}\u{0307}", "a\u{0307}\u{0323}"),
+        ("\u{d55c}", "\u{1112}\u{1161}\u{11ab}"),
+        ("\u{00b5}s", "\u{03bc}s"),
+        ("\u{0149}", "\u{02bc}N"),
+        ("\u{1fb3}", "\u{0391}\u{0399}"),
+    ] {
+        fs::write(empty.join(rule), "").unwrap();
+        assert!(empty.join(spelling).exists(), "{spelling:?} isn't {rule:?}");
+        fs::remove_file(empty.join(rule)).unwrap();
+        fs::write(empty.join("other"), "").unwrap();
+        let mut guest = ruled(direct(&empty, Mode::ReadWrite), &[("-write:3", rule)]);
+        let name = spelling.as_bytes();
+        assert_eq!(guest.create(1, name, 0), Err(EACCES), "{spelling:?}");
+        assert_eq!(guest.symlink(1, name, b"x"), Err(EACCES), "{spelling:?}");
+        let renamed = guest.rename(1, b"other", 1, name, 0);
+        assert_eq!(renamed, EACCES, "{spelling:?}");
+        drop(guest);
+        assert!(!empty.join(rule).exists(), "{spelling:?}");
+    }
+
     // A case-insensitive subdirectory inside a case-sensitive root, including
     // beneath an execute-only (0o111) intermediate directory.
     let mixed = mount.join("mixed");

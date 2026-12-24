@@ -492,6 +492,8 @@ mod tests {
             (b"Lib./X", b"lib/x/"),
             ("li\u{200c}b/X.\u{200c}".as_bytes(), b"lib/x/"),
             (b"\xffX/A.b.", b"\xffx/a.b/"),
+            ("Caf\u{e9}".as_bytes(), "cafe\u{301}/".as_bytes()),
+            ("\u{b5}/\u{149}".as_bytes(), "\u{3bc}/\u{2bc}n/".as_bytes()),
         ] {
             assert_eq!(fold_dir(path), folded, "{path:?}");
         }

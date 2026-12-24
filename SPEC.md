@@ -5061,10 +5061,10 @@ ends then, with status 1.
   that starts with `../` and names a file or a folder of the plugin, or goes
   through a symlink in it, becomes its path in the guest. Such a path holds only
   letters, digits, and `/._-+@%~`, so in `../../scripts/*.sh`, it is
-  `../../scripts/`. A path of only `..` parts, such as `../..`, stays as written,
-  because it can be about your project instead. Any other relative path stays as
-  written, and so does each one in a skill's other files, in a command, and in a
-  subagent. Nothing else in a skill's folder changes.
+  `../../scripts/`. A path of only `..` parts, such as `../..`, stays as
+  written, because it can be about your project instead. Any other relative path
+  stays as written, and so does each one in a skill's other files, in a command,
+  and in a subagent. Nothing else in a skill's folder changes.
 - Under OpenCode, every hook is a component with no equivalent, because
   OpenCode runs no hooks of this kind.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with

@@ -52,8 +52,8 @@ For an interactive run:
 - When `ap attach` ends, your terminal leaves the alternate screen, shows
   its cursor, and turns off mouse and focus reports, bracketed paste, and
   the application cursor keys and keypad. It also turns off the
-  harness's keyboard protocol, and goes back to its default colors, scroll
-  region, and cursor shape.
+  harness's keyboard protocol, and resets the text's color and style, the
+  scroll region, and the cursor's shape.
 
 Ending `ap attach` in any way, such as by closing its terminal, leaves the
 run running.

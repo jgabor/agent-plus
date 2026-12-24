@@ -1427,8 +1427,8 @@ fn modes(shown: &str) -> (BTreeSet<u16>, bool) {
 }
 
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal leaves the alternate screen, shows its cursor, and turns off mouse and focus reports, bracketed paste, and the application cursor keys and keypad.
-// spec(ap attach): It also turns off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on autowrap, and goes back to its default colors, text style, character sets, scroll region, and cursor shape.
-// spec(ap attach): This moves its cursor only if origin mode was on, and then to its last row.
+// spec(ap attach): It also turns off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on autowrap, and resets the text's color and style, the character sets, the scroll region, and the cursor's shape.
+// spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 #[test]
 fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     let scratch = scratch("attach-modes");
@@ -1486,8 +1486,8 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     let mut terminal = vt100::Parser::default();
     terminal.process(shown.as_bytes());
     assert_eq!(terminal.screen().cursor_position(), (23, 0), "{shown:?}");
-    assert!(!shown.contains("\x1b[?1049l"), "{shown:?}");
     let (_, after) = shown.rsplit_once("half a title").unwrap();
+    assert!(!after.contains("\x1b[?1049l"), "{shown:?}");
     assert!(after.trim_start().starts_with("\x1b\\"), "{shown:?}");
 
     run.type_line("exit");

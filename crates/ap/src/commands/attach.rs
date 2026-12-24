@@ -54,7 +54,8 @@ const END_STRING: &[u8] = b"\x1b\\";
 
 /// Turns off the kitty keyboard protocol, by taking off its stack more than
 /// any harness puts there, and modifyOtherKeys. The normal and the alternate
-/// screen each have a stack, so this is written on both.
+/// screen each have a stack, so this is written on the screen that the
+/// harness is on, and on the normal one.
 const KEYBOARD_OFF: &[u8] = b"\x1b[<9999u\x1b[>4m";
 
 /// Leaves the alternate screen. On the normal screen, it would move the
@@ -263,7 +264,7 @@ fn put_back(drawn: Option<&Drawn>) {
     }
     terminal.process(&back);
     back.extend([MODES_OFF, KEYBOARD_OFF, REGION_OFF].concat());
-    if in_origin_mode(terminal) {
+    if has_origin_mode(terminal) {
         back.extend(ORIGIN_OFF);
     }
     back.extend(DRAWING_OFF);
@@ -274,9 +275,13 @@ fn put_back(drawn: Option<&Drawn>) {
 
 /// Whether origin mode is on in `terminal`, which `vt100` follows and doesn't
 /// say. The top left is then the scroll region's, here the second row.
-fn in_origin_mode(mut terminal: vt100::Parser) -> bool {
-    terminal.process(b"\x1b[2r\x1b[H");
-    terminal.screen().cursor_position().0 == 1
+/// `vt100` keeps the mode for each screen, and some terminals, such as tmux,
+/// for both at once, so this looks at the normal screen and then the other.
+fn has_origin_mode(mut terminal: vt100::Parser) -> bool {
+    ["", "\x1b[?47h"].iter().any(|enter| {
+        terminal.process(format!("{enter}\x1b[2r\x1b[H").as_bytes());
+        terminal.screen().cursor_position().0 == 1
+    })
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and

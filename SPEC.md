@@ -1184,9 +1184,10 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   alternate screen, shows its cursor, and turns off mouse and focus reports,
   bracketed paste, and the application cursor keys and keypad. It also turns
   off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on
-  autowrap, and goes back to its default colors, text style, character sets,
-  scroll region, and cursor shape. This moves its cursor only if origin mode
-  was on, and then to its last row.
+  autowrap, and resets the text's color and style, the character sets, the
+  scroll region, and the cursor's shape. This leaves its cursor in place,
+  except that it can move to the last row if the harness turned on origin
+  mode.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever
   the size of yours.
 - Only `ap run`'s terminal asks you about a URL that the guest asks to

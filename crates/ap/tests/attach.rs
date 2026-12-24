@@ -192,6 +192,7 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 
 /// All that `ap attach` adds to what a harness has drawn, when it leaves the
 /// run. `t1` checks it against a harness in a VM.
+// spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
@@ -204,13 +205,17 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let alternate = format!("\x1b[?1049h{title}");
     let region = "\x1b[5;10r\x1b[3;3Htext";
     let origin = format!("\x1b[?6h{region}");
+    // tmux still has origin mode on once the harness has left this screen.
+    let left_origin = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{region}");
     // What it adds to leave the alternate screen and origin mode, and where
-    // the cursor is then: where the harness left it, unless either was on.
+    // the cursor is then: where the harness left it on the normal screen,
+    // unless the harness turned on origin mode and is on that screen.
     for (drawn, leaves, homes, cursor) in [
         (title, "", "", (4, 6)),
         (&alternate, "\x1b[?6l\x1b[?1049l", "", (0, 0)),
         (region, "", "", (2, 6)),
         (&origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
+        (&left_origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
     ] {
         let back = format!(
             "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\

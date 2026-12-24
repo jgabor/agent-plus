@@ -651,7 +651,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
 
         match key("commands") {
-            None => self.commands_in("commands", &mut self.markdown())?,
+            None => self.commands_in("commands", &mut self.markdown_files())?,
             Some(Value::Object(entries)) => {
                 for (name, entry) in entries {
                     let Some(mut command) = self.command(name, entry).map_err(at)? else {
@@ -667,7 +667,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
             Some(value) => {
                 let what = "a path, a list of paths, or an object";
-                let mut markdown = self.markdown();
+                let mut markdown = self.markdown_files();
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
@@ -685,7 +685,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
         match key("agents") {
             None => {
-                for (folders, file) in take(&mut self.markdown(), "agents") {
+                for (folders, file) in take(&mut self.markdown_files(), "agents") {
                     self.agent(&file, &folders)?;
                 }
             }
@@ -1331,7 +1331,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// The Markdown files, to [`take`] those in a folder from.
-    fn markdown(&self) -> BTreeSet<&'a str> {
+    fn markdown_files(&self) -> BTreeSet<&'a str> {
         let files = self.files.iter().copied();
         files.filter(|path| path.ends_with(".md")).collect()
     }

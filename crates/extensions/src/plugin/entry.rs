@@ -206,7 +206,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut all = match (has, key) {
             (Some(has), _) => list(has)?,
             (None, "agents") => {
-                let agents = take(&mut self.markdown(), "agents");
+                let agents = take(&mut self.markdown_files(), "agents");
                 if agents.iter().any(|(folders, _)| !folders.is_empty()) {
                     return Err(Problem::Folders);
                 }
@@ -257,7 +257,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         // Each command's file, with its name if a folder gives it.
         let mut files = Vec::new();
         let mut in_folders = Vec::new();
-        let mut markdown = self.markdown();
+        let mut markdown = self.markdown_files();
         for value in [has, &added] {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {

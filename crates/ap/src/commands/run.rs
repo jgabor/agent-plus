@@ -3644,8 +3644,8 @@ fn rank(path: &Path) -> usize {
 /// through one at the path it leads to. So a `-write` rule also covers what
 /// [`beneath_leads_to`] finds beneath each of its paths, ranked by the names
 /// of that path, and not by those of what it finds. A `+write` rule for a
-/// path longer than that opens what it covers, and the symlinks there, which
-/// the agent can change, add nothing. A `-read` rule needs none of this,
+/// path longer than that opens what it covers, and this looks for no symlink
+/// there, because the agent could have made it. A `-read` rule needs none of this,
 /// because the guest can't read a symlink it covers.
 ///
 /// A rule that covers no mount from any of `directories` is an error that
@@ -3657,12 +3657,20 @@ pub(super) fn place_rules(
 ) -> Result<Vec<Vec<share::Rule>>, Vec<agentfile::Error>> {
     let mut placed = vec![Vec::new(); mounts.len()];
     let mut errors = Vec::new();
+    let mut targets = Targets::new();
     let opened: Vec<PathBuf> = (rules.iter())
         .filter(|rule| rule.allow && rule.access == agentfile::Access::Write)
         .flat_map(|rule| (directories.iter()).map(|directory| rule_path(rule, directory)))
         .collect();
     for rule in rules {
-        if let Err(error) = place_rule(rule, directories, mounts, &opened, &mut placed) {
+        if let Err(error) = place_rule(
+            rule,
+            directories,
+            mounts,
+            &opened,
+            &mut targets,
+            &mut placed,
+        ) {
             errors.push(error);
         }
     }
@@ -3792,12 +3800,14 @@ fn rule_path(rule: &Rule, directory: &str) -> PathBuf {
 }
 
 /// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
-/// `opened` holds the path of each `+write` rule.
+/// `opened` holds the path of each `+write` rule, and `targets` what the
+/// rules before it looked at.
 fn place_rule(
     rule: &Rule,
     directories: &[&str],
     mounts: &[Mount],
     opened: &[PathBuf],
+    targets: &mut Targets,
     placed: &mut [Vec<share::Rule>],
 ) -> Result<(), agentfile::Error> {
     let error = |message: String| {
@@ -3830,11 +3840,10 @@ fn place_rule(
         }
         Ok(())
     };
-    let mut targets = Targets::new();
     for path in &paths {
         let reached = match rule.allow {
             true => Vec::new(),
-            false => leads_to(path, mounts, &mut targets),
+            false => leads_to(path, mounts, targets),
         };
         for path in std::iter::once(path).chain(&reached) {
             let ranked = rank(path);
@@ -3846,7 +3855,7 @@ fn place_rule(
                 (opened.iter()).any(|opened| rank(opened) > ranked && at.starts_with(opened))
             };
             let beneath =
-                beneath_leads_to(path, mounts, &mut targets, opened).map_err(|(at, cause)| {
+                beneath_leads_to(path, mounts, targets, opened).map_err(|(at, cause)| {
                     let at = at.display();
                     error(format!("can't list `{at}` to look for symlinks: {cause}"))
                 })?;
@@ -5398,10 +5407,10 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    // spec(PERMISSIONS): A `-write` rule also covers what each symlink beneath its path leads to, in the same way, and so on beneath that.
+    // spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
     // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
-    // spec(PERMISSIONS): The rule is no more specific there than at the path above the symlink, so a `+write` rule for a longer path wins.
-    // spec(PERMISSIONS): A symlink that a `+write` rule lets the agent change adds nothing.
+    // spec(PERMISSIONS): There, the rule is only as specific as its own path, or as what that path leads to, so a `+write` rule for a longer path wins.
+    // spec(PERMISSIONS): `ap` doesn't look for symlinks in what such a `+write` rule covers, because the agent could have made them.
     #[test]
     fn a_run_s_write_rule_also_covers_what_the_symlinks_beneath_its_path_lead_to() {
         let root = std::env::temp_dir().join(format!("ap-run-beneath-{}", std::process::id()));
@@ -5437,6 +5446,9 @@ mod tests {
             ("../../secret", "docs/drafts/out"),
             ("../opened/api", "docs/opened"),
             ("../../secret", "opened/api/out"),
+            // Through a symlink there, on the way to somewhere else.
+            ("../opened/api/on", "docs/chain"),
+            ("../../beyond", "opened/api/on"),
             // Where the guest sees another mount.
             ("../secret", "shadowed/file"),
             // Beneath what the rule's own path leads to.
@@ -5471,6 +5483,7 @@ mod tests {
                 pairs(&[
                     ("-write:4", "docs"),
                     ("-write:4", "generated/api"),
+                    ("-write:4", "beyond"),
                     ("-write:4", "hop/file"),
                     ("-write:4", "real/file"),
                     ("+write:5", "docs/drafts"),

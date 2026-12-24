@@ -485,7 +485,7 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
 // spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
 // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
-// spec(PERMISSIONS): A `-write` rule also covers what each symlink beneath its path leads to, in the same way, and so on beneath that.
+// spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
 // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
 // spec(PERMISSIONS): Use `~/` or `/` for anything else.
 // spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |

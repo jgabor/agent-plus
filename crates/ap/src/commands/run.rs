@@ -125,7 +125,7 @@
 //! that doesn't carry its placeholder. A token is visible. `AUTH login`
 //! reads nothing, and keeps the sign-in as above.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
@@ -3495,6 +3495,11 @@ fn symlink_at(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
     paths::symlink_beneath(mounts[index].host?, rest)
 }
 
+/// What [`symlink_at`] found at each guest path it looked at, so that the
+/// thousands of symlinks a directory can hold look at the way to each other
+/// once.
+type Targets = HashMap<PathBuf, Option<PathBuf>>;
+
 /// The guest path that `left` names beneath `path`, if `left` holds only
 /// names. A `..` in it goes up from where `path` leads, which isn't known
 /// until the guest's kernel follows it.
@@ -3518,7 +3523,7 @@ fn through(path: &Path, left: &Path) -> Option<PathBuf> {
 /// entry or a file, because the agent could make it a directory. A path
 /// leads nowhere past [`MOST_SYMLINKS`], so then it leads only to the path
 /// after each symlink on the way.
-fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
+fn leads_to(path: &Path, mounts: &[Mount], targets: &mut Targets) -> Vec<PathBuf> {
     let mut reached: Vec<PathBuf> = Vec::new();
     let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
         if next != path && !reached.contains(&next) {
@@ -3540,7 +3545,10 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
             Component::CurDir | Component::Prefix(_) => {}
         }
         left = names.as_path().to_owned();
-        let Some(target) = symlink_at(&real, mounts) else {
+        if !targets.contains_key(&real) {
+            targets.insert(real.clone(), symlink_at(&real, mounts));
+        }
+        let Some(target) = &targets[&real] else {
             continue;
         };
         // The guest's kernel can reach this path, whether or not it can
@@ -3561,6 +3569,64 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     reached
 }
 
+/// The guest paths that the symlinks beneath the guest path `path` lead to,
+/// as [`leads_to`] finds them, and the symlinks beneath those paths in turn,
+/// without what an earlier one or `path` covers. It leaves out what `opened`
+/// holds for: a symlink there, and a path there that one leads to. An error
+/// names the directory it couldn't list.
+fn beneath_leads_to(
+    path: &Path,
+    mounts: &[Mount],
+    targets: &mut Targets,
+    opened: impl Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let mut reached: Vec<PathBuf> = Vec::new();
+    // `path` and each path in `reached`: what is or will be looked through.
+    let mut known = HashSet::from([path.to_owned()]);
+    let mut next = Some(path.to_owned());
+    let mut looked = 0;
+    while let Some(from) = next {
+        for (index, rest) in covering(&from, mounts) {
+            let Some(host) = mounts[index].host else {
+                continue;
+            };
+            let guest = |rest: &Path| Path::new(mounts[index].path).join(rest);
+            let root = guest(rest);
+            // A share beneath `from` can be one that is looked through on
+            // its own.
+            if root != from && (known.contains(&root) || opened(&root)) {
+                continue;
+            }
+            let looks_at = |rest: &Path, directory: bool| {
+                let at = guest(rest);
+                // The guest sees another mount in place of what is there.
+                let hidden = (mounts.iter()).any(|mount| Path::new(mount.path) == at);
+                !(hidden || opened(&at) || directory && known.contains(&at))
+            };
+            let symlinks = paths::symlinks_beneath(host, rest, looks_at)
+                .map_err(|(rest, error)| (guest(&rest), error))?;
+            for symlink in symlinks {
+                for to in leads_to(&guest(&symlink), mounts, targets) {
+                    if !to.ancestors().any(|above| known.contains(above)) && !opened(&to) {
+                        known.insert(to.clone());
+                        reached.push(to);
+                    }
+                }
+            }
+        }
+        next = reached.get(looked).cloned();
+        looked += 1;
+    }
+    Ok(reached)
+}
+
+/// How many names the guest path `path` has, which ranks a rule for it.
+fn rank(path: &Path) -> usize {
+    (path.components())
+        .filter(|name| matches!(name, Component::Normal(_)))
+        .count()
+}
+
 /// Gives each mount the `PERMISSIONS` rules that cover any of it, in mount
 /// order, by SPEC.md's PERMISSIONS. A rule's guest path resolves against
 /// each of `directories`, unless it starts with `/` or `~`: the run's
@@ -3574,6 +3640,14 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
 /// and persisted state holds none of your files, so it covers no mount. A
 /// `+` rule follows no symlink, because the agent may have made it.
 ///
+/// The guest resolves a symlink itself, so the server of a share sees a write
+/// through one at the path it leads to. So a `-write` rule also covers what
+/// [`beneath_leads_to`] finds beneath each of its paths, ranked by the names
+/// of that path, and not by those of what it finds. A `+write` rule for a
+/// path longer than that opens what it covers, and this looks for no symlink
+/// there, because the agent could have made it. A `-read` rule needs none of
+/// this, because the guest can't read a symlink it covers.
+///
 /// A rule that covers no mount from any of `directories` is an error that
 /// names its path from the first. Every error is returned, in rule order.
 pub(super) fn place_rules(
@@ -3583,8 +3657,20 @@ pub(super) fn place_rules(
 ) -> Result<Vec<Vec<share::Rule>>, Vec<agentfile::Error>> {
     let mut placed = vec![Vec::new(); mounts.len()];
     let mut errors = Vec::new();
+    let mut targets = Targets::new();
+    let opened: Vec<PathBuf> = (rules.iter())
+        .filter(|rule| rule.allow && rule.access == agentfile::Access::Write)
+        .flat_map(|rule| (directories.iter()).map(|directory| rule_path(rule, directory)))
+        .collect();
     for rule in rules {
-        if let Err(error) = place_rule(rule, directories, mounts, &mut placed) {
+        if let Err(error) = place_rule(
+            rule,
+            directories,
+            mounts,
+            &opened,
+            &mut targets,
+            &mut placed,
+        ) {
             errors.push(error);
         }
     }
@@ -3714,10 +3800,14 @@ fn rule_path(rule: &Rule, directory: &str) -> PathBuf {
 }
 
 /// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
+/// `opened` holds the path of each `+write` rule, and `targets` what the
+/// rules before it looked at.
 fn place_rule(
     rule: &Rule,
     directories: &[&str],
     mounts: &[Mount],
+    opened: &[PathBuf],
+    targets: &mut Targets,
     placed: &mut [Vec<share::Rule>],
 ) -> Result<(), agentfile::Error> {
     let error = |message: String| {
@@ -3736,23 +3826,41 @@ fn place_rule(
             paths[0].display()
         )));
     }
-    let nul = |_| error("its path holds a NUL".to_owned());
+    let write = rule.access == agentfile::Access::Write;
+    let mut place = |path: &Path, rank: usize| {
+        for (index, rest) in covering(path, mounts) {
+            let rest = CString::new(rest.as_os_str().as_bytes())
+                .map_err(|_| error("its path holds a NUL".to_owned()))?;
+            placed[index].push(share::Rule {
+                allow: rule.allow,
+                write,
+                rank,
+                path: rest,
+            });
+        }
+        Ok(())
+    };
     for path in &paths {
         let reached = match rule.allow {
             true => Vec::new(),
-            false => leads_to(path, mounts),
+            false => leads_to(path, mounts, targets),
         };
         for path in std::iter::once(path).chain(&reached) {
-            let rank = (path.components())
-                .filter(|name| matches!(name, Component::Normal(_)))
-                .count();
-            for (index, rest) in covering(path, mounts) {
-                placed[index].push(share::Rule {
-                    allow: rule.allow,
-                    write: rule.access == agentfile::Access::Write,
-                    rank,
-                    path: CString::new(rest.as_os_str().as_bytes()).map_err(nul)?,
-                });
+            let ranked = rank(path);
+            place(path, ranked)?;
+            if rule.allow || !write {
+                continue;
+            }
+            let opened = |at: &Path| {
+                (opened.iter()).any(|opened| rank(opened) > ranked && at.starts_with(opened))
+            };
+            let beneath =
+                beneath_leads_to(path, mounts, targets, opened).map_err(|(at, cause)| {
+                    let at = at.display();
+                    error(format!("can't list `{at}` to look for symlinks: {cause}"))
+                })?;
+            for path in &beneath {
+                place(path, ranked)?;
             }
         }
     }
@@ -3764,6 +3872,7 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::rc::Rc;
 
@@ -5296,6 +5405,157 @@ mod tests {
         assert_eq!(placed[0], pairs(&[("-read:5", "sessions/a")]));
         assert_eq!(placed[2], pairs(&[("-read:5", "a")]));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
+    // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
+    // spec(PERMISSIONS): There, the rule is only as specific as its own path, or as what that path leads to, so a `+write` rule for a longer path wins.
+    // spec(PERMISSIONS): `ap` doesn't look for symlinks in what such a `+write` rule covers, because the agent could have made them.
+    #[test]
+    fn a_run_s_write_rule_also_covers_what_the_symlinks_beneath_its_path_lead_to() {
+        let root = std::env::temp_dir().join(format!("ap-run-beneath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (work, lib) = (root.join("work"), root.join("lib"));
+        for dir in [
+            "docs/deep/er",
+            "docs/drafts",
+            "generated/api",
+            "opened/api",
+            "real/docs",
+            "shadowed",
+            "up",
+        ] {
+            fs::create_dir_all(work.join(dir)).unwrap();
+        }
+        fs::create_dir_all(lib.join("v2")).unwrap();
+        for (target, link) in [
+            // To a directory, and from beneath it into another share, whose
+            // own symlink leads back.
+            ("../generated/api", "docs/api"),
+            ("../../../lib/v2", "generated/api/v2"),
+            ("/home/agent/work/docs", "v2/back"),
+            // Deeper down, by way of another symlink, to a missing file.
+            ("../../../hop/file", "docs/deep/er/link"),
+            ("real", "hop"),
+            // To what the rule covers already, out of every share, and
+            // around a loop.
+            ("deep", "docs/inside"),
+            ("/etc", "docs/system"),
+            ("loop", "docs/loop"),
+            // From and to what a longer `+write` rule opens.
+            ("../../secret", "docs/drafts/out"),
+            ("../opened/api", "docs/opened"),
+            ("../../secret", "opened/api/out"),
+            // Through a symlink there, on the way to somewhere else.
+            ("../opened/api/on", "docs/chain"),
+            ("../../beyond", "opened/api/on"),
+            // Where the guest sees another mount.
+            ("../secret", "shadowed/file"),
+            // Beneath what the rule's own path leads to.
+            ("real/docs", "alias"),
+            ("../../secret", "real/docs/out"),
+            // To a directory above the rule's path.
+            ("..", "up/root"),
+        ] {
+            let share = match link.starts_with("v2/") {
+                true => &lib,
+                false => &work,
+            };
+            std::os::unix::fs::symlink(target, share.join(link)).unwrap();
+        }
+        let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
+        let mounts = [
+            Mount {
+                host: Some(&work),
+                ..mount("/home/agent/work", true)
+            },
+            Mount {
+                host: Some(&lib),
+                ..mount("/home/agent/lib", true)
+            },
+            mount("/home/agent/work/shadowed/file", false),
+        ];
+        let placed_in = |rules: &[&str]| placed(rules, &["/home/agent/work"], &mounts).unwrap();
+        // Each has the rank of the rule's own path.
+        assert_eq!(
+            placed_in(&["-write:docs", "+write:docs/drafts", "+write:opened/api"]),
+            [
+                pairs(&[
+                    ("-write:4", "docs"),
+                    ("-write:4", "generated/api"),
+                    ("-write:4", "beyond"),
+                    ("-write:4", "hop/file"),
+                    ("-write:4", "real/file"),
+                    ("+write:5", "docs/drafts"),
+                    ("+write:5", "opened/api"),
+                ]),
+                pairs(&[("-write:4", "v2")]),
+                Vec::new(),
+            ]
+        );
+        // A `+` rule no longer than the rule's path opens nothing.
+        let tied = placed_in(&["-write:docs/drafts", "+write:docs/drafts", "+write:docs"]);
+        assert_eq!(
+            tied[0],
+            pairs(&[
+                ("-write:5", "docs/drafts"),
+                ("-write:5", "secret"),
+                ("+write:5", "docs/drafts"),
+                ("+write:4", "docs"),
+            ])
+        );
+        let alias = [
+            ("-write:4", "alias"),
+            ("-write:5", "real/docs"),
+            ("-write:5", "secret"),
+        ];
+        assert_eq!(placed_in(&["-write:alias"])[0], pairs(&alias));
+        assert_eq!(
+            placed_in(&["-write:shadowed"]),
+            [
+                pairs(&[("-write:4", "shadowed")]),
+                Vec::new(),
+                pairs(&[("-write:4", "")])
+            ]
+        );
+        // All of the first share, and so what each symlink in it leads to.
+        let up = placed_in(&["-write:up"]);
+        assert_eq!(up[0], pairs(&[("-write:4", "up"), ("-write:4", "")]));
+        assert_eq!(up[1], pairs(&[("-write:4", "v2")]));
+        // The guest can't read a symlink that a `-read` rule covers, so it
+        // can't follow one.
+        assert_eq!(placed_in(&["-read:docs"])[0], pairs(&[("-read:4", "docs")]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(PERMISSIONS): The run fails if `ap` can't list a directory that it looks for symlinks in, unless your user can't go through that directory either.
+    #[test]
+    fn a_run_fails_if_it_can_t_list_a_directory_beneath_a_write_rule_that_the_agent_can_enter() {
+        let root = std::env::temp_dir().join(format!("ap-run-unlisted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs/a")).unwrap();
+        let share = File::open(&root).unwrap();
+        let mounts = [Mount {
+            host: Some(&share),
+            ..mount("/home/agent/work", true)
+        }];
+        let with_mode = |mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join("docs/a"), mode).unwrap();
+            placed(&["-write:docs"], &["/home/agent/work"], &mounts)
+        };
+        let closed = with_mode(0o000);
+        let entered = with_mode(0o311);
+        with_mode(0o755).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(closed.unwrap(), [pairs(&[("-write:4", "docs")])]);
+        let refused = io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(
+            entered.unwrap_err(),
+            [format!(
+                "`PERMISSIONS -write:docs`: can't list `/home/agent/work/docs/a` to look for symlinks: {refused}"
+            )]
+        );
     }
 
     // spec(MODEL): When the harness reports another model than the lockfile holds, the run goes on.

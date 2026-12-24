@@ -2084,7 +2084,14 @@ fn read_link(dir: &File, name: &CStr, stat: &libc::stat) -> io::Result<Vec<u8>> 
 }
 
 /// The names in `dir`, without `.` and `..`.
-pub(crate) fn list(dir: &File) -> io::Result<Vec<std::ffi::CString>> {
+pub(crate) fn list(dir: &File) -> io::Result<Vec<CString>> {
+    Ok(entries(dir)?.into_iter().map(|(name, _)| name).collect())
+}
+
+/// The names in `dir`, without `.` and `..`, each with its kind as `readdir`
+/// gives it, such as `DT_LNK`, or `DT_UNKNOWN` where the file system doesn't
+/// say.
+pub(crate) fn entries(dir: &File) -> io::Result<Vec<(CString, u8)>> {
     let copy = copy(dir)?;
     // SAFETY: `copy` is a directory's descriptor that nothing else owns.
     let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };
@@ -2111,9 +2118,9 @@ pub(crate) fn list(dir: &File) -> io::Result<Vec<std::ffi::CString>> {
         }
         // SAFETY: `readdir` returned an entry with a NUL-terminated name,
         // valid until the next call.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let (name, kind) = unsafe { (CStr::from_ptr((*entry).d_name.as_ptr()), (*entry).d_type) };
         if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            names.push(name.to_owned());
+            names.push((name.to_owned(), kind));
         }
     };
     // SAFETY: `stream` is open, and isn't used again.

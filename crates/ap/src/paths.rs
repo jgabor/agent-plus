@@ -2,12 +2,13 @@
 //! Paths section, and opens them without following a symlink swapped in after
 //! the check. The guest side is the `agentfile` crate's.
 
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 /// Opens a directory only to walk through it.
 #[cfg(target_os = "linux")]
@@ -185,6 +186,77 @@ pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
         .filter(|len| *len < target.len())?;
     target.truncate(len);
     Some(PathBuf::from(OsString::from_vec(target)))
+}
+
+/// Each symlink beneath the directory at `path`, the names beneath `dir`, a
+/// directory that [`HostPath::open`] opened, as its own names beneath `dir`.
+/// Each directory is reached as [`open_beneath`] reaches it, and there are
+/// none where `path` isn't one. It asks `looks_at` about each symlink, and
+/// each directory, with `true`, before it goes in, and leaves out what that
+/// refuses. A directory that this process can't list is an error that names
+/// it, unless this process can't go through it either.
+pub fn symlinks_beneath(
+    dir: &File,
+    path: &Path,
+    looks_at: impl Fn(&Path, bool) -> bool,
+) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let start = match path.as_os_str().is_empty() {
+        true => dir.try_clone().map(|dir| (dir, c".".to_owned())),
+        false => parent_beneath(dir, path),
+    };
+    let (parent, name) = match start {
+        Ok(start) => start,
+        Err(error) if unreachable(&error) => return Ok(Vec::new()),
+        Err(error) => return Err((path.to_owned(), error)),
+    };
+    let mut found = Vec::new();
+    let mut left = vec![(Rc::new(parent), name, path.to_owned())];
+    while let Some((parent, name, at)) = left.pop() {
+        let entries = match open_to_list(&parent, &name) {
+            Ok(None) => continue,
+            Ok(Some(dir)) => crate::add::entries(&dir).map(|entries| (Rc::new(dir), entries)),
+            Err(error) => Err(error),
+        };
+        let (dir, entries) = entries.map_err(|error| (at.clone(), error))?;
+        for (name, kind) in entries {
+            let entry = Path::new(OsStr::from_bytes(name.to_bytes()));
+            let symlink = match kind {
+                libc::DT_LNK => true,
+                libc::DT_DIR => false,
+                libc::DT_UNKNOWN => symlink_beneath(&dir, entry).is_some(),
+                _ => continue,
+            };
+            let at = at.join(entry);
+            match looks_at(&at, !symlink) {
+                true if symlink => found.push(at),
+                true => left.push((Rc::clone(&dir), name, at)),
+                false => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `error` says that a path leads to no directory this process can
+/// go through.
+fn unreachable(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EACCES)
+    )
+}
+
+/// Opens the directory `name` in `parent` to list it, unless there is none
+/// that this process can go through.
+fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
+    let through = || open_at(&open_at(parent, name, SEARCH)?, c".", SEARCH);
+    match open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) => match through() {
+            Err(closed) if unreachable(&closed) => Ok(None),
+            _ => Err(error),
+        },
+    }
 }
 
 /// Opens `name` in `dir` with `flags`, refusing a symlink there.

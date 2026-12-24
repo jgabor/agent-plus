@@ -485,6 +485,8 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
 // spec(PERMISSIONS): A `..` after a missing entry or a file goes up from it as from a directory, because the agent could make one there.
 // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
+// spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
+// spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
 // spec(PERMISSIONS): Use `~/` or `/` for anything else.
 // spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
 #[test]
@@ -496,6 +498,8 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "project/src",
         "project/ci/github/workflows",
         "project/locked/sub",
+        "project/docs",
+        "project/generated/api",
         "notes/locked",
         "drafts/locked",
     ] {
@@ -519,9 +523,10 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     std::os::unix::fs::symlink("locked/sub", dir.join("project/out")).unwrap();
     std::os::unix::fs::symlink("missing/../protected", dir.join("project/ahead")).unwrap();
     std::os::unix::fs::symlink("file/../kept", dir.join("project/past")).unwrap();
+    std::os::unix::fs::symlink("../generated/api", dir.join("project/docs/api")).unwrap();
     scratch.build(
         "permissions",
-        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nSHARE ./drafts rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS -write:ahead\nPERMISSIONS -write:past\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:~/drafts/locked\nPERMISSIONS -write:/srv/todo.md\n"),
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nSHARE ./drafts rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS -write:ahead\nPERMISSIONS -write:past\nPERMISSIONS -write:docs\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:~/drafts/locked\nPERMISSIONS -write:/srv/todo.md\n"),
     );
     let (run, report, name) = scratch.start("permissions");
     let name = name.as_str();
@@ -541,6 +546,8 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "echo agent > .github/workflows/ci.yml",
         "echo agent > ci/github/workflows/ci.yml",
         "touch out/new",
+        "echo agent > docs/api/new.md",
+        "echo agent > generated/api/new.md",
         // Each leads nowhere until the agent makes a directory on its way.
         "mkdir missing && echo agent > ahead",
         "rm file && mkdir file && echo agent > past",
@@ -557,7 +564,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     printed(&scratch.sh(name, "cat .husky/pre-commit"), "hook\n");
     printed(&scratch.sh(name, "cat .github/workflows/ci.yml"), "ci\n");
     printed(&scratch.sh(name, "cat ahead past"), "protected\nkept\n");
-    printed(&scratch.sh(name, "touch .github/free"), "");
+    printed(&scratch.sh(name, "touch .github/free generated/free"), "");
     printed(&scratch.sh(name, "cat /srv/todo.md"), "todo\n");
     printed(&scratch.sh(name, "echo agent > src/main.rs"), "");
     printed(&scratch.sh(name, "touch /srv/notes/free ~/drafts/free"), "");
@@ -575,6 +582,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     assert!(!dir.join("project/.husky/new").exists());
     assert!(!dir.join("project/ci/github/workflows/new.yml").exists());
     assert!(!dir.join("project/locked/sub/new").exists());
+    assert!(!dir.join("project/generated/api/new.md").exists());
 }
 
 // The checks of `crates/share` ask the share server on your host itself, so

@@ -4523,7 +4523,7 @@ mod tests {
         assert_eq!(typed, [key(1), key(0)]);
     }
 
-    // spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
+    // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);

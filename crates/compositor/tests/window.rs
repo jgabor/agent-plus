@@ -501,7 +501,7 @@ fn press_keys(compositor: &Compositor, codes: &[u16]) {
     compositor.input(pressed.collect());
 }
 
-// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layout_before_it() {
     let compositor = Compositor::start("compositor-type");
@@ -549,7 +549,7 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
     compositor.stop();
 }
 
-// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
     let compositor = Compositor::start("compositor-text-input");
@@ -1199,7 +1199,7 @@ fn listing(compositor: &Compositor, id: u32) -> Option<Window> {
 // spec(OS): | `capture` | `window` | Returns the window as a PNG |
 // spec(OS): The compositor numbers windows from 1 as they open, and never reuses a number while it runs.
 // spec(OS): `capture` draws the window from its own pixels, so a window under another comes back whole.
-// spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
+// spec(OS): A window's size in both is no larger than the screen's.
 #[test]
 fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     let compositor = Compositor::start("compositor-init");

@@ -2118,12 +2118,14 @@ number or a character's code point in hexadecimal, such as `0x100002b` or
 or `Super_L` alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or
 `Super_R`.
 
-`type` is the exception, because it types any text. `type` types a line feed, a
-carriage return, and the two together as one newline each, and refuses a text
-with any other control character but a tab. A space, a tab, or a newline is
-never pressed with Shift. An X11 app that reads a text's keys late, but before
-the next input or change of layout, still gets each character of a text with at
-most 96 different characters, besides spaces, tabs, and newlines.
+`type` is the exception, because it types any text: the compositor in the guest,
+and not the virtual keyboard, types a text with a character that isn't printable
+ASCII, a newline, or a tab, or that the layout has no keys for. `type` types a
+line feed, a carriage return, and the two together as one newline each, and
+refuses a text with any other control character but a tab. A space, a tab, or a
+newline is never pressed with Shift. An X11 app that reads a text's keys late,
+but before the next input or change of layout, still gets each character of a
+text with at most 96 different characters, besides spaces, tabs, and newlines.
 
 **Settled results.** An action returns once the screen has stopped changing,
 which is when the compositor has drawn nothing new for 250 milliseconds. If the
@@ -2138,7 +2140,7 @@ The compositor adds these tools:
 | Tool | Arguments | What it does |
 |---|---|---|
 | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
-| `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
+| `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within 10 seconds |
 | `focus` | `window` | Raises the window and gives it the keyboard |
 | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
 | `close` | `window` | Asks the window to close, as its own close button would |
@@ -2152,11 +2154,12 @@ The compositor adds these tools:
 window's app ID is its class, and its title and class each end before their
 first NUL. The compositor numbers windows from 1 as they open, and never reuses
 a number while it runs. `capture` draws the window from its own pixels, so a
-window under another comes back whole. A capture holds the window's popups too,
-as far as they lie over the window. An X11 app's menu or tooltip is a popup of
-the window that the app makes it transient for, directly or through other open
-menus. When the app names no window that is open, it is a popup of each window
-that the app opened on the same connection to X.
+window under another comes back whole. A window's size in both is no larger than
+the screen's. A capture holds the window's popups too, as far as they lie over
+the window. An X11 app's menu or tooltip is a popup of the window that the app
+makes it transient for, directly or through other open menus. When the app names
+no window that is open, it is a popup of each window that the app opened on the
+same connection to X.
 
 `ui_tree` returns a JSON object for the window's element, whose fields are `id`,
 `role`, `name`, `actions`, and `children`, which holds an object of the same

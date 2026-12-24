@@ -2649,7 +2649,7 @@ mod tests {
     const STEPS: &str = "steps is a list of 1 to 32 steps, each an object with a tool's name, \
          and its arguments if it has any";
 
-    // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
+    // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within 10 seconds |
     // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
     // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
     // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |

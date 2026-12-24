@@ -439,7 +439,7 @@ fn typed(text: &str) -> String {
         .collect()
 }
 
-// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     // Each character of the Latin, Greek, and Cyrillic blocks, and some of

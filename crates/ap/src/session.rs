@@ -1757,7 +1757,7 @@ mod tests {
         );
     }
 
-    // spec(Agents calling agents): A called run is started by the `ap` process of the first run in the chain, so its `$NAME` values and secrets come from that process's environment.
+    // spec(MODEL): When the lockfile has no `MODEL` line, the `ap` that started the session adds one to `Agentfile.lock` in the directory that the agent was built from (see [Build](#build)), and says so in one line on standard error.
     #[test]
     fn called_run_started_with_chain_inherits_stderr_from_first_run() {
         let scratch = Scratch::new("called-stderr");

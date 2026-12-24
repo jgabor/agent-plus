@@ -603,7 +603,7 @@ fn listed(result: &Value) -> Vec<String> {
         .collect()
 }
 
-// spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
+// spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within 10 seconds |
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` together | Moves the window, and resizes it when given a size |
 // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
@@ -785,7 +785,8 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 // spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 // spec(OS): | `type` | `text` | Types the text |
-// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 // spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
@@ -1429,7 +1430,7 @@ await call("type", { text: "a👩‍💻" });
 console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
 "#;
 
-// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
 #[test]
 fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
     let (stdout, stderr) = browse("writer", WRITE, FIELD);

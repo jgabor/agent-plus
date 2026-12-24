@@ -4638,7 +4638,7 @@ impl Connected {
                 for uri in links(&prompt).filter(|uri| !self.links.contains(*uri)) {
                     // A link to a directory may end with `/`.
                     let path = uri.strip_suffix('/').unwrap_or(uri);
-                    assert!(inside(path, "/home/agent/work"), "{uri} in {written}");
+                    assert!(in_share(path, "/home/agent/work"), "{uri} in {written}");
                     self.rewritten += 1;
                 }
             }
@@ -4691,13 +4691,13 @@ fn on_host(
         .flatten()
         .map(|location| &location.path);
     for path in found.chain(diffs) {
-        assert!(inside(path, "/srv/work"), "{path} in {written}");
+        assert!(in_share(path, "/srv/work"), "{path} in {written}");
     }
 }
 
 /// Whether `path` is `share` or a path inside it, with no `.`, `..`, or
 /// empty name.
-fn inside(path: &str, share: &str) -> bool {
+fn in_share(path: &str, share: &str) -> bool {
     path.strip_prefix(share).is_some_and(|rest| {
         rest.is_empty()
             || rest

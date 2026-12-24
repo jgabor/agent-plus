@@ -105,16 +105,23 @@ pub fn commit_stacked(dir: &Path, path: &str, twice: impl IntoIterator<Item = bo
 /// that many times, each with a name one byte long. The bottom one holds
 /// `README` from `HEAD` as many times as the first width says.
 pub fn commit_wide(dir: &Path, path: &str, widths: &[usize]) {
+    commit_wide_of(dir, path, widths, "");
+}
+
+/// Commits `path` as [`commit_wide`] does, where the name of each file ends in
+/// `suffix`.
+pub fn commit_wide_of(dir: &Path, path: &str, widths: &[usize], mut suffix: &str) {
     let names = (b'0'..=b'9').chain(b'A'..=b'Z').chain(b'a'..=b'z');
     let names: Vec<char> = names.map(char::from).collect();
     let mut kind = "100644 blob";
     let mut id = run(dir, &["rev-parse", "HEAD:README"]);
     for &width in widths {
         let text: String = (names[..width].iter())
-            .map(|name| format!("{kind} {id}\t{name}\n"))
+            .map(|name| format!("{kind} {id}\t{name}{suffix}\n"))
             .collect();
         id = run_with(dir, &["mktree"], text.as_bytes());
         kind = "040000 tree";
+        suffix = "";
     }
     commit_beside(dir, path, &id);
 }
@@ -308,7 +315,7 @@ fn entry(mode: u32, name: &[u8], id: git::Id) -> git::TreeEntry {
 
 /// Commits `tree` at `path` in the repository `dir`, beside what its `HEAD`
 /// holds.
-pub fn commit_beside(dir: &Path, path: &str, tree: &str) {
+fn commit_beside(dir: &Path, path: &str, tree: &str) {
     let listing = run(dir, &["ls-tree", "HEAD"]);
     let root = format!("{listing}\n040000 tree {tree}\t{path}\n");
     let root = run_with(dir, &["mktree"], root.as_bytes());

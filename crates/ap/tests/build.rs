@@ -13224,7 +13224,7 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
     }
 }
 
-/// Below 480 nested folders, the source has 30,000 Markdown files that are one
+/// Below 480 nested folders, the source has 30,752 Markdown files that are one
 /// empty blob. The `skills` of its Claude Code manifest names each folder, and
 /// then the `commands` of its entry in a marketplace does, which makes a
 /// manifest that is too long. `ap build` lists the files about once either way.
@@ -13234,7 +13234,7 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
 #[test]
 fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
     let folders: Vec<String> = (0..480)
-        .map(|depth| format!("\"./wide{}\"", "/d".repeat(depth)))
+        .map(|depth| format!("\"./wide{}\"", "/0".repeat(depth)))
         .collect();
     let folders = folders.join(",");
     let hello = "\"commands\": {\"hello\": {\"source\": \"./commands/hello.md\"}}";
@@ -13253,20 +13253,8 @@ fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
             listing(work, "claude", &[entry]);
             fs::write(work.join("README"), "").unwrap();
         });
-        let work = &remote.work;
-        let mktree = |text: String| common::repo::run_with(work, &["mktree"], text.as_bytes());
-        let blob = common::repo::run(work, &["rev-parse", "HEAD:README"]);
-        let files = (0..1000).map(|at| format!("100644 blob {blob}\t{at}.md\n"));
-        let files = mktree(files.collect());
-        let mut tree = mktree(
-            (0..30)
-                .map(|at| format!("040000 tree {files}\t{at}\n"))
-                .collect(),
-        );
-        for _ in 1..480 {
-            tree = mktree(format!("040000 tree {tree}\td\n"));
-        }
-        common::repo::commit_beside(work, "wide", &tree);
+        let widths = [&[62, 62, 8][..], &[1; 479]].concat();
+        common::repo::commit_wide_of(&remote.work, "wide", &widths, ".md");
         remote.push();
         let line = format!("PLUGIN {} tools\n", remote.url);
         let dir = scratch.project("notes", &with_repo(&line));

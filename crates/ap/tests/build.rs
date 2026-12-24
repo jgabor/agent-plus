@@ -3987,7 +3987,8 @@ fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(SEAL): A `SEAL` can't use a name `ap` or the adapter sets, or one the harness reads for sign-in, and can't bind one of the harness's own hosts, as a `SECRET` can't.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(SECRET): A bound host that is one of the harness's own hosts is an error.
 #[test]
 fn a_seal_cannot_use_a_reserved_name_or_bind_a_harness_host() {
     let scratch = Scratch::new("seal-reserved");

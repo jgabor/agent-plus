@@ -627,7 +627,6 @@ fn seal_takes_the_same_arguments_as_secret() {
 }
 
 // spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
-// spec(SEAL): A name can appear on only one `SEAL` line.
 #[test]
 fn a_name_on_more_than_one_line_is_an_error() {
     for what in ["SECRET", "SEAL"] {
@@ -655,7 +654,7 @@ fn a_name_on_more_than_one_line_is_an_error() {
     }
 }
 
-// spec(SEAL): A name can't appear in both `SECRET` and `SEAL`.
+// spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
 #[test]
 fn a_name_cannot_be_both_a_secret_and_a_seal() {
     for lines in [

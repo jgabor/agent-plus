@@ -393,7 +393,9 @@ fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
 /// an extension.
 #[cfg(target_os = "linux")]
 pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
-    let name = vfat_unescaped(name);
+    // vfat cuts the dots off the end before it reads the escapes.
+    let end = name.iter().rposition(|&byte| byte != b'.');
+    let name = vfat_unescaped(&name[..end.map_or(0, |last| last + 1)]);
     // A bare repository protects every name that any place does.
     let protected = |read: &str| Place::Bare.names().find(|n| n.eq_ignore_ascii_case(read));
     if let Some(name) = fold(&name).and_then(|long| protected(&long)) {
@@ -408,9 +410,9 @@ pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
         long.extend(chunk.invalid().iter().map(|_| 'i'));
     }
     let skipped = |c: char| matches!(c, ' ' | '.');
-    let (base, _) = long
-        .trim_end_matches('.')
-        .rsplit_once('.')
+    // A name that still ends in a dot has no extension.
+    let (base, _) = (long.rsplit_once('.'))
+        .filter(|(_, extension)| !extension.is_empty())
         .unwrap_or_default();
     if !base.chars().all(skipped) {
         return None;

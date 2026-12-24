@@ -12,7 +12,9 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket,
+};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::pin::Pin;
@@ -85,6 +87,7 @@ impl Device for Link {
 }
 
 /// The guest, on a link to a proxy that serves it on a thread of its own.
+/// Dropping it ends the proxy, and the connections the proxy holds.
 struct Guest {
     start: Instant,
     iface: Interface,
@@ -95,6 +98,17 @@ struct Guest {
     /// The run's certificate authority.
     authority: CertificateDer<'static>,
     port: u16,
+    proxy: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = self.link.0.shutdown(Shutdown::Both);
+        // A test that failed may have left the proxy's clock held.
+        if !thread::panicking() {
+            self.proxy.take().unwrap().join().unwrap();
+        }
+    }
 }
 
 /// A pair of connected sockets that keep message boundaries.
@@ -186,7 +200,7 @@ impl Guest {
         let (mine, theirs) = link();
         let (sent, got) = mpsc::channel();
         let lines = lines.to_owned();
-        thread::spawn(move || {
+        let proxy = thread::spawn(move || {
             let instructions = parse(&format!("AGENT claude\n{lines}")).unwrap();
             let network = Network::read(&instructions).unwrap();
             let mut args: Vec<std::ffi::OsString> = (harness.iter()).map(Into::into).collect();
@@ -225,6 +239,7 @@ impl Guest {
             host,
             authority,
             port,
+            proxy: Some(proxy),
         }
     }
 
@@ -242,6 +257,31 @@ impl Guest {
         let local = 49152 + self.sockets.iter().count() as u16;
         socket.connect(self.iface.context(), to, local).unwrap();
         self.sockets.add(socket)
+    }
+
+    /// Returns once the proxy has taken a whole turn with what the guest
+    /// sent before: it has opened, or refused, a connection that the guest
+    /// asked for after that.
+    fn turn(&mut self) {
+        let asked = self.connect();
+        let answered = until(self, |guest| {
+            guest.sockets.get::<tcp::Socket>(asked).state() != tcp::State::SynSent
+        });
+        assert!(answered, "the proxy took no turn");
+    }
+
+    /// Sends nothing past the quarter second after which the server may
+    /// speak first.
+    fn stay_silent(&mut self) {
+        let end = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < end {
+            self.poll();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a guest that waits past the quarter second is what its tests are about"
+            )]
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// A TLS client for `host.ap.internal`, which trusts only `root`, and
@@ -377,9 +417,49 @@ fn get(path: &str) -> Vec<u8> {
     format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\n\r\n").into_bytes()
 }
 
-/// The request lines that a fake destination received, and, over TLS, the
-/// protocol it agreed with each connection.
-type Seen = Arc<Mutex<Vec<String>>>;
+/// What a fake destination notes: the request lines it received, and, over
+/// TLS, the protocol it agreed with each connection.
+type Noted = Arc<Mutex<Vec<String>>>;
+
+/// What a fake destination saw.
+struct Seen {
+    noted: Noted,
+    address: SocketAddr,
+    /// The end of the connection that tells it to take no more.
+    last: Arc<Mutex<Option<SocketAddr>>>,
+    /// It ends once every connection it took has.
+    listening: thread::JoinHandle<()>,
+}
+
+/// A fake destination on this host's loopback, which gives each connection
+/// to `serve` on a thread of its own.
+fn serving(serve: impl Fn(TcpStream, &Noted) + Send + Sync + 'static) -> (u16, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (noted, last) = (Noted::default(), Arc::<Mutex<_>>::default());
+    let (noting, ending) = (Arc::clone(&noted), Arc::clone(&last));
+    let listening = thread::spawn(move || {
+        let (serve, noting) = (&serve, &noting);
+        thread::scope(|scope| {
+            loop {
+                let Ok((stream, from)) = listener.accept() else {
+                    continue;
+                };
+                if *ending.lock().unwrap() == Some(from) {
+                    return;
+                }
+                scope.spawn(move || serve(stream, noting));
+            }
+        });
+    });
+    let seen = Seen {
+        noted,
+        address,
+        last,
+        listening,
+    };
+    (address.port(), seen)
+}
 
 /// A fake destination on this host's loopback, over TLS with `tls`, or
 /// plain. It answers each request with its target.
@@ -390,45 +470,31 @@ fn destination(tls: Option<Arc<ServerConfig>>) -> (u16, Seen) {
 /// A fake destination as [`destination`]'s, which waits `delay` on each
 /// connection before it starts.
 fn destination_after(tls: Option<Arc<ServerConfig>>, delay: Duration) -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let (tls, noted) = (tls.clone(), Arc::clone(&noted));
-            thread::spawn(move || {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a slow destination is what this test is about"
-                )]
-                thread::sleep(delay);
-                stream.set_read_timeout(Some(WAIT)).unwrap();
-                match tls {
-                    Some(config) => {
-                        let server = ServerConnection::new(config).unwrap();
-                        let mut stream = rustls::StreamOwned::new(server, stream);
-                        answer(&mut stream, &noted, |stream| {
-                            let agreed = stream.conn.alpn_protocol().unwrap_or(b"none");
-                            String::from_utf8_lossy(agreed).into_owned()
-                        });
-                    }
-                    None => {
-                        let mut stream = stream;
-                        answer(&mut stream, &noted, |_| "plain".to_owned());
-                    }
-                }
-            });
+    serving(move |mut stream, noted| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a slow destination is what this test is about"
+        )]
+        thread::sleep(delay);
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        match &tls {
+            Some(config) => {
+                let server = ServerConnection::new(Arc::clone(config)).unwrap();
+                let mut stream = rustls::StreamOwned::new(server, stream);
+                answer(&mut stream, noted, |stream| {
+                    let agreed = stream.conn.alpn_protocol().unwrap_or(b"none");
+                    String::from_utf8_lossy(agreed).into_owned()
+                });
+            }
+            None => answer(&mut stream, noted, |_| "plain".to_owned()),
         }
-    });
-    (port, seen)
+    })
 }
 
 /// Answers each request on `stream`, and notes its request line, and what
 /// `how` says of the stream. Bytes that end before a whole head are noted
 /// too, as `partial`.
-fn answer<S: Read + Write>(stream: &mut S, noted: &Seen, how: impl Fn(&S) -> String) {
+fn answer<S: Read + Write>(stream: &mut S, noted: &Noted, how: impl Fn(&S) -> String) {
     let mut reader = BufReader::new(stream);
     loop {
         let mut head = String::new();
@@ -461,25 +527,28 @@ fn answer<S: Read + Write>(stream: &mut S, noted: &Seen, how: impl Fn(&S) -> Str
     }
 }
 
-/// What the fake destination saw, once nothing more came for a while.
-fn settled(seen: &Seen) -> Vec<String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2279 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(300));
-    seen.lock().unwrap().clone()
+/// What the fake destination saw, once every connection to it has ended. The
+/// test drops its guests first, so all that their proxies sent has come.
+fn settled(seen: Seen) -> Vec<String> {
+    // The destination takes connections in the order they came, so it has
+    // taken the proxies' once it takes this one.
+    let mut last = seen.last.lock().unwrap();
+    let ending = TcpStream::connect(seen.address).unwrap();
+    *last = Some(ending.local_addr().unwrap());
+    drop(last);
+    seen.listening.join().unwrap();
+    std::mem::take(&mut *seen.noted.lock().unwrap())
 }
 
-/// Polls `guest` until the fake destination has noted `count` things, or
-/// `WAIT` has passed.
+/// Polls `guest` until the fake destination has noted `count` things.
 fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
-    until(guest, |_| seen.lock().unwrap().len() >= count);
+    let noted = until(guest, |_| seen.noted.lock().unwrap().len() >= count);
+    assert!(noted, "{:?}", seen.noted.lock().unwrap());
 }
 
 /// Polls `guest` until `done`, or until `WAIT` has passed, and returns
 /// whether it was.
-fn until(guest: &mut Guest, mut done: impl FnMut(&Guest) -> bool) -> bool {
+fn until(guest: &mut Guest, mut done: impl FnMut(&mut Guest) -> bool) -> bool {
     let deadline = Instant::now() + WAIT;
     while !done(guest) {
         if Instant::now() >= deadline {
@@ -713,22 +782,11 @@ async fn ask(
 /// order it came: its method, its path, and whether its body is the whole
 /// of what [`body_for`] gives. It answers each with the path.
 fn h2_destination(config: Arc<ServerConfig>) -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let (config, noted) = (Arc::clone(&config), Arc::clone(&noted));
-            thread::spawn(move || serve_h2(stream, config, noted));
-        }
-    });
-    (port, seen)
+    serving(move |stream, noted| serve_h2(stream, Arc::clone(&config), Arc::clone(noted)))
 }
 
 /// Serves HTTP/2 on `stream`, as [`h2_destination`] says.
-fn serve_h2(stream: TcpStream, config: Arc<ServerConfig>, noted: Seen) {
+fn serve_h2(stream: TcpStream, config: Arc<ServerConfig>, noted: Noted) {
     runtime().block_on(async {
         let (io, pipe) = duplex(PIPE);
         let serving = tokio::spawn(async move {
@@ -791,7 +849,7 @@ fn serve_h2(stream: TcpStream, config: Arc<ServerConfig>, noted: Seen) {
 async fn answer_h2(
     request: http::Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<&'static [u8]>,
-    noted: Seen,
+    noted: Noted,
     at: usize,
 ) {
     let (method, path) = (
@@ -844,8 +902,9 @@ fn each_request_on_a_reused_http2_connection_is_checked() {
 
     // The allowed requests reached the destination whole and in order, and
     // nothing else did.
+    drop(guest);
     assert_eq!(
-        settled(&seen),
+        settled(seen),
         paths.map(|path| format!("POST {path} whole"))
     );
 }
@@ -861,7 +920,8 @@ fn the_guest_gets_http2_only_when_the_server_chose_it() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/one"));
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(tls.alpn_protocol(), Some(&b"http/1.1"[..]));
-    assert_eq!(settled(&seen), ["GET /allowed/one HTTP/1.1 (http/1.1)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /allowed/one HTTP/1.1 (http/1.1)"]);
 }
 
 // spec(NETWORK): **Decryption.** The proxy decrypts TLS, with the per-run certificate authority, only where it must.
@@ -914,7 +974,8 @@ fn a_url_rule_decides_each_request_on_a_connection_the_proxy_decrypts() {
     // ahead of a denied one may or may not have reached it before the
     // reset.
     let pipelined = "GET /allowed/pipelined HTTP/1.1 (http/1.1)";
-    let seen: Vec<String> = (settled(&seen).into_iter())
+    drop(guest);
+    let seen: Vec<String> = (settled(seen).into_iter())
         .filter(|line| line != pipelined)
         .collect();
     assert_eq!(seen, ["GET /allowed/a HTTP/1.1 (http/1.1)"]);
@@ -924,13 +985,7 @@ fn a_url_rule_decides_each_request_on_a_connection_the_proxy_decrypts() {
 fn a_destination_that_ends_before_its_handshake_still_resets_a_denied_guest() {
     let (root, _) = server();
     // It takes the connection, and closes it at once.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            drop(stream);
-        }
-    });
+    let (port, _) = serving(|_, _| {});
     let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
     let mut guest = Guest::new(&rules, vec![root], port);
     let handle = guest.connect();
@@ -947,22 +1002,11 @@ fn a_destination_that_ends_before_its_handshake_still_resets_a_denied_guest() {
 /// A destination that takes each connection and never answers, and notes
 /// `ended` once the proxy closes it.
 fn silent() -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let noted = Arc::clone(&noted);
-            thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = stream.read_to_end(&mut bytes);
-                noted.lock().unwrap().push("ended".to_owned());
-            });
-        }
-    });
-    (port, seen)
+    serving(|mut stream, noted| {
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        noted.lock().unwrap().push("ended".to_owned());
+    })
 }
 
 /// Runs the guest's side of the TLS handshake on `handle`.
@@ -1037,9 +1081,9 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
         // link is still up.
         if port == quiet {
             until_noted(&mut guest, &ended, 1);
-            assert_eq!(settled(&ended), ["ended"]);
         }
     }
+    assert_eq!(settled(ended), ["ended"]);
 }
 
 #[test]
@@ -1061,7 +1105,8 @@ fn a_request_and_the_guest_s_close_together_reach_a_slow_destination() {
     }
     send_raw(&mut guest, handle, &out);
     until_noted(&mut guest, &seen, 1);
-    assert_eq!(settled(&seen), ["GET /allowed/slow HTTP/1.1 (http/1.1)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /allowed/slow HTTP/1.1 (http/1.1)"]);
 }
 
 #[test]
@@ -1076,34 +1121,24 @@ fn a_denied_request_resets_the_guest_while_the_destination_stays_silent() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/denied"));
     assert_eq!(answer, Err("reset".to_owned()));
     until_noted(&mut guest, &ended, 1);
-    assert_eq!(settled(&ended), ["ended"]);
+    drop(guest);
+    assert_eq!(settled(ended), ["ended"]);
 }
 
-/// Sends `bytes` as they are on `handle`, and gives the guest a moment.
+/// Sends `bytes` as they are on `handle`, and returns once the proxy has
+/// taken a turn with them, or ended the connection. It acknowledges bytes
+/// only at the end of the turn that took them.
 fn send_raw(guest: &mut Guest, handle: SocketHandle, bytes: &[u8]) {
-    let deadline = Instant::now() + WAIT;
     let mut unsent = bytes;
-    while !unsent.is_empty() && Instant::now() < deadline {
-        guest.poll();
+    let taken = until(guest, |guest| {
         let socket = guest.sockets.get_mut::<tcp::Socket>(handle);
-        if socket.can_send() {
+        if socket.can_send() && !unsent.is_empty() {
             let n = socket.send_slice(unsent).unwrap();
             unsent = &unsent[n..];
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(1));
-    }
-    for _ in 0..100 {
-        guest.poll();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2279 replaces it"
-        )]
-        thread::sleep(Duration::from_millis(1));
-    }
+        unsent.is_empty() && socket.send_queue() == 0 || socket.state() == tcp::State::Closed
+    });
+    assert!(taken, "the proxy never took the bytes");
 }
 
 /// TLS records after `close_notify`, which nothing reads: more than
@@ -1117,29 +1152,21 @@ fn bytes_after_either_side_ends_tls_hold_up_no_other_connection() {
     let (root, config) = server();
     let (port, seen) = destination(Some(Arc::clone(&config)));
     // A destination that answers, then ends TLS and sends a record more.
-    let ending = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ending_port = ending.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for stream in ending.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut server = ServerConnection::new(Arc::clone(&config)).unwrap();
-            let mut tls = rustls::Stream::new(&mut server, &mut stream);
-            let mut line = String::new();
-            let _ = BufReader::new(&mut tls).read_line(&mut line);
-            let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nend");
-            server.send_close_notify();
-            let mut bytes = Vec::new();
-            while server.wants_write() {
-                let _ = server.write_tls(&mut bytes);
-            }
-            bytes.extend(after_close());
-            let _ = stream.write_all(&bytes);
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "waits for a set time, until #2279 replaces it"
-            )]
-            thread::sleep(Duration::from_secs(1));
+    let (ending_port, _) = serving(move |mut stream, _| {
+        let mut server = ServerConnection::new(Arc::clone(&config)).unwrap();
+        let mut tls = rustls::Stream::new(&mut server, &mut stream);
+        let mut line = String::new();
+        let _ = BufReader::new(&mut tls).read_line(&mut line);
+        let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nend");
+        server.send_close_notify();
+        let mut bytes = Vec::new();
+        while server.wants_write() {
+            let _ = server.write_tls(&mut bytes);
         }
+        bytes.extend(after_close());
+        let _ = stream.write_all(&bytes);
+        // It keeps its end open until the proxy ends the connection.
+        let _ = stream.read_to_end(&mut bytes);
     });
     let rules = format!(
         "NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\nNETWORK +https://{NAME}:{ending_port}/allowed\n"
@@ -1173,8 +1200,9 @@ fn bytes_after_either_side_ends_tls_hold_up_no_other_connection() {
     let mut tls = Guest::http1(&authority);
     let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/b"));
     assert!(answer.is_ok(), "{answer:?}");
+    drop(guest);
     assert_eq!(
-        settled(&seen),
+        settled(seen),
         [
             "GET /allowed/a HTTP/1.1 (http/1.1)",
             "GET /allowed/b HTTP/1.1 (http/1.1)"
@@ -1220,6 +1248,7 @@ fn a_destination_whose_certificate_the_roots_don_t_trust_is_refused() {
     let mut tls = Guest::http1(&guest.authority.clone());
     let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed"));
     assert!(answer.is_ok(), "{answer:?}");
+    drop(guest);
     // Not, and nothing reaches it, whether the guest's hello waits for the
     // destination's handshake, as it does when it offers HTTP/2, or not.
     let mut guest = Guest::new(&rules, Vec::new(), port);
@@ -1229,7 +1258,8 @@ fn a_destination_whose_certificate_the_roots_don_t_trust_is_refused() {
         let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/untrusted"));
         assert!(answer.is_err(), "{answer:?}");
     }
-    assert_eq!(settled(&seen), ["GET /allowed HTTP/1.1 (http/1.1)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /allowed HTTP/1.1 (http/1.1)"]);
 }
 
 #[test]
@@ -1244,7 +1274,8 @@ fn a_host_without_url_rules_is_passed_through_without_decryption() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/anything"));
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(tls.alpn_protocol(), Some(&b"h2"[..]));
-    assert_eq!(settled(&seen), ["GET /anything HTTP/1.1 (h2)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /anything HTTP/1.1 (h2)"]);
 }
 
 // spec(NETWORK): under a broader rule of the opposite sign: with `+github.com` and `-gist.github.com`, on every TLS connection that `+github.com` allows, because a client can reuse one connection for several names.
@@ -1282,6 +1313,11 @@ fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
     let mut tls = Guest::tls(&guest.authority.clone());
     let answer = guest.exchange(other, Some(&mut tls), b"a001 LOGIN me secret\r\n\r\n");
     assert!(answer.is_err(), "{answer:?}");
+    drop(guest);
+    assert_eq!(
+        settled(seen),
+        ["GET /a HTTP/1.1 (http/1.1)", "GET /c HTTP/1.1 (http/1.1)"]
+    );
     // Traffic that isn't TLS passes, and plain HTTP gets the name check.
     let (plain, heard) = destination(None);
     let mut guest = Guest::new(&rules, Vec::new(), plain);
@@ -1293,8 +1329,9 @@ fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
     assert!(answer.is_ok(), "{answer:?}");
     let answer = guest.exchange(handle, None, gist.as_bytes());
     assert_eq!(answer, Err("reset".to_owned()));
+    drop(guest);
     assert_eq!(
-        settled(&heard),
+        settled(heard),
         ["SSH-2.0-OpenSSH_9.9 (plain)", "GET /plain HTTP/1.1 (plain)"]
     );
     // A server that speaks first, as SSH does, still reaches the guest.
@@ -1318,10 +1355,6 @@ fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(greeted, b"220 greeting\r\n");
-    assert_eq!(
-        settled(&seen),
-        ["GET /a HTTP/1.1 (http/1.1)", "GET /c HTTP/1.1 (http/1.1)"]
-    );
 }
 
 // spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
@@ -1340,7 +1373,8 @@ fn a_narrower_url_rule_under_a_plus_rule_leaves_http2_offered() {
     let asked = guest.ask_h2(handle, tls, allowed);
     assert_eq!(asked.protocol.as_deref(), Some(&b"h2"[..]));
     assert_eq!(asked.answers, [Ok("/allowed".to_owned())]);
-    assert_eq!(settled(&seen), ["POST /allowed whole"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["POST /allowed whole"]);
 }
 
 #[test]
@@ -1356,7 +1390,8 @@ fn a_minus_rule_beside_a_plus_rule_leaves_its_tls_unread() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/anything"));
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(tls.alpn_protocol(), Some(&b"h2"[..]));
-    assert_eq!(settled(&seen), ["GET /anything HTTP/1.1 (h2)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /anything HTTP/1.1 (h2)"]);
 }
 
 // spec(NETWORK): On a TLS connection that the proxy doesn't decrypt, it sees the server name but not the requests inside.
@@ -1386,54 +1421,19 @@ fn a_server_the_proxy_doesn_t_decrypt_can_be_asked_for_a_denied_name() {
             .is_ok_and(|a| a.ends_with("\r\n\r\n/inside")),
         "{answer:?}"
     );
-    assert_eq!(settled(&seen), ["GET /inside HTTP/1.1 (http/1.1)"]);
-}
-
-/// Whether a datagram the guest sends to `host.ap.internal` on `port`
-/// gets an answer from the echo there.
-fn echoed(guest: &mut Guest, port: u16) -> bool {
-    let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 4096]);
-    let mut socket = udp::Socket::new(buffer(), buffer());
-    socket.bind(40000).unwrap();
-    let handle = guest.sockets.add(socket);
-    let to = SocketAddr::new(IpAddr::V4(guest.host), port);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut sent = false;
-    while Instant::now() < deadline {
-        guest.poll();
-        let socket = guest.sockets.get_mut::<udp::Socket>(handle);
-        if !sent && socket.can_send() {
-            socket.send_slice(b"ping", to).unwrap();
-            sent = true;
-        }
-        if socket.can_recv() {
-            return true;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(1));
-    }
-    false
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /inside HTTP/1.1 (http/1.1)"]);
 }
 
 // spec(NETWORK): On a host with URL rules, traffic that isn't HTTP is denied.
 #[test]
 fn udp_is_denied_on_a_host_with_url_rules() {
-    let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = echo.local_addr().unwrap().port();
-    thread::spawn(move || {
-        let mut buffer = [0; 64];
-        while let Ok((n, from)) = echo.recv_from(&mut buffer) {
-            let _ = echo.send_to(&buffer[..n], from);
-        }
-    });
+    let server = udp_server(0);
     // The host rule allows the flow, until the host has a URL rule too.
     let host = format!("NETWORK -\nNETWORK +{NAME}\n");
-    assert!(echoed(&mut Guest::new(&host, Vec::new(), port), port));
+    passes_udp(Guest::new(&host, Vec::new(), port_of(&server)), &server);
     let url = format!("{host}NETWORK -https://{NAME}/secret\n");
-    assert!(!echoed(&mut Guest::new(&url, Vec::new(), port), port));
+    denies_udp(Guest::new(&url, Vec::new(), port_of(&server)), &server);
 }
 
 /// Set while a test runs again in a user and network namespace of its own,
@@ -1471,18 +1471,35 @@ fn ip(args: &[&str]) {
     assert!(ran.as_ref().is_ok_and(|ran| ran.success()), "{ran:?}");
 }
 
-/// An echo for UDP on this host's loopback, on `port`, or on any port if it
-/// is 0. Returns the port.
-fn udp_echo(port: u16) -> u16 {
-    let echo = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
-    let port = echo.local_addr().unwrap().port();
-    thread::spawn(move || {
-        let mut buffer = [0; 64];
-        while let Ok((n, from)) = echo.recv_from(&mut buffer) {
-            let _ = echo.send_to(&buffer[..n], from);
-        }
-    });
-    port
+/// A destination for UDP on this host's loopback, on `port`, or on any port
+/// if it is 0, whose reads don't wait.
+fn udp_server(port: u16) -> UdpSocket {
+    let server = UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    server
+}
+
+fn port_of(server: &UdpSocket) -> u16 {
+    server.local_addr().unwrap().port()
+}
+
+/// Fails unless a datagram from `guest` reaches `server`, and its reply the
+/// guest.
+fn passes_udp(mut guest: Guest, server: &UdpSocket) {
+    let mut flow = Flow::new(&mut guest, server.try_clone().unwrap());
+    flow.send(&mut guest, b"ping");
+    flow.replies(&mut guest, b"pong");
+}
+
+/// Fails if a datagram from `guest` reaches `server`.
+fn denies_udp(mut guest: Guest, server: &UdpSocket) {
+    let flow = Flow::new(&mut guest, server.try_clone().unwrap());
+    flow.put(&mut guest, b"denied");
+    guest.turn();
+    // The proxy would have sent it on by now, so it would come before this.
+    let last = UdpSocket::bind("127.0.0.1:0").unwrap();
+    last.send_to(b"last", server.local_addr().unwrap()).unwrap();
+    assert_eq!(flow.arrived(&mut guest).0, b"last");
 }
 
 // spec(NETWORK): QUIC to a host that needs decrypting is blocked, so clients fall back to TCP.
@@ -1492,22 +1509,23 @@ fn udp_to_port_443_is_denied_to_a_host_the_proxy_decrypts() {
     if !inside("udp_to_port_443_is_denied_to_a_host_the_proxy_decrypts") {
         return;
     }
-    let quic = udp_echo(443);
-    let other = udp_echo(0);
+    let quic = &udp_server(443);
+    let other = &udp_server(0);
+    let guest = |rules: &str, server| Guest::new(rules, Vec::new(), port_of(server));
     // A host rule alone lets QUIC through.
     let host = format!("NETWORK -\nNETWORK +{NAME}\n");
-    assert!(echoed(&mut Guest::new(&host, Vec::new(), quic), quic));
+    passes_udp(guest(&host, quic), quic);
     // Under a `+` rule with a narrower `-` rule beneath it, a host gets no
     // QUIC, and UDP on another port as the rules decide.
     let narrowed = format!("{host}NETWORK -gist.{NAME}\n");
-    assert!(!echoed(&mut Guest::new(&narrowed, Vec::new(), quic), quic));
-    assert!(echoed(&mut Guest::new(&narrowed, Vec::new(), other), other));
+    denies_udp(guest(&narrowed, quic), quic);
+    passes_udp(guest(&narrowed, other), other);
     // A hidden secret's bound host gets none either.
-    let mut bound = Guest::injecting(&host, Vec::new(), quic, bound_to(NAME));
-    assert!(!echoed(&mut bound, quic));
+    let bound = Guest::injecting(&host, Vec::new(), port_of(quic), bound_to(NAME));
+    denies_udp(bound, quic);
     // A host with URL rules gets no UDP at all.
     let url = format!("{host}NETWORK -https://{NAME}/secret\n");
-    assert!(!echoed(&mut Guest::new(&url, Vec::new(), quic), quic));
+    denies_udp(guest(&url, quic), quic);
 }
 
 /// A clock for the proxy that stands still until the test moves it, and
@@ -1589,20 +1607,19 @@ impl Clock {
 /// loopback, which is where the guest sends.
 struct Flow {
     handle: SocketHandle,
-    server: std::net::UdpSocket,
+    server: UdpSocket,
     to: SocketAddr,
     /// Where the guest's datagrams reach the destination from.
     from: Option<SocketAddr>,
 }
 
 impl Flow {
-    fn new(guest: &mut Guest, server: std::net::UdpSocket) -> Flow {
+    fn new(guest: &mut Guest, server: UdpSocket) -> Flow {
         let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 4096]);
         let mut socket = udp::Socket::new(buffer(), buffer());
         socket.bind(40000).unwrap();
         let handle = guest.sockets.add(socket);
-        let port = server.local_addr().unwrap().port();
-        let to = SocketAddr::new(IpAddr::V4(guest.host), port);
+        let to = SocketAddr::new(IpAddr::V4(guest.host), port_of(&server));
         Flow {
             handle,
             server,
@@ -1611,44 +1628,41 @@ impl Flow {
         }
     }
 
+    /// Sends `payload` from the guest, and returns once it is on the link.
+    fn put(&self, guest: &mut Guest, payload: &[u8]) {
+        let socket = guest.sockets.get_mut::<udp::Socket>(self.handle);
+        socket.send_slice(payload, self.to).unwrap();
+        let sent = until(guest, |guest| {
+            guest.sockets.get::<udp::Socket>(self.handle).send_queue() == 0
+        });
+        assert!(sent, "the datagram never went out");
+    }
+
+    /// The next datagram to reach the destination, and where from.
+    fn arrived(&self, guest: &mut Guest) -> (Vec<u8>, SocketAddr) {
+        let mut buffer = [0; 64];
+        let mut came = None;
+        until(guest, |_| {
+            came = match self.server.recv_from(&mut buffer) {
+                Ok(came) => Some(came),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+                Err(error) => panic!("{error}"),
+            };
+            came.is_some()
+        });
+        let (len, from) = came.expect("the datagram never came");
+        (buffer[..len].to_vec(), from)
+    }
+
     /// Sends `payload` from the guest, and waits for it at the
     /// destination.
     fn send(&mut self, guest: &mut Guest, payload: &[u8]) {
-        let deadline = Instant::now() + WAIT;
-        let mut sent = false;
-        let mut buffer = [0; 64];
-        loop {
-            assert!(Instant::now() < deadline, "the datagram never came");
-            guest.poll();
-            let socket = guest.sockets.get_mut::<udp::Socket>(self.handle);
-            if !sent && socket.can_send() {
-                socket.send_slice(payload, self.to).unwrap();
-                sent = true;
-            }
-            match self.server.recv_from(&mut buffer) {
-                Ok((len, from)) => {
-                    assert_eq!(&buffer[..len], payload);
-                    // A flow that stayed open reaches the destination from
-                    // where it did before.
-                    assert_eq!(*self.from.get_or_insert(from), from);
-                    return;
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => panic!("{error}"),
-            }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    /// Whether `payload`, sent by the destination, reaches the guest within
-    /// `wait`.
-    fn replies(&mut self, guest: &mut Guest, payload: &[u8], wait: Duration) -> bool {
-        self.reply(payload);
-        self.received(guest, payload, wait)
+        self.put(guest, payload);
+        let (came, from) = self.arrived(guest);
+        assert_eq!(came, payload);
+        // A flow that stayed open reaches the destination from where it did
+        // before.
+        assert_eq!(*self.from.get_or_insert(from), from);
     }
 
     /// Sends `payload` from the destination.
@@ -1656,32 +1670,24 @@ impl Flow {
         self.server.send_to(payload, self.from.unwrap()).unwrap();
     }
 
-    /// Whether `payload` reaches the guest within `wait`.
-    fn received(&mut self, guest: &mut Guest, payload: &[u8], wait: Duration) -> bool {
-        let deadline = Instant::now() + wait;
-        while Instant::now() < deadline {
-            guest.poll();
-            let socket = guest.sockets.get_mut::<udp::Socket>(self.handle);
-            if let Ok((got, _)) = socket.recv() {
-                assert_eq!(got, payload);
-                return true;
-            }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(1));
-        }
-        false
+    /// Sends `payload` from the destination, which must be the next
+    /// datagram that reaches the guest.
+    fn replies(&self, guest: &mut Guest, payload: &[u8]) {
+        self.reply(payload);
+        let came = until(guest, |guest| {
+            guest.sockets.get::<udp::Socket>(self.handle).can_recv()
+        });
+        assert!(came, "the reply never came");
+        let socket = guest.sockets.get_mut::<udp::Socket>(self.handle);
+        assert_eq!(socket.recv().unwrap().0, payload);
     }
 }
 
 // spec(NETWORK): A UDP flow closes after 60 seconds with no datagram either way, as it would behind a NAT, and a reply that comes later is dropped.
 #[test]
 fn a_udp_flow_closes_after_60_seconds_with_no_datagram() {
-    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let port = server.local_addr().unwrap().port();
+    let server = udp_server(0);
+    let port = port_of(&server);
     let clock = Clock::new();
     let read = clock.clone();
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
@@ -1689,30 +1695,33 @@ fn a_udp_flow_closes_after_60_seconds_with_no_datagram() {
         proxy.clocked(move || read.now())
     });
     let mut flow = Flow::new(&mut guest, server);
-    let second = Duration::from_secs(1);
     flow.send(&mut guest, b"ping");
 
     // The guest's datagram keeps the flow open for the replies of the next
     // 60 seconds, and each reply keeps it open as long again.
     clock.advance(Duration::from_secs(59));
-    assert!(flow.replies(&mut guest, b"one", WAIT));
+    flow.replies(&mut guest, b"one");
     // By now the proxy's stack has forgotten the guest's link address, so
     // this reply waits for the one lookup the stopped clock allows.
     clock.advance(Duration::from_secs(59));
-    assert!(flow.replies(&mut guest, b"two", WAIT));
+    flow.replies(&mut guest, b"two");
 
     // Another datagram from the guest keeps it open too, on the same port.
     clock.advance(Duration::from_secs(30));
     flow.send(&mut guest, b"again");
     clock.advance(Duration::from_secs(59));
-    assert!(flow.replies(&mut guest, b"three", WAIT));
+    flow.replies(&mut guest, b"three");
 
     // After 60 seconds with no datagram either way, a reply is dropped,
     // even one that is there when the proxy first turns past the limit.
     clock.hold();
     flow.reply(b"late");
     clock.advance(Duration::from_secs(60));
-    assert!(!flow.received(&mut guest, b"late", second));
+    // The guest's next datagram opens another flow, whose reply is the next
+    // to reach the guest.
+    flow.from = None;
+    flow.send(&mut guest, b"new");
+    flow.replies(&mut guest, b"next");
 }
 
 /// The addresses that `example.com` may have, and the port of a connection
@@ -1865,52 +1874,30 @@ fn a_connection_opens_through_the_first_of_a_name_s_addresses_to_answer() {
 
 /// A plain destination that greets each connection first, as an SMTP
 /// server does, and then answers requests as [`destination`]'s does. It
-/// notes each connection as `connected`.
+/// notes each connection as `greeted`, once it has sent the greeting.
 fn greeter() -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let noted = Arc::clone(&noted);
-            thread::spawn(move || {
-                noted.lock().unwrap().push("connected".to_owned());
-                stream.set_read_timeout(Some(WAIT)).unwrap();
-                let _ = stream.write_all(b"220 greeting\r\n");
-                answer(&mut stream, &noted, |_| "plain".to_owned());
-            });
-        }
-    });
-    (port, seen)
+    serving(|mut stream, noted| {
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let _ = stream.write_all(b"220 greeting\r\n");
+        noted.lock().unwrap().push("greeted".to_owned());
+        answer(&mut stream, noted, |_| "plain".to_owned());
+    })
 }
 
 /// A destination that reads `before` in plain, and then serves TLS with
 /// `config` from the next byte, as a server does after `STARTTLS`. It
 /// answers requests as [`destination`]'s does.
 fn tls_after(before: &'static [u8], config: Arc<ServerConfig>) -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let (config, noted) = (Arc::clone(&config), Arc::clone(&noted));
-            thread::spawn(move || {
-                stream.set_read_timeout(Some(WAIT)).unwrap();
-                let mut plain = vec![0; before.len()];
-                if stream.read_exact(&mut plain).is_err() || plain != before {
-                    return;
-                }
-                let server = ServerConnection::new(config).unwrap();
-                let mut stream = rustls::StreamOwned::new(server, stream);
-                answer(&mut stream, &noted, |_| "tls after plain".to_owned());
-            });
+    serving(move |mut stream, noted| {
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let mut plain = vec![0; before.len()];
+        if stream.read_exact(&mut plain).is_err() || plain != before {
+            return;
         }
-    });
-    (port, seen)
+        let server = ServerConnection::new(Arc::clone(&config)).unwrap();
+        let mut stream = rustls::StreamOwned::new(server, stream);
+        answer(&mut stream, noted, |_| "tls after plain".to_owned());
+    })
 }
 
 // spec(NETWORK): On a host that the proxy decrypts for a rule, TLS that starts where a connection's text ends, as it does after `STARTTLS`, is denied, because the proxy decrypts TLS only from a connection's first byte.
@@ -1928,7 +1915,7 @@ fn tls_where_text_ends_is_denied_on_a_host_the_proxy_decrypts() {
         let answer = guest.exchange(handle, Some(&mut tls), &get("/after"));
         assert_eq!(answer, Err("reset".to_owned()), "{rules}");
     }
-    assert_eq!(settled(&seen), [] as [String; 0]);
+    assert_eq!(settled(seen), [] as [String; 0]);
 }
 
 // spec(NETWORK): On a host without URL rules, TLS that starts after the control character that ends a connection's text, as PostgreSQL's does, is neither checked nor decrypted, and a client can end its text on purpose with a control character that its server ignores.
@@ -1950,7 +1937,8 @@ fn tls_after_text_that_ended_otherwise_is_not_decrypted() {
         answer.as_ref().is_ok_and(|a| a.ends_with("\r\n\r\n/b")),
         "{answer:?}"
     );
-    assert_eq!(settled(&seen), ["GET /b HTTP/1.1 (tls after plain)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /b HTTP/1.1 (tls after plain)"]);
 }
 
 // spec(NETWORK): The proxy connects to the server before the first request, but nothing the server sends reaches the guest until the rules allow a request.
@@ -1962,21 +1950,18 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
     let mut guest = Guest::new(&rules, Vec::new(), port);
     // The guest has sent part of a request, which reads as HTTP.
     let silent = guest.connect();
-    send_raw(&mut guest, silent, b"GET /allo");
-    // The proxy has connected before the request is whole, so the
-    // server's greeting is on its way.
+    send_raw(&mut guest, silent, b"GET /al");
+    // The proxy has connected before the request is whole, and the server
+    // has sent its greeting, which stays unread however long the guest waits.
     until_noted(&mut guest, &seen, 1);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline {
-        guest.poll();
-        let socket = guest.sockets.get_mut::<tcp::Socket>(silent);
-        assert!(!socket.can_recv(), "the greeting reached the guest");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2279 replaces it"
-        )]
-        thread::sleep(Duration::from_millis(1));
+    guest.stay_silent();
+    // Each piece is a turn of the proxy's, and the second comes after all
+    // that the first sent.
+    for piece in [b"l", b"o"] {
+        send_raw(&mut guest, silent, piece);
     }
+    let socket = guest.sockets.get::<tcp::Socket>(silent);
+    assert!(!socket.can_recv(), "the greeting reached the guest");
     let answer = guest.exchange(silent, None, b"w\r\n\r\n");
     assert_eq!(answer, Err("reset".to_owned()));
     let allowed = guest.connect();
@@ -1987,11 +1972,12 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
             .is_ok_and(|a| a.starts_with("220 greeting\r\n")),
         "{answer:?}"
     );
-    let mut seen = settled(&seen);
+    drop(guest);
+    let mut seen = settled(seen);
     seen.sort();
     assert_eq!(
         seen,
-        ["GET /allowed HTTP/1.1 (plain)", "connected", "connected"]
+        ["GET /allowed HTTP/1.1 (plain)", "greeted", "greeted"]
     );
 }
 
@@ -2010,7 +1996,8 @@ fn traffic_that_isn_t_http_is_denied_on_a_host_with_url_rules() {
     assert!(answer.is_ok(), "{answer:?}");
     let answer = guest.exchange(handle, None, &get("/denied"));
     assert_eq!(answer, Err("reset".to_owned()));
-    assert_eq!(settled(&seen), ["GET /allowed HTTP/1.1 (plain)"]);
+    drop(guest);
+    assert_eq!(settled(seen), ["GET /allowed HTTP/1.1 (plain)"]);
 }
 
 const PLACEHOLDER: &str = "0123456789abcdef0123456789abcdef";
@@ -2058,30 +2045,19 @@ fn without_placeholder(host: &str) -> Vec<u8> {
 /// request: its head, and the body that its `Content-Length` gives. It notes
 /// a chunked request's head alone, and then its chunks and trailers.
 fn recording(tls: Option<Arc<ServerConfig>>) -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let (tls, noted) = (tls.clone(), Arc::clone(&noted));
-            thread::spawn(move || {
-                stream.set_read_timeout(Some(WAIT)).unwrap();
-                match tls {
-                    Some(config) => {
-                        let server = ServerConnection::new(config).unwrap();
-                        record(rustls::StreamOwned::new(server, stream), &noted);
-                    }
-                    None => record(stream, &noted),
-                }
-            });
+    serving(move |stream, noted| {
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        match &tls {
+            Some(config) => {
+                let server = ServerConnection::new(Arc::clone(config)).unwrap();
+                record(rustls::StreamOwned::new(server, stream), noted);
+            }
+            None => record(stream, noted),
         }
-    });
-    (port, seen)
+    })
 }
 
-fn record<S: Read + Write>(stream: S, noted: &Seen) {
+fn record<S: Read + Write>(stream: S, noted: &Noted) {
     let mut reader = BufReader::new(stream);
     loop {
         let mut request = String::new();
@@ -2168,7 +2144,8 @@ fn a_bound_host_gets_the_value_in_the_allowed_headers_alone() {
     assert_eq!(tls.alpn_protocol(), Some(&b"http/1.1"[..]));
 
     let basic = BASIC_VALUE;
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(
         seen,
         [format!(
@@ -2195,6 +2172,7 @@ fn the_placeholder_passes_unchanged_anywhere_but_to_the_bound_host() {
     let mut tls = Guest::tls_offering(&root, &[b"http/1.1"]);
     let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
     assert!(answer.is_ok(), "{answer:?}");
+    drop(guest);
 
     let mut guest = Guest::injecting(&rules, vec![root.clone()], port, bound_to(NAME));
     // A request on the bound host's connection whose `Host` names another
@@ -2216,7 +2194,8 @@ fn the_placeholder_passes_unchanged_anywhere_but_to_the_bound_host() {
     let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
     assert!(answer.is_err(), "{answer:?}");
 
-    let all = [settled(&seen), settled(&plain_seen)].concat();
+    drop((guest, plain_guest));
+    let all = [settled(seen), settled(plain_seen)].concat();
     assert_eq!(all.len(), 3, "{all:?}");
     for request in all {
         assert!(!request.contains(VALUE), "{request}");
@@ -2243,7 +2222,7 @@ fn a_secret_bound_to_a_parent_host_never_reaches_its_subdomain() {
         let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
         assert!(answer.is_ok(), "{parent}: {answer:?}");
     }
-    let seen = settled(&seen);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 2, "{seen:?}");
     for request in seen {
         assert!(!request.contains(VALUE), "{request}");
@@ -2274,7 +2253,8 @@ fn a_bound_host_with_url_rules_gets_the_value_in_the_requests_they_allow() {
         .replacen("/path", "/elsewhere", 1);
     let answer = guest.exchange(handle, Some(&mut tls), elsewhere.as_bytes());
     assert_eq!(answer, Err("reset".to_owned()));
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
@@ -2315,20 +2295,12 @@ fn a_guest_that_waits_before_its_hello_still_gets_the_value() {
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
     let mut guest = Guest::injecting(&rules, vec![root], port, bound_to(NAME));
     let handle = guest.connect();
-    // Past the quarter second after which the server may speak first.
-    let until = Instant::now() + Duration::from_millis(600);
-    while Instant::now() < until {
-        guest.poll();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a guest that waits past the quarter second is what this test is about"
-        )]
-        thread::sleep(Duration::from_millis(1));
-    }
+    guest.stay_silent();
     let mut tls = Guest::tls(&guest.authority.clone());
     let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
     assert!(answer.is_ok(), "{answer:?}");
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
         "{seen:?}"
@@ -2396,7 +2368,8 @@ fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
     refused(carrying_key(NAME), None);
 
     // Only the first request reached the destination.
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
@@ -2432,7 +2405,8 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert!(passed.is_empty(), "{passed:?}");
 
     // Only the first request reached the destination.
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     let swapped = format!("Authorization: Bearer {VALUE}\r\nX-Api-Key: {VALUE}\r\n");
     assert!(seen[0].contains(&swapped), "{seen:?}");
@@ -2472,7 +2446,8 @@ fn a_key_s_host_refuses_the_placeholder_of_a_hidden_secret_bound_to_it() {
     assert!(passed.is_empty(), "{passed:?}");
 
     // Only the first request reached the destination.
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
@@ -2520,7 +2495,8 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     assert!(passed.is_empty(), "{passed:?}");
 
     // Only the first requests reached the destination.
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), alone.len(), "{seen:?}");
 }
 
@@ -2570,7 +2546,8 @@ fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
     assert!(passed.is_empty(), "{passed:?}");
 
     // Only the first requests reached the destination.
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), others.len(), "{seen:?}");
 }
 
@@ -2607,7 +2584,8 @@ fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
     // Only the request without trailers reached the destination, which
     // answers its head before it notes its chunks.
     until_noted(&mut guest, &seen, 2);
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(
         seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
@@ -2631,28 +2609,23 @@ fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header
     assert!(answer.is_err(), "{answer:?}");
     let answer = sent(&mut guest, &format!("X-Api-Key: {PLACEHOLDER}\r\n"));
     assert!(answer.is_ok(), "{answer:?}");
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(seen[0].contains(VALUE), "{seen:?}");
 }
 
 #[test]
 fn a_key_s_host_gets_no_udp() {
-    let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = echo.local_addr().unwrap().port();
-    thread::spawn(move || {
-        let mut buffer = [0; 64];
-        while let Ok((n, from)) = echo.recv_from(&mut buffer) {
-            let _ = echo.send_to(&buffer[..n], from);
-        }
-    });
+    let server = udp_server(0);
     // A hidden secret's bound host still gets UDP on a port that isn't
     // QUIC's. A key's host gets none.
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
-    let mut bound = Guest::injecting(&rules, Vec::new(), port, bound_to(NAME));
-    assert!(echoed(&mut bound, port));
-    let mut keyed = Guest::injecting(&rules, Vec::new(), port, key_for(NAME));
-    assert!(!echoed(&mut keyed, port));
+    let port = port_of(&server);
+    let bound = Guest::injecting(&rules, Vec::new(), port, bound_to(NAME));
+    passes_udp(bound, &server);
+    let keyed = Guest::injecting(&rules, Vec::new(), port, key_for(NAME));
+    denies_udp(keyed, &server);
 }
 
 #[test]
@@ -2660,21 +2633,21 @@ fn a_key_s_server_never_speaks_first() {
     // The greeter speaks first, which a bound host's guest hears, as
     // `a_bound_host_s_server_may_still_speak_first` shows. A key's host
     // takes only requests, so nothing reaches the guest.
-    let (port, _) = greeter();
+    let (port, seen) = greeter();
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
     let mut guest = Guest::injecting(&rules, Vec::new(), port, key_for(NAME));
     let handle = guest.connect();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        guest.poll();
-        let socket = guest.sockets.get_mut::<tcp::Socket>(handle);
-        assert!(!socket.can_recv(), "the server spoke first");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2279 replaces it"
-        )]
-        thread::sleep(Duration::from_millis(1));
-    }
+    let opened = until(&mut guest, |guest| {
+        guest.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established
+    });
+    assert!(opened);
+    // The proxy has the connection, and both of the greetings were sent.
+    guest.turn();
+    until_noted(&mut guest, &seen, 2);
+    guest.stay_silent();
+    guest.turn();
+    let socket = guest.sockets.get::<tcp::Socket>(handle);
+    assert!(!socket.can_recv(), "the server spoke first");
 }
 
 // spec(NETWORK): on a hidden secret's bound hosts and on the hosts of `AUTH key`, to inject the value
@@ -2695,6 +2668,7 @@ fn a_secret_s_bound_host_and_a_key_s_host_are_decrypted_to_inject_the_value() {
             .is_err_and(|error| error.contains("certificate")),
         "{answer:?}"
     );
+    drop(guest);
     // With either, the run's authority signs what the guest sees, and the
     // server gets the value.
     for injection in [bound_to(NAME), key_for(NAME)] {
@@ -2704,7 +2678,7 @@ fn a_secret_s_bound_host_and_a_key_s_host_are_decrypted_to_inject_the_value() {
         let answer = guest.exchange(handle, Some(&mut tls), &carrying_key(NAME));
         assert!(answer.is_ok(), "{answer:?}");
     }
-    let seen = settled(&seen);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 2, "{seen:?}");
     for request in &seen {
         assert!(
@@ -2749,7 +2723,7 @@ fn a_harness_host_takes_a_key_the_agent_brought_itself() {
         let answer = guest.exchange(handle, Some(&mut tls), theirs.as_bytes());
         assert!(answer.is_ok(), "{answer:?}");
     }
-    assert_eq!(settled(&seen), [theirs.clone(), theirs]);
+    assert_eq!(settled(seen), [theirs.clone(), theirs]);
 }
 
 // spec(NETWORK): `AUTH key` is the one case where the proxy decrypts a harness host's traffic.
@@ -2771,13 +2745,15 @@ fn a_harness_host_is_decrypted_only_for_its_key() {
     let mut tls = Guest::tls_offering(&root, &[b"http/1.1"]);
     let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
     assert!(answer.is_ok(), "{answer:?}");
+    drop(guest);
     // With one, the run's authority signs what the guest sees.
     let mut guest = Guest::with_harness(&rules, vec![root], port, key_for(NAME), harness);
     let handle = guest.connect();
     let mut tls = Guest::tls(&guest.authority.clone());
     let answer = guest.exchange(handle, Some(&mut tls), &carrying_key(NAME));
     assert!(answer.is_ok(), "{answer:?}");
-    let seen = settled(&seen);
+    drop(guest);
+    let seen = settled(seen);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(!seen[0].contains(VALUE), "{seen:?}");
     assert!(

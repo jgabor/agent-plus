@@ -3,8 +3,8 @@
 # of a tier to stdout as a tar. Its arguments are the tier, `minimal`,
 # `standard`, `desktop`, or `compositor`, the snapshot timestamp, and the
 # pinned SHA-256 of each suite's InRelease. The standard and desktop tiers
-# need standard.sh beside this script. The compositor tier needs compositor.sh
-# beside it, and what that script says.
+# need standard.sh and rust.sh beside this script, and the compositor tier
+# needs compositor.sh and rust.sh.
 set -eu
 
 tier=$1

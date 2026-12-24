@@ -42,6 +42,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
 use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -66,15 +67,17 @@ pub fn serve(arguments: &[String]) {
             }
         }
     });
-    if let Some(pid_file) = env::var_os("FAKE_HARNESS_ACP_SPAWN_CHILD")
-        && let Ok(child) = process::Command::new("/bin/sleep")
+    if let Some(pid_file) = env::var_os("FAKE_HARNESS_ACP_SPAWN_CHILD") {
+        let mut sleep = process::Command::new("/bin/sleep");
+        sleep
             .arg("300")
             .stdin(process::Stdio::null())
             .stdout(process::Stdio::null())
-            .stderr(process::Stdio::null())
-            .spawn()
-    {
-        let _ = fs::write(pid_file, child.id().to_string());
+            .stderr(process::Stdio::null());
+        // The second is in a process group of its own, as OpenCode's server is.
+        let children = [sleep.spawn(), sleep.process_group(0).spawn()];
+        let pids = children.map(|child| child.map_or(0, |child| child.id()).to_string());
+        let _ = fs::write(pid_file, pids.join("\n"));
     }
     if let Some(write_file) = env::var_os("FAKE_HARNESS_ACP_WRITE_FILE") {
         let _ = fs::write(write_file, r#"{"methodId":"gemini-api-key"}"#);

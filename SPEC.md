@@ -215,8 +215,9 @@ Destination rules:
     `/run`, `/sbin`, `/sys`, `/usr`
   - Harness configuration directories, such as `~/.claude` and
     `~/.codex`. <!-- waived: pointer -->Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`,
-    and `PERSIST` instead. <!-- waived: pointer -->[Harnesses](#harnesses)
-    says which other directories of a harness are reserved.
+    and `PERSIST` instead. <!-- waived: pointer -->
+    [OpenCode](#guest-environment-under-opencode) and
+    [Antigravity](#guest-environment-under-antigravity) reserve more.
   - The directory of the data that `MCP` and `PLUGIN` servers keep:
     `~/.local/share/ap`
 
@@ -232,6 +233,8 @@ from the host environment of the `ap` process that starts the run (see
 - Quotes don't stop expansion. <!-- waived: example -->In
   `ENV GREETING "Hello, $USER"`, `$USER` expands.
 - `\$` is a literal dollar sign.
+
+Everywhere else, `$` is literal.
 
 ### Sources
 

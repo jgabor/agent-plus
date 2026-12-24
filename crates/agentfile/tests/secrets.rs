@@ -240,7 +240,7 @@ fn a_bad_variable_is_an_error() {
     }
 }
 
-// spec(Variables): `$NAME` and `${NAME}` expand only in `ENV` values.
+// spec(Variables): Everywhere else, `$` is literal.
 #[test]
 fn a_dollar_sign_outside_env_is_literal() {
     let instructions =

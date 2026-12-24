@@ -29,6 +29,8 @@ rustls-graviola = "0.4"
 [dev-dependencies]
 # The control API's client and server, for the checks of a session.
 acp = { path = "../acp" }
+# What a terminal is like after an `ap attach`, by a model that isn't `vt100`.
+avt = "0.21.0"
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 control = { path = "../control" }
 erofs = { path = "../erofs" }

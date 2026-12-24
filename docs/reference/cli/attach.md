@@ -39,6 +39,9 @@ What `ap attach` does depends on the kind of run:
 
 For an interactive run:
 
+- Your terminal also takes the modes that the harness has set, such as its
+  keyboard protocol and scroll region, so your keys and later output work as
+  in `ap run`'s terminal.
 - `Ctrl-]` in `ap attach`'s terminal detaches: `ap attach` exits with
   status 0, and the run goes on. In `ap run`'s terminal, `Ctrl-]` reaches
   the harness, as any other key does.

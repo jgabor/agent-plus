@@ -1266,6 +1266,16 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     run.wait_for("typed \x1dpassed");
     assert_eq!(only_run(&scratch), name);
 
+    // It still does once the harness has turned on the kitty keyboard
+    // protocol, in which the terminal sends it as a sequence.
+    run.type_line("\x1b[>1u");
+    run.wait_for("typed \x1b[>1u");
+    let mut left = Interactive::attach(&scratch, &name, size(24, 80));
+    left.wait_for("\x1b[>1u");
+    left.controller.write_all(b"\x1b[93;5u").unwrap();
+    assert_eq!(left.exit_status().code(), Some(0));
+    assert_eq!(only_run(&scratch), name);
+
     // The run's end ends `ap attach`, with the run's status.
     let mut last = Interactive::attach(&scratch, &name, size(24, 80));
     run.type_line("exit");
@@ -1318,6 +1328,48 @@ fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
     assert_eq!(attached.exit_status().code(), Some(STATUS));
     assert_eq!(later.exit_status().code(), Some(STATUS));
+}
+
+/// What a terminal of `size` is like once it has read all of `shown`, as
+/// `avt` says: both of its screens, its cursors, and its modes.
+fn terminal_after(shown: &str, size: Size) -> String {
+    let mut terminal = avt::Terminal::new(size.columns.into(), size.rows.into()).unwrap();
+    terminal.feed(shown);
+    terminal.dump()
+}
+
+// spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+#[test]
+fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
+    let scratch = scratch("attach-region");
+    scratch.build("open", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["open"], screen);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    // Mode 1047 is one that the model of the harness's screen ignores.
+    run.type_line("\x1b[?1047h\x1b[2J\x1b[24;1Hstatus\x1b[5;10r\x1b)0\x0e\x1b[10;1Hlqk");
+    run.wait_for("\x1b[10;1Hlqk");
+
+    let mut attached = Interactive::attach(&scratch, &name, screen);
+    let same = |run: &Interactive, shown: &str| {
+        terminal_after(shown, screen) == terminal_after(&run.screen(), screen)
+    };
+    attached.wait_until("the run's terminal", |shown| same(&run, shown));
+    // The region scrolls, and the line below it stays. The letters are still
+    // lines, until the harness leaves the set and the screen.
+    for line in ["mqj", "\x0fletters", "\x1b[r\x1b[?1047l"] {
+        run.type_line(line);
+        let typed = format!("typed {line}");
+        run.wait_for(&typed);
+        attached.wait_until("what the harness drew later", |shown| {
+            shown.contains(&typed) && same(&run, shown)
+        });
+    }
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    assert_eq!(attached.exit_status().code(), Some(STATUS));
 }
 
 /// What a full-screen harness turns on: the alternate screen, the application

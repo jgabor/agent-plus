@@ -200,6 +200,7 @@ dependencies = [
  "agent-client-protocol",
  "agentfile",
  "av1",
+ "avt",
  "control",
  "counting-alloc",
  "erofs",
@@ -229,6 +230,7 @@ dependencies = [
  "tokio",
  "vmm",
  "vt100",
+ "vte",
  "wayrs-client",
  "wayrs-protocols",
  "webpki-roots",
@@ -311,6 +313,15 @@ version = "0.0.0"
 dependencies = [
  "nanocodec",
  "webm-muxer",
+]
+
+[[package]]
+name = "avt"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5388f4bc60842cc41e641528a61f70bf7c5c01ac5b9665704d87c1d495a6eedc"
+dependencies = [
+ "unicode-width",
 ]
 
 [[package]]
@@ -3092,6 +3103,7 @@ dependencies = [
  "acp",
  "agentfile",
  "ap",
+ "avt",
  "base64",
  "compositor",
  "control",
@@ -3431,6 +3443,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
 dependencies = [
  "arrayvec",
+ "bitflags 2.13.2",
+ "cursor-icon",
+ "log",
  "memchr",
 ]
 

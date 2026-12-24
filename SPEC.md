@@ -1196,12 +1196,25 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 
 - When `ap attach` attaches to an interactive run, its terminal shows the
   harness's whole screen at once, as `ap run`'s terminal shows it.
+- Its terminal also takes the kitty keyboard protocol, modifyOtherKeys, and
+  focus reports that the harness has turned on, so that your keys reach the
+  harness in the form it expects.
+- Its terminal also takes the scroll region, origin mode, G0 and G1 character
+  sets, and saved cursor that the harness has set, so that later output draws
+  there as it does in `ap run`'s terminal.
+- A sequence that the harness has begun and not ended, such as a title or an
+  image, goes on there, but one that is longer than 8 KiB by then shows
+  nothing there.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.
 - For an interactive run, `Ctrl-]` typed in `ap attach`'s terminal ends
   `ap attach` with status 0, and the run goes on. Typed in `ap run`'s
   terminal, `Ctrl-]` reaches the harness, as any other key does.
+- When your terminal sends `Ctrl-]` as a sequence of the kitty keyboard
+  protocol or modifyOtherKeys, a key that types a letter that isn't ASCII, as
+  on a Russian layout, ends `ap attach` only if the sequence also names the
+  key's place on a US keyboard.
 - When `ap attach` to an interactive run ends, your terminal leaves the
   alternate screen, shows its cursor, and turns off mouse and focus reports,
   bracketed paste, and the application cursor keys and keypad.

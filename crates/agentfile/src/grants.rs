@@ -426,10 +426,11 @@ impl Grants {
                 .filter(|rule| rule.sign == Sign::Deny && !now.contains(rule))
                 .map(|rule| Widening::Unblock(rule.clone())),
         );
+        let own = now_kept.as_ref().map_or(&[][..], |kept| kept.hosts);
         wider.extend(
             old.iter()
                 .filter(|rule| rule.sign == Sign::Allow && !now.contains(rule))
-                .filter(|rule| self.network.unchecks(&approved.network, rule))
+                .filter(|rule| self.network.unchecks(&approved.network, rule, own))
                 .map(|rule| Widening::Uncheck(rule.clone())),
         );
         // Agents that no rule names follow the default, so only the default
@@ -521,15 +522,15 @@ impl fmt::Display for Widening {
                 write!(f, "NETWORK {} is gone", printed(&rule_text(rule)))
             }
             Widening::Uncheck(rule) => {
-                let host = match &rule.destination {
-                    Destination::Host { name, .. } => name,
-                    Destination::Url { host, .. } => host,
+                let (host, under) = match &rule.destination {
+                    Destination::Host { name, .. } => (name, " or its subdomains"),
+                    Destination::Url { host, .. } => (host, ""),
                     // An IP rule makes the proxy check nothing.
                     Destination::Address { .. } => return Ok(()),
                 };
                 write!(
                     f,
-                    "NETWORK {} is gone, so the proxy checks less of what goes to {}",
+                    "NETWORK {} is gone, so the proxy checks less of what goes to {}{under}",
                     printed(&rule_text(rule)),
                     printed(host)
                 )

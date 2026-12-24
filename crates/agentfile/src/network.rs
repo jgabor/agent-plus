@@ -263,12 +263,20 @@ impl Network {
     /// Whether the proxy checks less of some traffic that these rules still
     /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
     /// was its host's last URL rule, or it had a narrower `-` rule under it
-    /// and no rule has the proxy decrypt the traffic now. A harness's own
-    /// host never had either, or its rules were an error.
-    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule) -> bool {
+    /// and no rule has the proxy decrypt the traffic now. `harness` is the
+    /// harness's hosts now, which are allowed wherever no rule decides.
+    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule, harness: &[&str]) -> bool {
+        let opened = Network {
+            default: Sign::Allow,
+            rules: self.rules.clone(),
+        };
+        let reaches = |host: &str, only: Option<u16>| {
+            let own = harness.iter().any(|own| own.eq_ignore_ascii_case(host));
+            if own { &opened } else { self }.reaches(host, only)
+        };
         let broad = match &gone.destination {
             Destination::Url { host, .. } => {
-                return !url_rules(&self.rules, host) && !self.denies(host);
+                return !url_rules(&self.rules, host) && reaches(host, None);
             }
             Destination::Host { name, .. } => name,
             Destination::Address { .. } => return false,
@@ -282,20 +290,23 @@ impl Network {
         // Host rules decide a name that none names as the nearest one above
         // it, and a URL rule is for its own host alone. So each name here
         // that `gone` covers, and one under it that no rule names, stand for
-        // them all.
+        // them all, but for a harness host and your host, which are decided
+        // in their own way.
         (both.rules.iter())
             .filter_map(|rule| match &rule.destination {
-                Destination::Host { name, .. } => Some(name),
+                Destination::Host { name, .. } => Some(name.clone()),
                 _ => None,
             })
-            .filter(|name| *name == broad || under(name, broad))
-            .flat_map(|name| [name.clone(), format!("*.{name}")])
+            .chain(harness.iter().map(|own| normal(own)))
+            .chain(["host.ap.internal".to_owned()])
+            .filter(|name| name == broad || under(name, broad))
+            .flat_map(|name| [format!("*.{name}"), name])
             .filter(|name| !url_rules(&self.rules, name))
             .any(|name| {
                 ports.iter().any(|&port| {
                     before.narrowed(&name, port)
                         && !self.narrowed(&name, port)
-                        && self.reaches(&name, Some(port))
+                        && reaches(&name, Some(port))
                 })
             })
     }

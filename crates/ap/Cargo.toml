@@ -44,6 +44,8 @@ wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
 [dev-dependencies]
 # The ACP project's own client drives `ap acp` in a test, as an editor would.
 agent-client-protocol = { version = "=5.6.1", default-features = false }
+# What a terminal is like after an `ap attach`, by a model that isn't `vt100`.
+avt = "0.21.0"
 counting-alloc = { path = "../counting-alloc" }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
 h2 = { version = "0.4.20", default-features = false }
@@ -51,6 +53,8 @@ http = { version = "1", default-features = false }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 sha1_smol = { version = "1.0.1", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "io-util"] }
+# Reads the keyboard modes, which `avt` doesn't follow.
+vte = { version = "0.15.0", default-features = false, features = ["ansi"] }
 smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }
 
 [lints]

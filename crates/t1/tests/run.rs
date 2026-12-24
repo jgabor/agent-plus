@@ -1320,6 +1320,46 @@ fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
     assert_eq!(later.exit_status().code(), Some(STATUS));
 }
 
+/// What a terminal of `size` is like once it has read all of `shown`, as
+/// `avt` says: both of its screens, its cursors, and its modes.
+fn terminal_after(shown: &str, size: Size) -> String {
+    let mut terminal = avt::Terminal::new(size.columns.into(), size.rows.into()).unwrap();
+    terminal.feed(shown);
+    terminal.dump()
+}
+
+// spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+#[test]
+fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
+    let scratch = scratch("attach-region");
+    scratch.build("open", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["open"], screen);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    // Mode 1047 is one that the model of the harness's screen ignores.
+    run.type_line("\x1b[?1047h\x1b[2J\x1b[24;1Hstatus\x1b[5;10r\x1b)0\x0e\x1b[10;1Hlqk");
+    run.wait_for("\x1b[10;1Hlqk");
+
+    let mut attached = Interactive::attach(&scratch, &name, screen);
+    let same = |shown: &str| terminal_after(shown, screen) == terminal_after(&run.screen(), screen);
+    attached.wait_until("the run's terminal", same);
+    // The region scrolls, and the line below it stays. The letters are still
+    // lines, until the harness leaves the set and the screen.
+    for line in ["mqj", "\x0fletters", "\x1b[r\x1b[?1047l"] {
+        run.type_line(line);
+        let typed = format!("typed {line}");
+        run.wait_for(&typed);
+        attached.wait_until("what the harness drew later", |shown| {
+            shown.contains(&typed) && same(shown)
+        });
+    }
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    assert_eq!(attached.exit_status().code(), Some(STATUS));
+}
+
 /// What a full-screen harness turns on: the alternate screen, the application
 /// cursor keys and keypad, mouse and focus reports, and bracketed paste. It
 /// hides the cursor too.

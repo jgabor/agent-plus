@@ -2477,6 +2477,301 @@ mod tests {
         assert_eq!(left(&drawn), left(before));
     }
 
+    /// What an `ap attach` gets first of an interactive run in a terminal of
+    /// [`SIZE`] whose harness has written `before`.
+    #[cfg(target_os = "linux")]
+    fn drawn_after(before: &str) -> String {
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        execs.show(false, &Filter::default().push(before.as_bytes()));
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs, false));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        execs.show(false, b"out");
+        String::from_utf8(read_until(&mut attach, b"out").concat()).unwrap()
+    }
+
+    /// Fails unless a terminal that attaches once the harness has written
+    /// `before` is like `ap run`'s then, and still is once the harness has
+    /// written `after` too. `avt` says what each terminal is like: both of
+    /// its screens, its cursor and saved cursors, its modes, and what it has
+    /// read of a sequence that hasn't ended.
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    fn an_attach_between(before: &str, after: &str) {
+        let terminal = |shown: &str| {
+            let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
+            terminal.feed(shown);
+            terminal
+        };
+        let drawn = drawn_after(before);
+        let (mut yours, mut attached) = (terminal(before), terminal(&drawn));
+        assert_eq!(attached.dump(), yours.dump(), "{drawn:?}");
+        yours.feed(after);
+        attached.feed(after);
+        assert_eq!(attached.dump(), yours.dump(), "after {drawn:?}");
+    }
+
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_scroll_region_and_origin_mode() {
+        an_attach_between(
+            "top\x1b[24;1Hbottom\x1b[5;10r\x1b[10;3Hlast",
+            "\nscrolled\x1b[Hhome",
+        );
+        an_attach_between(
+            "top\x1b[24;1Hbottom\x1b[5;10r\x1b[?6h\x1b[2;3Hsecond",
+            "\x1b[99;1Hlast\nscrolled\x1b[?6l\x1b[Hhome",
+        );
+        // The cursor waits past the last column, and what comes next wraps.
+        let full = "x".repeat(80);
+        an_attach_between(&format!("\x1b[5;10r\x1b[10;1H\x1b[31m{full}"), "wrapped");
+        // A region that isn't one changes nothing.
+        an_attach_between("\x1b[5;10r\x1b[9;4r\x1b[10;1Hlast", "\nscrolled");
+        // The whole screen scrolls again.
+        an_attach_between("\x1b[5;10r\x1b[?6h\x1b[?6l\x1b[r\x1b[24;1Hlast", "\nmore");
+        an_attach_between("\x1b[5;10r\x1b[?6h\x1b[2;2H\x1b[!pat", "\x1b[24;1H\nmore");
+        an_attach_between("\x1b[5;10r\x1b[?6h\x1bcnew", "\x1b[24;1H\nmore");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_resize_ends_the_scroll_region_that_an_attach_gets() {
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        execs.show(false, b"\x1b[5;10r\x1b[9;4H");
+        execs.resize(Size { rows: 30, ..SIZE }).unwrap();
+        let drawn = String::from_utf8(execs.drawn()).unwrap();
+        assert!(!drawn.contains("\x1b[5;10r"), "{drawn:?}");
+        assert!(drawn.contains("\x1b[9;4H"), "{drawn:?}");
+    }
+
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_character_sets_and_what_they_drew() {
+        an_attach_between("\x1b(0lqk\x1b(B lqk \x1b(0x", "tqu\x1b(Btqu");
+        an_attach_between("\x1b)0a\x0eqqq", "qqq\x0fqqq");
+        an_attach_between("\x1b)0a\x0eq\x0fq", "qqq\x0eqqq");
+        // The set is chosen, and its name hasn't come yet.
+        an_attach_between("\x1b(0q\x1b(", "Bq");
+        an_attach_between("\x1b(0q\x1b[!pq", "q");
+    }
+
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_saved_cursor() {
+        for (save, restore) in [
+            ("\x1b7", "\x1b8"),
+            ("\x1b[s", "\x1b[u"),
+            ("\x1b[?1048h", "\x1b[?1048l"),
+        ] {
+            let moved = format!("\x1b[4;7H\x1b[1;32m{save}\x1b[0m\x1b[20;2Hthere");
+            an_attach_between(&moved, &format!("{restore}back"));
+            an_attach_between(&format!("{moved}{restore}back"), "more");
+            // With the origin mode and the region it was saved in.
+            let region = format!("\x1b[5;10r\x1b[?6h\x1b[2;2H{save}\x1b[?6l\x1b[20;2Hthere");
+            an_attach_between(&region, &format!("{restore}back\x1b[Hhome"));
+        }
+        // Nothing is saved, so it goes home.
+        an_attach_between("\x1b[4;7H\x1b[31mred", "\x1b8home");
+        an_attach_between("\x1b[4;7H\x1b[31mred\x1b8home", "more");
+        // Past the last column.
+        let full = "x".repeat(80);
+        an_attach_between(&format!("\x1b[4;1H{full}\x1b7\x1b[H"), "\x1b8wrapped");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_each_screen_whatever_mode_switched_to_it() {
+        for mode in [47, 1047, 1049] {
+            let (enter, leave) = (format!("\x1b[?{mode}h"), format!("\x1b[?{mode}l"));
+            // The cursor is shared, so the text goes on from where it was.
+            let entered = format!("\x1b[3;5Hnormal\x1b[31m{enter}alternate");
+            an_attach_between(&entered, &format!("more{leave}normal again"));
+            an_attach_between(&format!("{entered}{leave}normal again"), "more");
+            // Each screen has its own saved cursor.
+            let saved = format!("\x1b[9;9H\x1b[1m\x1b7\x1b[2;2H{enter}\x1b[7;7H\x1b[0;32m\x1b7");
+            an_attach_between(&saved, &format!("\x1b[H\x1b8a{leave}\x1b8b"));
+            // The scroll region is shared too.
+            let region = format!("\x1b[5;10r\x1b[?6h{enter}\x1b[6;1Hlast");
+            an_attach_between(
+                &region,
+                &format!("\nscrolled{leave}\x1b[6;1Hlast\nscrolled"),
+            );
+        }
+        // Leaving with 1047 clears the screen that it leaves.
+        an_attach_between(
+            "\x1b[?1047hold\x1b[?1047l\x1b[?1047h\x1b[Hnew",
+            "\x1b[?1047l",
+        );
+    }
+
+    // spec(ap attach): A sequence that the harness has begun and not ended, such as a title or an image, goes on there, but one that is longer than 8 KiB by then shows nothing there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_goes_on_with_a_string_that_has_not_ended() {
+        for (begun, rest) in [
+            ("\x1b]0;half a ", "title\x07"),
+            ("\x1b]0;half a ", "title\x1b\\"),
+            ("\x1b]8;;https://exam", "ple.com\x1b\\"),
+            ("\x1bPq#0;2;0;0;0", "#0~~\x1b\\"),
+            ("\x1b_Gf=24;AAAA", "BBBB\x1b\\"),
+            ("\x1b^half a ", "message\x1b\\"),
+            ("\x1bXhalf a ", "string\x1b\\"),
+            // `CAN` ends a string, and so does the start of a sequence.
+            ("\x1b_Gf=24;AAAA", "BBBB\x18"),
+            ("\x1b]0;half a ", "title\x1b[31m"),
+        ] {
+            let before = format!("shown{begun}");
+            an_attach_between(&before, &format!("{rest}after"));
+            assert!(drawn_after(&before).ends_with(begun));
+            // Once it has ended, nothing is left of it.
+            an_attach_between(&format!("{before}{rest}"), "after");
+            // Of a long one, only its end is there to read.
+            let long = format!("{before}{}", "A".repeat(9 * 1024));
+            let drawn = drawn_after(&long);
+            assert!(!drawn.contains("AAAAA"), "{drawn:?}");
+            let shows = |shown: &str| {
+                let mut terminal = avt::Terminal::new(80, 24).unwrap();
+                terminal.feed(shown);
+                terminal.feed(rest);
+                terminal.feed("after");
+                terminal.dump()
+            };
+            assert_eq!(shows(&drawn), shows(&long), "{drawn:?}");
+        }
+    }
+
+    /// The keyboard of a terminal, as what it is sent sets it: `vte` reads
+    /// each sequence, and the kitty keyboard protocol says what each does.
+    #[cfg(target_os = "linux")]
+    #[derive(Default, Debug, PartialEq)]
+    struct Keyboard {
+        alternate: usize,
+        /// The flags of each screen, with those that came before them.
+        flags: [Vec<vte::ansi::KeyboardModes>; 2],
+        focus: bool,
+        other_keys: Option<String>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Keyboard {
+        fn after(shown: &str) -> Keyboard {
+            let mut keyboard = Keyboard::default();
+            let mut parser: vte::ansi::Processor = vte::ansi::Processor::new();
+            parser.advance(&mut keyboard, shown.as_bytes());
+            keyboard
+        }
+
+        fn set(&mut self, mode: vte::ansi::PrivateMode, on: bool) {
+            use vte::ansi::{NamedPrivateMode, PrivateMode};
+            match mode {
+                PrivateMode::Named(NamedPrivateMode::ReportFocusInOut) => self.focus = on,
+                PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+                | PrivateMode::Unknown(47 | 1047) => self.alternate = on.into(),
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl vte::ansi::Handler for Keyboard {
+        fn set_private_mode(&mut self, mode: vte::ansi::PrivateMode) {
+            self.set(mode, true);
+        }
+
+        fn unset_private_mode(&mut self, mode: vte::ansi::PrivateMode) {
+            self.set(mode, false);
+        }
+
+        fn push_keyboard_mode(&mut self, mode: vte::ansi::KeyboardModes) {
+            let flags = &mut self.flags[self.alternate];
+            if flags.is_empty() {
+                flags.push(vte::ansi::KeyboardModes::NO_MODE);
+            }
+            flags.push(mode);
+        }
+
+        fn pop_keyboard_modes(&mut self, count: u16) {
+            let flags = &mut self.flags[self.alternate];
+            flags.truncate(flags.len().saturating_sub(count.into()));
+        }
+
+        fn set_keyboard_mode(
+            &mut self,
+            mode: vte::ansi::KeyboardModes,
+            behavior: vte::ansi::KeyboardModesApplyBehavior,
+        ) {
+            use vte::ansi::KeyboardModesApplyBehavior::{Difference, Replace, Union};
+            let flags = &mut self.flags[self.alternate];
+            let last = flags.pop().unwrap_or(vte::ansi::KeyboardModes::NO_MODE);
+            flags.push(match behavior {
+                Replace => mode,
+                Union => last | mode,
+                Difference => last - mode,
+            });
+        }
+
+        fn set_modify_other_keys(&mut self, mode: vte::ansi::ModifyOtherKeys) {
+            self.other_keys = match mode {
+                vte::ansi::ModifyOtherKeys::Reset => None,
+                mode => Some(format!("{mode:?}")),
+            };
+        }
+
+        fn reset_state(&mut self) {
+            *self = Keyboard::default();
+        }
+    }
+
+    // spec(ap attach): Its terminal also takes the kitty keyboard protocol, modifyOtherKeys, and focus reports that the harness has turned on, so that your keys reach the harness in the form it expects.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_keyboard_protocol_modify_other_keys_and_focus_reports() {
+        for before in [
+            "\x1b[>1u",
+            "\x1b[>1u\x1b[>5u\x1b[>31u\x1b[<u",
+            "\x1b[>1u\x1b[>5u\x1b[=2;2u",
+            "\x1b[>7u\x1b[=2;3u",
+            "\x1b[=5u",
+            // The two screens each have their own.
+            "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[>7u",
+            "\x1b[>1u\x1b[?1047h\x1b[>5u",
+            "\x1b[?1004h",
+            "\x1b[>4;2m",
+            "\x1b[>4;1m\x1b[?1004h\x1b[>1u",
+        ] {
+            let (yours, drawn) = (Keyboard::after(before), drawn_after(before));
+            assert_ne!(yours, Keyboard::default(), "{before:?}");
+            assert_eq!(Keyboard::after(&drawn), yours, "{before:?} {drawn:?}");
+        }
+        for before in [
+            "\x1b[>1u\x1b[>5u\x1b[<2u",
+            "\x1b[>1u\x1b[<9u",
+            "\x1b[?1004h\x1b[?1004l",
+            "\x1b[>4;2m\x1b[>4;0m",
+            "\x1b[>4;2m\x1b[>4m",
+            "\x1b[>4;2m\x1b[>m",
+            "\x1b[>4;2m\x1b[>4n",
+            "\x1b[>1u\x1b[?1004h\x1b[>4;2m\x1bc",
+        ] {
+            let drawn = drawn_after(before);
+            assert_eq!(drawn, drawn_after(""), "{before:?}");
+        }
+        // A terminal forgets the oldest flags once it holds 8, as kitty does.
+        let pushed: String = (1..=9).map(|flags| format!("\x1b[>{flags}u")).collect();
+        let drawn = drawn_after(&pushed);
+        assert!(drawn.contains("\x1b[=2;1u\x1b[>3u"), "{drawn:?}");
+        assert!(drawn.contains("\x1b[>8u\x1b[>9u"), "{drawn:?}");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_resize_reaches_the_harness_s_screen_and_the_run() {

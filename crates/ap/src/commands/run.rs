@@ -184,7 +184,8 @@ const DEFAULT_SIZE: Size = Size {
 /// How much of what you type goes to the run at a time.
 const KEYS: usize = 4096;
 
-/// `Ctrl-]`, the key that leaves an interactive `ap attach`.
+/// `Ctrl-]`, the key that leaves an interactive `ap attach`, as a terminal
+/// sends it unless the harness has asked for keys in another form.
 const LEAVE: u8 = 0x1d;
 
 /// The most of the guest's output that is held back while `ap run` asks you
@@ -1544,7 +1545,7 @@ fn restore(modes: &libc::termios) {
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
 /// passed on too. While `asking` has a question open, what you type answers
-/// it instead, and the end of your input is a no. With `left`, [`LEAVE`]
+/// it instead, and the end of your input is a no. With `left`, `Ctrl-]`
 /// passes on what you typed before it, sets `left`, and hangs up on the run.
 pub(super) fn pass_keys(
     writer: Arc<Mutex<UnixStream>>,
@@ -1554,6 +1555,7 @@ pub(super) fn pass_keys(
 ) {
     thread::spawn(move || {
         let mut keys = [0; KEYS];
+        let mut leaving = Leaving::default();
         let mut stdin = io::stdin();
         loop {
             let count = match stdin.read(&mut keys) {
@@ -1575,10 +1577,7 @@ pub(super) fn pass_keys(
                 continue;
             }
             let typed = &keys[..count];
-            let leave = left.and_then(|left| {
-                let at = typed.iter().position(|&key| key == LEAVE)?;
-                Some((left, at))
-            });
+            let leave = left.and_then(|left| Some((left, leaving.find(typed)?)));
             let typed = leave.map_or(typed, |(_, at)| &typed[..at]);
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             if !typed.is_empty() && runs::send_input(&mut *writer, typed).is_err() {
@@ -1595,6 +1594,76 @@ pub(super) fn pass_keys(
             asking.end();
         }
     });
+}
+
+/// Finds `Ctrl-]` in what you type. The harness's keyboard modes, which your
+/// terminal takes too, make it a sequence: `CSI 93;5u` in the kitty keyboard
+/// protocol, and `CSI 27;5;93~` with modifyOtherKeys.
+#[derive(Default)]
+struct Leaving {
+    /// What has come of a sequence. It goes on in the next read if the
+    /// terminal's connection split it.
+    sequence: Vec<u8>,
+}
+
+impl Leaving {
+    /// More than any key takes.
+    const MAX_SEQUENCE: usize = 64;
+
+    /// Where `Ctrl-]` starts in `typed`, or 0 if it started before.
+    fn find(&mut self, typed: &[u8]) -> Option<usize> {
+        let mut start = 0;
+        for (at, &byte) in typed.iter().enumerate() {
+            match byte {
+                LEAVE => return Some(at),
+                0x1b => {
+                    start = at;
+                    self.sequence.clear();
+                }
+                _ if self.sequence.is_empty() => continue,
+                _ => {}
+            }
+            self.sequence.push(byte);
+            let ended = match self.sequence.len() {
+                1 => false,
+                2 => byte != b'[',
+                length => matches!(byte, 0x40..=0x7e) || length > Self::MAX_SEQUENCE,
+            };
+            if ended {
+                if is_leave(&self.sequence) {
+                    return Some(start);
+                }
+                self.sequence.clear();
+            }
+        }
+        None
+    }
+}
+
+/// Whether a whole `sequence` is `Ctrl-]`, pressed or repeated, whatever
+/// Caps Lock and Num Lock are.
+fn is_leave(sequence: &[u8]) -> bool {
+    const CTRL: u16 = 4;
+    const LOCKS: u16 = 64 | 128;
+    let Some(sequence) = std::str::from_utf8(sequence)
+        .ok()
+        .and_then(|sequence| sequence.strip_prefix("\x1b["))
+    else {
+        return false;
+    };
+    let fields: Vec<&str> = sequence.split([';', 'u', '~']).collect();
+    let (key, modifiers) = match fields[..] {
+        [key, modifiers, ..] if sequence.ends_with('u') => (key, modifiers),
+        ["27", modifiers, key, ""] if sequence.ends_with('~') => (key, modifiers),
+        _ => return false,
+    };
+    // The key's other forms can follow it, and what happened to it follows
+    // the modifiers, where 3 is its release.
+    let key = key.split(':').next();
+    let (modifiers, event) = modifiers.split_once(':').unwrap_or((modifiers, "1"));
+    let modifiers = modifiers.parse::<u16>().ok();
+    let held = modifiers.and_then(|modifiers| modifiers.checked_sub(1));
+    key == Some("93") && held.is_some_and(|held| held & !LOCKS == CTRL) && event != "3"
 }
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
@@ -3693,6 +3762,52 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn ctrl_close_bracket_is_found_in_each_form_that_a_terminal_sends() {
+        let find = |typed: &str| Leaving::default().find(typed.as_bytes());
+        for key in [
+            "\x1d",
+            "\x1b[93;5u",
+            // With the event, the key's other forms, and its text.
+            "\x1b[93;5:1u",
+            "\x1b[93;5:2u",
+            "\x1b[93:125:93;5:1;29u",
+            // With Caps Lock, Num Lock, and both.
+            "\x1b[93;69u",
+            "\x1b[93;133u",
+            "\x1b[93;197u",
+            "\x1b[27;5;93~",
+            "\x1b[27;133;93~",
+        ] {
+            assert_eq!(find(&format!("{key}after")), Some(0), "{key:?}");
+            assert_eq!(find(&format!("\x1b[Aé\x1b{key}")), Some(6), "{key:?}");
+        }
+        for other in [
+            "",
+            "]93;5u",
+            "\x1b[93u",
+            "\x1b[93;1u",
+            "\x1b[93;6u",
+            "\x1b[93;5:3u",
+            "\x1b[91;5u",
+            "\x1b[93;5~",
+            "\x1b[27;5;91~",
+            "\x1b[27;5;93u",
+            "\x1b[93;0u",
+            "\x1bO93;5u",
+        ] {
+            assert_eq!(find(other), None, "{other:?}");
+        }
+        // Wherever the connection splits it.
+        for key in ["\x1b[93;5u", "\x1b[27;5;93~"] {
+            for at in 1..key.len() {
+                let mut leaving = Leaving::default();
+                assert_eq!(leaving.find(&key.as_bytes()[..at]), None);
+                assert_eq!(leaving.find(&key.as_bytes()[at..]), Some(0), "{at}");
+            }
+        }
+    }
 
     fn port(guest: u16, host: Option<u16>) -> Port {
         Port {

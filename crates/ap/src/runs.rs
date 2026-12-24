@@ -95,10 +95,10 @@
 //! harness. For an interactive run, `ap run` keeps the harness's screen, and
 //! the modes that the harness has set, as your terminal has them, from that
 //! output and your terminal's sizes, and an `ap attach` gets them first,
-//! drawn again, and filtered as the output is. `ap attach --gui` asks for the run's screen too, which comes
-//! with the answer as descriptors, a screen of the desktop's own for one
-//! more window. `ap run` reads what that window sends as strictly as the
-//! run process would, and passes it on.
+//! drawn again, and filtered as the output is. `ap attach --gui` asks for
+//! the run's screen too, which comes with the answer as descriptors, a
+//! screen of the desktop's own for one more window. `ap run` reads what that
+//! window sends as strictly as the run process would, and passes it on.
 //!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
@@ -2509,7 +2509,7 @@ mod tests {
         assert_eq!(attached.dump(), yours.dump(), "after {drawn:?}");
     }
 
-    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_scroll_region_and_origin_mode() {
@@ -2539,17 +2539,20 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_resize_ends_the_scroll_region_that_an_attach_gets() {
+    fn a_new_size_ends_the_scroll_region_that_an_attach_gets() {
         let (keys, _harness) = UnixStream::pair().unwrap();
         let (execs, _run) = execs_with(Some(keys));
         execs.show(false, b"\x1b[5;10r\x1b[9;4H");
+        execs.resize(SIZE).unwrap();
+        let drawn = String::from_utf8(execs.drawn()).unwrap();
+        assert!(drawn.contains("\x1b[5;10r"), "{drawn:?}");
         execs.resize(Size { rows: 30, ..SIZE }).unwrap();
         let drawn = String::from_utf8(execs.drawn()).unwrap();
         assert!(!drawn.contains("\x1b[5;10r"), "{drawn:?}");
         assert!(drawn.contains("\x1b[9;4H"), "{drawn:?}");
     }
 
-    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_character_sets_and_what_they_drew() {
@@ -2573,7 +2576,7 @@ mod tests {
         }
     }
 
-    // spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_saved_cursor() {
@@ -2582,6 +2585,8 @@ mod tests {
             ("\x1b[s", "\x1b[u"),
             ("\x1b[?1048h", "\x1b[?1048l"),
         ] {
+            let left = format!("\x1b[?1049h\x1b[4;7H{save}\x1b[?1049lnormal");
+            an_attach_between(&left, &format!("\x1b[?47h{restore}back"));
             let moved = format!("\x1b[4;7H\x1b[1;32m{save}\x1b[0m\x1b[20;2Hthere");
             an_attach_between(&moved, &format!("{restore}back"));
             an_attach_between(&format!("{moved}{restore}back"), "more");
@@ -2592,6 +2597,9 @@ mod tests {
         // Nothing is saved, so it goes home.
         an_attach_between("\x1b[4;7H\x1b[31mred", "\x1b8home");
         an_attach_between("\x1b[4;7H\x1b[31mred\x1b8home", "more");
+        // With a parameter, `CSI s` saves nothing, though `avt` saves.
+        let drawn = drawn_after("\x1b[4;7H\x1b[5s");
+        assert_eq!(drawn, drawn_after("\x1b[4;7H"));
         // The region has moved away from it.
         an_attach_between(
             "\x1b[?6h\x1b[2;4H\x1b7\x1b[?6l\x1b[3;5r\x1b[9;9H",
@@ -2600,6 +2608,10 @@ mod tests {
         // Past the last column.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[4;1H{full}\x1b7\x1b[H"), "\x1b8wrapped");
+        // Drawing the screen can save a cursor that the harness didn't.
+        let drawn = drawn_after(&format!("\x1b[10;1H{full}\x1b[2K"));
+        let last = drawn.rfind("\x1b7").unwrap();
+        assert!(drawn[..last].ends_with("\x1b[1;1H\x1b[m"), "{drawn:?}");
     }
 
     #[cfg(target_os = "linux")]
@@ -2620,6 +2632,12 @@ mod tests {
                 &region,
                 &format!("\nscrolled{leave}\x1b[6;1Hlast\nscrolled"),
             );
+        }
+        // What 47 left on the alternate screen shows again, and so does the
+        // cursor that was saved there.
+        for (enter, leave) in [("\x1b[?47h", "\x1b[?47l"), ("\x1b[?1047h", "\x1b[?47l")] {
+            let left = format!("normal{enter}\x1b[4;4Hleft\x1b7{leave}\x1b[H\x1b[31mred");
+            an_attach_between(&left, &format!("{enter}\x1b8more{leave}normal"));
         }
         // Leaving with 1047 clears the screen that it leaves.
         an_attach_between(
@@ -2642,6 +2660,8 @@ mod tests {
             ("\x1bXhalf a ", "string\x1b\\"),
             // `CAN` ends a string, and so does the start of a sequence.
             ("\x1b_Gf=24;AAAA", "BBBB\x18"),
+            // So does the 8-bit form of what ends it.
+            ("\x1bPq#0;2;0;0;0", "#0~~\u{9c}"),
             ("\x1b]0;half a ", "title\x1b[31m"),
         ] {
             let before = format!("shown{begun}");
@@ -2775,6 +2795,8 @@ mod tests {
             // The two screens each have their own.
             "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[>7u",
             "\x1b[>1u\x1b[?1047h\x1b[>5u",
+            "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[?1049l",
+            "\x1b[>1u\x1b[?1047h\x1b[>5u\x1b[?1047l",
             "\x1b[?1004h",
             "\x1b[>4;2m",
             "\x1b[>4;1m\x1b[?1004h\x1b[>1u",
@@ -2792,6 +2814,8 @@ mod tests {
             "\x1b[>4;2m\x1b[>m",
             "\x1b[>4;2m\x1b[>4n",
             "\x1b[>1u\x1b[?1004h\x1b[>4;2m\x1bc",
+            // A soft reset clears them on both screens, as kitty does.
+            "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[?1049l\x1b[>4;2m\x1b[!p",
         ] {
             let drawn = drawn_after(before);
             assert_eq!(drawn, drawn_after(""), "{before:?}");

@@ -23,6 +23,8 @@ const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const DEL: u8 = 0x7f;
+/// The 8-bit form of what ends a string, U+009C.
+const ST: u8 = 0x9c;
 
 /// How much is kept of a string that hasn't ended. A longer one, such as an
 /// image, can't be shown whole.
@@ -67,46 +69,46 @@ impl Terminal {
 
     /// Takes a new size, which ends the scroll region.
     pub fn set_size(&mut self, rows: NonZeroU16, columns: NonZeroU16) {
-        self.state.region = None;
-        self.state.model.set_size(rows, columns);
+        if self.state.model.screen().size() != (rows, columns) {
+            self.state.region = None;
+            self.state.model.set_size(rows, columns);
+        }
     }
 
     /// The sequences that bring a new terminal to this one's state. The
-    /// normal screen is drawn behind the alternate one, so it shows again
-    /// when the harness leaves.
+    /// screen that isn't in use is drawn first, so it shows again when the
+    /// harness switches to it.
     pub fn drawn(&self) -> String {
         let state = &self.state;
         let screen = state.model.screen();
+        let active = state.active();
         let mut drawn = String::new();
-        if screen.alternate_screen() {
-            let mut normal = vt100::Parser::default();
-            *normal.screen_mut() = screen.clone();
-            normal.process(b"\x1b[?47l");
-            drawn.push_str(&normal.screen().contents_formatted());
-            state.draw_saved(&mut drawn, 0, normal.screen());
-            push_flags(&mut drawn, &state.flags[0]);
+        if active == 1 {
+            let saved = state.draw(&mut drawn, 0);
             push(&mut drawn, format_args!("\x1b[?{}h", state.entered));
-            if state.saved[0].is_some() {
+            if saved {
+                drawn.push_str(PLAIN);
+            }
+        } else if state.keeps_alternate() {
+            // Leaving with 1047 would clear what this draws.
+            let mode = if state.entered == 1049 { 1049 } else { 47 };
+            push(&mut drawn, format_args!("\x1b[?{mode}h"));
+            let saved = state.draw(&mut drawn, 1);
+            push(&mut drawn, format_args!("\x1b[?{mode}l"));
+            if saved {
                 drawn.push_str(PLAIN);
             }
         }
-        drawn.push_str(&screen.contents_formatted());
-        let active = state.active();
-        let cursor = state.cursor();
-        if state.saved[active].is_some() {
-            state.draw_saved(&mut drawn, active, screen);
+        let saved = state.draw(&mut drawn, active);
+        if saved {
             drawn.push_str(PLAIN);
         }
+        let cursor = state.cursor();
         // Otherwise the cursor is where drawing the screen left it.
-        if state.saved[active].is_some()
-            || state.region.is_some()
-            || cursor.origin
-            || cursor.sets != Sets::default()
-        {
+        if saved || state.region.is_some() || cursor.origin || cursor.sets != Sets::default() {
             place(&mut drawn, &cursor, screen, state.region);
         }
         drawn.push_str(&screen.input_mode_formatted());
-        push_flags(&mut drawn, &state.flags[active]);
         if state.other_keys != 0 {
             push(&mut drawn, format_args!("\x1b[>4;{}m", state.other_keys));
         }
@@ -210,14 +212,36 @@ impl State {
         }
     }
 
-    /// Saves the cursor that `screen`, the normal or the alternate one, has
-    /// saved, if it has one, and leaves the cursor there. Its row can be
-    /// outside the scroll region by now, so no region is set.
-    fn draw_saved(&self, out: &mut String, index: usize, screen: &vt100::Screen) {
-        if let Some(saved) = &self.saved[index] {
-            place(out, saved, screen, None);
-            out.push_str("\x1b7");
-        }
+    /// Whether the alternate screen holds something while the normal one is
+    /// in use. What 1049 showed doesn't count, because switching to it again
+    /// clears it.
+    fn keeps_alternate(&self) -> bool {
+        self.entered != 1049 || self.saved[1].is_some() || self.flags[1] != [0]
+    }
+
+    /// Draws the normal or the alternate screen, with its keyboard flags and
+    /// its saved cursor, in a terminal that is [`PLAIN`] and shows it.
+    /// Returns whether it saved a cursor, which leaves the terminal's own
+    /// where that one is.
+    fn draw(&self, out: &mut String, index: usize) -> bool {
+        let mut model = vt100::Parser::default();
+        *model.screen_mut() = self.model.screen().clone();
+        model.process(["\x1b[?47l", "\x1b[?47h"][index].as_bytes());
+        let screen = model.screen();
+        let contents = screen.contents_formatted();
+        out.push_str(&contents);
+        push_flags(out, &self.flags[index]);
+        // `vt100` can save a cursor of its own to draw the screen. To restore
+        // one that was never saved goes home, so home is saved over it.
+        let home = contents.contains("\x1b7").then(Cursor::default);
+        let Some(saved) = self.saved[index].as_ref().or(home.as_ref()) else {
+            return false;
+        };
+        // Its row can be outside the scroll region by now, so no region is
+        // set.
+        place(out, saved, screen, None);
+        out.push_str("\x1b7");
+        true
     }
 
     /// Moves the cursor of `model` to `cursor`, on the screen in use, which
@@ -309,12 +333,15 @@ impl State {
         }
     }
 
-    /// Resets what `CSI ! p` does, but the keyboard's modes.
+    /// Resets what `CSI ! p` does. It resets the keyboard flags of both
+    /// screens in kitty, and focus reports stay on in xterm.
     fn soft_reset(&mut self) {
         self.flush();
         let (row, column) = self.model.screen().cursor_position();
         self.region = None;
         self.saved[self.active()] = None;
+        self.flags = [vec![0], vec![0]];
+        self.other_keys = 0;
         self.move_to(Cursor {
             row,
             column,
@@ -396,9 +423,9 @@ impl Perform for State {
                 }
             }
             ([], 'r') => self.set_region(param(0), param(1)),
-            // With parameters, these are other sequences.
-            ([], 's') if params.len() == 1 => self.save_cursor(),
-            ([], 'u') if params.len() == 1 => self.restore_cursor(),
+            // With a parameter, these are other sequences.
+            ([], 's') if params.len() == 1 && param(0) == 0 => self.save_cursor(),
+            ([], 'u') if params.len() == 1 && param(0) == 0 => self.restore_cursor(),
             (b"!", 'p') => self.soft_reset(),
             (b">", 'u') => {
                 let flags = self.flags();
@@ -473,7 +500,7 @@ impl Unfinished {
                 self.begun.clear();
                 Reading::Escape
             }
-            (_, CAN | SUB) | (Reading::Osc, BEL) | (Reading::Text, _) => Reading::Text,
+            (_, CAN | SUB | ST) | (Reading::Osc, BEL) | (Reading::Text, _) => Reading::Text,
             // The terminal does what the control says, and reads on.
             (Reading::Escape, 0..0x20 | DEL) => return,
             (Reading::Escape, 0x20..0x30) => Reading::Escape,

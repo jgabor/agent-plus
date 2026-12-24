@@ -1266,6 +1266,16 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     run.wait_for("typed \x1dpassed");
     assert_eq!(only_run(&scratch), name);
 
+    // It still does once the harness has turned on the kitty keyboard
+    // protocol, in which the terminal sends it as a sequence.
+    run.type_line("\x1b[>1u");
+    run.wait_for("typed \x1b[>1u");
+    let mut left = Interactive::attach(&scratch, &name, size(24, 80));
+    left.wait_for("\x1b[>1u");
+    left.controller.write_all(b"\x1b[93;5u").unwrap();
+    assert_eq!(left.exit_status().code(), Some(0));
+    assert_eq!(only_run(&scratch), name);
+
     // The run's end ends `ap attach`, with the run's status.
     let mut last = Interactive::attach(&scratch, &name, size(24, 80));
     run.type_line("exit");
@@ -1328,7 +1338,7 @@ fn terminal_after(shown: &str, size: Size) -> String {
     terminal.dump()
 }
 
-// spec(ap attach): Its terminal also takes the scroll region, origin mode, character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+// spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
 #[test]
 fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
     let scratch = scratch("attach-region");

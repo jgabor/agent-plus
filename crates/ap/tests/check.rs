@@ -20,7 +20,7 @@ use common::{mkfifo, open_once_read, stderr};
 // spec(ap check): **Format.** What `ap fmt --check` finds, printed as `ap fmt --check` prints it.
 // spec(ap check): **Lint.** What `ap lint` finds.
 // spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or `ap fmt` can't read it.
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 // spec(ap check): The format part's finding is an error.
 #[test]
 fn check_runs_format_lint_and_contract_in_order_and_sorts_within_each_part() {
@@ -85,7 +85,7 @@ fn check_runs_format_lint_and_contract_in_order_and_sorts_within_each_part() {
     assert_eq!(first.stderr, second.stderr);
 }
 
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn check_defaults_to_the_current_directory_and_prints_nothing_when_clean() {
     let scratch = Scratch::new("current");
@@ -208,7 +208,7 @@ fn check_gives_no_finding_about_store_download_approval_or_secrets() {
 }
 
 // spec(ap check): It prints each finding once, in the first part that finds it.
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn each_finding_and_not_checked_warning_is_printed_once_in_its_first_part() {
     let scratch = Scratch::new("dedup");
@@ -268,7 +268,7 @@ fn each_finding_and_not_checked_warning_is_printed_once_in_its_first_part() {
     );
 }
 
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 // spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or `ap fmt` can't read it.
 #[test]
 fn missing_or_broken_agentfile_gets_what_fmt_prints_and_runs_nothing_else() {
@@ -321,7 +321,7 @@ fn missing_or_broken_agentfile_gets_what_fmt_prints_and_runs_nothing_else() {
     assert_eq!(printed(&scratch.ap(&["check"]), 1), lines(&fmt));
 }
 
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn exit_status_and_strict_mode() {
     let scratch = Scratch::new("strict");
@@ -370,7 +370,7 @@ fn exit_status_and_strict_mode() {
     assert_eq!(printed(&strict, 1), printed(&plain, 1));
 }
 
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn check_reads_remote_sources_and_linked_agentfiles_as_lint_does() {
     let scratch = Scratch::new("reads-like-lint");

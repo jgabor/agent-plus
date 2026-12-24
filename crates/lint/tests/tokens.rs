@@ -103,7 +103,6 @@ fn tokens_is_byte_length_divided_by_four_rounded_up() {
     assert_eq!(tokens(&over), MAX_FILE / 4 + 1);
 }
 
-// spec(ap lint): A text's token count is its byte length divided by 4, rounded up.
 #[test]
 fn tokens_estimates_o200k_base_deterministically_across_corpus() {
     let sample = b"Never push directly to main.\nAlways run the checks first.\n";

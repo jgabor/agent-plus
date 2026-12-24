@@ -1051,8 +1051,9 @@ It runs three parts, in this order:
    reads for a `SEAL`.
 
 - Except as this section says, `ap check` does as [ap lint](#ap-lint) does:
-  what it reads, how it prints and orders what a part finds, when it exits 1,
-  and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+  what it reads and can't read, how it prints and orders what a part finds,
+  when it exits 1, and what `dir`, `--strict`, and a missing or unreadable
+  Agentfile do.
 - `ap check` runs every part, whatever an earlier part found, unless the
   Agentfile is missing or `ap fmt` can't read it.
 - It prints each finding once, in the first part that finds it.

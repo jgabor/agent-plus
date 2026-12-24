@@ -528,7 +528,7 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
 // spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
 // spec(ap lint): | Any other file | A `not checked` warning |
 // spec(ap lint): A source that is not checked has a row that says so, beside its `not checked` warning.
-// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
+// spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 #[test]
 fn a_remote_mcp_source_is_read_from_the_download_cache_at_the_locked_commit() {
     let scratch = Scratch::new("remote-mcp");

@@ -423,7 +423,9 @@ fn ignorable(c: char) -> bool {
 /// Appends `name` as a case-insensitive filesystem compares it: without the
 /// code points it ignores, decomposed, case folded in full, and its marks in
 /// canonical order. The order comes last, as in Linux, because U+0345 is a
-/// mark that folds to a letter, and no mark moves past a letter.
+/// mark that folds to a letter, and no mark moves past a letter. APFS moves
+/// it as a mark all the same, so there, two names with it can be one that
+/// this tells apart.
 fn fold_str(name: &str, out: &mut Vec<u8>) {
     if name.is_ascii() {
         out.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));

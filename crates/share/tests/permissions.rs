@@ -283,6 +283,8 @@ fn check_casefold_shares(mount: &Path) {
     make_casefold_dir(&each);
     let (mut names, mut folds) = (0, HashMap::new());
     for c in (1..0x20000)
+        .chain(0x2f800..0x2fa20)
+        .chain(0xe0000..0xe1000)
         .filter_map(char::from_u32)
         .filter(|&c| c != '/')
     {

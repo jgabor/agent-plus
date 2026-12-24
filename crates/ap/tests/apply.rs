@@ -843,7 +843,7 @@ fn a_bare_repository_under_two_spellings_of_a_directory_isn_t_applied() {
 
 /// A directory along the way can have two spellings too, and one named only
 /// with dots isn't the share's root.
-// spec(SHARE): The names of the directories above one of those entries match the same way, so what the agent made in `x` and in `X.` counts as in one directory.
+// spec(SHARE): The names of the directories above one of those entries match the same way, and however their accented letters are encoded, so what the agent made in `x` and in `X.` counts as in one directory.
 #[test]
 fn a_directory_s_name_matches_as_a_bare_repository_s_entries_do() {
     let scratch = Scratch::new("bare-directories");
@@ -854,6 +854,8 @@ fn a_directory_s_name_matches_as_a_bare_repository_s_entries_do() {
     write(&pending, "LIB./X./objects/a", 0o644, b"a\n");
     write(&pending, "li\u{200c}b/\u{200c}x/refs/a", 0o644, b"0000\n");
     write(&pending, "lib/y/refs/a", 0o644, b"a\n");
+    write(&pending, "caf\u{e9}/HEAD", 0o644, b"0000\n");
+    write(&pending, "cafe\u{301}/commondir", 0o644, b"..\n");
 
     let output = scratch.ap(&["apply", &run]);
 
@@ -864,6 +866,8 @@ fn a_directory_s_name_matches_as_a_bare_repository_s_entries_do() {
             "skipped .../HEAD: it is in a bare repository\n",
             "skipped .../commondir: it is in a bare repository\n",
             "skipped LIB./X./objects/a: it is in a bare repository\n",
+            "skipped \"cafe\\314\\201/commondir\": it is in a bare repository\n",
+            "skipped \"caf\\303\\251/HEAD\": it is in a bare repository\n",
             "skipped lib/x/HEAD: it is in a bare repository\n",
             "skipped \"li\\342\\200\\214b/\\342\\200\\214x/refs/a\": it is in a bare repository\n",
         )

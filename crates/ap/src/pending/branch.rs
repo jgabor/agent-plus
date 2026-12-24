@@ -663,7 +663,8 @@ fn read_failed(error: git::Error) -> io::Error {
 }
 
 /// `git` on your repository at `root`, with nothing from the environment
-/// that would point it elsewhere.
+/// that would point it elsewhere, or translate what it prints, which `fsck`
+/// reads.
 fn your_git(root: &Path) -> Command {
     let mut command = Command::new("git");
     crate::unblock_signals(&mut command);
@@ -673,6 +674,7 @@ fn your_git(root: &Path) -> Command {
         }
     }
     command
+        .env("LC_ALL", "C")
         .arg("--git-dir")
         .arg(root.join(".git"))
         .stdin(Stdio::null());

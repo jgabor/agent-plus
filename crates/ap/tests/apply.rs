@@ -1804,8 +1804,9 @@ fn the_agent_s_commits_land_as_a_branch_from_the_start_commit() {
 }
 
 /// From #1897: your session's language isn't English, so your git translates
-/// the line that names a loose commit of yours as missing. glibc ignores
-/// `LANGUAGE` in the C locale, and in one that isn't installed.
+/// the line that names a loose commit of yours as missing. It does so only
+/// where `en_US.UTF-8` and git's German catalog are installed, and glibc
+/// ignores `LANGUAGE` in the C locale.
 // spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
 #[test]
 fn the_agent_s_commits_land_whatever_language_your_git_prints_in() {

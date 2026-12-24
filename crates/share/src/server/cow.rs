@@ -513,6 +513,13 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+/// [`super::beneath`], which counts the paths that a unit test compares.
+#[cfg(test)]
+fn beneath(path: &[u8], dir: &[u8]) -> bool {
+    tests::COMPARED.set(tests::COMPARED.get() + 1);
+    super::beneath(path, dir)
+}
+
 /// Each directory above a path, from the root down.
 fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
@@ -3304,6 +3311,96 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
 mod tests {
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd};
+
+    thread_local! {
+        /// How many paths `beneath` has compared on this thread.
+        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many paths `run` compares.
+    fn compared(run: impl FnOnce()) -> usize {
+        let before = COMPARED.get();
+        run();
+        COMPARED.get() - before
+    }
+
+    /// 100,000 paths outside `a`, on both sides of it in order.
+    fn outside() -> impl Iterator<Item = Vec<u8>> {
+        (0..50_000).flat_map(|n| [format!("Z/{n}").into(), format!("b/{n}").into()])
+    }
+
+    #[test]
+    fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
+        let base = std::env::temp_dir().join(format!("share-cow-compared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let [root, pending] = ["root", "pending"].map(|name| {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+            std::fs::File::open(base.join(name)).unwrap().into()
+        });
+        let mut share = Cow::new(root, None, pending, Owner::of_server()).unwrap();
+        let mut mkdir = |parent, name: &[u8]| {
+            let body = [&0o755u32.to_le_bytes()[..], &[0; 4], name, b"\0"].concat();
+            u64_at(&share.mkdir(parent, &body).unwrap(), 0).unwrap()
+        };
+        let a = mkdir(ROOT, b"a");
+        let b = mkdir(a, b"b");
+        mkdir(b, b"gone");
+        let from = mkdir(a, b"from");
+        mkdir(from, b"kept");
+        share.remove(b, b"gone\0", true).unwrap();
+        for (path, node) in outside().zip(1 << 32..) {
+            let entry = Entry::File { mode: 0o644 };
+            share.entries.insert(path.clone(), entry);
+            share.paths.insert(path, node);
+        }
+
+        let removal = compared(|| {
+            share.remove(a, b"b\0", true).unwrap();
+        });
+        let rename = compared(|| {
+            let body = [&a.to_le_bytes()[..], b"from\0to\0"].concat();
+            share.rename(a, &body, false).unwrap();
+        });
+
+        let changed = share.entries.iter().filter(|(path, _)| path[0] == b'a');
+        let dir = Entry::Dir {
+            mode: 0o755,
+            opaque: false,
+        };
+        let expected: [(&[u8], _); 5] = [
+            (b"a", &dir),
+            (b"a/b", &Entry::Deleted),
+            (b"a/from", &Entry::Deleted),
+            (b"a/to", &dir),
+            (b"a/to/kept", &dir),
+        ];
+        let changed: Vec<_> = changed.map(|(path, entry)| (&path[..], entry)).collect();
+        assert_eq!(changed, expected);
+        assert_eq!(share.entries.len(), 100_005);
+        assert_eq!(share.paths.len(), 100_004);
+        assert!(removal <= 36, "the removal compared {removal} paths");
+        assert!(rename <= 36, "the rename compared {rename} paths");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_delete_record_compares_only_the_paths_beneath_its_own() {
+        let file = || Entry::File { mode: 0o644 };
+        let mut kept = Kept::default();
+        for path in outside().chain([b"a".to_vec(), b"a/b".to_vec(), b"a-b".to_vec()]) {
+            kept.xattrs.insert(path.clone(), Xattrs::new());
+            kept.entries.insert(path, file());
+        }
+        let read = compared(|| {
+            let deleted = kept.read_line(b"DELETE \"a\"", &|_| true);
+            assert_eq!(deleted, Some(Some(b"a".to_vec())));
+        });
+        assert_eq!(kept.entries.get(&b"a"[..]), Some(&Entry::Deleted));
+        assert_eq!(kept.entries.get(&b"a-b"[..]), Some(&file()));
+        assert_eq!(kept.entries.len(), 100_002);
+        assert_eq!(kept.xattrs.len(), 100_001);
+        assert!(read <= 36, "the record compared {read} paths");
+    }
 
     #[test]
     fn a_path_s_parents_run_from_the_root_down() {

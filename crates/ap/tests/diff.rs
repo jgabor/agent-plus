@@ -505,6 +505,7 @@ fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
 /// The rest of the run's changes show too, and so does all that the agent
 /// put in place of a file you can't read.
 // spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
+// spec(SHARE): If you can read a file of yours larger than 512 MiB, `ap diff` shows it as a binary file.
 // spec(SHARE): A mode change line shows any change to a file's permission bits.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1252,7 +1253,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 /// a sparse file and which the agent deleted, and `log`, a byte more than
 /// 512 MiB that starts as text, which the agent replaced. `ap diff` shows
 /// each within a fixed memory and time.
-// spec(SHARE): `ap diff` shows a file of yours larger than 512 MiB as a binary file, if you can read it.
+// spec(SHARE): If you can read a file of yours larger than 512 MiB, `ap diff` shows it as a binary file.
 // spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1792,6 +1793,7 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
     );
 }
 
+// spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_s_files_you_changed_too_are_still_shown() {

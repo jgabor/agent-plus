@@ -1048,9 +1048,7 @@ fn handshake(guest: &mut Guest, handle: SocketHandle, tls: &mut ClientConnection
     assert!(!tls.is_handshaking());
     // Its last flight goes alone, so the proxy's side finishes before any
     // request comes.
-    while tls.wants_write() {
-        tls.write_tls(&mut unsent).unwrap();
-    }
+    unsent.extend(flight(tls));
     send_raw(guest, handle, &unsent);
 }
 
@@ -1345,7 +1343,11 @@ fn a_request_reaches_whole_a_destination_that_ended_first_and_reads_late() {
 #[test]
 fn a_request_reaches_whole_a_destination_whose_handshake_ends_after_the_guest_s_reset() {
     let (root, config) = server();
-    let (port, seen, gate) = reading_late(Some(config), false);
+    // Session tickets that come once the proxy has closed the stream would
+    // make the kernel drop what it hasn't sent.
+    let mut config = Arc::unwrap_or_clone(config);
+    config.send_tls13_tickets = 0;
+    let (port, seen, gate) = reading_late(Some(Arc::new(config)), false);
     let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
     let mut guest = Guest::new(&rules, vec![root], port);
     let handle = guest.connect();
@@ -1402,9 +1404,9 @@ fn a_connection_whose_guest_sends_bytes_after_it_ends_tls_still_ends() {
         let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/a"));
         assert!(answer.is_ok(), "{answer:?}");
         tls.send_close_notify();
-        let mut bytes = flight(&mut tls);
-        bytes.extend(after_close());
-        send_raw(&mut guest, handle, &bytes);
+        // The proxy reads the end of TLS alone, so the rest stays unread.
+        send_raw(&mut guest, handle, &flight(&mut tls));
+        send_raw(&mut guest, handle, &after_close());
         match resets {
             true => reset(&mut guest, handle),
             false => close_last(&mut guest, handle),

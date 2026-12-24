@@ -59,6 +59,8 @@ pub struct Part {
     /// The file that its test program is built from, which cargo names it
     /// by, or none for the doc tests.
     pub source: Option<PathBuf>,
+    /// Whether it needs a feature, so that `cargo test` can leave it out.
+    pub needs_feature: bool,
 }
 
 struct Dependency {
@@ -168,6 +170,10 @@ fn programs(package: &Json) -> Option<Vec<Part>> {
                 kind => vec![format!("--{kind}"), name.to_string()],
             },
             source: Some(PathBuf::from(target.get("src_path")?.as_str()?)),
+            needs_feature: target
+                .get("required-features")
+                .and_then(Json::as_arr)
+                .is_some_and(|features| !features.is_empty()),
         };
         if select == "test" {
             tests.push(part);
@@ -181,6 +187,7 @@ fn programs(package: &Json) -> Option<Vec<Part>> {
         programs.push(Part {
             selects: vec!["--doc".to_string()],
             source: None,
+            needs_feature: false,
         });
     }
     Some(programs)

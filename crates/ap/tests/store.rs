@@ -739,20 +739,20 @@ fn a_store_nobody_can_write_to_fails_instead_of_retrying() {
     );
 }
 
-/// A download fails on a CPU without a feature that graviola needs, and
-/// works without each one that only makes graviola faster. A debug build of
-/// graviola takes it that a CPU lacks each feature that a variable names, so
-/// a process of its own makes each download, from this test's server.
-///
-/// graviola checks BMI1 where SPEC.md names BMI2, and each CPU with BMI2 has
-/// BMI1 too. No variable hides BMI2, AVX, or SSSE3 from its check, because a
-/// CPU without one of them lacks another that it checks: each CPU with ADX
-/// has BMI2, and each with AVX2 has AVX, and so SSSE3.
-// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
-// spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
-#[cfg(all(target_arch = "x86_64", debug_assertions))]
-#[test]
-fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
+/// Asserts that a download fails on a CPU without any one of the `needed`
+/// features, before it makes a connection, and works without all those that
+/// only make graviola `faster`. A debug build of graviola takes it that a CPU
+/// lacks each feature that a variable names, so a process of its own makes
+/// each download, from this process's server. That process runs `test`, the
+/// caller, again.
+#[cfg(all(
+    debug_assertions,
+    any(
+        target_arch = "x86_64",
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
+fn only_a_cpu_with_the_needed_features_downloads(test: &str, needed: &[&str], faster: &[&str]) {
     // In the process that downloads, these hold the URL and the store.
     const URL: &str = "AP_STORE_CPU_URL";
     const ROOT: &str = "AP_STORE_CPU_ROOT";
@@ -771,8 +771,7 @@ fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
             .iter()
             .map(|it| format!("GRAVIOLA_CPU_DISABLE_{it}"));
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "--nocapture"])
-            .arg("a_cpu_below_the_floor_of_graviola_makes_no_tls_connection")
+            .args(["--exact", "--nocapture", test])
             .env(URL, server.url("/vmlinux"))
             .env(ROOT, &root)
             .envs(hidden.map(|name| (name, "1")))
@@ -780,24 +779,51 @@ fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
             .unwrap();
         (output, files(&root).len())
     };
-    for feature in ["aes", "pclmulqdq", "bmi1", "adx", "avx2"] {
+    for feature in needed {
         let (output, stored) = without(&[feature]);
         assert!(!output.status.success(), "{feature}: {output:?}");
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(said.contains("graviola requires"), "{feature}: {said}");
         assert_eq!((server.requests(), stored), (0, 0), "{feature}");
     }
-    let faster = [
-        "vaes",
-        "vpclmulqdq",
-        "avx512f",
-        "avx512bw",
-        "avx512vl",
-        "avx512vbmi",
-        "avx512vbmi2",
-        "sha",
-    ];
-    let (output, stored) = without(&faster);
+    let (output, stored) = without(faster);
     assert!(output.status.success(), "{output:?}");
     assert_eq!((server.requests(), stored), (1, 1));
+}
+
+/// graviola checks BMI1 where SPEC.md names BMI2, and each CPU with BMI2 has
+/// BMI1 too. No variable hides BMI2, AVX, or SSSE3 from its check, because a
+/// CPU without one of them lacks another that it checks: each CPU with ADX
+/// has BMI2, and each with AVX2 has AVX, and so SSSE3.
+// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
+// spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
+#[cfg(all(target_arch = "x86_64", debug_assertions))]
+#[test]
+fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
+    only_a_cpu_with_the_needed_features_downloads(
+        "a_cpu_below_the_floor_of_graviola_makes_no_tls_connection",
+        &["aes", "pclmulqdq", "bmi1", "adx", "avx2"],
+        &[
+            "vaes",
+            "vpclmulqdq",
+            "avx512f",
+            "avx512bw",
+            "avx512vl",
+            "avx512vbmi",
+            "avx512vbmi2",
+            "sha",
+        ],
+    );
+}
+
+// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
+// spec(Host requirements): **arm64:** AES, SHA2, PMULL, and NEON (the ARMv8 crypto extensions).
+#[cfg(all(target_os = "macos", target_arch = "aarch64", debug_assertions))]
+#[test]
+fn an_arm64_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
+    only_a_cpu_with_the_needed_features_downloads(
+        "an_arm64_cpu_below_the_floor_of_graviola_makes_no_tls_connection",
+        &["aes", "sha2", "pmull", "neon"],
+        &["sha3", "dit"],
+    );
 }

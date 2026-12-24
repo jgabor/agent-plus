@@ -483,56 +483,217 @@ pub fn is_test_attr(inside: &[Token]) -> bool {
             .all(|t| t.ident_name().is_some() || t.is_punct(':'))
 }
 
-pub fn cfg_args(inside: &[Token]) -> Option<&[Token]> {
-    if !inside.first()?.is_keyword("cfg") || !inside.get(1)?.is_punct('(') {
+/// What the parentheses of the attribute `name(...)` hold, without a comma at
+/// the end.
+fn attr_args<'a>(inside: &'a [Token], name: &str) -> Option<&'a [Token]> {
+    if !inside.first()?.is_keyword(name) || !inside.get(1)?.is_punct('(') {
         return None;
     }
     let close = matching_delim(inside, 1, '(', ')');
-    (close + 1 == inside.len()).then_some(&inside[2..close])
+    let args = inside.get(2..close)?;
+    let args = match args.split_last() {
+        Some((last, rest)) if last.is_punct(',') => rest,
+        _ => args,
+    };
+    (close + 1 == inside.len()).then_some(args)
+}
+
+pub fn cfg_args(inside: &[Token]) -> Option<&[Token]> {
+    attr_args(inside, "cfg")
+}
+
+/// The predicate of a `cfg_attr(...)`, and the attributes that it gives.
+fn cfg_attr_args(inside: &[Token]) -> Option<(&[Token], Vec<&[Token]>)> {
+    let mut parts = split_top_level_commas(attr_args(inside, "cfg_attr")?).into_iter();
+    Some((parts.next()?, parts.collect()))
+}
+
+/// What a `cfg(...)` predicate is when `option` says what each option in it
+/// is, by its key and any value, or `None` when that doesn't settle it.
+fn cfg_value(expr: &[Token], option: &impl Fn(&str, Option<&str>) -> Option<bool>) -> Option<bool> {
+    match expr {
+        [name] if name.is_keyword("true") => Some(true),
+        [name] if name.is_keyword("false") => Some(false),
+        [name] => option(name.ident_name()?, None),
+        [key, eq, value] if eq.is_punct('=') => option(key.ident_name()?, Some(value.as_str()?)),
+        [op, open, ..] if open.is_punct('(') => {
+            let close = matching_delim(expr, 1, '(', ')');
+            if close + 1 != expr.len() {
+                return None;
+            }
+            let values: Vec<Option<bool>> = split_top_level_commas(&expr[2..close])
+                .into_iter()
+                .map(|item| cfg_value(item, option))
+                .collect();
+            // One item of `all` that is false settles it, and one of `any`
+            // that is true.
+            let settled_by = |settles| match values.contains(&Some(settles)) {
+                true => Some(settles),
+                false => (!values.contains(&None)).then_some(!settles),
+            };
+            match op.ident_name()? {
+                "not" => values.first()?.map(|value| !value),
+                "all" => settled_by(false),
+                "any" => settled_by(true),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether a `cfg(...)` predicate compiles only when `target_os = "linux"`.
 pub fn is_linux_only_cfg(expr: &[Token]) -> bool {
-    match expr {
-        [key, eq, value] => {
-            key.is_keyword("target_os") && eq.is_punct('=') && value.as_str() == Some("linux")
-        }
-        [op, open, ..] if open.is_punct('(') => {
-            let Some(op) = (match &op.kind {
-                TokenKind::Ident(name) => Some(name.as_str()),
-                _ => None,
-            }) else {
-                return false;
-            };
-            let close = matching_delim(expr, 1, '(', ')');
-            if close + 1 != expr.len() {
-                return false;
-            }
-            let items = split_top_level_commas(&expr[2..close]);
-            match op {
-                "all" => items.iter().any(|item| is_linux_only_cfg(item)),
-                "any" => !items.is_empty() && items.iter().all(|item| is_linux_only_cfg(item)),
-                _ => false,
-            }
-        }
-        _ => false,
-    }
+    let elsewhere = |key: &str, value: Option<&str>| {
+        (key == "target_os" && value == Some("linux")).then_some(false)
+    };
+    cfg_value(expr, &elsewhere) == Some(false)
 }
 
 /// Whether a `cfg(...)` predicate requires `test` (such as `#[cfg(test)]` or
 /// `#[cfg(all(test, ...))]`).
 pub fn is_test_cfg(expr: &[Token]) -> bool {
-    match expr {
-        [name] => name.is_keyword("test"),
-        [op, open, ..] if op.is_keyword("all") && open.is_punct('(') => {
-            let close = matching_delim(expr, 1, '(', ')');
-            close + 1 == expr.len()
-                && split_top_level_commas(&expr[2..close])
-                    .iter()
-                    .any(|item| is_test_cfg(item))
-        }
-        _ => false,
+    let untested =
+        |key: &str, value: Option<&str>| (key == "test" && value.is_none()).then_some(false);
+    cfg_value(expr, &untested) == Some(false)
+}
+
+/// Which builds of a source file to read it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Build {
+    /// The tests that `cargo test` runs on a Mac. What is ignored isn't in it,
+    /// and neither is what depends on an option that isn't known, such as a
+    /// feature.
+    MacTests,
+    /// Every build for another system. What depends on an option that isn't
+    /// known is in it.
+    NotMac,
+}
+
+impl Build {
+    fn cfg(self, expr: &[Token]) -> Option<bool> {
+        cfg_value(expr, &|key, value| match (self, key, value) {
+            (_, "target_os", Some("macos")) => Some(self == Build::MacTests),
+            (Build::NotMac, ..) => None,
+            (_, "test" | "debug_assertions" | "unix", None) => Some(true),
+            (_, "windows", None) | (_, "target_os", _) => Some(false),
+            (_, "target_arch", Some(arch)) => Some(arch == "aarch64"),
+            (_, "target_family", Some(family)) => Some(family == "unix"),
+            (_, "target_vendor", Some(vendor)) => Some(vendor == "apple"),
+            (_, "target_pointer_width", Some(width)) => Some(width == "64"),
+            _ => None,
+        })
     }
+
+    /// What this build makes of the attribute that holds `inside`: the
+    /// attributes that a `cfg_attr` gives, or the attribute as it is. `None`
+    /// means that the build doesn't have what the attribute is on. An inner
+    /// attribute that stays becomes an outer one, on the item after it, which
+    /// changes nothing that a reader of `compiled` looks for.
+    fn attribute(self, inside: &[Token]) -> Option<Vec<Token>> {
+        let is = |inside: &[Token], names: &[&str]| {
+            (inside.first()).is_some_and(|t| names.iter().any(|name| t.is_keyword(name)))
+        };
+        if self == Build::MacTests && is(inside, &["ignore"]) {
+            return None;
+        }
+        // A Mac's tests have only what is sure to be there, and any other
+        // build may have what isn't.
+        let has = |expr| self.cfg(expr).unwrap_or(self == Build::NotMac);
+        if cfg_args(inside).is_some_and(|expr| !has(expr)) {
+            return None;
+        }
+        if let Some((predicate, attributes)) = cfg_attr_args(inside) {
+            match self.cfg(predicate) {
+                Some(false) => return Some(Vec::new()),
+                Some(true) => {
+                    let given = attributes.into_iter().map(|inside| self.attribute(inside));
+                    return Some(given.collect::<Option<Vec<_>>>()?.concat());
+                }
+                // It may leave the item out, or read another file for it.
+                None if self == Build::MacTests
+                    && (attributes.iter())
+                        .any(|inside| is(inside, &["cfg", "cfg_attr", "ignore", "path"])) =>
+                {
+                    return None;
+                }
+                None => {}
+            }
+        }
+        let line = inside.first().map_or(0, |token| token.line);
+        let punct = |ch| Token {
+            kind: TokenKind::Punct(ch),
+            line,
+        };
+        let mut whole = vec![punct('#'), punct('[')];
+        whole.extend_from_slice(inside);
+        whole.push(punct(']'));
+        Some(whole)
+    }
+
+    /// The tokens of a file, or of a block, that this build compiles.
+    pub fn compiled(self, tokens: &[Token]) -> Vec<Token> {
+        let mut kept = Vec::new();
+        let mut at = 0;
+        while at < tokens.len() {
+            if tokens[at].is_punct('{') {
+                let close = matching_delim(tokens, at, '{', '}');
+                kept.push(tokens[at].clone());
+                kept.extend(self.compiled(&tokens[at + 1..close]));
+                at = close;
+            }
+            let mut attributes = Some(Vec::new());
+            let start = at;
+            while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
+                let given = self.attribute(inside);
+                if is_inner && given.is_none() {
+                    return Vec::new();
+                }
+                attributes = attributes
+                    .zip(given)
+                    .map(|(all, given)| [all, given].concat());
+                at = next;
+            }
+            match attributes {
+                None => at = skip_item_or_stmt(tokens, at),
+                Some(attributes) if at > start => kept.extend(attributes),
+                Some(_) => {
+                    kept.extend(tokens.get(at).cloned());
+                    at += 1;
+                }
+            }
+        }
+        kept
+    }
+}
+
+/// The names of the `#[test]` functions in `tokens`, at the top or in an
+/// inline module. One in the body of a macro isn't there until something
+/// calls the macro.
+pub fn tests_in(tokens: &[Token]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let (flags, start) = collect_outer_attrs(tokens, at);
+        let item = skip_visibility(tokens, start);
+        if tokens.get(item).is_some_and(|t| t.is_keyword("mod"))
+            && tokens.get(item + 2).is_some_and(|t| t.is_punct('{'))
+        {
+            let close = matching_delim(tokens, item + 2, '{', '}');
+            names.extend(tests_in(&tokens[item + 3..close]));
+        }
+        let function = skip_fn_qualifiers(tokens, item);
+        if flags.is_test && tokens.get(function).is_some_and(|t| t.is_keyword("fn")) {
+            names.extend(
+                tokens
+                    .get(function + 1)
+                    .and_then(Token::ident_name)
+                    .map(str::to_string),
+            );
+        }
+        at = skip_item_or_stmt(tokens, start).max(at + 1);
+    }
+    names
 }
 
 pub fn has_file_cfg(tokens: &[Token], pred: fn(&[Token]) -> bool) -> bool {
@@ -608,18 +769,11 @@ fn extract_attr_paths(
         });
         return;
     }
-    if tokens.len() >= 4
-        && tokens[0].is_keyword("cfg_attr")
-        && tokens[1].is_punct('(')
-        && matching_delim(tokens, 1, '(', ')') + 1 == tokens.len()
-    {
-        let parts = split_top_level_commas(&tokens[2..tokens.len() - 1]);
-        if let Some((pred, attrs)) = parts.split_first() {
-            let linux_only = linux_only || is_linux_only_cfg(pred);
-            let test_cfg = test_cfg || is_test_cfg(pred);
-            for attr in attrs {
-                extract_attr_paths(attr, out, true, linux_only, test_cfg);
-            }
+    if let Some((pred, attrs)) = cfg_attr_args(tokens) {
+        let linux_only = linux_only || is_linux_only_cfg(pred);
+        let test_cfg = test_cfg || is_test_cfg(pred);
+        for attr in attrs {
+            extract_attr_paths(attr, out, true, linux_only, test_cfg);
         }
     }
 }

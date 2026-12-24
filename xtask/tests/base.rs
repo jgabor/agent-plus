@@ -166,6 +166,15 @@ fn a_deleted_check_fails() {
 }
 
 #[test]
+fn a_deleted_check_that_only_a_mac_runs_fails() {
+    let check = CHECK_ONE.replace("#[test]", "#[cfg(target_os = \"macos\")]\n#[test]");
+    let repo = Repo::new("deleted-mac", &check, &[]);
+    repo.write("crates/demo/src/lib.rs", NO_CHECK);
+    repo.commit();
+    assert_fails(&repo.gate(), "checks-kept", "One.");
+}
+
+#[test]
 fn an_uncommitted_deletion_fails() {
     let repo = Repo::new("uncommitted", CHECK_ONE, &[]);
     repo.write("crates/demo/src/lib.rs", NO_CHECK);

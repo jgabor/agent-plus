@@ -466,3 +466,38 @@ fn score_t2_fallback_skips_doc_tests_and_zero_spec_targets() {
     assert!(!stderr.contains("Doc-tests"), "{stderr}");
     assert!(!stderr.contains("zero_spec"), "{stderr}");
 }
+
+/// Each check passes on a Mac, so a Mac and Linux count the same.
+#[test]
+fn score_says_how_many_sentences_only_a_mac_proves() {
+    let root = with_packages("only-mac", &[("demo", CHECK_ONE)]);
+    common::write(
+        &root,
+        "demo/tests/mac.rs",
+        "#![cfg(target_os = \"macos\")]\n// spec(A): One.\n// spec(A): Two.\n#[test]\nfn two() {}\n",
+    );
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "spec 2 of 2\nonly a Mac proves 1 of them\n");
+    let json = score(&root, &["--json"]);
+    assert_eq!(
+        String::from_utf8_lossy(&json.stdout),
+        "{\"spec\":{\"proven\":2,\"promises\":2,\"only_mac\":1}}\n"
+    );
+}
+
+/// A Mac runs the check, so only a pass counts there, and one that ends its
+/// program has no result.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_that_fails_or_crashes_on_this_mac_proves_nothing() {
+    let crashing = FAILING_ONE.replace("panic!(\"outside check failed\")", "std::process::exit(1)");
+    assert!(crashing.contains("exit"));
+    for (name, check) in [("failing-mac", FAILING_ONE), ("crashing-mac", &crashing)] {
+        let lib = format!("#[cfg(target_os = \"macos\")]\nmod mac {{\n{check}}}\n");
+        let root = with_packages(name, &[("demo", &lib)]);
+        let (code, stdout, stderr) = xtask_in(&root, "score");
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stdout, "spec 0 of 2\n", "{name}");
+    }
+}

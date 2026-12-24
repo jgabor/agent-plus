@@ -494,7 +494,9 @@ directory) and writes an image into the local store.
   layer's copy is freed with the layer. `ap rm`, and a rebuild that changes
   the agent, also remove each agent's layer, or copy of one, that a killed
   `ap` left unfinished in the store. Only you can read a store that `ap`
-  makes, because its directory has mode `0700`.
+  makes, because its directory has mode `0700`. `ap` makes each missing
+  directory above it with that mode too, and a directory that is already
+  there keeps its mode.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap` downloads. Its

@@ -108,6 +108,25 @@ fn a_store_is_made_for_only_you_to_read() {
     assert_eq!(open_to_others, Vec::<String>::new());
 }
 
+// spec(Build): `ap` makes each missing directory above it with that mode too, and a directory that is already there keeps its mode.
+#[test]
+fn a_store_changes_no_directory_that_is_already_there() {
+    let dir = empty_root("already-there");
+    let root = store_root(&dir);
+    let local = dir.join("home/.local");
+    fs::create_dir(&local).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o755)).unwrap();
+
+    Layers::new(&root).put(DATA, 3).unwrap();
+
+    assert_eq!(mode(&local), 0o755);
+    assert_eq!(mode(&local.join("share")), 0o700);
+
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    Layers::new(&root).put(b"another layer", 3).unwrap();
+    assert_eq!(mode(&root), 0o755);
+}
+
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }

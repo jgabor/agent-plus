@@ -3344,7 +3344,8 @@ mod tests {
     #[test]
     fn everything_a_finished_program_left_in_a_terminal_is_delivered() {
         // More than the 4 KiB that a terminal counts, and less than the 8 KiB
-        // that it holds with nobody reading, so this write can't block.
+        // that it holds at least with nobody reading, so this write can't
+        // block.
         const WRITTEN: usize = 6 * 1024;
         let size = Size {
             rows: 24,

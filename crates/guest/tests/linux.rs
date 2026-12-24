@@ -138,7 +138,7 @@ const POLL: libc::c_long = libc::SYS_ppoll;
 /// Whether thread `tid` of this process waits in `poll`.
 fn waits_in_poll(tid: libc::pid_t) -> bool {
     let syscall = fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).unwrap();
-    // A thread on a CPU has `running` in place of the number.
+    // A thread that isn't blocked has `running` in place of the number.
     syscall.split_whitespace().next() == Some(POLL.to_string().as_str())
 }
 

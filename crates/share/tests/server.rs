@@ -1330,7 +1330,7 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
         let made = guest.create(bare, b"H EAD", 0);
         assert_eq!(made.err().unwrap_or(0), refused(EPERM));
         assert_eq!(root.join("bare/H EAD").exists(), !vfat);
-        // A name with an extension, or one vfat shortens to another, is free.
+        // A name with an extension, or one vfat opens as another, is free.
         for name in [&b"con.fig"[..], b"config 2", b"common dir", b"c:006f"] {
             let (_, handle) = guest.create(git, name, 0).unwrap();
             guest.release(handle);

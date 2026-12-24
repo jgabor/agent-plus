@@ -359,12 +359,46 @@ pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
     among(&BARE, &fold(name)?)
 }
 
-/// The entry of a git directory that a new entry `name` can also open as on
-/// vfat, by its short name, as git spells it. As the kernel's
-/// `vfat_create_shortname` makes one, a short name has no spaces, and no dot
-/// but the one its extension follows. None of these has an extension.
+/// `name` as vfat reads it when mounted with `uni_xlate` and without `utf8`,
+/// where `:` and four hex digits are one UTF-16 unit. Without that option,
+/// vfat makes no name with a `:`.
 #[cfg(target_os = "linux")]
-pub(crate) fn vfat_short_name(name: &[u8]) -> Option<&'static str> {
+fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut rest = name;
+    while let [first, after @ ..] = rest {
+        let digits = after.first_chunk::<4>().filter(|_| *first == b':');
+        let unit = digits.and_then(|digits| {
+            (digits.iter()).try_fold(0, |unit, &digit| {
+                Some(unit << 4 | char::from(digit).to_digit(16)?)
+            })
+        });
+        let Some(unit) = unit else {
+            out.push(*first);
+            rest = after;
+            continue;
+        };
+        // Half of a surrogate pair is in no protected name.
+        let c = char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER);
+        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        rest = &after[4..];
+    }
+    out
+}
+
+/// The protected entry that a new entry `name` can open as on vfat, by its
+/// long name or its short one, as git and `ap` spell it. As the kernel's
+/// `vfat_create_shortname` makes one, a short name has no spaces, and no dot
+/// but the one its extension follows. No protected name that fits in one has
+/// an extension.
+#[cfg(target_os = "linux")]
+pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
+    let name = vfat_unescaped(name);
+    // A bare repository protects every name that any place does.
+    let protected = |read: &str| Place::Bare.names().find(|n| n.eq_ignore_ascii_case(read));
+    if let Some(name) = fold(&name).and_then(|long| protected(&long)) {
+        return Some(name);
+    }
     // In code pages 850 and 857, the capital of a dotless `i` is `I`, and in
     // 857, a dotted `I` in lowercase is `i`. A byte that isn't UTF-8 can be
     // either in the filesystem's character set.
@@ -382,10 +416,7 @@ pub(crate) fn vfat_short_name(name: &[u8]) -> Option<&'static str> {
         return None;
     }
     long.retain(|c| !skipped(c));
-    [&GIT_FILES[..], &HOLDERS, &BARE]
-        .into_iter()
-        .find_map(|names| among(names, &long))
-        .filter(|short| short.len() <= 8)
+    protected(&long).filter(|short| short.len() <= 8)
 }
 
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,
@@ -502,8 +533,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_name_shortens_as_vfat_shortens_it() {
-        for (name, short) in [
+    fn a_name_opens_as_vfat_opens_it() {
+        for (name, opens) in [
             (&b"co nfig"[..], Some("config")),
             (b" CONFIG", Some("config")),
             (b".config", Some("config")),
@@ -525,8 +556,26 @@ mod tests {
             (b"common dir", None),
             (b"config .worktree", None),
             (b"", None),
+            // Mounted with `uni_xlate`, vfat reads an escape first, in the
+            // long name and the short one, and an escape's digits just once.
+            (b"c:006fnfig", Some("config")),
+            (b":0043ONFI:0047", Some("config")),
+            (b":002egit", Some(".git")),
+            (b".git:002E", Some(".git")),
+            (b"A:0067entfile", Some("Agentfile")),
+            (b"config:002Eworktree", Some("config.worktree")),
+            (b"co:0020nfig", Some("config")),
+            (b"conf:0131g", Some("config")),
+            (b"H:0045AD", Some("HEAD")),
+            (b"c:006f", None),
+            (b"c:006fnfig:002ex", None),
+            (b"c:06fnfig", None),
+            (b"c:+06fnfig", None),
+            (b"c:003a006fnfig", None),
+            (b"c:d83dnfig", None),
+            (b"config:", None),
         ] {
-            assert_eq!(vfat_short_name(name), short, "{name:?}");
+            assert_eq!(vfat_name(name), opens, "{name:?}");
         }
     }
 

@@ -31,7 +31,7 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{HOLDERS, Place, bare, bare_entry, fold_bytes, is_dot_git, vfat_short_name};
+use crate::root::{HOLDERS, Place, bare, bare_entry, fold_bytes, is_dot_git, vfat_name};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -250,13 +250,14 @@ fn is_on(directory: BorrowedFd, magic: u32) -> bool {
 }
 
 /// The name whose protection an entry made at `name` in `directory` gets. On
-/// vfat, that is the short name the entry can get. Mounted with `nonumtail`,
-/// vfat gives `co nfig` the short name `CONFIG` while no entry has it.
+/// vfat, that is a protected name the entry can open as. Mounted with
+/// `nonumtail`, vfat gives `co nfig` the short name `CONFIG` while no entry
+/// has it, and with `uni_xlate`, it makes `c:006fnfig` as `config`.
 fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
     let on_vfat = || AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC);
     let name = name.to_bytes();
-    match vfat_short_name(name) {
-        Some(short) if on_vfat() => short.as_bytes(),
+    match vfat_name(name) {
+        Some(opens) if on_vfat() => opens.as_bytes(),
         _ => name,
     }
 }

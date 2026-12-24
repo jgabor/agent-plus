@@ -13224,6 +13224,51 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
     }
 }
 
+/// Below 480 nested folders, the source has 30,752 Markdown files that are one
+/// empty blob. The `skills` of its Claude Code manifest names each folder, and
+/// then the `commands` of its entry in a marketplace does, which makes a
+/// manifest that is too long. `ap build` lists the files about once either way.
+/// The CPU limit is far above what that takes, and far below what listing them
+/// again for each folder does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
+    let folders: Vec<String> = (0..480)
+        .map(|depth| format!("\"./wide{}\"", "/0".repeat(depth)))
+        .collect();
+    let folders = folders.join(",");
+    let hello = "\"commands\": {\"hello\": {\"source\": \"./commands/hello.md\"}}";
+    let skills = format!("\"skills\": [{folders}]");
+    let commands = format!("\"commands\": [{folders}]");
+    for (case, keys, entry, code, why) in [
+        ("skills", &*skills, "\"version\": \"1\"", 0, ""),
+        ("commands", hello, &*commands, 1, "longer than 262144"),
+    ] {
+        let scratch = Scratch::new(&format!("plugin-named-{case}"));
+        let mut remote = plugin_remote(&scratch, "plugged/tools", |work| {
+            claude_plugin(work, Some("tools"));
+            let manifest = format!("{{\"name\": \"tools\", {keys}}}");
+            fs::write(work.join(".claude-plugin/plugin.json"), manifest).unwrap();
+            let entry = format!("{{\"name\": \"tools\", \"source\": \"./\", {entry}}}");
+            listing(work, "claude", &[entry]);
+            fs::write(work.join("README"), "").unwrap();
+        });
+        let widths = [&[62, 62, 8][..], &[1; 479]].concat();
+        common::repo::commit_wide_of(&remote.work, "wide", &widths, ".md");
+        remote.push();
+        let line = format!("PLUGIN {} tools\n", remote.url);
+        let dir = scratch.project("notes", &with_repo(&line));
+
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_cpu(&mut command, 20);
+        let output = command.output().unwrap();
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(code), "{case}: {message}");
+        assert!(message.contains(why), "{case}: {message}");
+    }
+}
+
 /// The plugin is Claude Code's, which Codex gets a rendering of, and holds
 /// directories about as deep as git's own default, 2048, lets a remote send
 /// them. No reader of the tree runs out of stack.

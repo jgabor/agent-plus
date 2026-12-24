@@ -651,7 +651,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
 
         match key("commands") {
-            None => self.commands_in("commands")?,
+            None => self.commands_in("commands", &mut self.markdown_files())?,
             Some(Value::Object(entries)) => {
                 for (name, entry) in entries {
                     let Some(mut command) = self.command(name, entry).map_err(at)? else {
@@ -667,11 +667,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
             Some(value) => {
                 let what = "a path, a list of paths, or an object";
+                let mut markdown = self.markdown_files();
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
                         if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                            self.commands_in(&dir)?;
+                            self.commands_in(&dir, &mut markdown)?;
                         }
                         continue;
                     }
@@ -684,7 +685,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
         match key("agents") {
             None => {
-                for (folders, file) in self.markdown_in("agents") {
+                for (folders, file) in take(&mut self.markdown_files(), "agents") {
                     self.agent(&file, &folders)?;
                 }
             }
@@ -898,7 +899,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 }
             }
         }
-        let agents: Vec<&str> = (self.under("agents").into_iter())
+        let agents: Vec<&str> = below(&self.files, "agents")
             .filter(|path| !path.contains('/') && path.ends_with(".md"))
             .collect();
         for agent in agents {
@@ -963,23 +964,24 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// The skills in `dir`, found as `scan` says. A `SKILL.md` read before
-    /// adds nothing.
+    /// adds nothing. Outside [`Scan::Deep`], a skill inside another belongs to
+    /// it, so nor does one inside a skill read before.
     fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
-        let inside: Vec<&str> = (self.under(dir).into_iter())
-            .filter(|path| {
-                let parts = path.split('/').count();
-                let hidden = path.split('/').any(|part| part.starts_with('.'));
-                let skill = *path == "SKILL.md" || path.ends_with("/SKILL.md");
-                skill
-                    && match scan {
-                        Scan::Children => parts == 2,
-                        Scan::Portable => parts == 2 && !hidden,
-                        Scan::Itself => parts <= 2,
-                        // `skill::codex_find` picks the ones Codex lists.
-                        Scan::Deep => true,
-                    }
+        let taken = |file: &str| self.taken.contains(file);
+        let deep = matches!(scan, Scan::Deep);
+        if !deep && (skill::ancestors(dir).chain(["", dir])).any(|dir| taken(&skill::skill_md(dir)))
+        {
+            return Ok(());
+        }
+        let folders = if deep { skill::CODEX_DEPTH } else { 1 };
+        let inside: Vec<&str> = (self.skill_files(dir, folders).into_iter())
+            .filter(|path| match scan {
+                Scan::Children => path.contains('/'),
+                Scan::Portable => path.contains('/') && !path.starts_with('.'),
+                // `skill::codex_find` picks the ones Codex lists.
+                Scan::Itself | Scan::Deep => true,
             })
-            .filter(|path| !self.read_before(&join(dir, path), scan))
+            .filter(|path| !taken(&join(dir, path)))
             .collect();
         match inside.is_empty() {
             true => Ok(()),
@@ -987,16 +989,29 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
     }
 
-    /// Whether the skill whose file is `file` was read before. Outside
-    /// [`Scan::Deep`], a skill inside another belongs to it, so one inside a
-    /// skill read before was read with it.
-    fn read_before(&self, file: &str, scan: Scan) -> bool {
-        let Scan::Deep = scan else {
-            let directory = file.strip_suffix("/SKILL.md").unwrap_or("");
-            return (skill::ancestors(directory).chain(["", directory]))
-                .any(|holder| self.taken.contains(&join(holder, "SKILL.md")));
-        };
-        self.taken.contains(file)
+    /// The `SKILL.md` files in `dir` and up to `folders` folders below it,
+    /// relative to `dir`. It passes over a deeper folder whole, so a manifest
+    /// that names many nested folders doesn't have the files below them all
+    /// listed for each.
+    fn skill_files(&self, dir: &str, folders: usize) -> Vec<&'a str> {
+        let prefix = prefix(dir);
+        let mut files = from(&self.files, &prefix);
+        let mut found = Vec::new();
+        while let Some(path) = files.next() {
+            let Some(inside) = path.strip_prefix(&prefix) else {
+                break;
+            };
+            match inside.match_indices('/').nth(folders) {
+                Some((end, _)) => {
+                    // `0` is the character after `/`.
+                    let past = format!("{}0", &path[..prefix.len() + end]);
+                    files = from(&self.files, &past);
+                }
+                None if skill::holder(inside).is_some() => found.push(inside),
+                None => {}
+            }
+        }
+        found
     }
 
     /// The skills found as `scan` says in `inside`, the paths of `SKILL.md`
@@ -1080,10 +1095,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }))
     }
 
-    /// Each Markdown file in `dir` and below it is a command, named by its
+    /// Each of `markdown` in `dir` and below it is a command, named by its
     /// path from `dir`.
-    fn commands_in(&mut self, dir: &str) -> Result<(), Error> {
-        for (folders, file) in self.markdown_in(dir) {
+    fn commands_in(&mut self, dir: &str, markdown: &mut BTreeSet<&str>) -> Result<(), Error> {
+        for (folders, file) in take(markdown, dir) {
             self.push_command(folders, file)?;
         }
         Ok(())
@@ -1311,46 +1326,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         Ok(())
     }
 
-    /// The files in `dir` and below it, relative to `dir`. The root's is
-    /// empty.
-    fn under(&self, dir: &str) -> Vec<&'a str> {
-        self.first_under(dir, usize::MAX)
-    }
-
     fn is_dir(&self, dir: &str) -> bool {
-        !self.first_under(dir, 1).is_empty()
+        below(&self.files, dir).next().is_some()
     }
 
-    /// The first `most` files in `dir` and below it, relative to `dir`.
-    fn first_under(&self, dir: &str, most: usize) -> Vec<&'a str> {
-        let prefix = match dir {
-            "" => String::new(),
-            dir => format!("{dir}/"),
-        };
-        let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
-        (self.files.range::<str, _>(from))
-            .take_while(|path| path.starts_with(&prefix))
-            .take(most)
-            .map(|path| {
-                let path: &'a str = path;
-                &path[prefix.len()..]
-            })
-            .collect()
-    }
-
-    /// Each Markdown file in `dir` and below it, with the folders between,
-    /// joined by `:`.
-    fn markdown_in(&self, dir: &str) -> Vec<(String, String)> {
-        (self.under(dir).into_iter())
-            .filter(|path| path.ends_with(".md"))
-            .map(|path| {
-                let folders = match path.rsplit_once('/') {
-                    Some((folders, _)) => folders.replace('/', ":"),
-                    None => String::new(),
-                };
-                (folders, join(dir, path))
-            })
-            .collect()
+    /// The Markdown files, to [`take`] those in a folder from.
+    fn markdown_files(&self) -> BTreeSet<&'a str> {
+        let files = self.files.iter().copied();
+        files.filter(|path| path.ends_with(".md")).collect()
     }
 
     /// The file a manifest names as `raw`, which must be there, or `None`
@@ -1562,6 +1545,51 @@ pub(crate) fn path(raw: &str, dot: bool) -> Result<String, Problem> {
         return Err(wrong());
     }
     Ok(parts.join("/"))
+}
+
+/// The paths in `files` that are in `dir` and below it, relative to `dir`. The
+/// root's is empty.
+fn below<'f, 'a>(
+    files: &'f BTreeSet<&'a str>,
+    dir: &str,
+) -> impl Iterator<Item = &'a str> + use<'f, 'a> {
+    let prefix = prefix(dir);
+    from(files, &prefix).map_while(move |path| path.strip_prefix(&prefix))
+}
+
+/// Takes the files in `dir` and below it out of `markdown`, each with the
+/// folders between, joined by `:`. So however many nested folders a manifest
+/// names, each file is listed for one of them.
+fn take(markdown: &mut BTreeSet<&str>, dir: &str) -> Vec<(String, String)> {
+    let found: Vec<&str> = below(markdown, dir).collect();
+    (found.into_iter())
+        .map(|path| {
+            let folders = match path.rsplit_once('/') {
+                Some((folders, _)) => folders.replace('/', ":"),
+                None => String::new(),
+            };
+            let file = join(dir, path);
+            markdown.remove(file.as_str());
+            (folders, file)
+        })
+        .collect()
+}
+
+/// What each path in `dir` and below it starts with.
+fn prefix(dir: &str) -> String {
+    match dir {
+        "" => String::new(),
+        dir => format!("{dir}/"),
+    }
+}
+
+/// The paths in `files` from `first` on.
+fn from<'f, 'a>(
+    files: &'f BTreeSet<&'a str>,
+    first: &str,
+) -> impl Iterator<Item = &'a str> + use<'f, 'a> {
+    let range = (Bound::Included(first), Bound::Unbounded);
+    files.range::<str, _>(range).copied()
 }
 
 pub(crate) fn join(dir: &str, path: &str) -> String {

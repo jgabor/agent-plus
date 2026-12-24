@@ -26,8 +26,8 @@ use std::io;
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, command_name, events,
-    invalid, once, path, paths,
+    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, command_name, events,
+    invalid, once, path, paths, take,
 };
 use crate::json::{self, Layout, Value};
 
@@ -206,7 +206,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut all = match (has, key) {
             (Some(has), _) => list(has)?,
             (None, "agents") => {
-                let agents = self.markdown_in("agents");
+                let agents = take(&mut self.markdown_files(), "agents");
                 if agents.iter().any(|(folders, _)| !folders.is_empty()) {
                     return Err(Problem::Folders);
                 }
@@ -257,7 +257,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         // Each command's file, with its name if a folder gives it.
         let mut files = Vec::new();
         let mut in_folders = Vec::new();
-        let mut listed = BTreeSet::new();
+        let mut markdown = self.markdown_files();
         for value in [has, &added] {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {
@@ -276,13 +276,11 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 let path = path(raw, false).map_err(at)?;
                 if !self.is_dir(&path) {
                     files.push((path, None));
-                } else if listed.insert(path.clone()) {
-                    for (folders, file) in self.markdown_in(&path) {
-                        if listed.insert(file.clone()) {
-                            let name = command_name(&folders, &file);
-                            in_folders.push((file, Some(name)));
-                        }
-                    }
+                    continue;
+                }
+                for (folders, file) in take(&mut markdown, &path) {
+                    let name = command_name(&folders, &file);
+                    in_folders.push((file, Some(name)));
                 }
             }
         }
@@ -365,7 +363,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// `skills`, doesn't list.
     fn unlisted(&self, value: &Value) -> Result<Vec<String>, Problem> {
         let listed = paths(value, "skills", "a path or a list of paths")?;
-        let listed: Vec<String> = (listed.into_iter())
+        let listed: BTreeSet<String> = (listed.into_iter())
             .map(|raw| path(raw, true))
             .collect::<Result<_, _>>()?;
         if listed
@@ -374,7 +372,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         {
             return Ok(Vec::new());
         }
-        let skills = self.under("skills").into_iter().filter_map(|path| {
+        let skills = below(&self.files, "skills").filter_map(|path| {
             let folder = path.strip_suffix("/SKILL.md")?;
             let is_one = !folder.contains('/') && !listed.contains(&format!("skills/{folder}"));
             is_one.then(|| format!("skills/{path}"))

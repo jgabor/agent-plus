@@ -213,9 +213,10 @@ const LEFT_OUT: u8 = 30;
 /// by **Sign-in** under SPEC.md's Run section.
 pub const CALLBACK_WAIT: Duration = Duration::from_secs(5 * 60);
 
-/// How long a `PORT`'s forward waits after it fails to take a connection
-/// for a reason that isn't the connection's own, such as a full table of
-/// files, before it tries again, so that the failure doesn't spin it.
+/// How long the run's socket and a `PORT`'s forward each wait after they
+/// fail to take a connection for a reason that isn't the connection's own,
+/// such as a full table of files, before they try again, so that the failure
+/// doesn't spin them.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// How often a stop resumes what job control can suspend again while it
@@ -973,10 +974,8 @@ impl Execs {
         });
         let serving = Arc::clone(&execs);
         thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else {
-                    continue;
-                };
+            loop {
+                let (stream, _) = accept_next(|| listener.accept(), pause_accepting);
                 let execs = Arc::clone(&serving);
                 thread::spawn(move || execs.take(stream));
             }
@@ -1353,22 +1352,9 @@ impl Execs {
         let execs = Arc::clone(self);
         thread::spawn(move || {
             loop {
-                match listener.accept() {
-                    Ok((connection, _)) => {
-                        let execs = Arc::clone(&execs);
-                        thread::spawn(move || execs.forward(connection, port));
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                        ) => {}
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "a failure that isn't the connection's own, such as a full table of files, passes, so the forward waits for it rather than spin"
-                    )]
-                    Err(_) => thread::sleep(ACCEPT_PAUSE),
-                }
+                let (connection, _) = accept_next(|| listener.accept(), pause_accepting);
+                let execs = Arc::clone(&execs);
+                thread::spawn(move || execs.forward(connection, port));
             }
         });
     }
@@ -1424,6 +1410,31 @@ impl Execs {
         self.clients().remove(&id);
         let _ = self.send(id, HUNG_UP, &[]);
     }
+}
+
+/// The next connection that `accept` takes, however often it fails first. It
+/// calls `pause` after each failure that isn't the connection's own.
+fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, _pause: impl FnMut()) -> T {
+    loop {
+        match accept() {
+            Ok(connection) => return connection,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                ) => {}
+            Err(_) => {}
+        }
+    }
+}
+
+/// Waits for `ACCEPT_PAUSE`, as the `pause` of `accept_next`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a failure that isn't the connection's own, such as a full table of files, passes, so the accept waits for it rather than spin"
+)]
+fn pause_accepting() {
+    thread::sleep(ACCEPT_PAUSE);
 }
 
 /// The first connection to `listener` within `wait`, or `None`. One that
@@ -2382,6 +2393,27 @@ mod tests {
         assert_eq!(powers_off_at(Some(at(90))), at(100));
         // A guest that was up before the stop gets it at once.
         assert_eq!(powers_off_at(Some(at(30))), at(70));
+    }
+
+    #[test]
+    fn an_accept_pauses_once_after_each_failure_that_is_not_the_connections_own() {
+        let own = [libc::EINTR, libc::ECONNABORTED];
+        let full = [libc::EMFILE, libc::ENFILE, libc::EMFILE];
+        let done = std::cell::RefCell::new(Vec::new());
+        let mut failures = own.into_iter().chain(full);
+        let connection = accept_next(
+            || {
+                done.borrow_mut().push("accept");
+                failures
+                    .next()
+                    .map_or(Ok(7), |code| Err(io::Error::from_raw_os_error(code)))
+            },
+            || done.borrow_mut().push("pause"),
+        );
+        assert_eq!(connection, 7);
+        let paused = ["accept", "pause"].repeat(full.len());
+        let expected = [vec!["accept"; own.len()], paused, vec!["accept"]].concat();
+        assert_eq!(done.into_inner(), expected);
     }
 
     /// The size of the terminal of an interactive run in a test.

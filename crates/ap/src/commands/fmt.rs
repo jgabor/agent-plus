@@ -103,14 +103,24 @@ fn format(args: &Args) -> Result<(), String> {
 /// either. The new file keeps the old one's mode.
 fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     let permissions = fs::metadata(target)?.permissions();
-    let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(format!(".ap-fmt-{}", std::process::id()));
-    let temporary = target.with_file_name(name);
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    // A killed `ap fmt` can leave a name behind, and its process id can come
+    // round again.
+    let mut id = std::process::id();
+    let (temporary, mut file) = loop {
+        let mut name = OsString::from(".");
+        name.push(target.file_name().unwrap_or_default());
+        name.push(format!(".ap-fmt-{id}"));
+        let temporary = target.with_file_name(name);
+        let created = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temporary);
+        match created {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+            Err(error) => return Err(error),
+        }
+    };
     let written = (|| {
         file.write_all(contents)?;
         // After the write, which can clear setuid and setgid bits.

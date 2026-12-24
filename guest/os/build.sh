@@ -39,7 +39,7 @@ case $arch in
     ;;
 esac
 case $arch/$only in
-  */ | x86_64/compositor) ;;
+  x86_64/ | arm64/ | x86_64/compositor) ;;
   *)
     echo "build.sh: can't build $only alone for $arch, only compositor for x86_64" >&2
     exit 2

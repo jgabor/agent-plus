@@ -1,7 +1,7 @@
 # Installs Rust, with rustfmt and clippy, and none of its documentation, in
 # $HOME. standard.sh and compositor.sh source it in the build container, which
 # has curl, once they set HOME and `work`, a directory for downloads. It
-# defines `fetch` for them too.
+# defines `fetch`, which standard.sh uses too.
 #
 # rustup fetches the channel's manifest from the mirror made here, and checks
 # each component against it.

@@ -38,6 +38,7 @@ mkdir "$work"
 mkdir -p "$HOME"
 
 # Rust, and `fetch`, which the rest uses.
+# shellcheck source=SCRIPTDIR/rust.sh
 . "$(dirname "$0")/rust.sh"
 
 # Go.

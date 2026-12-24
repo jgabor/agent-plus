@@ -16,6 +16,7 @@ apt-get -qq -y --no-install-recommends \
 export HOME=/home/agent
 work=/tmp/compositor
 mkdir -p "$HOME" "$work"
+# shellcheck source=SCRIPTDIR/rust.sh
 . "$(dirname "$0")/rust.sh"
 
 # The toolchain itself, because rustup's own `cargo` would also install the

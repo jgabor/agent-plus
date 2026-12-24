@@ -985,8 +985,8 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
 // Once that ends, no prompt waits, so only a turn of Claude Code's own can
 // call the model, which then asks to run its tool. That holds the turn open
 // for a prompt and a cancel to come behind it.
-// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command that it left in the background ends.
-// spec(ap acp under Claude Code): That turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
+// spec(ap acp under Claude Code): Claude Code starts turns of its own, such as when a command that it left in the background ends.
+// spec(ap acp under Claude Code): Such a turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
 // spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops both.
 #[cfg(target_os = "linux")]
 #[test]

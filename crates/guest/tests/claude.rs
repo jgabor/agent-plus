@@ -324,8 +324,8 @@ fn prompts_take_turns() {
     );
 }
 
-// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command that it left in the background ends.
-// spec(ap acp under Claude Code): That turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
+// spec(ap acp under Claude Code): Claude Code starts turns of its own, such as when a command that it left in the background ends.
+// spec(ap acp under Claude Code): Such a turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
 // spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops both.
 #[test]
 fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {

@@ -393,11 +393,11 @@ impl Claude {
     }
 
     /// What Claude Code's news of a prompt sends. If the prompt it has starts
-    /// after a cancel, that came as the prompt was about to join a turn, and
-    /// stopped only the turn, so it takes another interrupt. If that prompt is
-    /// `cancelled` before it starts, Claude Code dropped it. Once it has
-    /// started, that means that its turn failed or was interrupted, which the
-    /// `result` says too.
+    /// after a cancel, the interrupt may have stopped only the turn that the
+    /// prompt was about to join, so it takes another, which does nothing if the
+    /// first stopped the prompt too. If that prompt is `cancelled` before it
+    /// starts, Claude Code dropped it. Once it has started, that means that its
+    /// turn failed or was interrupted, which the `result` says too.
     fn progress(&mut self, message: &Value) -> Vec<Out> {
         self.reports = true;
         let uuid = string(message, "command_uuid");

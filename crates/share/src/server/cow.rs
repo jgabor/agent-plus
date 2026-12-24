@@ -521,7 +521,8 @@ fn beneath(path: &[u8], dir: &[u8]) -> bool {
     super::beneath(path, dir)
 }
 
-/// What `map` holds beneath `path`, which lies together there, in order.
+/// What `map` holds beneath `path`, in order. Those paths are next to each
+/// other in the map, so it visits only them, and the one after them.
 fn under<'a, T>(
     map: &'a BTreeMap<Vec<u8>, T>,
     path: &[u8],
@@ -539,7 +540,7 @@ fn at<'a, T>(
     (map.get_key_value(path).into_iter()).chain(under(map, path))
 }
 
-/// Takes what `map` holds at `path` and beneath it out of it.
+/// Removes `path` and everything beneath it from `map`, and returns them.
 fn take<T>(map: &mut BTreeMap<Vec<u8>, T>, path: &[u8]) -> Vec<(Vec<u8>, T)> {
     let found: Vec<_> = at(map, path).map(|(key, _)| key.clone()).collect();
     (found.iter())
@@ -3354,6 +3355,7 @@ mod tests {
         for (path, node) in outside().zip(1 << 32..) {
             let entry = Entry::File { mode: 0o644 };
             share.entries.insert(path.clone(), entry);
+            share.xattrs.insert(path.clone(), Xattrs::new());
             share.paths.insert(path, node);
         }
 
@@ -3380,6 +3382,7 @@ mod tests {
         let changed: Vec<_> = changed.map(|(path, entry)| (&path[..], entry)).collect();
         assert_eq!(changed, expected);
         assert_eq!(share.entries.len(), 100_005);
+        assert_eq!(share.xattrs.len(), 100_000);
         assert_eq!(share.paths.len(), 100_004);
         assert!(removal <= 36, "the removal compared {removal} paths");
         assert!(rename <= 36, "the rename compared {rename} paths");

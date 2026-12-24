@@ -523,8 +523,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     // The hooks on each event the harness fires, and a warning for each
     // other event, and for Codex and Antigravity, for each type of handler
-    // it doesn't have, and for Antigravity, for each `if`, which Antigravity
-    // 1.5.30 ignores.
+    // it doesn't have and each `if`, which Codex 0.171.0 and Antigravity
+    // 1.5.30 ignore.
     let (fired, known): (&[&str], &[&str]) = match harness {
         Harness::Claude => (&CLAUDE_EVENTS, &[]),
         Harness::Codex => (&CODEX_EVENTS, &CODEX_HANDLERS),
@@ -627,8 +627,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     ));
                 }
                 // Claude Code runs a handler with an empty `if` on every call.
-                let rule = text("if")
-                    .filter(|rule| harness == Harness::Antigravity && !rule.is_empty())?;
+                let rule = text("if").filter(|rule| !rule.is_empty())?;
                 Some(format!(
                     "{shown} ignores a hook's `if`, so `ap` leaves out the plugin `{name}`'s \
                      `{event}` hooks with the `if` `{rule}`"

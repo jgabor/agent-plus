@@ -3968,10 +3968,10 @@ name resolves to as one of them.
   each connection, which on Linux is `/etc/hosts` and the servers in
   `/etc/resolv.conf`, so a run follows your host to another network. On
   Linux, a name that your host resolves only through another source, such as
-  a `.local` name through mDNS, gets no address.
-  On a Mac, it asks macOS's own resolver, so a name gets the addresses that
-  other programs there get for it, such as those in `/etc/hosts`. There, a
-  `.local` name gets the addresses that mDNS has for it.
+  a `.local` name through mDNS, gets no address. On a Mac, `ap` asks macOS's
+  own resolver, so a name gets the addresses that other programs there get
+  for it, such as those in `/etc/hosts`. There, a `.local` name gets the
+  addresses that mDNS has for it, if macOS lets `ap` use the local network.
 - **What the name check reads.** A harness host that no rule decides is
   checked too. The proxy refuses plain HTTP that it can't check request by
   request: a request with no `Host` header or more than one, a `CONNECT`

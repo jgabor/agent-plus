@@ -518,13 +518,14 @@ mod tests {
                 .unwrap();
             let said = io::BufReader::new(dns_sd.stdout.take().unwrap());
             let mut registered = Registered { dns_sd, said };
-            let ready = format!("record {name}: Name now registered and active");
-            assert!(
-                (&mut registered.said)
-                    .lines()
-                    .any(|line| line.unwrap().contains(&ready)),
-                "dns-sd ended before it registered {name}"
-            );
+            // It keeps running after an error, so its first reply decides.
+            let reply = format!("record {name}: ");
+            let said = (&mut registered.said)
+                .lines()
+                .map(|line| line.unwrap())
+                .find(|line| line.contains(&reply))
+                .expect("dns-sd replies before it ends");
+            assert!(said.contains("Name now registered and active"), "{said}");
             registered
         }
     }
@@ -557,8 +558,8 @@ mod tests {
         found
     }
 
-    // spec(NETWORK): On a Mac, it asks macOS's own resolver, so a name gets the addresses that other programs there get for it, such as those in `/etc/hosts`.
-    // spec(NETWORK): There, a `.local` name gets the addresses that mDNS has for it.
+    // spec(NETWORK): On a Mac, `ap` asks macOS's own resolver, so a name gets the addresses that other programs there get for it, such as those in `/etc/hosts`.
+    // spec(NETWORK): There, a `.local` name gets the addresses that mDNS has for it, if macOS lets `ap` use the local network.
     #[cfg(target_os = "macos")]
     #[test]
     fn on_a_mac_a_name_resolves_as_it_does_for_other_programs() {

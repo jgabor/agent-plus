@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
-use crate::layers::{create_partial, is_digest, sync_up_from};
+use crate::layers::{create_partial, is_digest, remove_if_there, sync_up_from};
 use crate::{Layers, Repositories};
 
 /// The default Agentfile edition for records written before editions were
@@ -411,6 +411,14 @@ impl Agents {
             .map(|layer| layer.digest))
     }
 
+    /// Frees these layers as [`Agents::free_unused`] does, then removes what
+    /// killed writers left in the store, even if no layer could be freed.
+    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
+        let freed = self.free_unused(layers)?;
+        self.layers.remove_leftovers()?;
+        Ok(freed)
+    }
+
     /// Removes each of these layers that no record names, and that no
     /// repository in a persisted home depends on. The caller holds
     /// the lock. When any valid-named agent record in the store is
@@ -418,7 +426,7 @@ impl Agents {
     /// layer it may still use is removed, and this returns `false`; stray
     /// files with invalid names can't be agent records and don't block
     /// freeing.
-    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
+    fn free_unused(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
             return Ok(false);
@@ -434,11 +442,7 @@ impl Agents {
             if used.contains(&digest) {
                 continue;
             }
-            match fs::remove_file(self.layers.path(&digest)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            remove_if_there(&self.layers.path(&digest))?;
             self.layers.remove_copy(&digest)?;
         }
         Ok(true)

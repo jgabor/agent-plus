@@ -3769,7 +3769,7 @@ mod tests {
 
     use super::*;
 
-    // spec(ap attach): Once the harness has turned on the kitty keyboard protocol, a `Ctrl-]` key that types a letter that isn't ASCII, as on a Russian layout, ends `ap attach` only if the harness has also asked for alternate keys.
+    // spec(ap attach): When your terminal sends `Ctrl-]` as a sequence of the kitty keyboard protocol or modifyOtherKeys, a key that types a letter that isn't ASCII, as on a Russian layout, ends `ap attach` only if the sequence also names the key's place on a US keyboard.
     #[test]
     fn ctrl_close_bracket_is_found_in_each_form_that_a_terminal_sends() {
         let find = |typed: &str| Leaving::default().find(typed.as_bytes());
@@ -3809,6 +3809,7 @@ mod tests {
             "\x1b[43::93;5u",
             // On a Russian layout, but it doesn't say where the key is.
             "\x1b[1098;5u",
+            "\x1b[27;5;1098~",
             "\x1bO93;5u",
         ] {
             assert_eq!(find(other), None, "{other:?}");

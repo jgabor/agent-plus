@@ -2560,6 +2560,21 @@ mod tests {
         assert!(drawn.contains("\x1b[9;4H"), "{drawn:?}");
     }
 
+    /// The next character wraps where a cursor was saved past the last column.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_height_keeps_the_wrap_of_the_saved_cursor_that_an_attach_gets() {
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        execs.show(false, format!("{}\x1b7\r", "x".repeat(80)).as_bytes());
+        execs.resize(Size { rows: 30, ..SIZE }).unwrap();
+        let mut terminal = avt::Terminal::new(SIZE.columns.into(), 30).unwrap();
+        terminal.feed(&String::from_utf8(execs.drawn()).unwrap());
+        terminal.feed("\x1b8wrapped");
+        let second = terminal.screen().visible_rows().nth(1).unwrap().text();
+        assert_eq!(second.trim_end(), "wrapped");
+    }
+
     /// More rows bring back those that had scrolled off, so what was drawn
     /// moves down, and a cursor that was saved there moves with it.
     #[cfg(target_os = "linux")]

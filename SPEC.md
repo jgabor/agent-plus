@@ -1211,9 +1211,10 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - For an interactive run, `Ctrl-]` typed in `ap attach`'s terminal ends
   `ap attach` with status 0, and the run goes on. Typed in `ap run`'s
   terminal, `Ctrl-]` reaches the harness, as any other key does.
-- Once the harness has turned on the kitty keyboard protocol, a `Ctrl-]` key
-  that types a letter that isn't ASCII, as on a Russian layout, ends
-  `ap attach` only if the harness has also asked for alternate keys.
+- When your terminal sends `Ctrl-]` as a sequence of the kitty keyboard
+  protocol or modifyOtherKeys, a key that types a letter that isn't ASCII, as
+  on a Russian layout, ends `ap attach` only if the sequence also names the
+  key's place on a US keyboard.
 - When `ap attach` to an interactive run ends, your terminal leaves the
   alternate screen, shows its cursor, and turns off mouse and focus reports,
   bracketed paste, and the application cursor keys and keypad.

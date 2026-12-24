@@ -71,7 +71,8 @@ impl Terminal {
     /// the top, or back, move a screen's saved cursor as they do its own.
     pub fn set_size(&mut self, rows: NonZeroU16, columns: NonZeroU16) {
         let state = &mut self.state;
-        if state.model.screen().size() == (rows, columns) {
+        let old = state.model.screen().size();
+        if old == (rows, columns) {
             return;
         }
         let before = [0, 1].map(|index| state.screen(index).cursor_position().0);
@@ -82,7 +83,10 @@ impl Terminal {
             if let Some(saved) = &mut state.saved[index] {
                 let row = saved.row.saturating_add(after).saturating_sub(before);
                 saved.row = row.min(rows.get() - 1);
-                saved.column = saved.column.min(columns.get() - 1);
+                // Past the last column, the next character wraps.
+                if columns < old.1 {
+                    saved.column = saved.column.min(columns.get() - 1);
+                }
             }
         }
     }

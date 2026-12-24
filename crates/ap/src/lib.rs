@@ -33,6 +33,7 @@ pub mod session;
 pub mod source;
 pub mod store;
 pub mod targz;
+mod terminal;
 pub mod unified;
 #[cfg(target_os = "linux")]
 pub mod window;

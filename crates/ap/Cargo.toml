@@ -33,6 +33,8 @@ time = { version = "0.3", default-features = false }
 # The harness's screen, which `ap attach` draws first. Without `std`, its
 # parser keeps at most 1 KiB of a string that the guest sends.
 vt100 = { version = "0.18.1", default-features = false }
+# The parser that `vt100` uses, which reads what `vt100` drops.
+vte = { version = "0.15.0", default-features = false }
 
 # The window, which only a Wayland session has, and the recording, which
 # reads the same screen.

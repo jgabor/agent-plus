@@ -1,5 +1,5 @@
 //! Translates Codex's `rollout-<time>-<id>.jsonl` session files into ACP
-//! transcript messages, as SPEC.md's `ap trace under Codex` specifies.
+//! transcript messages, as SPEC.md's `ap trace` section specifies.
 //!
 //! Codex keeps each session in a file of its own under
 //! `~/.codex/sessions/<year>/<month>/<day>/`, and appends to it, also when it

@@ -1033,8 +1033,8 @@ fn prove_main(root: &Path) -> Result<(), String> {
         .map_err(|Problem(why)| why)
 }
 
-/// What failed in the gate of `main`, if anything did. It gets the merge
-/// timeout, as a PR's proof does, because a gate that hangs would otherwise
+/// What failed in the gate of `main`, if anything did. The gate gets the
+/// merge timeout, as a PR's proof does, because one that hangs would otherwise
 /// hold the refresh, and every refresh after it, for good.
 fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
     let main = merge::fetch_main(root)?;

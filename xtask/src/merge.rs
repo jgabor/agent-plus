@@ -45,6 +45,7 @@ pub use batch::JOINING;
 /// The one status that `main` requires.
 pub const GATE: &str = "xtask/gate";
 pub const MAIN: &str = "refs/remotes/origin/main";
+/// `runner-gate.yml` repeats this limit, and no test reads that file.
 const TIMEOUT_SECONDS: u64 = 45 * 60;
 /// Replaces the timeout, so that a test doesn't wait for it.
 const TIMEOUT_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";

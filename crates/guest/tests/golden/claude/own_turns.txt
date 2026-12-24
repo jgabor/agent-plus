@@ -1,0 +1,114 @@
+# A cancel reaches Claude Code before it starts the prompt, which it drops. No result follows.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Start the tests"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start the tests"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000001","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000001"}}
+  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt"}}
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Start the build"}]}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"queued","uuid":"l1","session_id":"9f0c"}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000001","response":{"cancelled":false}}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"cancelled","uuid":"l1","session_id":"9f0c"}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start the build"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000002"}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-1","response":{"still_queued":[]}}}
+# Claude Code leaves a command in the background, and the turn ends.
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000002","state":"queued","uuid":"l2","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000002","state":"started","uuid":"l2","session_id":"9f0c"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"It runs.","stop_reason":"end_turn","terminal_reason":"completed","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u1","user_message_uuid":"00000000-0000-4000-8000-000000000002","user_message_uuids":["00000000-0000-4000-8000-000000000002"],"queued_turn_count":0}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000002","state":"completed","uuid":"l2","session_id":"9f0c"}
+# The command ends, which starts a turn that no prompt did.
+claude> {"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"toolu_1","status":"completed","summary":"Background command \"build\" completed (exit code 0)","session_id":"9f0c","uuid":"u2"}
+claude> {"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"The build passed."}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u3"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The build passed."}}}}
+# A prompt comes before that turn ends, and gets the answer of its own turn.
+host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Write a book"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a book"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000003"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000003","state":"queued","uuid":"l3","session_id":"9f0c"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"The build passed.","stop_reason":"end_turn","terminal_reason":"completed","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.02,"uuid":"u4","queued_turn_count":0}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000003","state":"started","uuid":"l3","session_id":"9f0c"}
+claude> {"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Chapter one"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u5"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Chapter one"}}}}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Chapter one","stop_reason":"max_tokens","terminal_reason":"completed","session_id":"9f0c","total_cost_usd":0.03,"uuid":"u6","user_message_uuid":"00000000-0000-4000-8000-000000000003","user_message_uuids":["00000000-0000-4000-8000-000000000003"],"queued_turn_count":0}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.03,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"max_tokens"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000003","state":"completed","uuid":"l3","session_id":"9f0c"}
+# A prompt that joins a turn of Claude Code's own gets that turn's answer.
+host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"And the tests?"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"And the tests?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000004"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000004","state":"queued","uuid":"l4","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000004","state":"started","uuid":"l4","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000004","state":"completed","uuid":"l4","session_id":"9f0c"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"They passed too.","stop_reason":"end_turn","terminal_reason":"completed","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.04,"uuid":"u7","user_message_uuid":"00000000-0000-4000-8000-000000000004","user_message_uuids":["00000000-0000-4000-8000-000000000004"],"queued_turn_count":0}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.04,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+# A cancel withdraws a prompt that still waits behind Claude Code's own turn.
+host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Deploy it"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Deploy it"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000005"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000005","state":"queued","uuid":"l5","session_id":"9f0c"}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000005","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000005"}}
+  to claude: {"type":"control_request","request_id":"ap-2","request":{"subtype":"interrupt"}}
+host> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Never mind"}]}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000005","state":"cancelled","uuid":"l5","session_id":"9f0c"}
+  to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled"}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Never mind"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000006"}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000005","response":{"cancelled":true}}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-2","response":{"still_queued":[]}}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.04,"uuid":"u8","queued_turn_count":0,"errors":["Request was aborted."]}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000006","state":"queued","uuid":"l6","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000006","state":"started","uuid":"l6","session_id":"9f0c"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"","stop_reason":"refusal","terminal_reason":"completed","session_id":"9f0c","total_cost_usd":0.05,"uuid":"u9","user_message_uuid":"00000000-0000-4000-8000-000000000006","user_message_uuids":["00000000-0000-4000-8000-000000000006"],"queued_turn_count":0}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.05,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":6,"result":{"stopReason":"refusal"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000006","state":"completed","uuid":"l6","session_id":"9f0c"}
+# A cancel of a turn that already runs withdraws nothing, and its result ends it.
+host> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Count to a million"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count to a million"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000007"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000007","state":"queued","uuid":"l7","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000007","state":"started","uuid":"l7","session_id":"9f0c"}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000007","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000007"}}
+  to claude: {"type":"control_request","request_id":"ap-3","request":{"subtype":"interrupt"}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000007","response":{"cancelled":false}}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-3","response":{"still_queued":[]}}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","session_id":"9f0c","total_cost_usd":0.06,"uuid":"u10","user_message_uuid":"00000000-0000-4000-8000-000000000007","user_message_uuids":["00000000-0000-4000-8000-000000000007"],"queued_turn_count":0,"errors":["Request was aborted."]}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.06,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000007","state":"cancelled","uuid":"l7","session_id":"9f0c"}
+# A turn can fail with an error of its own.
+host> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Still there?"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Still there?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000008"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000008","state":"queued","uuid":"l8","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000008","state":"started","uuid":"l8","session_id":"9f0c"}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"stop_reason":null,"session_id":"9f0c","total_cost_usd":0,"uuid":"u11","errors":["The session failed"]}
+  to host: {"jsonrpc":"2.0","id":8,"error":{"code":-32603,"message":"The session failed"}}
+# A turn of Claude Code's own fails after a prompt joined it. No one cancelled that prompt, though Claude Code says so, and the result has the error.
+host> {"jsonrpc":"2.0","id":9,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"What about the docs?"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"What about the docs?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000009"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000009","state":"queued","uuid":"l9","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000009","state":"started","uuid":"l9","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000009","state":"cancelled","uuid":"l9","session_id":"9f0c"}
+claude> {"type":"result","subtype":"success","is_error":true,"num_turns":2,"result":"API Error: 529 Overloaded","stop_reason":"stop_sequence","terminal_reason":"api_error","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.07,"uuid":"u12","user_message_uuid":"00000000-0000-4000-8000-000000000009","user_message_uuids":["00000000-0000-4000-8000-000000000009"],"queued_turn_count":0}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.07,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"API Error: 529 Overloaded"}}
+# A cancel comes as a prompt is about to join a turn, which stops only the turn. The prompt starts, and takes an interrupt of its own.
+host> {"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Tidy up"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Tidy up"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-00000000000a"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-00000000000a","state":"queued","uuid":"l10","session_id":"9f0c"}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-00000000000a","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-00000000000a"}}
+  to claude: {"type":"control_request","request_id":"ap-4","request":{"subtype":"interrupt"}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-00000000000a","response":{"cancelled":false}}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-4","response":{"still_queued":["00000000-0000-4000-8000-00000000000a"]}}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.08,"uuid":"u13","queued_turn_count":0,"errors":["Request was aborted."]}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-00000000000a","state":"started","uuid":"l10","session_id":"9f0c"}
+  to claude: {"type":"control_request","request_id":"ap-5","request":{"subtype":"interrupt"}}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-5","response":{"still_queued":[]}}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","user_message_uuid":"00000000-0000-4000-8000-00000000000a","user_message_uuids":["00000000-0000-4000-8000-00000000000a"],"session_id":"9f0c","total_cost_usd":0.09,"uuid":"u14","queued_turn_count":0,"errors":["Request was aborted."]}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.09,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":10,"result":{"stopReason":"cancelled"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-00000000000a","state":"cancelled","uuid":"l10","session_id":"9f0c"}
+host>
+  end

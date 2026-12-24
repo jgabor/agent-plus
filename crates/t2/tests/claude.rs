@@ -832,16 +832,13 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
     assert!(!String::from_utf8_lossy(&held.stdout).contains(value));
 }
 
-// The fake model calls `Bash` until it has a tool's result, so the first
-// turn calls it, and the second, whose history holds that result, doesn't.
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
-// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+/// Starts a session of Claude Code with `MODE ask`, whose model is the fake
+/// upstream's. Returns the upstream's directory, the upstream, the client, and
+/// the session's ID.
 #[cfg(target_os = "linux")]
-#[test]
-fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
-    let scratch = Scratch::new("claude-session");
+fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, String) {
     let upstream = scratch.root.join("upstream");
-    let (_upstream, port) = start_upstream(&upstream);
+    let (started_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
     scratch.build(
         "claude",
@@ -867,6 +864,18 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let id = client.request("session/new", &params);
     let started = client.answer(id).1;
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
+    (upstream, started_upstream, client, session)
+}
+
+// The fake model calls `Bash` in the first turn. The second turn's prompt
+// names how the model's message stops, so the model calls nothing.
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
+    let scratch = Scratch::new("claude-session");
+    let (_, _upstream, mut client, session) = start_session(&scratch);
 
     let (first, reason, first_answer) = client.turn(&session, "Run the tool.");
     assert_eq!(reason, "end_turn", "{first:?}\nanswer={first_answer:?}");
@@ -944,7 +953,7 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
 
-    let (second, reason, second_answer) = client.turn(&session, "Say that it's done.");
+    let (second, reason, second_answer) = client.turn(&session, "stop: end_turn");
     assert_eq!(reason, "end_turn", "{second:?}\nanswer={second_answer:?}");
     let second_kinds = kinds(&second);
     assert_eq!(
@@ -969,6 +978,48 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
             thought_tokens: None,
         }),
         "second turn ap/usage mismatch: {second_answer:?}\nsecond={second:?}"
+    );
+}
+
+// The fake model leaves a command in the background, which waits for a file.
+// Once that ends, no prompt waits, so only a turn of Claude Code's own can
+// call the model, which then asks to run its tool. That holds the turn open
+// for a prompt and a cancel to come behind it.
+// spec(ap acp under Claude Code): Claude Code starts turns of its own, such as when a command that it left in the background ends.
+// spec(ap acp under Claude Code): Such a turn answers no `session/prompt`, except one that Claude Code lets join it, which ends with it.
+// spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops both.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_starts_a_turn_of_its_own_which_answers_no_prompt() {
+    let scratch = Scratch::new("claude-own-turn");
+    let (upstream, _upstream, mut client, session) = start_session(&scratch);
+    // Claude Code most likely still starts, and then drops this prompt with no
+    // `result`. If its turn has started, it ends as cancelled too.
+    client.withdraw(&session, "Never start this.");
+
+    let waits = r#"calls: [{"name":"Bash","input":{"command":"until [ -e /home/agent/go ]; do sleep 0.1; done","run_in_background":true}}]"#;
+    let (first, reason, _) = client.turn(&session, waits);
+    assert_eq!(reason, "end_turn", "{first:?}");
+
+    let go = scratch.ap(&["exec", &session, "touch", "/home/agent/go"]);
+    assert_eq!(go.status.code(), Some(0), "{go:?}");
+    while at(&client.next(), &["method"]).as_deref() != Some("session/request_permission") {}
+
+    client.withdraw(&session, "Never run this.");
+
+    let (last, reason, _) = client.turn(&session, "thinking: the last turn");
+    assert_eq!(reason, "end_turn", "{last:?}");
+    let thought = |message: &Value| at(message, &["params", "update", "content", "text"]);
+    let thoughts: Vec<String> = last.iter().filter_map(thought).collect();
+    assert!(
+        thoughts.contains(&"the last turn".to_owned()),
+        "the answer is another turn's: {last:?}"
+    );
+    let ran = requests(&upstream);
+    assert!(
+        ran.iter()
+            .all(|request| !request.contains("Never run this.")),
+        "{ran:?}"
     );
 }
 
@@ -1001,11 +1052,7 @@ fn claude_code_session_records_its_model_in_the_lockfile() {
     let started = client.answer(id).1;
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
 
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
-        json::string(&session),
-    );
-    let id = client.request("session/prompt", &prompt);
+    let id = client.prompt(&session, "Say hi.");
     let (_before, answer) = client.answer(id);
     drop(client);
 
@@ -1108,14 +1155,19 @@ impl Client {
         self.sent
     }
 
+    /// The server's next message.
+    fn next(&mut self) -> Value {
+        let line = self.lines.recv_timeout(STARTS_WITHIN);
+        let line = line.expect("the server's next line");
+        json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"))
+    }
+
     /// The messages from the server before the answer to the request `id`,
     /// with each question answered, and the answer.
     fn answer(&mut self, id: i64) -> (Vec<Value>, Value) {
         let mut before = Vec::new();
         loop {
-            let line = self.lines.recv_timeout(STARTS_WITHIN);
-            let line = line.expect("the server's next line");
-            let message = json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"));
+            let message = self.next();
             let method = message.get("method").and_then(Value::as_str);
             match (message.get("id"), method) {
                 (Some(Value::Number(answered)), None) if *answered == id.to_string() => {
@@ -1133,15 +1185,33 @@ impl Client {
         }
     }
 
-    /// Takes a turn of `session` with `text`, and returns its updates and
-    /// questions, its stop reason, and its raw prompt answer.
-    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String, Value) {
+    /// Prompts `session` with `text`, and returns the request's ID.
+    fn prompt(&mut self, session: &str, text: &str) -> i64 {
         let params = format!(
             r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
             json::string(session),
             json::string(text),
         );
-        let id = self.request("session/prompt", &params);
+        self.request("session/prompt", &params)
+    }
+
+    /// Prompts `session` with `text`, cancels that at once, and waits for it
+    /// to end as cancelled.
+    fn withdraw(&mut self, session: &str, text: &str) {
+        let id = self.prompt(session, text);
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
+            json::string(session),
+        ));
+        let (_, answer) = self.answer(id);
+        let reason = at(&answer, &["result", "stopReason"]);
+        assert_eq!(reason.as_deref(), Some("cancelled"), "{answer:?}");
+    }
+
+    /// Takes a turn of `session` with `text`, and returns its updates and
+    /// questions, its stop reason, and its raw prompt answer.
+    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String, Value) {
+        let id = self.prompt(session, text);
         let (before, answer) = self.answer(id);
         let reason = at(&answer, &["result", "stopReason"]);
         (

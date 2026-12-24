@@ -667,9 +667,15 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
             format!(r#"{{"type":"text_delta","text":{text}}}"#),
         ]);
     }
+    // The real API never gives two messages one ID. Claude Code merges those
+    // that share one, which moves a later prompt into an earlier turn.
+    let id = 1
+        + (messages.iter())
+            .filter(|message| text(message, "role").as_deref() == Some("assistant"))
+            .count();
     let message = |content: &str, stop: &str, output: u64| {
         format!(
-            r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":{output}}}}}"#
+            r#"{{"id":"msg_{id}","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":{output}}}}}"#
         )
     };
     if member("stream") != Some(&Value::Bool(true)) {

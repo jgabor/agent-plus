@@ -1,24 +1,25 @@
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Hello.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u1"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
 host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Write a novel"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a novel"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a novel"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000002"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":90000,"duration_api_ms":89000,"num_turns":1,"result":"Chapter one","stop_reason":"max_tokens","session_id":"9f0c","total_cost_usd":0.5,"uuid":"u2"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.5,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"max_tokens"}}
 host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Something you won't do"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Something you won't do"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Something you won't do"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000003"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"","stop_reason":"refusal","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u3"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}
 # A cancel interrupts the turn, which ends as cancelled.
 host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Count to a million"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count to a million"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count to a million"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000004"}
 claude> {"type":"assistant","message":{"id":"msg_4","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"1, 2, 3"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u4"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"1, 2, 3"}}}}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000004","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000004"}}
   to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt"}}
 # A second cancel has nothing more to interrupt.
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
@@ -28,22 +29,22 @@ claude> {"type":"result","subtype":"error_during_execution","is_error":true,"dur
   to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}
 # An error ends the turn with Claude Code's message, and the session takes the next prompt.
 host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi again"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi again"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi again"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000005"}
 claude> {"type":"result","subtype":"success","is_error":true,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"API Error: 529 Overloaded","stop_reason":null,"session_id":"9f0c","total_cost_usd":0,"uuid":"u6"}
   to host: {"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"API Error: 529 Overloaded"}}
 host> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Keep going"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Keep going"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Keep going"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000006"}
 claude> {"type":"result","subtype":"error_max_turns","is_error":true,"duration_ms":900,"duration_api_ms":800,"num_turns":3,"stop_reason":"tool_use","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u7","errors":["Reached maximum number of turns (3)"]}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"Reached maximum number of turns (3)"}}
 host> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Still there?"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Still there?"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Still there?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000007"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Yes.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u8"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}
 # A turn that fails because Claude Code isn't signed in ends with ACP's error for that.
 host> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Are you signed in?"}]}}
-  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Are you signed in?"}]},"parent_tool_use_id":null,"session_id":""}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Are you signed in?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000008"}
 claude> {"type":"assistant","message":{"id":"msg_9","container":null,"model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Not logged in · Please run /login"}],"context_management":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u9","error":"authentication_failed","is_api_error_message":true}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Not logged in · Please run /login"}}}}
 claude> {"type":"result","subtype":"success","is_error":true,"duration_ms":114,"duration_api_ms":0,"num_turns":1,"result":"Not logged in · Please run /login","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":null,"session_id":"9f0c","total_cost_usd":0,"uuid":"u10"}

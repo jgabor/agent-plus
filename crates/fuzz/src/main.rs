@@ -2309,6 +2309,25 @@ const TARGETS: [Target; 53] = [
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error"}"#,
             ),
+            // A turn that Claude Code says it started, and a turn of its own,
+            // whose `result` leaves the prompt behind it waiting until a
+            // cancel makes Claude Code drop it.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n",
+                r#"{"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"started"}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","stop_reason":"end_turn"}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"b"}]}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","stop_reason":"end_turn","origin":{"kind":"task-notification"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000002","response":{"cancelled":true}}}"#,
+                "\n>!",
+            ),
         ],
         words: &[
             "\n",
@@ -2325,6 +2344,12 @@ const TARGETS: [Target; 53] = [
             "\"type\":\"result\",",
             "\"type\":\"control_request\",",
             "\"type\":\"control_cancel_request\",",
+            "\"type\":\"control_response\",",
+            "\"response\":{\"request_id\":\"00000000-0000-4000-8000-000000000001\",\"response\":{\"cancelled\":true}}",
+            "\"type\":\"command_lifecycle\",",
+            "\"command_uuid\":\"00000000-0000-4000-8000-000000000001\",",
+            "\"state\":\"started\",",
+            "\"state\":\"cancelled\",",
             "\"type\":\"tool_use\",",
             "\"type\":\"tool_result\",",
             "\"type\":\"text\",",
@@ -5077,8 +5102,16 @@ struct Drove {
     /// How many of the host's prompts haven't reached Claude Code, or
     /// ended without it.
     unsent: usize,
-    /// Whether a prompt has reached Claude Code that no `result` has ended.
-    turn: bool,
+    /// The `uuid` of the prompt that reached Claude Code, until its answer
+    /// reaches the host.
+    turn: Option<String>,
+    /// Whether Claude Code said that it started that prompt.
+    started: bool,
+    /// Whether Claude Code has said what became of any prompt.
+    reports: bool,
+    /// Whether the line that Claude Code wrote last ends that prompt, and its
+    /// answer hasn't reached the host.
+    ends: bool,
     /// Whether the host has cancelled since the last prompt reached Claude
     /// Code.
     cancelled: bool,
@@ -5116,8 +5149,25 @@ impl Drove {
         if message.repeated().is_some() {
             return;
         }
+        let of_turn = |uuid| self.turn.is_some() && text(uuid) == self.turn.as_deref();
         match message.get("type").and_then(acp::Value::as_str) {
-            Some("result") => self.turn = false,
+            Some("result") => self.ends = self.turn.is_some() && (self.started || !self.reports),
+            Some("command_lifecycle") => {
+                self.reports = true;
+                let of_turn = of_turn(message.get("command_uuid"));
+                match text(message.get("state")) {
+                    Some("started") => self.started |= of_turn,
+                    Some("cancelled") => self.ends = of_turn && !self.started,
+                    _ => {}
+                }
+            }
+            Some("control_response") => {
+                let response = message.get("response");
+                let cancelled = (response.and_then(|r| r.get("response")))
+                    .and_then(|response| response.get("cancelled"));
+                self.ends = cancelled == Some(&acp::Value::Bool(true))
+                    && of_turn(response.and_then(|r| r.get("request_id")));
+            }
             Some("control_request") => {
                 if let Some(id) = message.get("request_id") {
                     self.asked.push(extensions::json::line(id).unwrap());
@@ -5130,9 +5180,11 @@ impl Drove {
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that
     /// Claude Code gets only a line of JSON each time: one of the host's
-    /// prompts, when no other turn runs, an interrupt after a cancel, and
-    /// an answer to a request it made, once. Its input ends once, after the
-    /// host's has, and once no prompt waits.
+    /// prompts, when it has answered the one before, a withdrawal and
+    /// interrupts after a cancel, and an answer to a request it made, once. A
+    /// prompt that Claude Code got ends at the line that ends it, and at no
+    /// other, and one that waits ends at a cancel. Its input ends once, after
+    /// the host's has, and once no prompt waits.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -5146,6 +5198,10 @@ impl Drove {
                         }) => {}
                         Ok(acp::Message::Response { id, .. }) => {
                             answered(&mut self.prompts, &id, input);
+                            match std::mem::take(&mut self.ends) {
+                                true => self.turn = None,
+                                false => assert!(self.cancelled, "{input:?}"),
+                            }
                         }
                         other => panic!("the host got {other:?} from {input:?}"),
                     }
@@ -5167,18 +5223,22 @@ impl Drove {
                     match text(message.get("type")) {
                         Some("user") => {
                             assert!(
-                                !self.turn && self.unsent > 0,
+                                self.turn.is_none() && self.unsent > 0,
                                 "Claude Code got a prompt during a turn, or one the host didn't send, in {input:?}"
                             );
-                            self.turn = true;
+                            self.turn = text(message.get("uuid")).map(str::to_owned);
+                            assert!(self.turn.is_some(), "{input:?}");
+                            self.started = false;
                             self.cancelled = false;
                             self.unsent -= 1;
                         }
                         Some("control_request")
-                            if text(request.and_then(|r| r.get("subtype")))
-                                == Some("interrupt") =>
+                            if matches!(
+                                text(request.and_then(|r| r.get("subtype"))),
+                                Some("cancel_async_message" | "interrupt")
+                            ) =>
                         {
-                            assert!(self.turn && self.cancelled, "{input:?}");
+                            assert!(self.turn.is_some() && self.cancelled, "{input:?}");
                         }
                         Some("control_response") => {
                             let id = response.and_then(|r| r.get("request_id")).unwrap();
@@ -5206,13 +5266,14 @@ impl Drove {
                 guest::session::Out::Await(_) => panic!("Claude Code awaited from {input:?}"),
             }
         }
+        assert!(!self.ends, "a prompt got no answer in {input:?}");
         // A prompt waits only behind a turn, and a cancel ends those that
         // wait, so with no turn, none waits.
-        if !self.turn && self.cancelled {
+        if self.turn.is_none() && self.cancelled {
             self.unsent = 0;
         }
         assert!(
-            !self.host_ended || self.turn || self.ended,
+            !self.host_ended || self.turn.is_some() || self.ended,
             "Claude Code's input didn't end in {input:?}"
         );
     }
@@ -10523,7 +10584,10 @@ mod tests {
         let drove: Vec<_> = (target.corpus.iter())
             .map(|input| claude_input(input))
             .collect();
-        assert_eq!(drove, [(0, true), (6, true), (3, true), (2, true)]);
+        assert_eq!(
+            drove,
+            [(0, true), (6, true), (3, true), (2, true), (2, true)]
+        );
     }
 
     #[test]
@@ -10662,7 +10726,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "Claude Code got")]
     fn a_second_prompt_that_reaches_claude_code_during_a_turn_is_found() {
-        let prompt = b"{\"type\":\"user\"}\n".to_vec();
+        let prompt = b"{\"type\":\"user\",\"uuid\":\"u\"}\n".to_vec();
         let mut drove = Drove {
             unsent: 2,
             ..Drove::default()
@@ -10672,6 +10736,17 @@ mod tests {
             guest::session::Out::Harness(prompt),
         ];
         drove.check("", sent);
+    }
+
+    #[test]
+    #[should_panic(expected = "a prompt got no answer")]
+    fn a_prompt_that_claude_codes_result_leaves_unanswered_is_found() {
+        let mut drove = Drove {
+            turn: Some("u".to_owned()),
+            ..Drove::default()
+        };
+        drove.claude_says(r#"{"type":"result"}"#);
+        drove.check("", Vec::new());
     }
 
     #[test]

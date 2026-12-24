@@ -452,11 +452,10 @@ a budget that the bench measures when its diff touches `.cargo/`,
 `guest/kernel/`, `guest/os/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
 `harness/budgets.toml`, `xtask/src/accepts.rs`, `xtask/src/bench.rs`, or what
 `ap` and `fake-harness` are built from under `crates/`. Under `crates/`, neither
-is built from a package's `tests/` directory, or from the packages `compositor`,
-`counting-alloc`, `fake-client`, `fake-upstream`, `fake-vm`, `fuzz`, `seal`,
-`t1`, and `t2`. Every other path there counts. A test fails when a package is on
-neither side of that rule, or when a Rust file that counts there includes a file
-that doesn't.
+is built from a package's `tests/` directory, or from a package that
+`NOT_BENCHED` in `xtask/src/accepts.rs` names. Every other path there counts. A
+test fails when a package is on neither side of that rule, or when a Rust file
+that counts there includes a file that doesn't.
 
 **Tests on macOS.** `cargo xtask run cargo test --workspace` passes on a Mac
 that has the video tools below, and fails there only for a fault on macOS. A

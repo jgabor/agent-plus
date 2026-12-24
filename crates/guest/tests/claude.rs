@@ -324,6 +324,40 @@ fn prompts_take_turns() {
     );
 }
 
+// spec(ap acp under Claude Code): Claude Code starts a turn of its own when a command or an agent that it left in the background ends, and that turn answers no `session/prompt`, unless a prompt joins it.
+// spec(ap acp under Claude Code): A `session/cancel` for a prompt that waits behind such a turn stops that turn too, and the prompt never runs.
+#[test]
+fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
+    let sent = golden("own_turns");
+    assert_eq!(
+        answers(&sent),
+        [
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::MaxTokens),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::Refusal),
+            Ok(StopReason::Cancelled),
+            Err("The session failed".to_string()),
+        ]
+    );
+}
+
+/// Claude Code 2.1.190 names no prompt in a `result`, not even one that
+/// joined a turn of its own, so its `result` answers the prompt that waits,
+/// which might get no other.
+#[test]
+fn a_version_that_names_no_prompt_answers_the_one_that_waits() {
+    let mut driver = Claude::new();
+    driver.host_message(
+        br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
+    );
+    let mut result = br#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","origin":{"kind":"task-notification"}}"#.to_vec();
+    result.push(b'\n');
+    let sent = driver.harness_output(&result);
+    assert_eq!(answers(&host_messages(sent)), [Ok(StopReason::EndTurn)]);
+}
+
 // spec(AGENT across harnesses): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
 #[test]
 fn the_first_system_init_event_reports_the_model_once() {

@@ -336,10 +336,9 @@ impl Decrypted {
         // What the guest sent before its connection closed is taken at once,
         // because the stack keeps it only for a while.
         let closed = stack.closed(self.id);
-        while closed {
-            match stack.recv(self.id, &mut buffer) {
-                0 => break,
-                n => self.left.extend(&buffer[..n]),
+        if closed {
+            while let n @ 1.. = stack.recv(self.id, &mut buffer) {
+                self.left.extend(&buffer[..n]);
             }
         }
         loop {

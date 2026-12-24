@@ -1290,6 +1290,7 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
             (".git", "c:006fnfig"),
             (".git", "co:0020nfig"),
             (".git", "config:002Eworktree"),
+            (".git", "con.fig:002e"),
             ("staged", ":002egit"),
             ("staged", "A:0067entfile"),
             ("staged", "Agentfile.loc:006B"),

@@ -566,6 +566,11 @@ mod tests {
             (b"config:002Eworktree", Some("config.worktree")),
             (b"co:0020nfig", Some("config")),
             (b"conf:0131g", Some("config")),
+            // Only a dot that isn't escaped is cut from the end, so this name
+            // ends in a dot, and has no extension.
+            (b"con.fig:002e", Some("config")),
+            (b"HE.AD:002E:002e..", Some("HEAD")),
+            (b"con.fig..", None),
             (b"H:0045AD", Some("HEAD")),
             (b"c:006f", None),
             (b"c:006fnfig:002ex", None),

@@ -3976,6 +3976,14 @@ mod tests {
     }
 
     #[test]
+    fn harness_md_gives_the_merge_timeout() {
+        let root = crate::workspace::root().unwrap();
+        let text = fs::read_to_string(root.join("HARNESS.md")).unwrap();
+        let row = format!("| Merge timeout | {} minutes |", TIMEOUT_SECONDS / 60);
+        assert!(text.lines().any(|line| line == row), "no row `{row}`");
+    }
+
+    #[test]
     fn a_wait_costs_none_of_the_timeout_and_only_the_slot_starts_it_again() {
         let seconds = Duration::from_secs;
         let whole = seconds(60);

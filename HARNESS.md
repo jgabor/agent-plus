@@ -2678,7 +2678,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Memory for all agents and the refresh, on Linux | T3 Code's: slowed at 6 GiB less than the machine has, and killed at 4 GiB less |
 | CPU weight of all agents and the refresh, on Linux | T3 Code's: 10, where the default is 100 |
 | Lease length | 12 hours |
-| Merge timeout | 30 minutes |
+| Merge timeout | 45 minutes |
 | Attempts on one failing check | 3 |
 | Time limit on an issue | 8 hours of active time |
 | Review rounds | 3, or 5 for security, data loss, or concurrency |

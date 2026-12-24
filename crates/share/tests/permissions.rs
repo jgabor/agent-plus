@@ -11,11 +11,12 @@ mod guest;
 
 use guest::*;
 use share::{Mode, Names, Root, Rule, Server};
+use std::collections::HashMap;
 use std::env;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -261,6 +262,7 @@ fn check_casefold_shares(mount: &Path) {
         ("\u{00b5}s", "\u{03bc}s"),
         ("\u{0149}", "\u{02bc}N"),
         ("\u{1fb3}", "\u{0391}\u{0399}"),
+        ("a\u{0345}\u{0301}", "a\u{03b9}\u{0301}"),
     ] {
         fs::write(empty.join(rule), "").unwrap();
         assert!(empty.join(spelling).exists(), "{spelling:?} isn't {rule:?}");
@@ -275,6 +277,25 @@ fn check_casefold_shares(mount: &Path) {
         drop(guest);
         assert!(!empty.join(rule).exists(), "{spelling:?}");
     }
+
+    // The filesystem is the oracle: two names it opens as one file fold alike.
+    let each = mount.join("each");
+    make_casefold_dir(&each);
+    let (mut names, mut folds) = (0, HashMap::new());
+    for c in (1..0x20000)
+        .filter_map(char::from_u32)
+        .filter(|&c| c != '/')
+    {
+        let name = format!("x{c}");
+        let file = File::create(each.join(&name)).unwrap();
+        let fold = share::fold_dir(name.as_bytes());
+        let first = folds
+            .entry(file.metadata().unwrap().ino())
+            .or_insert_with(|| fold.clone());
+        assert_eq!(*first, fold, "{c:?}");
+        names += 1;
+    }
+    assert!(folds.len() < names, "no two names are one file");
 
     // A case-insensitive subdirectory inside a case-sensitive root, including
     // beneath an execute-only (0o111) intermediate directory.

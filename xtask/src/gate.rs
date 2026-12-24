@@ -1667,12 +1667,16 @@ impl Kept {
         remove(&partial);
     }
 
-    /// Moves the whole copy at `partial` to `to`.
+    /// Moves the whole copy at `partial` to `to`, unless another gate has put
+    /// a whole one there since, because a third gate may be reading that one.
     fn put(&self, partial: &Path, to: &Path) {
+        if self.whole(to) {
+            return;
+        }
         if to.is_dir() {
             remove(to);
         }
-        // Another gate may have put a whole copy there first.
+        // Another gate may still have put a whole copy there first.
         if let Err(e) = fs::rename(partial, to)
             && !self.whole(to)
         {

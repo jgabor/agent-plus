@@ -2227,8 +2227,8 @@ waits only for those ahead of it, and a run goes on for as long as PRs come. If
 it can't list them, it goes on with the PRs it knows. Once a PR had its turn and
 still waits, as when it keeps its place by step 6, the run takes no handed-over
 PR that it hadn't listed by then, so that it ends, and no such PR goes ahead of
-the one that waited longest. It still takes each PR that the owner approves
-later, in its turn. A run tries each PR once, unless the PR stopped waiting, and
+the one that waited longest. It still takes each approved PR that comes later,
+in its turn. A run tries each PR once, unless the PR stopped waiting, and
 then came to wait again.
 
 It merges the handed-over PRs in the order they were handed over:

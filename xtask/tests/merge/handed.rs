@@ -454,8 +454,8 @@ fn a_batch_whose_proof_is_stopped_blames_no_pr() {
     assert_eq!(repo.proofs(&output), 3, "{}", repo.calls());
 }
 
-/// PR 9's issue refuses to lose its label, so the PR still waits. A PR that
-/// comes later isn't taken before it, so that the run ends.
+/// PR 9's issue refuses to lose its label, so the PR still waits. A PR that is
+/// handed over later isn't taken before it, so that the run ends.
 #[test]
 fn a_run_whose_hand_back_failed_takes_no_later_pr() {
     let repo = Repo::new("handed-back-keeps");
@@ -514,7 +514,7 @@ fn a_pr_handed_over_again_before_the_slot_is_free_gets_its_new_turn() {
 }
 
 /// The next run starts with a PR that keeps its place, so this one takes no
-/// PR that came after it, which would then go first.
+/// PR that was handed over after it, which would then go first.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_handed_over_pr_keeps_its_place_when_main_moves_during_its_proof() {

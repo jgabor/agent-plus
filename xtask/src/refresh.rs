@@ -166,7 +166,7 @@ struct Refresh<'a> {
     count: usize,
     /// Whether a PR keeps its place for the next run. This run then takes no
     /// PR that is handed over later, so that it ends, and no such PR goes
-    /// first. It still takes one that the owner arms later.
+    /// first. It still takes an armed one that comes later.
     kept: bool,
     /// Found at the first PR that fails, and only then. A pass counts until
     /// the next PR merges.

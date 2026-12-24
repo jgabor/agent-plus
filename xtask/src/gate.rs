@@ -1655,9 +1655,6 @@ impl Kept {
             return;
         }
         let partial = to.with_extension(format!("{}.part", process::id()));
-        let remove = |path: &Path| {
-            let _ = fs::remove_file(path).or_else(|_| fs::remove_dir_all(path));
-        };
         remove(&partial);
         let name = self.name;
         if let Err(e) = self.copy_files(from, &partial) {
@@ -1665,17 +1662,22 @@ impl Kept {
         } else if !self.whole(&partial) {
             eprintln!("{name}: {} doesn't match its pin", from.display());
         } else {
-            if to.is_dir() {
-                remove(to);
-            }
-            // Another gate may have put a whole copy there first.
-            if let Err(e) = fs::rename(&partial, to)
-                && !self.whole(to)
-            {
-                eprintln!("{name}: couldn't move it to {}: {e}", to.display());
-            }
+            self.put(&partial, to);
         }
         remove(&partial);
+    }
+
+    /// Moves the whole copy at `partial` to `to`.
+    fn put(&self, partial: &Path, to: &Path) {
+        if to.is_dir() {
+            remove(to);
+        }
+        // Another gate may have put a whole copy there first.
+        if let Err(e) = fs::rename(partial, to)
+            && !self.whole(to)
+        {
+            eprintln!("{}: couldn't move it to {}: {e}", self.name, to.display());
+        }
     }
 
     fn copy_files(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -1702,6 +1704,11 @@ impl Kept {
                 .last()
                 .is_some_and(|last| bench::is_copy(last, &self.digest).unwrap_or(false))
     }
+}
+
+/// Removes the file or the directory at `path`, if there is one.
+fn remove(path: &Path) {
+    let _ = fs::remove_file(path).or_else(|_| fs::remove_dir_all(path));
 }
 
 /// Where a kept file is copied to.
@@ -3186,6 +3193,30 @@ mod external;
         }
         fs::create_dir_all(&root).unwrap();
         root.canonicalize().unwrap()
+    }
+
+    /// The other gate's copy appears after this gate made its own, and before
+    /// this gate moves it.
+    #[test]
+    fn a_whole_copy_that_another_gate_put_in_the_store_stays() {
+        let root = made_up("kept-whole");
+        let kept = Kept {
+            name: "os",
+            digest: "6adc3cbcc7923c4ff9cbe6a1dd13e7f4cf99dd072363ce88feca9fdbf55c9f24".to_string(),
+            tree: root.join("tree"),
+            store: root.join("store"),
+            files: ["frame", "plain"].map(PathBuf::from).into(),
+        };
+        let partial = root.join("store.part");
+        for (copy, frame) in [(&partial, "ours"), (&kept.store, "theirs")] {
+            write(&copy.join("frame"), frame);
+            write(&copy.join("plain"), "os\n");
+            assert!(kept.whole(copy));
+        }
+        kept.put(&partial, &kept.store);
+        assert!(kept.whole(&kept.store));
+        let frame = fs::read_to_string(kept.store.join("frame")).unwrap();
+        assert_eq!(frame, "theirs");
     }
 
     #[test]

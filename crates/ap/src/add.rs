@@ -30,6 +30,7 @@ use agentfile::{Add, Harness};
 use extensions::plugin::CLAUDE_CODE;
 use graviola::hashing::sha2::Sha256Context;
 
+use crate::adapter::plugin::Places;
 use crate::gitignore::Gitignore;
 use crate::paths::HostPath;
 use crate::pending::{beneath, join};
@@ -1016,62 +1017,54 @@ fn place_plugin(
                     entry.clone()
                 }
             };
-            copied.push((to, entry));
+            copied.push((from, to, entry));
         }
         for path in rendering.removed {
             clear(&mut tree, path);
         }
-        if let Some(places) = &rendering.places {
-            for (from, to) in &rendering.linked {
-                let target = Data::Read(places.path(from).into_bytes());
-                put(
-                    &mut plugins.outside,
-                    to.trim_start_matches('/'),
-                    Entry::Symlink(target),
-                );
-                let file = extensions::skill::skill_md(from);
-                if let Some(Entry::File(mode, mut text)) = find(&tree, &file).cloned()
-                    && !limited
-                {
-                    let loaded = origin.load(&mut text)?;
-                    places.name_in(loaded);
-                    places.name_outside(loaded, from, |path| {
-                        find(&tree, path).is_some() || symlink_at(&tree, path, 0).is_some()
-                    });
-                    put(&mut tree, &file, Entry::File(mode, text));
+        // `ap lint` writes no layer, so it doesn't read what it copies.
+        for (from, path, entry) in copied.iter_mut().filter(|_| !limited) {
+            let places = rendering.places.as_ref();
+            // Where a skill's folder leaves the plugin, for a path from it.
+            let left = places.filter(|_| path.starts_with('/'));
+            let (front, text, left) = match entry {
+                Entry::File(_, text) => (
+                    rendering.fronts.iter().find(|(to, ..)| to == path),
+                    text,
+                    None,
+                ),
+                Entry::Dir(_, skill) => {
+                    if let Some(places) = left {
+                        relink(origin, skill, places, from, from)?;
+                    }
+                    match skill.get_mut(&b"SKILL.md"[..]) {
+                        Some(Entry::File(_, text)) => (None, text, left),
+                        _ => continue,
+                    }
                 }
+                Entry::Symlink(_) => continue,
+            };
+            if front.is_none() && places.is_none() {
+                continue;
+            }
+            let text = origin.load(text)?;
+            if let Some((_, front, rest)) = front {
+                text.splice(..*rest, front.bytes());
+            }
+            if let Some(places) = places {
+                places.name_in(text);
+            }
+            if let Some(places) = left {
+                places.name_outside(text, from, |path| {
+                    find(&tree, path).is_some() || symlink_at(&tree, path, 0).is_some()
+                });
             }
         }
         let mut place = |path: &str, entry| match path.strip_prefix('/') {
             Some(path) => put(&mut plugins.outside, path, entry),
             None => put(&mut tree, path, entry),
         };
-        for (path, mut entry) in copied {
-            let (front, text) = match &mut entry {
-                Entry::File(_, text) => (
-                    rendering.fronts.iter().find(|(to, ..)| *to == path),
-                    Some(text),
-                ),
-                Entry::Dir(_, skill) => match skill.get_mut(&b"SKILL.md"[..]) {
-                    Some(Entry::File(_, text)) => (None, Some(text)),
-                    _ => (None, None),
-                },
-                Entry::Symlink(_) => (None, None),
-            };
-            // `ap lint` writes no layer, so it doesn't read what
-            // it copies.
-            if let Some(text) = text
-                && !limited
-                && (front.is_some() || rendering.places.is_some())
-            {
-                let text = origin.load(text)?;
-                if let Some((_, front, rest)) = front {
-                    text.splice(..*rest, front.bytes());
-                }
-                if let Some(places) = &rendering.places {
-                    places.name_in(text);
-                }
-            }
+        for (_, path, entry) in copied {
             place(&path, entry);
         }
         for (path, content) in rendering.written {
@@ -1521,6 +1514,36 @@ fn put(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
             }
         }
     }
+}
+
+/// Points each symlink in `entries`, which are in `folder` in a plugin, at its
+/// path in the guest when it leaves the skill's folder `skill`, which is copied
+/// out of the plugin, for another part of the plugin.
+fn relink(
+    origin: Origin,
+    entries: &mut BTreeMap<Vec<u8>, Entry>,
+    places: &Places,
+    skill: &str,
+    folder: &str,
+) -> io::Result<()> {
+    for (name, entry) in entries {
+        match entry {
+            Entry::Dir(_, inside) => {
+                let folder = format!("{folder}/{}", String::from_utf8_lossy(name));
+                relink(origin, inside, places, skill, &folder)?;
+            }
+            Entry::Symlink(target) => {
+                let target = origin.load(target)?;
+                let path = (str::from_utf8(target).ok())
+                    .and_then(|target| places.outside(skill, folder, target));
+                if let Some(path) = path {
+                    *target = path.into_bytes();
+                }
+            }
+            Entry::File(..) => {}
+        }
+    }
+    Ok(())
 }
 
 /// `error`, from reading the plugin shown as `shown`, with each path in it

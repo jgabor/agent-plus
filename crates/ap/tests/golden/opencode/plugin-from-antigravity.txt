@@ -8,7 +8,8 @@ d 755 1000:1000 /home/agent/.config/opencode/agents/tools
 f 644 1000:1000 /home/agent/.config/opencode/agents/tools/reviewer.md
 d 755 1000:1000 /home/agent/.config/opencode/skills
 d 755 1000:1000 /home/agent/.config/opencode/skills/tools
-l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint -> /usr/local/lib/ap/plugins/tools/skills/lint
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/SKILL.md
 d 755 0:0 /usr
 d 755 0:0 /usr/local
 d 755 0:0 /usr/local/lib
@@ -31,6 +32,13 @@ mode: subagent
 ---
 
 Review.
+=== /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
 === /usr/local/lib/ap/plugins/tools/.antigravity-plugin/plugin.json
 {"name": "tools", "version": "1.0.0"}
 === /usr/local/lib/ap/plugins/tools/agents/review.md

@@ -5051,17 +5051,19 @@ ends then, with status 1.
   `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of
   `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each
   skill's `SKILL.md`, because OpenCode gives the model each of them as written,
-  and sets no such variable for a command's shell. Either variable with no
-  braces, such as `$CLAUDE_PLUGIN_ROOT`, stays as written there, as under
-  Claude Code, and so does every variable in a skill's other files.
-- Under OpenCode, a plugin's skill stays in the plugin's directory, and
-  `~/.config/opencode/skills/<plugin>/<skill>` is a symlink to its folder, so a
-  symlink that leaves that folder, such as `scripts -> ../../scripts`, still
-  finds the rest of the plugin. In a skill's `SKILL.md`, a path that starts with
-  `../` and ends with the name of a file or a folder of the plugin, such as
-  `../../scripts/x.sh`, becomes that file's or folder's path in the guest,
-  because OpenCode has the model start from the symlink's path. Any other
-  relative path stays as written, and so does each one in a skill's other files.
+  and sets no such variable for a command's shell. Every other variable stays
+  as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no
+  braces, and so does every variable in a skill's other files.
+- Under OpenCode, a symlink in a plugin's skill that leaves the skill's folder
+  for another part of the plugin, such as `scripts -> ../../scripts`, leads to
+  that part in the plugin's directory in the guest, because OpenCode reads a
+  copy of the folder. For the same reason, in the skill's `SKILL.md`, a path
+  that starts with `../` and names a file or a folder of the plugin, or goes
+  through a symlink in it, becomes its path in the guest. Such a path ends
+  before a wildcard or a variable, so in `../../scripts/*.sh`, it is
+  `../../scripts/`. Any other relative path stays as written, and so does each
+  one in a skill's other files, in a command, and in a subagent. Nothing else
+  in a skill's folder changes.
 - Under OpenCode, every hook is a component with no equivalent, because
   OpenCode runs no hooks of this kind.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with

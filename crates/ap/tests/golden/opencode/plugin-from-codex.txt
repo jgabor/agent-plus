@@ -5,7 +5,8 @@ d 755 1000:1000 /home/agent/.config
 d 755 1000:1000 /home/agent/.config/opencode
 d 755 1000:1000 /home/agent/.config/opencode/skills
 d 755 1000:1000 /home/agent/.config/opencode/skills/tools
-l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint -> /usr/local/lib/ap/plugins/tools/skills/lint
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/SKILL.md
 d 755 0:0 /usr
 d 755 0:0 /usr/local
 d 755 0:0 /usr/local/lib
@@ -18,6 +19,13 @@ f 755 1000:1000 /usr/local/lib/ap/plugins/tools/server.sh
 d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills
 d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint
 f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+=== /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
 === /usr/local/lib/ap/plugins/tools/mcp.json
 {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"notes": {"type": "stdio", "command": "./server.sh"}}}
 === /usr/local/lib/ap/plugins/tools/plugin.json

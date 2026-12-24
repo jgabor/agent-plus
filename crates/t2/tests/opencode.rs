@@ -1354,8 +1354,8 @@ fn plugged(scratch: &Scratch, subagents: &[(&str, &str)]) -> &'static str {
 // spec(PLUGIN under OpenCode): A command shows as `/<plugin>/<name>`, and a subagent as `<plugin>/<name>`, so each may share its name with one from another plugin.
 // spec(PLUGIN under OpenCode): Under OpenCode, a plugin keeps its other files in a directory of its own, and its MCP servers get its directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`, and a data directory of its own, `~/.local/share/ap/plugins/<plugin>`, in place of `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`.
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
-// spec(PLUGIN under OpenCode): Under OpenCode, a plugin's skill stays in the plugin's directory, and `~/.config/opencode/skills/<plugin>/<skill>` is a symlink to its folder, so a symlink that leaves that folder, such as `scripts -> ../../scripts`, still finds the rest of the plugin.
-// spec(PLUGIN under OpenCode): In a skill's `SKILL.md`, a path that starts with `../` and ends with the name of a file or a folder of the plugin, such as `../../scripts/x.sh`, becomes that file's or folder's path in the guest, because OpenCode has the model start from the symlink's path.
+// spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
+// spec(PLUGIN under OpenCode): Such a path ends before a wildcard or a variable, so in `../../scripts/*.sh`, it is `../../scripts/`.
 #[test]
 fn opencode_lists_each_component_of_a_plugin() {
     let scratch = Scratch::new("opencode-plugin");
@@ -1800,7 +1800,7 @@ fn a_command_you_approve_runs_with_everything_the_agent_reaches() {
 // spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
 // spec(PLUGIN under OpenCode): OpenCode runs each shell command in a plugin's command, `!` and then text in backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such a command gets a build warning.
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
-// spec(PLUGIN under OpenCode): Under OpenCode, a plugin's skill stays in the plugin's directory, and `~/.config/opencode/skills/<plugin>/<skill>` is a symlink to its folder, so a symlink that leaves that folder, such as `scripts -> ../../scripts`, still finds the rest of the plugin.
+// spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
 #[test]
 fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
     let scratch = Scratch::new("opencode-plugin-mode");
@@ -1874,12 +1874,18 @@ fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
 
     // With `MODE auto`, only its own limits hold a subagent back.
     build("auto");
-    let both = [("subagent", &looker[..]), ("subagent", &writer)];
-    headless(&scratch, &upstream, &calls(&both));
+    let tidy: Call = ("skill", &[("id", "tidy-plugin")]);
+    let each = [("subagent", &looker[..]), ("subagent", &writer), tidy];
+    headless(&scratch, &upstream, &calls(&each));
     let looker = [ran, unavailable, unavailable];
     check("looker", &upstream, &looked, &looker);
     check("writer", &upstream, &wrote, &[ran, ran, unavailable]);
     assert!(!made("looked.txt") && made("written.txt") && !made("ran.txt"));
+    // OpenCode names a skill's files to the model only for a folder that is no
+    // symlink.
+    let file = "<file>/home/agent/.config/opencode/skills/tools/tidy-plugin/about.txt</file>";
+    let skill = &results(&upstream, &each)[2];
+    assert!(skill.contains(file), "{skill}");
 }
 
 /// Stops the run `name`.

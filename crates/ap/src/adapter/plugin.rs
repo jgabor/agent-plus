@@ -12,11 +12,13 @@
 //! there instead.
 //!
 //! OpenCode has no format for a plugin, so each component goes where it reads
-//! one of that kind, and the plugin's files stay in a directory of their own.
-//! What goes there for a skill is a symlink to its folder in that directory.
+//! one of that kind, and the plugin's files stay in a directory that it reads
+//! nothing from.
 //!
 //! A component the harness has no equivalent for is a warning that names
 //! it.
+
+use std::path::Path;
 
 use agentfile::{Harness, Mode, opencode_model};
 use extensions::json::{Layout, Value, string as json};
@@ -387,9 +389,6 @@ pub struct Rendering {
     /// The front matter of each copied Markdown file that gets a new one,
     /// with where the file went, and where the rest of it starts.
     pub fronts: Vec<(String, String, usize)>,
-    /// The folder of each skill that stays where it is in the plugin, with the
-    /// absolute path in the guest of the symlink to it.
-    pub linked: Vec<(String, String)>,
     /// The plugin's directories in the guest, for a harness that leaves
     /// their variables as written in a component's text, so that
     /// [`Places::name_in`] puts them there.
@@ -428,11 +427,6 @@ pub struct Places {
 }
 
 impl Places {
-    /// The path in the guest of what is at `path` in the plugin.
-    pub fn path(&self, path: &str) -> String {
-        join(&self.root, path)
-    }
-
     /// Puts each directory in place of its variable in `text`, a command's or a
     /// subagent's file, or a skill's `SKILL.md`. Claude Code 2.1.323 does that,
     /// only for the variables in braces. Antigravity 1.5.30 and OpenCode 2.5.1
@@ -440,21 +434,26 @@ impl Places {
     /// the model's commands.
     pub fn name_in(&self, text: &mut Vec<u8>) {
         let written = String::from_utf8_lossy(text);
-        let mut named = written.replace(CLAUDE_VARIABLES[0], &self.root);
-        if let Some(data) = &self.data {
-            named = named.replace(CLAUDE_VARIABLES[1], data);
-        }
+        let data = self.data.as_deref().unwrap_or(CLAUDE_VARIABLES[1]);
+        let named = replaced(&written, &CLAUDE_VARIABLES, &[&self.root, data]);
         if named != written {
             *text = named.into_bytes();
         }
     }
 
+    /// The path in the guest of what a symlink to `target`, in `folder` in the
+    /// plugin, leads to, when that is in the plugin and outside `skill`, a skill's
+    /// folder that is copied out of the plugin.
+    pub fn outside(&self, skill: &str, folder: &str, target: &str) -> Option<String> {
+        let place = place(folder, target).filter(|_| !target.starts_with('/'))?;
+        (!Path::new(&place).starts_with(skill)).then(|| join(&self.root, &place))
+    }
+
     /// Puts its path in the guest in place of each path in `text`, the `SKILL.md`
-    /// of the skill in `directory`, that starts with `../` and ends with the name
-    /// of a file or a folder that the plugin `has`. OpenCode 2.5.1 has the model
-    /// start from the path of the skill's symlink, and resolves a `..` by name
-    /// alone, so the path as written leaves the symlink's folder instead.
-    pub fn name_outside(&self, text: &mut Vec<u8>, directory: &str, has: impl Fn(&str) -> bool) {
+    /// of a skill's folder `skill` that is copied out of the plugin, that starts
+    /// with `../` and ends with the name of a file or a folder that the plugin
+    /// `has`.
+    pub fn name_outside(&self, text: &mut Vec<u8>, skill: &str, has: impl Fn(&str) -> bool) {
         let in_path = |c: char| c.is_alphanumeric() || "/._-+@%~".contains(c);
         let written = String::from_utf8_lossy(text);
         let mut named = String::new();
@@ -463,25 +462,23 @@ impl Places {
             let rest = &written[at..];
             let path = &rest[..rest.find(|c| !in_path(c)).unwrap_or(rest.len())];
             next = at + path.len();
-            // It goes on from a name, or from a variable.
-            let goes_on = |c: char| (in_path(c) && c != '@') || c == '}';
+            // It goes on from a name, or from a variable. An `_` is emphasis.
+            let goes_on = |c: char| (in_path(c) && !"@_".contains(c)) || c == '}';
             if written[..at].ends_with(goes_on) {
                 continue;
             }
-            // A `.` at the end can be the sentence's.
-            let found = [path, path.trim_end_matches('.')]
+            // A `.` or an `_` at the end can be the sentence's.
+            let found = [path, path.trim_end_matches(['.', '_'])]
                 .into_iter()
                 .find_map(|path| {
-                    let whole = join(directory, path);
                     let name = path.trim_end_matches('/').rsplit('/').next();
-                    let inside = extensions::mcp::inside(&whole).is_some()
-                        && !matches!(name, None | Some("" | "." | ".."));
-                    let place = super::parts(&whole).join("/");
-                    (inside && has(&place)).then_some((path, place))
+                    let named = !matches!(name, None | Some("" | "." | ".."));
+                    let place = place(skill, path).filter(|place| named && has(place))?;
+                    Some((path, place))
                 });
             if let Some((path, place)) = found {
                 named += &written[done..at];
-                named += &self.path(&place);
+                named += &join(&self.root, &place);
                 if path.ends_with('/') {
                     named.push('/');
                 }
@@ -493,6 +490,14 @@ impl Places {
             *text = named.into_bytes();
         }
     }
+}
+
+/// The place in the plugin that the relative `path` names from `folder`, by its
+/// names alone, or `None` if it leaves the plugin.
+fn place(folder: &str, path: &str) -> Option<String> {
+    let whole = join(folder, path);
+    extensions::mcp::inside(&whole)?;
+    Some(super::parts(&whole).join("/"))
 }
 
 /// Renders `plugin`, read in another harness's format, for `harness`, or
@@ -662,7 +667,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // each `SKILL.md` below `skills/` as a skill, so a skill that Codex lists
     // inside another, copied one folder below `skills/`, comes with it.
     let codex_plugin = harness == Harness::Codex && !events.is_empty();
-    let skills = (plugin.skills.iter())
+    rendering.copied = (plugin.skills.iter())
         .filter(|skill| {
             !codex_plugin
                 || !(plugin.skills.iter()).any(|other| {
@@ -678,10 +683,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             (skill.directory.clone(), to)
         })
         .collect();
-    match harness {
-        Harness::OpenCode => rendering.linked = skills,
-        _ => rendering.copied = skills,
-    }
     let places = codex_plugin.then(|| codex_places(name));
     let mut servers = Vec::new();
     for server in &plugin.servers {

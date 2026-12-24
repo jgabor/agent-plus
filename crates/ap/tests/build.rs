@@ -11974,7 +11974,7 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
             "agents/tools/reviewer.md",
             "commands/tools/about.md",
             "commands/tools/hello.md",
-            "skills/tools/lint",
+            "skills/tools/lint/SKILL.md",
         ]
     );
     for (path, expected) in [
@@ -12173,7 +12173,10 @@ fn a_name_that_opencode_can_t_have_in_a_path_is_never_one() {
     );
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", OPENCODE_FILES);
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
-    assert_eq!(paths, ["commands/tools/on.md", "skills/tools/lint"]);
+    assert_eq!(
+        paths,
+        ["commands/tools/on.md", "skills/tools/lint/SKILL.md"]
+    );
 }
 
 /// A remote whose first commit holds what `fill` writes, beside

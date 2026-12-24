@@ -2303,10 +2303,12 @@ fn the_opencode_adapter_puts_each_component_where_opencode_reads_it() {
 }
 
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
-// spec(PLUGIN under OpenCode): Either variable with no braces, such as `$CLAUDE_PLUGIN_ROOT`, stays as written there, as under Claude Code, and so does every variable in a skill's other files.
-// spec(PLUGIN under OpenCode): Under OpenCode, a plugin's skill stays in the plugin's directory, and `~/.config/opencode/skills/<plugin>/<skill>` is a symlink to its folder, so a symlink that leaves that folder, such as `scripts -> ../../scripts`, still finds the rest of the plugin.
-// spec(PLUGIN under OpenCode): In a skill's `SKILL.md`, a path that starts with `../` and ends with the name of a file or a folder of the plugin, such as `../../scripts/x.sh`, becomes that file's or folder's path in the guest, because OpenCode has the model start from the symlink's path.
-// spec(PLUGIN under OpenCode): Any other relative path stays as written, and so does each one in a skill's other files.
+// spec(PLUGIN under OpenCode): Every other variable stays as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no braces, and so does every variable in a skill's other files.
+// spec(PLUGIN under OpenCode): Under OpenCode, a symlink in a plugin's skill that leaves the skill's folder for another part of the plugin, such as `scripts -> ../../scripts`, leads to that part in the plugin's directory in the guest, because OpenCode reads a copy of the folder.
+// spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
+// spec(PLUGIN under OpenCode): Such a path ends before a wildcard or a variable, so in `../../scripts/*.sh`, it is `../../scripts/`.
+// spec(PLUGIN under OpenCode): Any other relative path stays as written, and so does each one in a skill's other files, in a command, and in a subagent.
+// spec(PLUGIN under OpenCode): Nothing else in a skill's folder changes.
 #[test]
 fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -2314,10 +2316,11 @@ fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
     let _ = fs::remove_dir_all(&root);
     let tools = root.join("tools");
     let variables = "Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, \
-                     not $CLAUDE_PLUGIN_ROOT or $CLAUDE_PLUGIN_DATA.\n";
+                     not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.\n";
     let front = |name: &str| format!("---\nname: {name}\ndescription: Helps.\n---\n{variables}");
     let paths = "Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), \
-                 \"../../scripts/\", ../other/SKILL.md, ../../linked/x.sh, and ../../notes.txt.\n\
+                 \"../../scripts/\", ../other/SKILL.md, ../../linked/x.sh, \
+                 ../../scripts/*.sh, and _../../notes.txt_.\n\
                  Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, \
                  $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.\n";
     let about = format!("{{\"content\": {}}}", json::string(variables));
@@ -2344,8 +2347,18 @@ fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
             fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    symlink("../../scripts", tools.join("skills/lint/scripts")).unwrap();
-    symlink("scripts", tools.join("linked")).unwrap();
+    let deep = tools.join("skills/lint/deep");
+    fs::create_dir(&deep).unwrap();
+    fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+    for (link, target) in [
+        ("linked", "scripts"),
+        ("skills/lint/deep/more.md", "../more.md"),
+        ("skills/lint/deep/notes.txt", "../../../notes.txt"),
+        ("skills/lint/out", "../../../out"),
+        ("skills/lint/scripts", "../../scripts"),
+    ] {
+        symlink(target, tools.join(link)).unwrap();
+    }
     let layer = installed_plugin(&root, agentfile::Harness::OpenCode);
     golden_in("opencode", "plugin-texts.txt", &layer);
 }

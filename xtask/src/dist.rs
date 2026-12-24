@@ -433,7 +433,10 @@ fn pack(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notices, covers_the_crate, fill, is_tag_of, offers_ours, plain};
+    use super::{
+        LINUX, Notices, covers_the_crate, crates_in_ap, fill, is_tag_of, offers_ours, plain,
+    };
+    use crate::workspace;
 
     #[test]
     fn a_tag_is_its_versions_or_a_candidates() {
@@ -523,12 +526,44 @@ mod tests {
     }
 
     #[test]
+    fn each_file_that_ap_takes_from_elsewhere_has_its_notice() {
+        let crates = crates_in_ap(&workspace::root().unwrap(), LINUX).unwrap();
+        let mut notices = Notices::default();
+        let bare = notices.add_crates(&crates, "Ours.").unwrap();
+        let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
+        assert!(bare.is_empty(), "{bare:?}");
+        for (name, file, words) in [
+            ("vmm", "src/us.xkb.LICENSE", "Erdal Ronahî\n"),
+            (
+                "vmm",
+                "src/keysyms.txt.LICENSE",
+                "names of Hewlett Packard\n",
+            ),
+            ("wayrs-client", "wayland.xml", "2012-2013 Collabora, Ltd.\n"),
+            (
+                "wayrs-protocols",
+                "wayland-protocols/stable/xdg-shell/xdg-shell.xml",
+                "2015-2017 Samsung Electronics Co., Ltd\n",
+            ),
+        ] {
+            let given = notices.0.iter().any(|(covered, text)| {
+                text.contains(words)
+                    && covered.iter().any(|covers| {
+                        covers.starts_with(&format!("{name} "))
+                            && covers.ends_with(&format!(" ({file})"))
+                    })
+            });
+            assert!(given, "{name} {file}");
+        }
+    }
+
+    #[test]
     fn a_page_keeps_its_text_and_its_brackets() {
         let page = "<h3>a-1</h3>\n\n\n  <p><b>By:</b> A &#60;a@example.com&#62;</p>\n\
-                    <pre>\n&#34;As is&#34;, it&#39;s &#38;#60;</pre>";
+                    <pre>\n&#34;As is&#34;, it&#39;s &#38;#60; &amp;lt; &lt;&#38;amp;&gt;</pre>";
         assert_eq!(
             plain(page),
-            "a-1\n\n  By: A <a@example.com>\n\n\"As is\", it's &#60;\n"
+            "a-1\n\n  By: A <a@example.com>\n\n\"As is\", it's &#60; &lt; <&amp;>\n"
         );
     }
 }

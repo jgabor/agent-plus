@@ -130,6 +130,7 @@
 //! open it, as it can't open a symlink there.
 
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use super::*;
 use crate::records::{self, Words, mode, number, quote, valid_path};
@@ -520,6 +521,32 @@ fn beneath(path: &[u8], dir: &[u8]) -> bool {
     super::beneath(path, dir)
 }
 
+/// What `map` holds beneath `path`, which lies together there, in order.
+fn under<'a, T>(
+    map: &'a BTreeMap<Vec<u8>, T>,
+    path: &[u8],
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a T)> {
+    let start = Bound::Excluded(join(path, b""));
+    map.range((start, Bound::Unbounded))
+        .take_while(move |(key, _)| beneath(key, path))
+}
+
+/// What `map` holds at `path`, then beneath it, in order.
+fn at<'a, T>(
+    map: &'a BTreeMap<Vec<u8>, T>,
+    path: &[u8],
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a T)> {
+    (map.get_key_value(path).into_iter()).chain(under(map, path))
+}
+
+/// Takes what `map` holds at `path` and beneath it out of it.
+fn take<T>(map: &mut BTreeMap<Vec<u8>, T>, path: &[u8]) -> Vec<(Vec<u8>, T)> {
+    let found: Vec<_> = at(map, path).map(|(key, _)| key.clone()).collect();
+    (found.iter())
+        .filter_map(|key| map.remove_entry(key))
+        .collect()
+}
+
 /// Each directory above a path, from the root down.
 fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
@@ -692,9 +719,8 @@ impl Kept {
             }
             b"DELETE" => {
                 if ours {
-                    self.entries.retain(|other, _| !beneath(other, &path));
-                    self.xattrs
-                        .retain(|other, _| *other != path && !beneath(other, &path));
+                    take(&mut self.entries, &path);
+                    take(&mut self.xattrs, &path);
                 }
                 Entry::Deleted
             }
@@ -1479,10 +1505,7 @@ impl Cow {
             Some(Entry::Symlink { .. }) => Layer::Symlink,
             Some(Entry::File { .. } | Entry::Special { .. }) => Layer::File,
             Some(Entry::Dir { .. }) => {
-                let start = [path, b"/"].concat();
-                let mut within = (self.entries.range(start.clone()..))
-                    .take_while(|(path, _)| path.starts_with(&start));
-                match within.any(|(_, entry)| shows(entry)) {
+                match under(&self.entries, path).any(|(_, entry)| shows(entry)) {
                     true => Layer::Directory,
                     false => Layer::EmptyDirectory,
                 }
@@ -2447,14 +2470,11 @@ impl Cow {
     /// What the records hold at `path` and beneath it, as a move to `to`
     /// puts it there.
     fn moved_to(&self, path: &[u8], to: &[u8]) -> Moved {
-        let at = |key: &[u8]| key == path || beneath(key, path);
         let there = |key: &[u8]| [to, &key[path.len()..]].concat();
-        let entries = (self.entries.iter())
-            .filter(|(key, entry)| at(key) && **entry != Entry::Deleted)
+        let entries = at(&self.entries, path)
+            .filter(|(_, entry)| **entry != Entry::Deleted)
             .map(|(key, entry)| (there(key), entry.clone()));
-        let xattrs = (self.xattrs.iter())
-            .filter(|(key, _)| at(key))
-            .map(|(key, held)| (there(key), held.clone()));
+        let xattrs = at(&self.xattrs, path).map(|(key, held)| (there(key), held.clone()));
         Moved {
             entries: entries.collect(),
             xattrs: xattrs.collect(),
@@ -2464,9 +2484,8 @@ impl Cow {
     /// Takes away what the records hold at `path` and beneath it, as a
     /// `DELETE` record does.
     fn clear(&mut self, path: &[u8]) {
-        let stays = |key: &[u8]| key != path && !beneath(key, path);
-        self.entries.retain(|key, _| stays(key));
-        self.xattrs.retain(|key, _| stays(key));
+        take(&mut self.entries, path);
+        take(&mut self.xattrs, path);
     }
 
     /// Puts what a move moved where it moved it.
@@ -2488,12 +2507,14 @@ impl Cow {
     /// Takes the nodes at `path` and beneath it away from their paths, and
     /// with `to`, gives each the same place beneath `to`.
     fn move_nodes(&mut self, path: &[u8], to: Option<&[u8]>) {
-        let at = |key: &&Vec<u8>| *key == path || beneath(key, path);
-        let found: Vec<_> = self.paths.keys().filter(at).cloned().collect();
-        for key in found {
-            let Some(node) = self.paths.remove(&key) else {
-                continue;
-            };
+        let taken = take(&mut self.paths, path);
+        self.place_nodes(taken, path, to);
+    }
+
+    /// Gives each node in `taken`, which was at `path` or beneath it, the
+    /// same place beneath `to`, or without `to`, no path.
+    fn place_nodes(&mut self, taken: Vec<(Vec<u8>, u64)>, path: &[u8], to: Option<&[u8]>) {
+        for (key, node) in taken {
             let moved = to.map(|to| [to, &key[path.len()..]].concat());
             if let Some(moved) = &moved {
                 self.paths.insert(moved.clone(), node);
@@ -2624,7 +2645,7 @@ impl Cow {
                 based.push(path.clone());
             }
         }
-        if target.is_some() || self.entries.keys().any(|key| beneath(key, &into)) {
+        if target.is_some() || under(&self.entries, &into).next().is_some() {
             // Read in order, the records drop what was there first.
             lines.push(line(&into, &Entry::Deleted));
         }
@@ -2738,27 +2759,9 @@ impl Cow {
         for (to, _) in recorded {
             self.record_moved(to)?;
         }
-        let paths: Vec<_> = (self.paths.keys())
-            .filter(|key| [from, into].iter().any(|at| *key == at || beneath(key, at)))
-            .cloned()
-            .collect();
-        let mut moved = Vec::new();
-        for key in paths {
-            let Some(node) = self.paths.remove(&key) else {
-                continue;
-            };
-            let (at, to) = match key == from || beneath(&key, from) {
-                true => (from, into),
-                false => (into, from),
-            };
-            moved.push(([to, &key[at.len()..]].concat(), node));
-        }
-        for (path, node) in moved {
-            if let Some(found) = self.nodes.get_mut(&node) {
-                found.path = Some(path.clone());
-            }
-            self.paths.insert(path, node);
-        }
+        let replaced = take(&mut self.paths, into);
+        self.move_nodes(from, Some(into));
+        self.place_nodes(replaced, into, Some(from));
         Ok(Vec::new())
     }
 
@@ -3381,6 +3384,32 @@ mod tests {
         assert!(removal <= 36, "the removal compared {removal} paths");
         assert!(rename <= 36, "the rename compared {rename} paths");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_paths_under_one_are_those_beneath_it() {
+        let paths = [
+            &b""[..],
+            b"a",
+            b"a!",
+            b"a-b",
+            b"a.b",
+            b"a/b",
+            b"a/b-c",
+            b"a/b/c",
+            b"a/b0",
+            b"a0",
+            b"a0/b",
+            b"ab",
+            b"ab/c",
+            b"a\xff",
+        ];
+        let map: BTreeMap<_, _> = paths.iter().map(|path| (path.to_vec(), ())).collect();
+        for path in paths.into_iter().chain([&b"b"[..], b"a/"]) {
+            let found: Vec<_> = under(&map, path).map(|(key, ())| key).collect();
+            let all: Vec<_> = map.keys().filter(|key| beneath(key, path)).collect();
+            assert_eq!(found, all, "beneath {:?}", String::from_utf8_lossy(path));
+        }
     }
 
     #[test]

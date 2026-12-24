@@ -1516,9 +1516,8 @@ fn put(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
     }
 }
 
-/// Points each symlink in `entries`, which are in `folder` in a plugin, at its
-/// path in the guest when it leaves the skill's folder `skill`, which is copied
-/// out of the plugin, for another part of the plugin.
+/// Points each symlink in `entries`, which are in `folder` in a plugin, at the
+/// path that [`Places::outside`] says, if any.
 fn relink(
     origin: Origin,
     entries: &mut BTreeMap<Vec<u8>, Entry>,

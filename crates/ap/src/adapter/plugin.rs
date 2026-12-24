@@ -18,8 +18,6 @@
 //! A component the harness has no equivalent for is a warning that names
 //! it.
 
-use std::path::Path;
-
 use agentfile::{Harness, Mode, opencode_model};
 use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
@@ -442,17 +440,18 @@ impl Places {
     }
 
     /// The path in the guest of what a symlink to `target`, in `folder` in the
-    /// plugin, leads to, when that is in the plugin and outside `skill`, a skill's
-    /// folder that is copied out of the plugin.
+    /// plugin, leads to, when the target leaves `skill`, a skill's folder that is
+    /// copied out of the plugin, and stays in the plugin.
     pub fn outside(&self, skill: &str, folder: &str, target: &str) -> Option<String> {
-        let place = place(folder, target).filter(|_| !target.starts_with('/'))?;
-        (!Path::new(&place).starts_with(skill)).then(|| join(&self.root, &place))
+        let leaves = place(&folder[skill.len()..], target).is_none();
+        let place = place(folder, target).filter(|_| leaves && !target.starts_with('/'))?;
+        Some(join(&self.root, &place))
     }
 
     /// Puts its path in the guest in place of each path in `text`, the `SKILL.md`
     /// of a skill's folder `skill` that is copied out of the plugin, that starts
     /// with `../` and ends with the name of a file or a folder that the plugin
-    /// `has`.
+    /// `has`. One of only `..` parts can be about the project instead.
     pub fn name_outside(&self, text: &mut Vec<u8>, skill: &str, has: impl Fn(&str) -> bool) {
         let in_path = |c: char| c.is_alphanumeric() || "/._-+@%~".contains(c);
         let written = String::from_utf8_lossy(text);

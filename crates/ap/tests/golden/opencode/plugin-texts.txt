@@ -14,6 +14,7 @@ d 755 1000:1000 /home/agent/.config/opencode/skills
 d 755 1000:1000 /home/agent/.config/opencode/skills/tools
 d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint
 f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/again.md -> /usr/local/lib/ap/plugins/tools/skills/lint/more.md
 d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep
 l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep/more.md -> ../more.md
 l 777 1000:1000 /home/agent/.config/opencode/skills/tools/lint/deep/notes.txt -> /usr/local/lib/ap/plugins/tools/notes.txt
@@ -41,6 +42,7 @@ f 644 1000:1000 /usr/local/lib/ap/plugins/tools/scripts/x.sh
 d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills
 d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint
 f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/again.md -> ../../skills/lint/more.md
 d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep
 l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep/more.md -> ../more.md
 l 777 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/deep/notes.txt -> ../../../notes.txt

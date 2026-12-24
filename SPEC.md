@@ -5054,16 +5054,17 @@ ends then, with status 1.
   and sets no such variable for a command's shell. Every other variable stays
   as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no
   braces, and so does every variable in a skill's other files.
-- Under OpenCode, a symlink in a plugin's skill that leaves the skill's folder
-  for another part of the plugin, such as `scripts -> ../../scripts`, leads to
-  that part in the plugin's directory in the guest, because OpenCode reads a
+- Under OpenCode, a symlink in a plugin's skill whose target leaves the skill's
+  folder but not the plugin, such as `scripts -> ../../scripts`, leads to the
+  same place in the plugin's directory in the guest, because OpenCode reads a
   copy of the folder. For the same reason, in the skill's `SKILL.md`, a path
   that starts with `../` and names a file or a folder of the plugin, or goes
-  through a symlink in it, becomes its path in the guest. Such a path ends
-  before a wildcard or a variable, so in `../../scripts/*.sh`, it is
-  `../../scripts/`. Any other relative path stays as written, and so does each
-  one in a skill's other files, in a command, and in a subagent. Nothing else
-  in a skill's folder changes.
+  through a symlink in it, becomes its path in the guest. Such a path holds only
+  letters, digits, and `/._-+@%~`, so in `../../scripts/*.sh`, it is
+  `../../scripts/`. A path of only `..` parts, such as `../..`, stays as written,
+  because it can be about your project instead. Any other relative path stays as
+  written, and so does each one in a skill's other files, in a command, and in a
+  subagent. Nothing else in a skill's folder changes.
 - Under OpenCode, every hook is a component with no equivalent, because
   OpenCode runs no hooks of this kind.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with

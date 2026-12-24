@@ -65,6 +65,11 @@ The agent can change the project, except what is in `.husky` and
   `ci/github`, `-write:.github/workflows` covers `ci/github/workflows`
   too. A `+` rule doesn't follow symlinks, so a symlink the agent made
   can't widen what it allows.
+- A `-write` rule also covers what each symlink beneath its path leads to.
+  So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers
+  `generated/api` too. To let the agent write there all the same, add a
+  `+write` rule for a longer path than the `-write` rule's, such as
+  `+write:generated/api`.
 - In a share, paths match as your host's filesystem matches them, so on
   macOS, `-read:.env` covers `.ENV` too.
 
@@ -88,6 +93,9 @@ Without `PERMISSIONS`, everything in the guest is allowed.
 
 - a rule for a guest path outside every share and the persisted state.
   The error names the path, at build time and at run time.
+- a directory beneath a `-write` rule's path that `ap` can't list to look for
+  symlinks, when the run starts. One that your user can't go through either
+  is no error.
 
 ## Grant
 

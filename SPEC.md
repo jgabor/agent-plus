@@ -3793,6 +3793,13 @@ PERMISSIONS -read:.env
   and persisted state holds none of your files, so it adds nothing to the
   rule. A `+` rule doesn't follow symlinks, so a symlink the agent made
   can't widen what it allows.
+- A `-write` rule also covers what each symlink beneath its path leads to, in
+  the same way, and so on beneath that. So if `docs/api` is a symlink to
+  `../generated/api`, `-write:docs` covers `generated/api` too. The rule is no
+  more specific there than at the path above the symlink, so a `+write` rule
+  for a longer path wins. A symlink that a `+write` rule lets the agent change
+  adds nothing. The run fails if `ap` can't list a directory that it looks for
+  symlinks in, unless your user can't go through that directory either.
 - In persisted state, a `-read` rule doesn't hide a file that comes from the
   image until the agent changes it. No rule covers the files the adapter
   manages there, which come from the image on every run (see

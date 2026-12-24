@@ -3764,6 +3764,7 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::rc::Rc;
 
@@ -5296,6 +5297,153 @@ mod tests {
         assert_eq!(placed[0], pairs(&[("-read:5", "sessions/a")]));
         assert_eq!(placed[2], pairs(&[("-read:5", "a")]));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(PERMISSIONS): A `-write` rule also covers what each symlink beneath its path leads to, in the same way, and so on beneath that.
+    // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
+    // spec(PERMISSIONS): The rule is no more specific there than at the path above the symlink, so a `+write` rule for a longer path wins.
+    // spec(PERMISSIONS): A symlink that a `+write` rule lets the agent change adds nothing.
+    #[test]
+    fn a_run_s_write_rule_also_covers_what_the_symlinks_beneath_its_path_lead_to() {
+        let root = std::env::temp_dir().join(format!("ap-run-beneath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (work, lib) = (root.join("work"), root.join("lib"));
+        for dir in [
+            "docs/deep/er",
+            "docs/drafts",
+            "generated/api",
+            "opened/api",
+            "real/docs",
+            "shadowed",
+            "up",
+        ] {
+            fs::create_dir_all(work.join(dir)).unwrap();
+        }
+        fs::create_dir_all(lib.join("v2")).unwrap();
+        for (target, link) in [
+            // To a directory, and from beneath it into another share, whose
+            // own symlink leads back.
+            ("../generated/api", "docs/api"),
+            ("../../../lib/v2", "generated/api/v2"),
+            ("/home/agent/work/docs", "v2/back"),
+            // Deeper down, by way of another symlink, to a missing file.
+            ("../../../hop/file", "docs/deep/er/link"),
+            ("real", "hop"),
+            // To what the rule covers already, out of every share, and
+            // around a loop.
+            ("deep", "docs/inside"),
+            ("/etc", "docs/system"),
+            ("loop", "docs/loop"),
+            // From and to what a longer `+write` rule opens.
+            ("../../secret", "docs/drafts/out"),
+            ("../opened/api", "docs/opened"),
+            ("../../secret", "opened/api/out"),
+            // Where the guest sees another mount.
+            ("../secret", "shadowed/file"),
+            // Beneath what the rule's own path leads to.
+            ("real/docs", "alias"),
+            ("../../secret", "real/docs/out"),
+            // To a directory above the rule's path.
+            ("..", "up/root"),
+        ] {
+            let share = match link.starts_with("v2/") {
+                true => &lib,
+                false => &work,
+            };
+            std::os::unix::fs::symlink(target, share.join(link)).unwrap();
+        }
+        let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
+        let mounts = [
+            Mount {
+                host: Some(&work),
+                ..mount("/home/agent/work", true)
+            },
+            Mount {
+                host: Some(&lib),
+                ..mount("/home/agent/lib", true)
+            },
+            mount("/home/agent/work/shadowed/file", false),
+        ];
+        let placed_in = |rules: &[&str]| placed(rules, &["/home/agent/work"], &mounts).unwrap();
+        // Each has the rank of the rule's own path.
+        assert_eq!(
+            placed_in(&["-write:docs", "+write:docs/drafts", "+write:opened/api"]),
+            [
+                pairs(&[
+                    ("-write:4", "docs"),
+                    ("-write:4", "generated/api"),
+                    ("-write:4", "hop/file"),
+                    ("-write:4", "real/file"),
+                    ("+write:5", "docs/drafts"),
+                    ("+write:5", "opened/api"),
+                ]),
+                pairs(&[("-write:4", "v2")]),
+                Vec::new(),
+            ]
+        );
+        // A `+` rule no longer than the rule's path opens nothing.
+        let tied = placed_in(&["-write:docs/drafts", "+write:docs/drafts", "+write:docs"]);
+        assert_eq!(
+            tied[0],
+            pairs(&[
+                ("-write:5", "docs/drafts"),
+                ("-write:5", "secret"),
+                ("+write:5", "docs/drafts"),
+                ("+write:4", "docs"),
+            ])
+        );
+        let alias = [
+            ("-write:4", "alias"),
+            ("-write:5", "real/docs"),
+            ("-write:5", "secret"),
+        ];
+        assert_eq!(placed_in(&["-write:alias"])[0], pairs(&alias));
+        assert_eq!(
+            placed_in(&["-write:shadowed"]),
+            [
+                pairs(&[("-write:4", "shadowed")]),
+                Vec::new(),
+                pairs(&[("-write:4", "")])
+            ]
+        );
+        // All of the first share, and so what each symlink in it leads to.
+        let up = placed_in(&["-write:up"]);
+        assert_eq!(up[0], pairs(&[("-write:4", "up"), ("-write:4", "")]));
+        assert_eq!(up[1], pairs(&[("-write:4", "v2")]));
+        // The guest can't read a symlink that a `-read` rule covers, so it
+        // can't follow one.
+        assert_eq!(placed_in(&["-read:docs"])[0], pairs(&[("-read:4", "docs")]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(PERMISSIONS): The run fails if `ap` can't list a directory that it looks for symlinks in, unless your user can't go through that directory either.
+    #[test]
+    fn a_run_fails_if_it_can_t_list_a_directory_beneath_a_write_rule_that_the_agent_can_enter() {
+        let root = std::env::temp_dir().join(format!("ap-run-unlisted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("docs/a")).unwrap();
+        let share = File::open(&root).unwrap();
+        let mounts = [Mount {
+            host: Some(&share),
+            ..mount("/home/agent/work", true)
+        }];
+        let with_mode = |mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join("docs/a"), mode).unwrap();
+            placed(&["-write:docs"], &["/home/agent/work"], &mounts)
+        };
+        let closed = with_mode(0o000);
+        let entered = with_mode(0o311);
+        with_mode(0o755).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(closed.unwrap(), [pairs(&[("-write:4", "docs")])]);
+        let refused = io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(
+            entered.unwrap_err(),
+            [format!(
+                "`PERMISSIONS -write:docs`: can't list `/home/agent/work/docs/a` to look for symlinks: {refused}"
+            )]
+        );
     }
 
     // spec(MODEL): When the harness reports another model than the lockfile holds, the run goes on.

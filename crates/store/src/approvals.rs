@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use agentfile::{Grants, print_argument, read_arguments};
 
-use crate::layers::{create_partial, is_digest, sha256, sync_up_from};
+use crate::layers::{create_partial, create_private_dir, is_digest, sha256, sync_up_from};
 
 /// What an approval is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +117,7 @@ impl Approvals {
         let subject = subject.into();
         let (word, key) = subject.key()?;
         let text = format!("{word} {}\n{grants}", print_argument(key));
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let name = sha256(key.as_bytes());
         let (partial, mut file) = create_partial(&self.dir, &name)?;
         file.write_all(text.as_bytes())?;

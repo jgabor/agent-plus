@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::ffi::OsStringExt;
 
 use crate::agents::{Agents, names_image};
-use crate::layers::{create_partial, sync_up_from};
+use crate::layers::{create_partial, create_private_dir, sync_up_from};
 
 /// Why a transcript lacks some of its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,7 +250,7 @@ impl Runs {
                 format!("{agent:?} isn't an agent's name or an image's digest"),
             ));
         }
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let (partial, mut file) = create_partial(&self.dir, "run")?;
         file.write_all(format!("AGENT {agent}\nSTARTED {started}\n").as_bytes())?;
         file.sync_all()?;
@@ -319,7 +319,7 @@ impl Runs {
     /// Creates the log of the run with this name, which must have none.
     pub fn create_log(&self, name: &str) -> io::Result<File> {
         check_run_name(name)?;
-        fs::create_dir_all(&self.logs)?;
+        create_private_dir(&self.logs)?;
         // A log can hold whatever the agent printed, so it is yours alone.
         OpenOptions::new()
             .append(true)
@@ -629,18 +629,6 @@ impl Runs {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io::Error::new(error.kind(), format!("run {name}: {error}"))),
         }
-    }
-}
-
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    if let Some(root) = dir.parent() {
-        fs::create_dir_all(root)?;
-    }
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700);
-    match builder.create(dir) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-        _ => Ok(()),
     }
 }
 

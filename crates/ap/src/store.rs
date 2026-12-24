@@ -361,10 +361,7 @@ pub fn remove_ended_run_states(root: &Path, agent: &str) {
 /// `dir`, made with the directories above it if they are missing, each
 /// yours alone.
 fn made(dir: PathBuf) -> io::Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    ::store::create_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -432,7 +429,7 @@ impl Store {
     /// final name complete and synced, or not at all.
     pub fn put(&self, sha256: &str, mut content: impl Read) -> io::Result<PathBuf> {
         let path = self.path(sha256)?;
-        fs::create_dir_all(&self.layers)?;
+        ::store::create_private_dir(&self.layers)?;
 
         let (partial, mut file) = self.create_partial(sha256)?;
 

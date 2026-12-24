@@ -500,22 +500,12 @@ pub fn could_request<'a>(
 /// away. A name is in any case, with or without a final dot. An address, or
 /// an empty name, is never one to answer.
 pub fn could_allow(network: &Network, harness: &[&str], name: &str) -> bool {
-    // `denies` drops the final dot itself, so it gets `name` as it came.
+    // `reaches` drops the final dot itself, so it gets `name` as it came.
     let normal = normal_host(name);
     if normal.is_empty() || normal.parse::<IpAddr>().is_ok() {
         return false;
     }
-    let harness_host = harness
-        .iter()
-        .any(|host| host.eq_ignore_ascii_case(&normal));
-    if harness_host && network.default == Sign::Deny {
-        let opened = Network {
-            default: Sign::Allow,
-            rules: network.rules.clone(),
-        };
-        return !opened.denies(name);
-    }
-    !network.denies(name)
+    network.reaches(harness, name, None)
 }
 
 /// What decided that the resolver refuses `name`, which [`could_allow`]

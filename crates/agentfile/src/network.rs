@@ -126,13 +126,19 @@ impl Network {
     /// could have passes. A name is in any case, with or without a final
     /// dot.
     pub fn denies(&self, host: &str) -> bool {
-        !self.reaches(host, None)
+        !self.reaches(&[], host, None)
     }
 
     /// Whether these rules allow some request to `host`, on the port `only`
-    /// if there is one, as [`Network::denies`] reads them.
-    fn reaches(&self, host: &str, only: Option<u16>) -> bool {
+    /// if there is one, as [`Network::denies`] reads them. A host of
+    /// `harness`, the harness's own hosts, is allowed wherever no rule
+    /// decides.
+    pub fn reaches(&self, harness: &[&str], host: &str, only: Option<u16>) -> bool {
         let host = normal(host);
+        let default = match harness.iter().any(|own| own.eq_ignore_ascii_case(&host)) {
+            true => Sign::Allow,
+            false => self.default,
+        };
         let (mut ports, paths) = self.cases();
         ports.extend(only);
         let asked = |port: u16| only.is_none_or(|only| only == port);
@@ -140,8 +146,7 @@ impl Network {
             return !refused(address)
                 && ports.iter().any(|&port| {
                     asked(port)
-                        && self.address_decision(address, port).unwrap_or(self.default)
-                            == Sign::Allow
+                        && self.address_decision(address, port).unwrap_or(default) == Sign::Allow
                 });
         }
         let mut names = Vec::new();
@@ -156,7 +161,7 @@ impl Network {
         let decide = |name: Option<Sign>, by_address: Option<Sign>| match (name, by_address) {
             (Some(one), Some(other)) if one != other => Sign::Deny,
             (Some(sign), _) | (None, Some(sign)) => sign,
-            (None, None) => self.default,
+            (None, None) => default,
         };
         // Your host is reachable only when a `+` rule names it, and IP rules
         // still check its real address, your host's loopback.
@@ -174,7 +179,7 @@ impl Network {
         // could allow a connection to it, on any port.
         if !names
             .iter()
-            .any(|(_, name)| name.unwrap_or(self.default) == Sign::Allow)
+            .any(|(_, name)| name.unwrap_or(default) == Sign::Allow)
         {
             return false;
         }
@@ -264,19 +269,11 @@ impl Network {
     /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
     /// was its host's last URL rule, or it had a narrower `-` rule under it
     /// and no rule has the proxy decrypt the traffic now. `harness` is the
-    /// harness's hosts now, which are allowed wherever no rule decides.
+    /// harness's hosts now.
     pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule, harness: &[&str]) -> bool {
-        let opened = Network {
-            default: Sign::Allow,
-            rules: self.rules.clone(),
-        };
-        let reaches = |host: &str, only: Option<u16>| {
-            let own = harness.iter().any(|own| own.eq_ignore_ascii_case(host));
-            if own { &opened } else { self }.reaches(host, only)
-        };
         let broad = match &gone.destination {
             Destination::Url { host, .. } => {
-                return !url_rules(&self.rules, host) && reaches(host, None);
+                return !url_rules(&self.rules, host) && self.reaches(harness, host, None);
             }
             Destination::Host { name, .. } => name,
             Destination::Address { .. } => return false,
@@ -306,7 +303,7 @@ impl Network {
                 ports.iter().any(|&port| {
                     before.narrowed(&name, port)
                         && !self.narrowed(&name, port)
-                        && reaches(&name, Some(port))
+                        && self.reaches(harness, &name, Some(port))
                 })
             })
     }

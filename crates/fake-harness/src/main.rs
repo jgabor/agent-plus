@@ -28,6 +28,8 @@
 //!   JSON object, and prints `called <name> <tool>` and the tool's result,
 //!   as JSON on that line. It fails when the tool answers with an error,
 //!   and says the error's text.
+//! - `try <name> <tool> <arguments>` calls a tool as `call` does, but when
+//!   the tool answers with an error, it prints that result too, and goes on.
 //! - `wait <name> <tool> <arguments> holds <text>` calls a tool as `call`
 //!   does, until one of the texts in its result holds `<text>`, which may
 //!   hold spaces, and prints that result as `call` does. With `lacks` in

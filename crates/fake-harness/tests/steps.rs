@@ -520,6 +520,62 @@ fn it_fails_a_call_the_server_refuses_and_says_why() {
 }
 
 #[test]
+fn it_goes_on_after_a_tool_it_tries_answers_with_an_error() {
+    let directory = empty_directory("try");
+    let late = r#"{"content":[{"type":"text","text":"no window opened"}],"isError":true}"#;
+    let opened = r#"{"content":[{"type":"text","text":"Opened window 1."}]}"#;
+    let (url, received) = mcp_server(vec![late, opened, late]);
+    let config = notes_config(&directory, &url);
+    let prompt = "try notes launch {\"command\":[\"a b\"]}\n\
+        try notes launch {}\n\
+        call notes launch {}\n\
+        call notes windows {}";
+    let output = harness_with_mcp(&directory, &config, prompt);
+    // `try` prints each result, the error too, and only `call` stops at one.
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let called: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("called "))
+        .collect();
+    assert_eq!(
+        called,
+        [
+            format!("called notes launch {late}"),
+            format!("called notes launch {opened}"),
+        ]
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "fake-harness: the tool launch of the MCP server notes failed: no window opened\n"
+    );
+    let sent: Vec<String> = received.try_iter().collect();
+    assert_eq!(
+        sent,
+        [
+            tool_call("launch", r#"{"command":["a b"]}"#),
+            tool_call("launch", "{}"),
+            tool_call("launch", "{}"),
+        ]
+    );
+
+    // A call that can't be made fails, as `call`'s does.
+    for (prompt, says) in [
+        (
+            "try notes launch",
+            "`try notes launch` needs a server, a tool, and its arguments",
+        ),
+        ("try missing launch {}", "no MCP server is named missing"),
+    ] {
+        let output = harness_with_mcp(&directory, &config, prompt);
+        assert_eq!(output.status.code(), Some(1), "{prompt}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("fake-harness: {says}\n")
+        );
+    }
+}
+
+#[test]
 fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
     let directory = empty_directory("act");
     // A window's tree, where two elements are named `Save as`, and the

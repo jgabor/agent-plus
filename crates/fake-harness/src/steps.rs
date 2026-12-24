@@ -1,5 +1,5 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
-//! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`,
+//! `try`, `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`,
 //! `serve`, `await`, `ask`, `request`, `text`, `tool`, `tokens`, `cost`,
 //! `model`, and `unknown`.
 
@@ -393,6 +393,7 @@ fn step(
         }
         "mcp" => start_server(arguments, rest, turn)?,
         "call" => call(arguments, line, rest, turn)?,
+        "try" => try_call(arguments, line, rest, turn)?,
         "wait" => wait(arguments, line, rest, turn)?,
         "act" => act(arguments, line, rest, turn)?,
         "session" => {
@@ -573,10 +574,31 @@ fn server(arguments: &[String], name: &str) -> Result<Value, String> {
 /// built-in server's `launch` waits for a window, and the desktop's start.
 const CALL_WAIT: Duration = Duration::from_secs(60);
 
-/// Calls a tool from `rest`, a `<server> <tool> <arguments>`, where the
-/// arguments are a JSON object, as [`called`] does. `line` is the whole
-/// step.
+/// Calls the tool that [`tool_input`] reads from `rest`, as [`called`] does.
+/// `line` is the whole step.
 fn call(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
+    let (name, tool, input) = tool_input(line, rest)?;
+    called(arguments, name, tool, input, turn)
+}
+
+/// Calls a tool as [`call`] does, and prints its result even when it is an
+/// error, as a model that reads the error goes on.
+fn try_call(
+    arguments: &[String],
+    line: &str,
+    rest: &str,
+    turn: &mut dyn Turn,
+) -> Result<(), String> {
+    let (name, tool, input) = tool_input(line, rest)?;
+    let result = request(arguments, name, tool, input)?;
+    say_called(name, tool, &result, turn);
+    Ok(())
+}
+
+/// The server, the tool, and its arguments in `rest`, a `<server> <tool>
+/// <arguments>`, where the arguments are a JSON object. `line` is the whole
+/// step.
+fn tool_input<'a>(line: &str, rest: &'a str) -> Result<(&'a str, &'a str, &'a str), String> {
     let mut words = rest.splitn(3, ' ');
     let (Some(name), Some(tool), Some(input)) = (words.next(), words.next(), words.next()) else {
         return Err(format!(
@@ -586,7 +608,7 @@ fn call(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Re
     if !matches!(json::parse(input), Some(Value::Object(_))) {
         return Err(format!("`{line}` needs its arguments as a JSON object"));
     }
-    called(arguments, name, tool, input, turn)
+    Ok((name, tool, input))
 }
 
 /// When `wait`, `act`, and `await` stop looking again: as long as a call
@@ -636,10 +658,7 @@ fn wait(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Re
         let result = request(arguments, server, tool, input)?;
         let held = texts(&result).iter().any(|held| held.contains(text));
         if failure(&result).is_none() && held == (word == "holds") {
-            turn.say(&format!(
-                "called {server} {tool} {}",
-                json::text(&result, Layout::Compact)
-            ));
+            say_called(server, tool, &result, turn);
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -743,9 +762,8 @@ fn named(element: &Value, name: &str) -> Option<String> {
 }
 
 /// Calls `tool` of the MCP server `name` with `input`, a JSON object, as
-/// [`request`] does, and prints `called`, the server, the tool, and its
-/// result, as one line of JSON. A tool that answers with an error fails,
-/// with the text it gave.
+/// [`request`] does, and prints its result as [`say_called`] does. A tool
+/// that answers with an error fails, with the text it gave.
 fn called(
     arguments: &[String],
     name: &str,
@@ -759,11 +777,17 @@ fn called(
             "the tool {tool} of the MCP server {name} failed: {text}"
         ));
     }
+    say_called(name, tool, &result, turn);
+    Ok(())
+}
+
+/// Prints `called`, the MCP server `name`, its `tool`, and the tool's
+/// `result`, as one line of JSON.
+fn say_called(name: &str, tool: &str, result: &Value, turn: &mut dyn Turn) {
     turn.say(&format!(
         "called {name} {tool} {}",
-        json::text(&result, Layout::Compact)
+        json::text(result, Layout::Compact)
     ));
-    Ok(())
 }
 
 /// The result of `tool` of the MCP server `name`, called with `input`, a

@@ -359,9 +359,9 @@ pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
     among(&BARE, &fold(name)?)
 }
 
-/// `name` as vfat reads it when mounted with `uni_xlate` and without `utf8`,
-/// where `:` and four hex digits are one UTF-16 unit. Without that option,
-/// vfat makes no name with a `:`.
+/// `name` as vfat reads it when mounted with `uni_xlate`, where `:` and four
+/// hex digits are one UTF-16 unit. Without that option, vfat makes no name
+/// with a `:`.
 #[cfg(target_os = "linux")]
 fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());

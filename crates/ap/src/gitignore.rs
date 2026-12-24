@@ -7,6 +7,7 @@
 //! Names are compared as bytes, and case matters.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path};
@@ -61,34 +62,58 @@ impl Gitignore {
 
     /// Reads every `.gitignore` under `root`. Like git, it doesn't look
     /// inside an ignored directory or `.git`, and doesn't follow symlinks,
-    /// including a `.gitignore` that is one.
-    pub fn load(root: &Path) -> io::Result<Self> {
+    /// including a `.gitignore` that is one. In a directory you can't list,
+    /// it looks only in the directories at or above one of `changed`, paths
+    /// relative to `root`, because someone who can search it can still reach
+    /// what it holds by name.
+    pub fn load<'a>(
+        root: &Path,
+        changed: impl Iterator<Item = &'a [u8]> + Clone,
+    ) -> io::Result<Self> {
         let mut ignore = Gitignore::default();
-        ignore.read(root, Vec::new())?;
+        ignore.read(root, &changed, Vec::new())?;
         Ok(ignore)
     }
 
-    fn read(&mut self, root: &Path, dir: Vec<u8>) -> io::Result<()> {
+    fn read<'a>(
+        &mut self,
+        root: &Path,
+        changed: &(impl Iterator<Item = &'a [u8]> + Clone),
+        dir: Vec<u8>,
+    ) -> io::Result<()> {
         let here = root.join(bytes_to_path(&dir));
         let file = here.join(".gitignore");
         if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
             self.push(dir.clone(), &fs::read(&file)?);
         }
-        let mut subdirs = Vec::new();
-        for entry in fs::read_dir(&here)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
-                continue;
+        let names = match directories(&here) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let below = changed
+                    .clone()
+                    .filter_map(|path| path.strip_prefix(&dir[..]));
+                let mut names: BTreeSet<Vec<u8>> = below
+                    .filter_map(|path| path.split(|&b| b == b'/').next())
+                    .filter(|name| !name.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .collect();
+                names.retain(|name| {
+                    fs::symlink_metadata(here.join(bytes_to_path(name))).is_ok_and(|m| m.is_dir())
+                });
+                names
             }
+            names => names?,
+        };
+        let mut subdirs = Vec::new();
+        for name in names {
             let mut sub = dir.clone();
-            sub.extend_from_slice(entry.file_name().as_encoded_bytes());
-            if !self.matches(&sub, true) {
+            sub.extend_from_slice(&name);
+            if name != b".git" && !self.matches(&sub, true) {
                 sub.push(b'/');
                 subdirs.push(sub);
             }
         }
         for sub in subdirs {
-            self.read(root, sub)?;
+            self.read(root, changed, sub)?;
         }
         Ok(())
     }
@@ -444,6 +469,18 @@ fn class(name: &[u8], c: u8) -> Option<bool> {
         b"xdigit" => c.is_ascii_hexdigit(),
         _ => return None,
     })
+}
+
+/// The names of the directories in `dir`.
+fn directories(dir: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            names.insert(entry.file_name().into_encoded_bytes());
+        }
+    }
+    Ok(names)
 }
 
 fn bytes_to_path(bytes: &[u8]) -> &Path {

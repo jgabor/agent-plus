@@ -227,6 +227,11 @@ impl Records {
         Some(())
     }
 
+    /// Each path the agent changed, and some of them twice.
+    fn touched(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        (self.bases.keys().chain(self.entries.keys())).map(Vec::as_slice)
+    }
+
     /// What the agent sees at `path`, as the share server shows it.
     fn view(&self, path: &[u8]) -> View<'_> {
         let above = parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1);
@@ -1185,7 +1190,9 @@ impl Share<'_> {
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;
         let ignore = match host.stat(b".")? {
-            Some(metadata) if metadata.is_dir() && !one_file => Gitignore::load(directory)?,
+            Some(metadata) if metadata.is_dir() && !one_file => {
+                Gitignore::load(directory, records.touched())?
+            }
             _ => Gitignore::default(),
         };
         let repository = !one_file && host.stat(b".git")?.is_some_and(|m| m.is_dir());
@@ -1304,7 +1311,7 @@ impl Share<'_> {
         }
         let ignore = match one_file {
             true => Gitignore::default(),
-            false => Gitignore::load(directory)?,
+            false => Gitignore::load(directory, records.touched())?,
         };
         let mut applied = Applied {
             text: Vec::new(),
@@ -1953,10 +1960,10 @@ fn changed_beneath(
 }
 
 /// Why a symlink at `path` with this target would leave the share, if it
-/// would. The target is read as your host would read it once applied, and
-/// a symlink on the way, yours or the agent's, could lead anywhere. One of
-/// yours counts even where the agent changed it, because that change may
-/// be skipped.
+/// would, or could. The target is read as your host would read it once
+/// applied, and a symlink on the way, yours or the agent's, could lead
+/// anywhere. One of yours counts even where the agent changed it, because
+/// that change may be skipped.
 fn leaves(
     records: &Records,
     host: &Host,
@@ -1965,6 +1972,9 @@ fn leaves(
 ) -> io::Result<Option<&'static str>> {
     const OUTSIDE: Option<&str> = Some("it is a symlink whose target leaves the share");
     const THROUGH: Option<&str> = Some("it is a symlink whose target goes through a symlink");
+    // A symlink on the way can't be ruled out.
+    const UNSEEN: Option<&str> =
+        Some("it is a symlink whose target goes through a directory you can't search");
     if target.starts_with(b"/") || target.is_empty() {
         return Ok(OUTSIDE);
     }
@@ -1984,7 +1994,11 @@ fn leaves(
         let reached = at.join(&b'/');
         // Yours counts too, because the agent's change there may not land.
         let agent = matches!(records.view(&reached), View::Agent(Entry::Symlink { .. }));
-        if agent || host.stat(&reached)?.is_some_and(|m| m.is_symlink()) {
+        let yours = match host.stat(&reached) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(UNSEEN),
+            yours => yours?,
+        };
+        if agent || yours.is_some_and(|m| m.is_symlink()) {
             return Ok(THROUGH);
         }
     }

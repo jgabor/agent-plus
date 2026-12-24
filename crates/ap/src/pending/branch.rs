@@ -828,7 +828,7 @@ impl Share<'_> {
         }
         let records = self.read()?;
         let host = Host::new(root)?;
-        let ignore = Gitignore::load(root)?;
+        let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);
         let head = agent.head().map_err(read_failed)?;
         // The agent's history, checked as it is walked, then the files it

@@ -1,8 +1,14 @@
 # The OS layers `ap` pins. The top-level keys pin the `OS minimal` layer, and
 # each table pins a layer above it, in the order the guest stacks them.
+# `<layer>_arm64` pins that layer for an arm64 guest, at the same version.
 version = "13-ap.2"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.2/minimal.erofs"
 sha256 = "92bc91d0540c500b92d2054b9f315ed426c500ec068445b79e94978c8aa5efdc"
+
+[minimal_arm64]
+version = "13-ap.2"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-arm64-13-ap.2/minimal.erofs"
+sha256 = "64a77f9ff0856a5e81002f099b7787ce0becbca3b177c27de19cd585896f52e0"
 
 [standard]
 version = "13-ap.1"

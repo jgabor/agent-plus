@@ -16,6 +16,7 @@ pub mod desktop;
 pub mod devices;
 pub mod guest_binary;
 pub mod kernel;
+#[cfg(not(target_env = "musl"))]
 pub mod os;
 pub mod remote;
 pub mod report;

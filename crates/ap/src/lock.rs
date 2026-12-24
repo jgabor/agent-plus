@@ -130,11 +130,6 @@ pub const OPENCODE: &str = "https://github.com/anomalyco/opencode";
 /// a gzip-compressed tar archive.
 pub const OPENCODE_ASSET: &str = "opencode-linux-x64.tar.gz";
 
-/// Where the guest's releases are published.
-/// `<base>/os-<layer>-<version>/<layer>.erofs` is a version of an OS layer,
-/// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
-const GUEST: &str = "https://github.com/jgabor/agent-plus-guest/releases/download";
-
 /// The prefix of a Codex release's tag, before its version.
 const CODEX_TAG: &str = "rust-v";
 
@@ -312,10 +307,14 @@ impl Image {
         }
     }
 
-    /// Where the layer is published.
+    /// Where the layer is published. Each version has a release of its own, so
+    /// this is the URL in `guest/os/pin.toml` with this layer's version in it,
+    /// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
     pub fn url(&self) -> String {
         let name = self.layer.name();
-        format!("{GUEST}/os-{name}-{}/{name}.erofs", self.version)
+        fetch::os(name)
+            .url
+            .replacen(fetch::os_version(name), &self.version, 1)
     }
 
     /// Why a build can't use this layer: it is older than

@@ -447,10 +447,11 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     Ok(roots)
 }
 
-/// Each file the guest looks up holds a descriptor, so the server may hold
-/// as many as the host lets it. The limit is the whole process's, so a test
-/// that serves on a thread raises it too.
-#[doc(hidden)]
+/// Raises this process's soft limit on open files to its hard limit, for a
+/// process whose guest decides how many descriptors it holds: the share
+/// server has one for each file the guest looks up, and the network process
+/// one for each flow. The limit is the whole process's, so a test that
+/// serves on a thread raises it too.
 pub fn raise_descriptor_limit() {
     let mut limit = libc::rlimit {
         rlim_cur: 0,

@@ -124,3 +124,29 @@ fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     }
     written
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_temporary_file_that_a_killed_fmt_left_does_not_stop_the_next() {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("ap-fmt-left-{id}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("Agentfile");
+        let left = dir.join(format!(".Agentfile.ap-fmt-{id}"));
+        fs::write(&target, "agent claude\n").unwrap();
+        fs::write(&left, "AGE").unwrap();
+
+        replace(&target, b"AGENT claude\n").unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"AGENT claude\n");
+        // It can be the file of an `ap fmt` in another container, whose
+        // process id is the same, so it stays as it was.
+        assert_eq!(fs::read(&left).unwrap(), b"AGE");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1288,6 +1288,15 @@ mod tests {
         assert!(read(closed, "github.com") == (Check::Name, true));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tcp_connection_to_a_destination_never_holds_back_a_small_write() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let to = listener.local_addr().unwrap();
+        let upstream = TcpStream::from(open(to, libc::SOCK_STREAM).unwrap());
+        assert!(upstream.nodelay().unwrap());
+    }
+
     /// What the network process reads of the `NETWORK` rules of `rules`,
     /// for a harness with no hosts.
     #[cfg(target_os = "linux")]

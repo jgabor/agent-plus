@@ -46,7 +46,7 @@ pub fn run() -> Result<Verdict, Problem> {
     };
     let mut handed_first = false;
     loop {
-        waiting.retain(|one| refresh.takes(one.number()));
+        waiting.retain(|one| refresh.takes(one));
         let mut order = in_turns(waiting, handed_first);
         refresh.announce(&mut order);
         if order.is_empty() {
@@ -165,7 +165,8 @@ struct Refresh<'a> {
     proofs: usize,
     count: usize,
     /// Whether a PR keeps its place for the next run. This run then takes no
-    /// PR that comes later, so that the next run starts with this one.
+    /// PR that is handed over later, so that it ends, and no such PR goes
+    /// first. It still takes one that the owner arms later.
     kept: bool,
     /// Found at the first PR that fails, and only then. A pass counts until
     /// the next PR merges.
@@ -223,8 +224,10 @@ impl Refresh<'_> {
         });
     }
 
-    fn takes(&self, number: u64) -> bool {
-        !self.done.contains(&number) && (!self.kept || self.seen.contains(&number))
+    fn takes(&self, one: &Waiting) -> bool {
+        let number = one.number();
+        let comes_late = self.kept && !self.seen.contains(&number);
+        !self.done.contains(&number) && (!comes_late || matches!(one, Waiting::Armed(_)))
     }
 
     /// Shows its place on each PR that the run lists for the first time, if it
@@ -431,7 +434,7 @@ impl Refresh<'_> {
             match one {
                 Waiting::HandedOver(now, open) if now == handed => pr = Some(open.as_ref()),
                 Waiting::HandedOver(now, Some(open))
-                    if self.takes(now.pr) && open.closing_issues.contains(&now.issue) =>
+                    if self.takes(one) && open.closing_issues.contains(&now.issue) =>
                 {
                     batch.push(now.pr);
                 }

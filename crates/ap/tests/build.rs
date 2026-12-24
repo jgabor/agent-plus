@@ -12173,10 +12173,7 @@ fn a_name_that_opencode_can_t_have_in_a_path_is_never_one() {
     );
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", OPENCODE_FILES);
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
-    assert_eq!(
-        paths,
-        ["commands/tools/on.md", "skills/tools/lint/SKILL.md"]
-    );
+    assert_eq!(paths, ["commands/tools/on.md", "skills/tools/lint"]);
 }
 
 /// A remote whose first commit holds what `fill` writes, beside

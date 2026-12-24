@@ -1081,6 +1081,12 @@ impl<'s, 'a> Stack<'s, 'a> {
                             "an exact revert, so it can remove checks, and the bench didn't run"
                                 .to_string(),
                         );
+                        if changes_xtask(tree, &level.below, level.scoring.gated)? {
+                            accepted.push(
+                                "its own xtask didn't prove it, only `main`'s, because an exact revert can put back an xtask with no `prove` command"
+                                    .to_string(),
+                            );
+                        }
                     }
                     lists.push(accepted);
                 }

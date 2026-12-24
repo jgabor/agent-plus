@@ -1946,13 +1946,14 @@ candidate `ap` there, named by the tree of its head with the record, which a
 squash gives `main`. A bench takes its base's `ap` from there when a proof
 built it, and builds it otherwise. The newest 8 are kept.
 
-A PR that changes `xtask/` outside `xtask/tests/` is proven twice. `main`'s
-xtask proves it, so that it can't pass by changing its judge. The xtask of its
-rebased tree proves it too, through its `prove` command, so that the record says
-what `main` will measure after the merge. It must pass both, and its record is
-its own xtask's. Merging accepts what either accepts, and the comment marks what
-only `main`'s accepts. The second proof keeps the place of the first, unless
-the first ran a bench, which gives the place up. A PR that changes a file xtask
+A PR that changes `xtask/` outside `xtask/tests/` is proven twice, except an
+exact revert under `prepare` or `land`, as step 4 says. `main`'s xtask proves
+it, so that it can't pass by changing its judge. The xtask of its rebased tree
+proves it too, through its `prove` command, so that the record says what `main`
+will measure after the merge. It must pass both, and its record is its own
+xtask's. Merging accepts what either accepts, and the comment marks what only
+`main`'s accepts. The second proof keeps the place of the first, unless the
+first ran a bench, which gives the place up. A PR that changes a file xtask
 reads together with the code that reads it, or how `prove` is called, still has
 to be staged: teach the reader first, and change the file in a later PR.
 
@@ -2021,8 +2022,11 @@ to be staged: teach the reader first, and change the file in a later PR.
    and the spec checks that need no test result, and says why on stderr. The
    record then keeps that record's spec counts, and says `tested = false`. If
    the PR changes `xtask/` outside `xtask/tests/`, its own xtask then runs
-   them too. A lowered count fails `merge`, and passes `prepare`. So does a PR
-   that [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
+   them too, except for an exact revert under `prepare` or `land`. The xtask
+   that such a revert puts back may not know `prove`, so only `main`'s proves
+   it and gives its record, and the comment in step 6 says so. A lowered count
+   fails `merge`, and passes `prepare`. So does a PR that
+   [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
    before the gate runs. A PR with no `Hill: none, <reason>` line fails before
    the gate runs too, if its `Hill:` line gives no reason, or if it changes
    only paths that no count comes from: those that no test reads,

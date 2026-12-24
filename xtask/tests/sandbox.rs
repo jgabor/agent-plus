@@ -1951,12 +1951,7 @@ impl Machine {
             }
         }
         fs::create_dir_all(machine.files()).unwrap();
-        let pasta = machine.files().join(format!("pasta-{}", pin("pasta")));
-        fs::create_dir_all(&pasta).unwrap();
-        common::write_tool(
-            &pasta.join("pasta"),
-            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
-        );
+        machine.add_pasta("");
         common::write(&machine.files(), "key", "");
         common::write(&machine.files(), "key.pub", "key\n");
         let blob = machine.repo.git(&["rev-parse", &format!("HEAD:{SETUP}")]);
@@ -2019,6 +2014,16 @@ impl Machine {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    /// Puts a `pasta` there that runs what follows `--`, through `wrapper`.
+    fn add_pasta(&self, wrapper: &str) {
+        let pasta = self.files().join(format!("pasta-{}", pin("pasta")));
+        fs::create_dir_all(&pasta).unwrap();
+        let body = format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec {wrapper} \"$@\"\n"
+        );
+        common::write_tool(&pasta.join("pasta"), &body);
     }
 
     /// Puts the image there that a build copies, as if one had downloaded it.
@@ -2243,11 +2248,13 @@ fn a_vm_lost_halfway_sends_the_command_on_to_boat() {
 }
 
 /// Nothing in `xtask` can act on a kill, so the script notices that the
-/// connection is gone. A build's disk goes with its VM.
+/// connection is gone. A build's disk goes with its VM, even when the script's
+/// shell reports the jobs that it killed, to nobody, before it deletes the disk.
 #[test]
 fn a_killed_command_leaves_no_vm_and_no_half_made_disk() {
     common::each(&[&["gate", "--sandbox"][..], &["warm"][..]], |&arguments| {
         let machine = Machine::new(&format!("vm-killed-{}", arguments[0]));
+        machine.add_pasta("env 'BASH_FUNC_rm%%=() { wait; command rm \"$@\"; }'");
         machine.add_image();
         let xtask = machine.hold(arguments);
         let warm = machine.warm();

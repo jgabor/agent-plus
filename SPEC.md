@@ -2920,7 +2920,8 @@ COMPRESSION -3
 - Layers are addressed by their uncompressed content, so changing the level
   recompresses layers without changing what is inside them.
 - A layer that agents at different levels share is kept at the level of the
-  last of them to build it, and a build with nothing changed leaves it there.
+  last of them to build it, and a later build leaves it there unless its
+  agent's last build was at another level or didn't have the layer.
 
 ### ENV
 

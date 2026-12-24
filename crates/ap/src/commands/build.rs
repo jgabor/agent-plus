@@ -996,7 +996,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             &agents,
             &layers,
             current,
-            use_cache.then_some(&settled),
+            use_cache.then_some(settled.as_slice()),
             &mut approving,
             &report,
         )?;
@@ -1183,13 +1183,13 @@ enum Made {
 /// and label, with what putting it in the store takes. With no `settled`, it
 /// writes every layer. [`keep_layers`] downloads and keeps them, so a layer
 /// that can't be made leaves the store as it was, and its error names its
-/// line. A `REPO` fetched to make its image asks `approving`
-/// for your git credentials if it needs them.
+/// line. A `REPO` fetched to make its image asks `approving` for your git
+/// credentials if it needs them.
 fn make_layers(
     agents: &::store::Agents,
     layers: &::store::Layers,
     planned: Vec<Planned>,
-    settled: Option<&Vec<::store::Layer>>,
+    settled: Option<&[::store::Layer]>,
     approving: &mut Approving,
     report: &dyn Fn(Vec<Error>) -> String,
 ) -> Result<Vec<(String, String, Made)>, String> {
@@ -1313,8 +1313,8 @@ fn recorded_level(old: &::store::Agent) -> Option<i8> {
 /// The digest of the layer an agent recorded with `key`, if the store keeps
 /// it at `level`, or at any level if it is one of the `settled` layers, which
 /// this agent's last build recorded at `level`. Agents at other levels can
-/// share a layer, and the last to put it set its level. Builds with nothing
-/// changed leave it there, or they would undo each other forever.
+/// share a layer, and the last to put it set its level. Later builds leave it
+/// there, or they would undo each other forever.
 fn stored(
     agents: &::store::Agents,
     layers: &::store::Layers,

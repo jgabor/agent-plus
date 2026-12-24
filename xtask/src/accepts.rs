@@ -1458,6 +1458,7 @@ fn affects_a_budget(path: &str) -> bool {
         &[
             ".cargo/",
             "guest/kernel/",
+            "guest/os/",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
@@ -1643,6 +1644,21 @@ mod tests {
             BENCHED,
             "`BENCHED` must be what `ap` and `fake-harness` are built from"
         );
+    }
+
+    /// `ap` carries the pins of what it boots, so a new pin can move a budget
+    /// with no change under `crates/`.
+    #[test]
+    fn a_file_that_a_benched_package_includes_can_change_a_budget() {
+        let root = crate::workspace::root().unwrap();
+        let included = crate::journey::tests::included_by(&root, affects_a_budget);
+        assert!(
+            included.contains(&"guest/os/pin.toml".to_string()),
+            "{included:?}"
+        );
+        for path in included {
+            assert!(affects_a_budget(&path), "{path}");
+        }
     }
 
     #[test]

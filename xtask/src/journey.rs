@@ -815,23 +815,7 @@ pub(crate) mod tests {
             named.extend(tree.named(&words(&text), directory));
             named.push(step.script);
         }
-        for package in workspace::packages(&root).unwrap() {
-            let directory = package.directory.strip_prefix(&root).unwrap();
-            let Some(directory) = directory.to_str() else {
-                continue;
-            };
-            if !reads(&format!("{directory}/Cargo.toml")) {
-                continue;
-            }
-            for file in score::rust_files(&package.directory).unwrap() {
-                let from = file.strip_prefix(&root).unwrap();
-                if !reads(&from.to_string_lossy()) {
-                    continue;
-                }
-                let text = fs::read_to_string(&file).unwrap();
-                named.extend(tree.named(&included(&text), from.parent().unwrap()));
-            }
-        }
+        named.extend(included_by(&root, reads));
         assert!(
             named.contains(&"guest/os/pin.toml".to_string()),
             "{named:?}"
@@ -886,6 +870,28 @@ pub(crate) mod tests {
         built.sort();
         built.dedup();
         built
+    }
+
+    /// The tracked files that `include_str!` and `include_bytes!` name in each
+    /// Rust file that `counts` accepts, in the packages whose manifest it
+    /// accepts.
+    pub(crate) fn included_by(root: &Path, counts: fn(&str) -> bool) -> Vec<String> {
+        let tree = Tree::new(root);
+        let mut named = Vec::new();
+        for package in workspace::packages(root).unwrap() {
+            let directory = package.directory.strip_prefix(root).unwrap();
+            if !counts(&directory.join("Cargo.toml").to_string_lossy()) {
+                continue;
+            }
+            for file in score::rust_files(&package.directory).unwrap() {
+                let from = file.strip_prefix(root).unwrap();
+                if counts(&from.to_string_lossy()) {
+                    let text = fs::read_to_string(&file).unwrap();
+                    named.extend(tree.named(&included(&text), from.parent().unwrap()));
+                }
+            }
+        }
+        named
     }
 
     /// What each `include_str!` and `include_bytes!` in `text` names.

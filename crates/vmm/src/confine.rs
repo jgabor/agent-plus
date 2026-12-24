@@ -1292,6 +1292,31 @@ mod tests {
     }
 
     #[test]
+    fn a_connecting_network_process_sets_no_socket_option_but_tcp_nodelay() {
+        const SETSOCKOPT: u32 = 54;
+        const SOL_IP: u32 = 0;
+        const SOL_SOCKET: u32 = 1;
+        const IPPROTO_TCP: u32 = 6;
+        const TCP_NODELAY: u32 = 1;
+        const TCP_REPAIR: u32 = 19;
+        const TCP_ULP: u32 = 31;
+        let set = |level, option| connecting_call(SETSOCKOPT, [4, level, option, 0, 4, 0]);
+        assert_eq!(set(IPPROTO_TCP, TCP_NODELAY), RET_ALLOW);
+        for (level, option) in [
+            (SOL_IP, TCP_NODELAY),
+            (SOL_SOCKET, TCP_NODELAY),
+            (IPPROTO_TCP, TCP_REPAIR),
+            (IPPROTO_TCP, TCP_ULP),
+        ] {
+            assert_eq!(set(level, option), RET_KILL_PROCESS, "{level} {option}");
+        }
+        assert_eq!(
+            network_call(SETSOCKOPT, [4, IPPROTO_TCP, TCP_NODELAY, 0, 4, 0]),
+            RET_KILL_PROCESS
+        );
+    }
+
+    #[test]
     fn a_connecting_network_process_draws_on_the_random_source() {
         assert_eq!(connecting_call(GETRANDOM, [0, 32, 0, 0, 0, 0]), RET_ALLOW);
     }

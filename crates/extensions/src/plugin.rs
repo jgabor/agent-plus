@@ -519,8 +519,6 @@ struct Source<'a, O> {
     /// The harness the plugin is being read for.
     target: Harness,
     files: BTreeSet<&'a str>,
-    /// The Markdown files that [`Source::markdown_in`] hasn't listed.
-    markdown: BTreeSet<&'a str>,
     open: O,
     /// The paths that manifests named. One named again adds nothing.
     named: BTreeSet<String>,
@@ -571,9 +569,6 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         Source {
             directory,
             target,
-            markdown: (files.iter().copied())
-                .filter(|path| path.ends_with(".md"))
-                .collect(),
             files,
             open,
             named: BTreeSet::new(),
@@ -656,7 +651,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
 
         match key("commands") {
-            None => self.commands_in("commands")?,
+            None => self.commands_in("commands", &mut self.markdown())?,
             Some(Value::Object(entries)) => {
                 for (name, entry) in entries {
                     let Some(mut command) = self.command(name, entry).map_err(at)? else {
@@ -672,11 +667,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
             Some(value) => {
                 let what = "a path, a list of paths, or an object";
+                let mut markdown = self.markdown();
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
                         if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                            self.commands_in(&dir)?;
+                            self.commands_in(&dir, &mut markdown)?;
                         }
                         continue;
                     }
@@ -689,7 +685,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
         match key("agents") {
             None => {
-                for (folders, file) in self.markdown_in("agents") {
+                for (folders, file) in take(&mut self.markdown(), "agents") {
                     self.agent(&file, &folders)?;
                 }
             }
@@ -1099,10 +1095,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }))
     }
 
-    /// Each Markdown file in `dir` and below it is a command, named by its
+    /// Each of `markdown` in `dir` and below it is a command, named by its
     /// path from `dir`.
-    fn commands_in(&mut self, dir: &str) -> Result<(), Error> {
-        for (folders, file) in self.markdown_in(dir) {
+    fn commands_in(&mut self, dir: &str, markdown: &mut BTreeSet<&str>) -> Result<(), Error> {
+        for (folders, file) in take(markdown, dir) {
             self.push_command(folders, file)?;
         }
         Ok(())
@@ -1334,22 +1330,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         below(&self.files, dir).next().is_some()
     }
 
-    /// Each Markdown file in `dir` and below it, with the folders between,
-    /// joined by `:`. It lists each file once, because its caller reads each
-    /// as a component, and no file is read as another.
-    fn markdown_in(&mut self, dir: &str) -> Vec<(String, String)> {
-        let found: Vec<&str> = below(&self.markdown, dir).collect();
-        (found.into_iter())
-            .map(|path| {
-                let folders = match path.rsplit_once('/') {
-                    Some((folders, _)) => folders.replace('/', ":"),
-                    None => String::new(),
-                };
-                let file = join(dir, path);
-                self.markdown.remove(file.as_str());
-                (folders, file)
-            })
-            .collect()
+    /// The Markdown files, to [`take`] those in a folder from.
+    fn markdown(&self) -> BTreeSet<&'a str> {
+        let files = self.files.iter().copied();
+        files.filter(|path| path.ends_with(".md")).collect()
     }
 
     /// The file a manifest names as `raw`, which must be there, or `None`
@@ -1571,6 +1555,24 @@ fn below<'f, 'a>(
 ) -> impl Iterator<Item = &'a str> + use<'f, 'a> {
     let prefix = prefix(dir);
     from(files, &prefix).map_while(move |path| path.strip_prefix(&prefix))
+}
+
+/// Takes the files in `dir` and below it out of `markdown`, each with the
+/// folders between, joined by `:`. So however many nested folders a manifest
+/// names, each file is listed for one of them.
+fn take(markdown: &mut BTreeSet<&str>, dir: &str) -> Vec<(String, String)> {
+    let found: Vec<&str> = below(markdown, dir).collect();
+    (found.into_iter())
+        .map(|path| {
+            let folders = match path.rsplit_once('/') {
+                Some((folders, _)) => folders.replace('/', ":"),
+                None => String::new(),
+            };
+            let file = join(dir, path);
+            markdown.remove(file.as_str());
+            (folders, file)
+        })
+        .collect()
 }
 
 /// What each path in `dir` and below it starts with.

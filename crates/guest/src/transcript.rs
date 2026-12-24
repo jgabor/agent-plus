@@ -826,9 +826,9 @@ mod tests {
         assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
     }
 
-    // spec(ap trace): Codex keeps a session in a directory for the day.
-    // spec(ap trace): When another run that shares the sessions made that directory after this run started, `ap` doesn't see the session.
-    // spec(ap trace): If it saw no other of the run's, `ap trace` says on standard error that the transcript leaves something out.
+    // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
+    // spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, `ap` doesn't see the session.
+    // spec(ap trace under Codex): If it saw no other of the run's, `ap trace` says on standard error that the transcript leaves something out.
     #[test]
     fn a_session_in_a_directory_that_another_run_made_is_left_out() {
         let sessions = Sessions::new("shared-day");

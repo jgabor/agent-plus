@@ -5081,7 +5081,7 @@ fn trace_newest(scratch: &Scratch, seen: &mut Vec<String>) -> (String, String) {
 // spec(ap trace): In any other run, `ap/model` is the model that its harness kept with the turn, or else with the run's session.
 // spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
 // spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
-// spec(ap trace): A guest path outside every share is never given as either.
+// spec(Turns): A guest path outside every share is never given as either, because a client would open your host's file of that name.
 #[test]
 fn a_headless_run_s_transcript_holds_the_turn_that_the_run_added() {
     let scratch = scratch("trace-headless");
@@ -5209,9 +5209,9 @@ fn a_turn_that_the_run_s_end_cut_short_has_no_answer() {
 
 // spec(ap trace): A headless or an interactive run's transcript is written as the session it would have been, with each prompt that its harness took as a turn.
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
-// spec(ap trace): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path when the file is inside a share.
-// spec(ap trace): A guest path outside every share is never given as either.
-// spec(ap trace): A run that creates or changes no session leaves no replayed transcript, even when `PERSIST sessions` holds earlier sessions.
+// spec(Turns): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path, when the file is inside a share.
+// spec(Turns): A guest path outside every share is never given as either, because a client would open your host's file of that name.
+// spec(ap trace across harnesses): A run that creates or changes no session leaves no replayed transcript, even when `PERSIST sessions` holds earlier sessions.
 #[test]
 fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
     let scratch = scratch("trace-replay-headless");
@@ -5328,7 +5328,7 @@ fn replay_interactive_run_produces_a_full_transcript_after_exit() {
     assert!(kept.contains("alpha") && kept.contains("beta"), "{kept}");
 }
 
-// spec(ap trace): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
+// spec(ap trace across harnesses): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
 #[test]
 fn a_replay_has_only_a_loopback() {
     let scratch = scratch("trace-replay-offline");
@@ -5357,7 +5357,7 @@ fn a_replay_has_only_a_loopback() {
     assert!(!decided.contains("192.0.2.1"), "{decided}");
 }
 
-// spec(ap trace): When a replay fails or runs out of time, `ap trace` says on standard error that the transcript leaves something out, and the run still exits with the harness's status.
+// spec(ap trace across harnesses): When a replay fails or runs out of time, `ap trace` says on standard error that the transcript leaves something out, and the run still exits with the harness's status.
 // spec(ap trace): Where the adapter's reader left out something that the harness kept, because it doesn't know what it is, `ap trace` says so on standard error.
 #[test]
 fn replay_failure_reports_left_out_and_keeps_harness_exit_status() {

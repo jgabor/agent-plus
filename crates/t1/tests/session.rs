@@ -859,8 +859,8 @@ fn a_recorded_model_changes_nothing_passed_to_the_harness_and_headless_run_leave
 }
 
 // spec(ap trace): `ap trace` takes a session's ID as it takes any run's name, because a session's ID is its run's name (see [Sessions](#sessions)).
-// spec(ap trace): A session's transcript holds the messages of each turn that its client sent and got.
-// spec(ap trace): It leaves out the questions that the session asked, and their answers (see [Questions](#questions)).
+// spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
+// spec(ap trace): A transcript holds no other message.
 // spec(ap trace): In a session, a turn that its run's end cut short has the answer that its client got, if it got one (see [Turns](#turns)).
 #[test]
 fn a_session_persists_its_transcript_for_ap_trace_and_omits_questions() {

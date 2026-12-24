@@ -1856,10 +1856,9 @@ mod tests {
     // spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
     // spec(ap trace): It holds one JSON-RPC message on each line, in UTF-8.
     // spec(ap trace): A turn is a `session/prompt` request with the prompt, then the `session/update` messages that report the turn, then the answer to the request, which holds ACP's stop reason.
-    // spec(ap trace): A turn's updates are of the kinds that [Turns](#turns) lists.
+    // spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind.
     // spec(ap trace): A transcript holds no other message.
     // spec(ap trace): A message's session ID, where it has one, is the run's name.
-    // spec(ap trace): It leaves out the questions that the session asked, and their answers (see [Questions](#questions)).
     #[test]
     fn session_transcript_keeps_turn_messages_rewrites_session_id_and_omits_questions() {
         let buf = Buffer::default();
@@ -2139,8 +2138,8 @@ mod tests {
         assert!(buf.text().len() <= 1000 && !buf.lines().is_empty());
     }
 
-    // spec(ap trace): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path when the file is inside a share.
-    // spec(ap trace): A guest path outside every share is never given as either.
+    // spec(Turns): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path, when the file is inside a share.
+    // spec(Turns): A guest path outside every share is never given as either, because a client would open your host's file of that name.
     #[test]
     fn session_transcript_maps_share_paths_and_strips_guest_paths_outside_shares() {
         let buf = Buffer::default();

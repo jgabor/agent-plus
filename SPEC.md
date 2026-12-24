@@ -1286,7 +1286,6 @@ messages, as a session of [`ap api`](#ap-api) has them.
 - A turn is a `session/prompt` request with the prompt, then the
   `session/update` messages that report the turn, then the answer to the
   request, which holds ACP's stop reason.
-- A turn's updates are of the kinds that [Turns](#turns) lists.
 - Where turns overlap, as when a client sends a prompt before the last one
   is answered, each update belongs to the earliest turn that has no answer
   yet.
@@ -1298,16 +1297,10 @@ messages, as a session of [`ap api`](#ap-api) has them.
 - In any other run, a turn that its run's end cut short has no answer.
 - A transcript holds no other message.
 - A message's session ID, where it has one, is the run's name.
-- A file's path in an update, as a tool call's location or as a diff's
-  `path`, is its host path when the file is inside a share. A guest path
-  outside every share is never given as either.
 - Every kind of run has a transcript: a headless run, an interactive run, a
   session, and a run that another agent called.
 - A headless or an interactive run's transcript is written as the session
   it would have been, with each prompt that its harness took as a turn.
-- A session's transcript holds the messages of each turn that its client
-  sent and got. It leaves out the questions that the session asked, and
-  their answers (see [Questions](#questions)).
 - The transcript of the run that called another shows the call as a tool
   call.
 - A resumed run's transcript holds only the turns that the run added (see
@@ -1351,104 +1344,9 @@ harness made to its model for the turn. Its members count these:
   cost has none, whatever its tokens.
 - `ap trace` prints a cost as its amount, a space, and its unit.
 
-What each harness keeps for a headless or an interactive run's transcript,
-and how its counts map to `ap/usage`, at the version pinned for tests:
-
-| Harness | Source | Tokens (`ap/usage`) | Model | Cost | Stop reason | Left out |
-|---|---|---|---|---|---|---|
-| `claude` | `<session-id>.jsonl` in the working directory's folder under `~/.claude/projects/` (see [PERSIST](#persist)), appended in place including on `--resume` | `assistant` `message.usage`, counted once per `requestRef` and skipping `"<synthetic>"`: `inputTokens` is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` (treating omitted cache counts as `0`, since `input_tokens` holds all uncached input); `outputTokens` is `output_tokens` (includes thinking); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cache_read_input_tokens`), `cachedWriteTokens` (`cache_creation_input_tokens`), and `thoughtTokens` (`output_tokens_details.thinking_tokens`) are absent when the turn's sum is `0` or omitted, because Claude Code writes `0` when the model omits them | `message.model` of the turn's last non-synthetic `assistant` entry, or that entry's `requestedModel` when absent | `cost-state.totalCostUSD` in `USD`, written at exit; cumulative over the session (includes subagents and earlier resumed runs, even though `run:` tokens leave both out), and absent (`-`) while active or if killed before it exits | `message.stop_reason` of the turn's last non-synthetic `assistant` entry | Subagent turns (kept in `<session-id>/subagents/agent-<id>.jsonl`; the main file keeps only the `Agent` call and its result); thinking text the API doesn't send (headless runs ask the API for none by default with `thinkingDisplay` `"omitted"`, while the file keeps whatever thinking text the API sends). Nothing is left out on compaction: compacted turns stay in the file before a `compact_boundary` marker and an `isCompactSummary: true` summary |
-| `codex` | `rollout-<time>-<id>.jsonl` under `~/.codex/sessions/<year>/<month>/<day>/` (see [PERSIST](#persist)), appended in place including on `--resume` | `token_usage_record` `payload.usage`, summed over each response in `payload.turn_id`: `inputTokens` is `input_tokens` (includes cached reads and writes); `outputTokens` is `output_tokens` (includes reasoning); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cached_input_tokens`), `cachedWriteTokens` (`cache_write_input_tokens`), and `thoughtTokens` (`reasoning_output_tokens`) are absent when the turn's sum is `0` or omitted, because Codex writes `0` when the model omits them (OpenAI's Responses API omits cache writes) | `turn_context.payload.model` of the turn's last `turn_context` entry before the turn ends | None (prints `-`) | No API stop reason (`task_complete` records completion and `turn_aborted` records interruption) | Subagent turns and tokens (each subagent keeps its own `rollout-<time>-<id>.jsonl` with `thread_source: "subagent"`; the parent keeps only the spawn/wait calls and final reply); a command's output or an MCP tool's result past 64 KiB; reasoning summaries unless enabled (`turn_context.payload.summary` defaults to `"none"`); transient streaming deltas, plan updates, approvals, and hooks. Nothing is left out on compaction or rollback: earlier turns stay in the file before a `compacted` or `thread_rolled_back` marker |
-| `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
-| `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
-
-- A transcript replayed through a harness's ACP server gives each replay pass
-  at most 8 seconds and ends early on `ap stop`, so a stalled server can't
-  hang the run.
-- A replay has no network but a loopback of its own, so neither the harness's
-  ACP server nor an MCP server that it starts reaches the internet, your
-  network, or a port on your host.
-- When a replay fails or runs out of time, `ap trace` says on standard error
-  that the transcript leaves something out, and the run still exits with the
-  harness's status.
-- A replayed turn that finished without a harness stop reason is recorded with
-  stop reason `end_turn`, while the run's last turn has no answer if it has no
-  agent update or an unfinished tool call.
-- An unfinished replayed turn followed by another turn is recorded with stop
-  reason `cancelled`.
-- A run that creates or changes no session leaves no replayed transcript, even
-  when `PERSIST sessions` holds earlier sessions.
-- When a non-resumed run modifies an earlier persisted session, `ap` skips that
-  session and `ap trace` says on standard error that the transcript leaves
-  something out.
-- Each prompt that Claude Code takes starts a turn, even one that it takes
-  while it works. A turn that such a prompt cuts short, or that you interrupt,
-  has stop reason `cancelled`.
-- A `!` command that you give Claude Code starts a turn. What the command
-  prints, a slash command that Claude Code runs itself, such as `/compact`, and
-  a notice that Claude Code writes itself start none.
-- A turn that leaves Claude Code's agents running in the background goes on
-  until they end or the next prompt comes, and holds what Claude Code answers
-  until then.
-- What Claude Code answers when no turn is open, as when a command that it left
-  in the background ends, is part of no turn. No total counts its tokens, and
-  `ap trace` says on standard error that the transcript leaves something out.
-- A conversation that Claude Code copies into a new session, as `/branch`
-  does, isn't in the transcript a second time.
-- A turn that an API error ends in Claude Code has that error as its answer,
-  with ACP's code for a missing sign-in when Claude Code couldn't sign in.
-- A turn that a hook or a tool ends in Claude Code, with no answer from the
-  model after it, has stop reason `end_turn`.
-- A turn that Claude Code stops at the limit that its `--max-turns` sets has
-  stop reason `max_turn_requests`.
-- A turn that fills the context window of Claude Code's model has stop reason
-  `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has
-  `end_turn`.
-- When a prompt to Claude Code holds more than text, or Claude Code moves its
-  session file to another directory's folder, `ap trace` says on standard error
-  that the transcript leaves something out.
-- Each message that Codex takes starts a turn, even one that it takes while it
-  works. A turn that such a message cuts short, or that you interrupt, has
-  stop reason `cancelled`.
-- A turn that you interrupt in Codex reports no tokens, because Codex keeps
-  none for a response that it cut short, and doesn't say whether it cut one.
-- A `!` command that you give Codex starts no turn, and is a tool call that is
-  part of none. Neither does a slash command that Codex runs itself, such as
-  `/compact`.
-- When Codex goes on by itself towards a goal that you gave it with `/goal`,
-  what it says and does is in the transcript, but is part of no turn.
-- No total counts the tokens that Codex uses when no turn is open, as it does
-  for `/compact` and for a goal, and `ap trace` says on standard error that
-  the transcript leaves something out. It says so too when an error ends what
-  Codex does then.
-- A tool call of Codex's comes once it ends, so one of a command that Codex
-  left running can come in a later turn, or after the last one.
-- A call that starts, messages, or interrupts a subagent of Codex's is a tool
-  call. With Codex's newer tools for subagents, one that fails isn't in the
-  transcript.
-- The transcript leaves out an image that Codex makes, a pause that it takes,
-  and what a hook tells it.
-- A turn that an error ends in Codex has that error as its answer, with ACP's
-  code for a missing sign-in when Codex isn't signed in.
-- A `/review` in Codex is a turn that reports no tokens and no model, because
-  a subagent does the review.
-- A session that Codex starts for itself, and not for you, isn't in the
-  transcript.
-- When a message to Codex holds more than text, when Codex moves its session
-  file elsewhere, or when it resumes a session that an older version kept in
-  another format, `ap trace` says on standard error that the transcript leaves
-  something out.
-- Codex keeps a session in a directory for the day. When another run that
-  shares the sessions made that directory after this run started, `ap` doesn't
-  see the session. If it saw no other of the run's, `ap trace` says on
-  standard error that the transcript leaves something out.
-- OpenCode doesn't replay whether you interrupted a turn, its run's end cut it
-  short, or an error ended it. So, even then, the turn has stop reason
-  `end_turn`, if the agent sent an update in it and left no tool call
-  unfinished.
-- A `!` command that you give OpenCode isn't in the transcript, because
-  OpenCode doesn't replay it.
-- The `session_info_update` with which OpenCode marks a compaction isn't in
-  the transcript, because it is none of a turn's updates.
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness keeps for a headless or an
+interactive run's transcript, and what only one harness does.
 
 Where `ap` keeps a transcript, and for how long:
 
@@ -1456,8 +1354,6 @@ Where `ap` keeps a transcript, and for how long:
   read.
 - A run's transcript is kept and deleted with its log, so a finished run's
   transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
-- `ap rm`, with or without `--force`, keeps an active run's transcript, as
-  it keeps the run's log (see [`ap rm`](#ap-rm)).
 - `ap` keeps no message longer than 4 MiB, as a session drops a longer
   update (see [Messages](#messages)).
 - A run's transcript holds at most 256 MiB. `ap` keeps no message that
@@ -4277,6 +4173,41 @@ adapter writes it:
 | `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
 | `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
 
+### ap trace across harnesses
+
+What each harness keeps for a headless or an interactive run's transcript,
+and how its counts map to `ap/usage`, at the version pinned for tests:
+
+| Harness | Source | Tokens (`ap/usage`) | Model | Cost | Stop reason | Left out |
+|---|---|---|---|---|---|---|
+| `claude` | `<session-id>.jsonl` in the working directory's folder under `~/.claude/projects/` (see [PERSIST](#persist)), appended in place including on `--resume` | `assistant` `message.usage`, counted once per `requestRef` and skipping `"<synthetic>"`: `inputTokens` is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` (treating omitted cache counts as `0`, since `input_tokens` holds all uncached input); `outputTokens` is `output_tokens` (includes thinking); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cache_read_input_tokens`), `cachedWriteTokens` (`cache_creation_input_tokens`), and `thoughtTokens` (`output_tokens_details.thinking_tokens`) are absent when the turn's sum is `0` or omitted, because Claude Code writes `0` when the model omits them | `message.model` of the turn's last non-synthetic `assistant` entry, or that entry's `requestedModel` when absent | `cost-state.totalCostUSD` in `USD`, written at exit; cumulative over the session (includes subagents and earlier resumed runs, even though `run:` tokens leave both out), and absent (`-`) while active or if killed before it exits | `message.stop_reason` of the turn's last non-synthetic `assistant` entry | Subagent turns (kept in `<session-id>/subagents/agent-<id>.jsonl`; the main file keeps only the `Agent` call and its result); thinking text the API doesn't send (headless runs ask the API for none by default with `thinkingDisplay` `"omitted"`, while the file keeps whatever thinking text the API sends). Nothing is left out on compaction: compacted turns stay in the file before a `compact_boundary` marker and an `isCompactSummary: true` summary |
+| `codex` | `rollout-<time>-<id>.jsonl` under `~/.codex/sessions/<year>/<month>/<day>/` (see [PERSIST](#persist)), appended in place including on `--resume` | `token_usage_record` `payload.usage`, summed over each response in `payload.turn_id`: `inputTokens` is `input_tokens` (includes cached reads and writes); `outputTokens` is `output_tokens` (includes reasoning); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cached_input_tokens`), `cachedWriteTokens` (`cache_write_input_tokens`), and `thoughtTokens` (`reasoning_output_tokens`) are absent when the turn's sum is `0` or omitted, because Codex writes `0` when the model omits them (OpenAI's Responses API omits cache writes) | `turn_context.payload.model` of the turn's last `turn_context` entry before the turn ends | None (prints `-`) | No API stop reason (`task_complete` records completion and `turn_aborted` records interruption) | Subagent turns and tokens (each subagent keeps its own `rollout-<time>-<id>.jsonl` with `thread_source: "subagent"`; the parent keeps only the spawn/wait calls and final reply); a command's output or an MCP tool's result past 64 KiB; reasoning summaries unless enabled (`turn_context.payload.summary` defaults to `"none"`); transient streaming deltas, plan updates, approvals, and hooks. Nothing is left out on compaction or rollback: earlier turns stay in the file before a `compacted` or `thread_rolled_back` marker |
+| `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+| `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+
+What holds for a transcript that is replayed through a harness's ACP server,
+as Antigravity's and OpenCode's are:
+
+- A transcript replayed through a harness's ACP server gives each replay pass
+  at most 8 seconds and ends early on `ap stop`, so a stalled server can't
+  hang the run.
+- A replay has no network but a loopback of its own, so neither the harness's
+  ACP server nor an MCP server that it starts reaches the internet, your
+  network, or a port on your host.
+- When a replay fails or runs out of time, `ap trace` says on standard error
+  that the transcript leaves something out, and the run still exits with the
+  harness's status.
+- A replayed turn that finished without a harness stop reason is recorded with
+  stop reason `end_turn`, while the run's last turn has no answer if it has no
+  agent update or an unfinished tool call.
+- An unfinished replayed turn followed by another turn is recorded with stop
+  reason `cancelled`.
+- A run that creates or changes no session leaves no replayed transcript, even
+  when `PERSIST sessions` holds earlier sessions.
+- When a non-resumed run modifies an earlier persisted session, `ap` skips that
+  session and `ap trace` says on standard error that the transcript leaves
+  something out.
+
 ### ap acp across harnesses
 
 What else a turn in `ap acp` reports differs by harness:
@@ -4482,6 +4413,35 @@ trusted, so Claude Code loads the MCP servers and hooks that a project's
 agent definitions in `.claude/agents` declare even when the working directory
 goes through a symlink.
 
+#### ap trace under Claude Code
+
+- Each prompt that Claude Code takes starts a turn, even one that it takes
+  while it works. A turn that such a prompt cuts short, or that you interrupt,
+  has stop reason `cancelled`.
+- A `!` command that you give Claude Code starts a turn. What the command
+  prints, a slash command that Claude Code runs itself, such as `/compact`, and
+  a notice that Claude Code writes itself start none.
+- A turn that leaves Claude Code's agents running in the background goes on
+  until they end or the next prompt comes, and holds what Claude Code answers
+  until then.
+- What Claude Code answers when no turn is open, as when a command that it left
+  in the background ends, is part of no turn. No total counts its tokens, and
+  `ap trace` says on standard error that the transcript leaves something out.
+- A conversation that Claude Code copies into a new session, as `/branch`
+  does, isn't in the transcript a second time.
+- A turn that an API error ends in Claude Code has that error as its answer,
+  with ACP's code for a missing sign-in when Claude Code couldn't sign in.
+- A turn that a hook or a tool ends in Claude Code, with no answer from the
+  model after it, has stop reason `end_turn`.
+- A turn that Claude Code stops at the limit that its `--max-turns` sets has
+  stop reason `max_turn_requests`.
+- A turn that fills the context window of Claude Code's model has stop reason
+  `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has
+  `end_turn`.
+- When a prompt to Claude Code holds more than text, or Claude Code moves its
+  session file to another directory's folder, `ap trace` says on standard error
+  that the transcript leaves something out.
+
 #### ap acp under Claude Code
 
 - For Claude Code, `ap acp` runs `claude -p` with `stream-json` for its input
@@ -4630,6 +4590,44 @@ that the flag is on. In a session, where `codex app-server` takes no such
 flag, the session's driver turns on the same setting (`bypass_hook_trust`) as
 Codex's thread starts, so Codex runs such a hook without asking you to review
 it there too.
+
+#### ap trace under Codex
+
+- Each message that Codex takes starts a turn, even one that it takes while it
+  works. A turn that such a message cuts short, or that you interrupt, has
+  stop reason `cancelled`.
+- A turn that you interrupt in Codex reports no tokens, because Codex keeps
+  none for a response that it cut short, and doesn't say whether it cut one.
+- A `!` command that you give Codex starts no turn, and is a tool call that is
+  part of none. Neither does a slash command that Codex runs itself, such as
+  `/compact`.
+- When Codex goes on by itself towards a goal that you gave it with `/goal`,
+  what it says and does is in the transcript, but is part of no turn.
+- No total counts the tokens that Codex uses when no turn is open, as it does
+  for `/compact` and for a goal, and `ap trace` says on standard error that
+  the transcript leaves something out. It says so too when an error ends what
+  Codex does then.
+- A tool call of Codex's comes once it ends, so one of a command that Codex
+  left running can come in a later turn, or after the last one.
+- A call that starts, messages, or interrupts a subagent of Codex's is a tool
+  call. With Codex's newer tools for subagents, one that fails isn't in the
+  transcript.
+- The transcript leaves out an image that Codex makes, a pause that it takes,
+  and what a hook tells it.
+- A turn that an error ends in Codex has that error as its answer, with ACP's
+  code for a missing sign-in when Codex isn't signed in.
+- A `/review` in Codex is a turn that reports no tokens and no model, because
+  a subagent does the review.
+- A session that Codex starts for itself, and not for you, isn't in the
+  transcript.
+- When a message to Codex holds more than text, when Codex moves its session
+  file elsewhere, or when it resumes a session that an older version kept in
+  another format, `ap trace` says on standard error that the transcript leaves
+  something out.
+- Codex keeps a session in a directory for the day. When another run that
+  shares the sessions made that directory after this run started, `ap` doesn't
+  see the session. If it saw no other of the run's, `ap trace` says on
+  standard error that the transcript leaves something out.
 
 #### ap acp under Codex
 
@@ -4838,6 +4836,17 @@ any other prompt that starts with `/`, such as `/exit`, is sent as it is. In any
 other prompt of a new interactive run, each carriage return and each `\r\n`
 becomes `\n`, and a prompt whose last word starts with `@` gets a space at its
 end.
+
+#### ap trace under OpenCode
+
+- OpenCode doesn't replay whether you interrupted a turn, its run's end cut it
+  short, or an error ended it. So, even then, the turn has stop reason
+  `end_turn`, if the agent sent an update in it and left no tool call
+  unfinished.
+- A `!` command that you give OpenCode isn't in the transcript, because
+  OpenCode doesn't replay it.
+- The `session_info_update` with which OpenCode marks a compaction isn't in
+  the transcript, because it is none of a turn's updates.
 
 #### ap acp under OpenCode
 

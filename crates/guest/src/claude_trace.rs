@@ -1,5 +1,5 @@
 //! Translates Claude Code's `<session-id>.jsonl` session files into ACP
-//! transcript messages, as SPEC.md's `ap trace` section specifies.
+//! transcript messages, as SPEC.md's `ap trace under Claude Code` specifies.
 //!
 //! Claude Code appends JSONL records in place under
 //! `~/.claude/projects/<project-dir>/<session-id>.jsonl`, including on

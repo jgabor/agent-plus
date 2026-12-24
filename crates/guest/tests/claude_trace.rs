@@ -24,7 +24,7 @@ fn play_golden(name: &str) -> Vec<Vec<u8>> {
     traced::play_golden("claude", name, &mut Reader::default())
 }
 
-// spec(ap trace): | `claude` | `<session-id>.jsonl` in the working directory's folder under `~/.claude/projects/` (see [PERSIST](#persist)), appended in place including on `--resume` | `assistant` `message.usage`, counted once per `requestRef` and skipping `"<synthetic>"`: `inputTokens` is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` (treating omitted cache counts as `0`, since `input_tokens` holds all uncached input); `outputTokens` is `output_tokens` (includes thinking); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cache_read_input_tokens`), `cachedWriteTokens` (`cache_creation_input_tokens`), and `thoughtTokens` (`output_tokens_details.thinking_tokens`) are absent when the turn's sum is `0` or omitted, because Claude Code writes `0` when the model omits them | `message.model` of the turn's last non-synthetic `assistant` entry, or that entry's `requestedModel` when absent | `cost-state.totalCostUSD` in `USD`, written at exit; cumulative over the session (includes subagents and earlier resumed runs, even though `run:` tokens leave both out), and absent (`-`) while active or if killed before it exits | `message.stop_reason` of the turn's last non-synthetic `assistant` entry | Subagent turns (kept in `<session-id>/subagents/agent-<id>.jsonl`; the main file keeps only the `Agent` call and its result); thinking text the API doesn't send (headless runs ask the API for none by default with `thinkingDisplay` `"omitted"`, while the file keeps whatever thinking text the API sends). Nothing is left out on compaction: compacted turns stay in the file before a `compact_boundary` marker and an `isCompactSummary: true` summary |
+// spec(ap trace across harnesses): | `claude` | `<session-id>.jsonl` in the working directory's folder under `~/.claude/projects/` (see [PERSIST](#persist)), appended in place including on `--resume` | `assistant` `message.usage`, counted once per `requestRef` and skipping `"<synthetic>"`: `inputTokens` is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` (treating omitted cache counts as `0`, since `input_tokens` holds all uncached input); `outputTokens` is `output_tokens` (includes thinking); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cache_read_input_tokens`), `cachedWriteTokens` (`cache_creation_input_tokens`), and `thoughtTokens` (`output_tokens_details.thinking_tokens`) are absent when the turn's sum is `0` or omitted, because Claude Code writes `0` when the model omits them | `message.model` of the turn's last non-synthetic `assistant` entry, or that entry's `requestedModel` when absent | `cost-state.totalCostUSD` in `USD`, written at exit; cumulative over the session (includes subagents and earlier resumed runs, even though `run:` tokens leave both out), and absent (`-`) while active or if killed before it exits | `message.stop_reason` of the turn's last non-synthetic `assistant` entry | Subagent turns (kept in `<session-id>/subagents/agent-<id>.jsonl`; the main file keeps only the `Agent` call and its result); thinking text the API doesn't send (headless runs ask the API for none by default with `thinkingDisplay` `"omitted"`, while the file keeps whatever thinking text the API sends). Nothing is left out on compaction: compacted turns stay in the file before a `compact_boundary` marker and an `isCompactSummary: true` summary |
 #[test]
 fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     let emitted = play_golden("trace_turn");
@@ -61,18 +61,18 @@ fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     );
 }
 
-// spec(ap trace): Each prompt that Claude Code takes starts a turn, even one that it takes while it works.
-// spec(ap trace): A turn that such a prompt cuts short, or that you interrupt, has stop reason `cancelled`.
-// spec(ap trace): A `!` command that you give Claude Code starts a turn.
-// spec(ap trace): What the command prints, a slash command that Claude Code runs itself, such as `/compact`, and a notice that Claude Code writes itself start none.
-// spec(ap trace): A turn that leaves Claude Code's agents running in the background goes on until they end or the next prompt comes, and holds what Claude Code answers until then.
-// spec(ap trace): What Claude Code answers when no turn is open, as when a command that it left in the background ends, is part of no turn.
-// spec(ap trace): No total counts its tokens, and `ap trace` says on standard error that the transcript leaves something out.
-// spec(ap trace): A turn that a hook or a tool ends in Claude Code, with no answer from the model after it, has stop reason `end_turn`.
-// spec(ap trace): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
-// spec(ap trace): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
-// spec(ap trace): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
-// spec(ap trace): A turn that fills the context window of Claude Code's model has stop reason `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has `end_turn`.
+// spec(ap trace under Claude Code): Each prompt that Claude Code takes starts a turn, even one that it takes while it works.
+// spec(ap trace under Claude Code): A turn that such a prompt cuts short, or that you interrupt, has stop reason `cancelled`.
+// spec(ap trace under Claude Code): A `!` command that you give Claude Code starts a turn.
+// spec(ap trace under Claude Code): What the command prints, a slash command that Claude Code runs itself, such as `/compact`, and a notice that Claude Code writes itself start none.
+// spec(ap trace under Claude Code): A turn that leaves Claude Code's agents running in the background goes on until they end or the next prompt comes, and holds what Claude Code answers until then.
+// spec(ap trace under Claude Code): What Claude Code answers when no turn is open, as when a command that it left in the background ends, is part of no turn.
+// spec(ap trace under Claude Code): No total counts its tokens, and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace under Claude Code): A turn that a hook or a tool ends in Claude Code, with no answer from the model after it, has stop reason `end_turn`.
+// spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
+// spec(ap trace under Claude Code): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
+// spec(ap trace under Claude Code): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
+// spec(ap trace under Claude Code): A turn that fills the context window of Claude Code's model has stop reason `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has `end_turn`.
 // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
 #[test]
 fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
@@ -324,7 +324,7 @@ fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-// spec(ap trace): When a prompt to Claude Code holds more than text, or Claude Code moves its session file to another directory's folder, `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace under Claude Code): When a prompt to Claude Code holds more than text, or Claude Code moves its session file to another directory's folder, `ap trace` says on standard error that the transcript leaves something out.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_session_file_that_claude_code_moves_away_is_left_out() {

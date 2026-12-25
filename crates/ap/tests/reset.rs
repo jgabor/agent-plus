@@ -330,8 +330,8 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
-// spec(SHARE): `ap rm --force` and `ap reset --force` take turns with them too, so they never delete changes that an `ap apply` is landing.
-// spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
+// spec(SHARE): `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and `ap build --replace` take turns, even for different runs, because two runs can change the same file, and none may delete or move changes that an `ap apply` is landing.
+// spec(SHARE): One that waits for its turn says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]
 #[test]
 fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {

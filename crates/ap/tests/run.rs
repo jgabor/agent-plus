@@ -908,7 +908,7 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     assert!(!state.join("oc-signed/sessions").exists());
 }
 
-// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, such as the login files when `ap run` was killed, or any of them when your host crashed.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
@@ -2154,7 +2154,6 @@ fn past_checks(output: &Output) {
 }
 
 // spec(SHARE): A missing `<src>` is an error, at build time and at run time.
-// spec(SHARE): At every run, `ap` canonicalizes `<src>` again.
 // spec(Grants): Share sources resolve at run time, so they are checked again at every run.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2211,7 +2210,7 @@ fn a_share_source_that_changed_kind_fails_the_run() {
 
 // spec(Grants): The build context is pinned.
 // spec(Grants): `ap build` records its canonical path, and a run with a relative `SHARE` fails if that path no longer canonicalizes to itself, for example because a directory in it became a symlink.
-// spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).
+// spec(Paths): A relative path resolves against the directory that contains the Agentfile.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_relative_share_fails_once_the_build_context_is_a_link() {
@@ -2273,7 +2272,7 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
     assert_eq!(counts(), (1, 1));
 }
 
-// spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).
+// spec(Paths): A relative path resolves against the directory that contains the Agentfile.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_relative_share_resolves_against_the_directory_built_from() {
@@ -2450,7 +2449,7 @@ fn a_run_keeps_a_pending_directory_for_each_copy_on_write_share() {
     assert!(!runs.has_pending(run).unwrap());
 }
 
-// spec(SHARE): A destination that overlaps another one fails the run.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 #[test]
 fn a_run_whose_share_destinations_overlap_fails() {
     let scratch = Scratch::new("share-overlap");
@@ -2524,7 +2523,7 @@ fn a_run_with_share_asks_nothing_and_keeps_its_changes_pending() {
     assert_eq!(roots, [project.as_path()]);
 }
 
-// spec(SHARE): The run fails if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2566,7 +2565,7 @@ fn a_run_takes_share_once_and_only_for_a_directory() {
     assert!(runs.list_pending().unwrap().is_empty());
 }
 
-// spec(SHARE): A destination that overlaps another one fails the run.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_share_overlaps_a_destination_fails() {

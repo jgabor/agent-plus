@@ -3215,29 +3215,20 @@ SHARE ~/notes ro
 
 How it works:
 
-- `SHARE` is a run instruction. The image stores the share as a request,
-  never your files.
-- `<src>` is stored relative to the build context and resolved at run time,
-  against the directory the agent was built from, which is pinned (see
-  [Grants](#grants)).
+<!-- waived: pointer -->
+- [Paths](#paths) says where a share appears in the guest, and
+  [Grants](#grants) says which shares need your approval.
 - A missing `<src>` is an error, at build time and at run time. `ap build`
   records whether `<src>` is a file or a directory, and a run fails if that
   changed, because it can change the working directory (see [Run](#run)).
-- At every run, `ap` canonicalizes `<src>` again. If it now resolves
-  somewhere you haven't approved, the run asks for approval again (see
-  [Grants](#grants)).
-- Without `<dest>`, the [mirror rule](#paths) decides the guest path.
-- A `<src>` outside the build context, and any `rw` share, is a
-  [grant](#grants).
 - The agent sees only what is under the share's root. A symlink inside the
   share appears to the guest as a symlink and is resolved inside the guest,
   never on your host, so it can't reach host files outside the share.
 - A directory that `ap` makes in the agent's home to hold a share or
   persisted state belongs to the agent, so the agent can write beside it.
-- A shared file is the agent's view of that one file. If a program on your
-  host replaces the file instead of changing it, as some editors do when
-  they save, opening it in the agent fails with a `Stale file handle` error
-  until the next run.
+- If a program on your host replaces a file that you share by itself, instead
+  of changing it, as some editors do when they save, opening it in the agent
+  fails with a `Stale file handle` error until the next run.
 - The agent can't remove or rename a shared file, which fails with a
   `Device or resource busy` error.
 - In a copy-on-write share, once the agent has written a shared file, it
@@ -3252,11 +3243,9 @@ How it works:
   on your side while it is captured, it is captured again. If it keeps
   changing, the run fails to start and says so. Objects are read live,
   which keeps the capture small in a large repository, so pruning objects
-  on your side during a run can remove ones the agent needs. A nested
-  repository's `.git` stays live.
+  on your side during a run can remove ones the agent needs.
 - Tracked files stay live, so a commit, pull, or branch switch on your side
-  during a run looks like uncommitted changes to the agent. If the agent
-  commits them, they land on its branch.
+  during a run looks like uncommitted changes to the agent.
 - In a linked worktree, `.git` is a file that points outside the share, so
   git doesn't work inside the guest, and `ap apply` applies files rather
   than a branch. Share the main working tree if the agent needs git.
@@ -3273,11 +3262,8 @@ How it works:
   open for reading, the agent keeps reading the file it opened, and its
   locks stay on that file.
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
-  once the name the agent last reached the file by is removed, if the file
-  has another hard link.
-- In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
-  once the file has no name left, unless the agent removed its last name in
-  that share.
+  once the name the agent last reached the file by is removed, unless the
+  file has no name left and the agent removed its last name in that share.
 - In an `ro` or `rw` share, files on different filesystems or btrfs
   subvolumes of your host never have the same inode number.
 - In an `ro` or `rw` share, a file with the same device number on your host
@@ -3294,7 +3280,6 @@ In `rw` shares, the files your host acts on are read-only to the agent.
 
 - An entry named `Agentfile` or `Agentfile.lock` can't be created, changed,
   removed, or renamed, so an agent can't change what a later build does.
-  Edits still work through copy-on-write and `ap apply`.
 - An entry named `.git` can't be created, removed, or renamed, and when it
   is a file (as in worktrees), it can't be changed.
 - In every git directory, including `.git/modules/*` and
@@ -3330,8 +3315,8 @@ In `rw` shares, the files your host acts on are read-only to the agent.
 
 Anything else the agent changes in an `rw` share, it changes for real,
 including files your tools run later, such as build scripts and hooks kept
-in the working tree. [`PERMISSIONS`](#permissions) can protect specific
-files.
+in the working tree. <!-- waived: pointer -->[`PERMISSIONS`](#permissions) can
+protect specific files.
 
 The agent can't make a device, a FIFO, or a socket in an `rw` share, change
 a file's owner, or set an extended attribute.
@@ -3342,13 +3327,12 @@ Any other owner appears as uid or gid 65534, `nobody`. A share never changes
 who owns a file on your host.
 
 **Bringing changes back.** Unapplied copy-on-write changes are kept per run,
-and they survive the end of the run until you apply or discard them. The
-next run starts from your current files, not from earlier unapplied
-changes. If a run is killed while the agent renames a file or directory in a
-copy-on-write share, `ap diff` and `ap apply` still read the run, and find the
-rename either made or not made. If a run is killed while the agent deletes a
-file or an empty directory in a copy-on-write share, its pending changes have
-the deletion either made or not made.
+and they survive the end of the run until you apply or discard them. If a run
+is killed while the agent renames a file or directory in a copy-on-write share,
+`ap diff` and `ap apply` still read the run, and find the rename either made or
+not made. If a run is killed while the agent deletes a file or an empty
+directory in a copy-on-write share, its pending changes have the deletion
+either made or not made.
 
 When `ap` reads git state that an agent wrote, here or in a persisted
 repository, it reads refs, objects, the index, and ignore files with its
@@ -3376,8 +3360,6 @@ those can run commands.
     its root. A shared file is its share's root, and its path is its name.
   - It uses no pager and no color.
   - It exits 0 whether or not anything changed.
-  - If a file the agent wrote is gone, or is now a directory, when `ap diff`
-    gets to it, `ap diff` reads the share again at least once before it fails.
 - `ap discard <agent | run>` throws the changes away. With nothing pending,
   `ap discard` does nothing and exits 0.
 - `ap apply <agent | run>` brings them back.
@@ -3400,74 +3382,68 @@ those can run commands.
     objects to a quarantine directory and runs your host's
     `git fsck --strict` on them, against your repository. It never runs
     `git` on anything else the agent wrote.
-    The objects move into your repository all at once, as one pack.
     An `ap apply` stopped before it wrote the branch leaves everything
     pending, and a later one imports the whole branch or none of it.
   - The files the agent wrote but didn't commit land as one last commit on
-    the branch. Its author and committer are `Agent+ <ap@localhost>`, its
-    subject is `Uncommitted changes from <agent>/<run>`, and its time is
-    when `ap apply` ran. When nothing is uncommitted, there is no such
-    commit.
-  - The last commit's time is in UTC. A file the agent never changed or
-    removed is in the last commit as the agent's `HEAD` holds it, so a
-    change you made to it during the run is left out.
+    the branch. When nothing is uncommitted, there is no such commit. Its
+    author and committer are `Agent+ <ap@localhost>`, its subject is
+    `Uncommitted changes from <agent>/<run>`, and its time is when `ap apply`
+    ran, in UTC.
+  - A file that the agent never changed or removed, or that `ap apply` skips,
+    git-ignored ones included, is in the last commit as the agent's `HEAD`
+    holds it, so a change you made to it during the run is left out.
   - Where the agent's `HEAD` holds a directory with a git-ignored file in
     it, and the agent wrote a file or symlink in its place, `ap apply`
-    skips that file and says why. The last commit holds the directory as
-    if the agent had deleted it, so its git-ignored files are as that
-    `HEAD` holds them.
+    skips that file and says why. Instead, the last commit holds the
+    directory as if the agent had deleted it, so its git-ignored files are as
+    that `HEAD` holds them.
   - Where the agent's `HEAD` holds a git-ignored file, and a directory is in
     its place in the share, `ap apply` skips each file and symlink the agent
-    wrote in that directory, and says why. The last commit holds the
-    git-ignored file as that `HEAD` holds it.
-  - With no `git` on your host, `ap apply` fails the branch import, says
-    so, and everything stays pending.
-  - `ap apply` refuses a branch import into a repository whose object
-    format isn't SHA-1, says so, and everything stays pending.
+    wrote in that directory, and says why.
+  - With no `git` on your host, or in a repository whose object format isn't
+    SHA-1, `ap apply` refuses the branch import, says why, and everything
+    stays pending.
   - `ap diff` reads the tree of the agent's `HEAD` in each directory that
     holds a path the agent changed, and beneath each directory the agent
     deleted or replaced with a file or symlink. `ap apply` reads it there,
     and then reads it again, there and beneath each directory the agent
     deleted.
-    Each time, it reads at most a million paths, and at most 64 MiB of
-    paths in all, and none longer than 1024 bytes. It reads no tree entry
-    whose name is empty, `.`, or `..`, or holds a `/`, which
-    `git fsck --strict` refuses. Past any of these limits, or at such an
-    entry, `ap diff`'s first line says why, and `ap apply` refuses the
-    branch import, says why, and everything stays pending.
-  - `ap diff` and `ap apply` read none of the agent's objects or pack
-    indexes larger than 512 MiB. Nor do they read the agent's `HEAD`, one
-    of its loose refs, or its `packed-refs` when it is larger than that. At
-    a larger one, `ap diff`'s first line says why, and `ap apply` refuses
-    the branch import, says why, and everything stays pending. They do the
-    same when the agent's pack indexes are larger than 512 MiB in all,
-    before they read one. They do the same when the list of the tables in
-    the agent's reftable is larger than 512 MiB. They do the same when
-    those tables are larger than that in all, or when the ref names in them
-    are, each counted in full.
-  - They do the same when they would read more than 64 GiB of the agent's
-    objects in all, to walk its history, or after that to read the tree of
-    its `HEAD`. An object that a pack holds as a delta counts with that
+  - `ap diff` and `ap apply` read the agent's git state within these limits:
+
+    | What they read | At most |
+    |---|---|
+    | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
+    | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
+    | All the objects read to walk the history of `HEAD`, and then all those read for its tree | 64 GiB for each of the two |
+    | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
+
+    Past any of these limits, or at an entry in the tree of `HEAD` whose name
+    is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why,
+    and `ap apply` refuses the branch import, says why, and everything stays
+    pending.
+  - Toward the 64 GiB, an object that a pack holds as a delta counts with that
     delta and every object and delta beneath it, each time it is read. Each
     object, with its delta, counts as at least 16 KiB. Each block of
     compressed data after the first in an object or a delta counts as 4 KiB
     more, each time it is read.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
-    than 512 MiB, say why, and read none of it. The last commit holds that
-    path as the agent's `HEAD` holds it.
+    than 512 MiB, say why, and read none of it.
   - Otherwise, changed, added, and deleted files are applied to your files,
-    even if a repository lies above or below the share. A file that changed
-    on your side after the agent first wrote it is not applied, and
-    `ap apply` reports it.
+    even if a repository lies above or below the share. Where a file changed
+    on your side after the agent first changed it, or you changed or added one
+    after the agent removed or replaced a directory above it, the agent's
+    change to that file is not applied, `ap apply` reports it, and it stays
+    pending. The same holds for a file or symlink that the agent wrote in place
+    of your directory, if you changed or added a file in the directory, at any
+    depth, after the agent emptied it, or changed the directory itself, such as
+    by removing a file directly in it. Your directory then stays, even with
+    nothing left in it.
   - A shared file is applied as a file, even if a `.git` directory or a
     `.gitignore` file lies beside it, because neither is in its share.
   - If you can read a file of yours larger than 512 MiB, `ap diff` shows it
     as a binary file.
     Neither it nor `ap apply` reads such a file to compare it with the
     agent's.
-  - A file you changed or added beneath a directory after the agent
-    removed or replaced it is not applied, `ap apply` reports it, and it
-    stays pending.
   - Nothing is ever applied under a path component that matches `.git`
     case-insensitively, in any repository, including nested ones.
     That counts the names along the share's own path on your host, so
@@ -3497,55 +3473,37 @@ those can run commands.
     agent made, removed, or replaced it or a directory above it, or changed
     anything in it. `ap apply` skips a symlink whose target names something
     in a directory you can't search, and says why.
-  - Where your directory holds a git-ignored file, and the agent wrote a
-    file or symlink in its place, `ap apply` skips that file and says why,
-    unless it changed on your side.
-    The directory stays, with its git-ignored files, as if the agent had
-    deleted it.
-  - Where your directory holds a `.git` entry or a bare repository, at any
-    depth, and the agent wrote a file or symlink in its place, `ap apply`
-    skips that file and says why, unless it changed on your side.
-    The directory stays, with its repository, as if the agent had deleted
-    it.
-  - Where the agent wrote a file or symlink in place of your directory, and
-    you changed or added a file in it, at any depth, after the agent emptied
-    it, the directory changed on your side too. `ap apply` skips the agent's
-    file, says so, and it stays pending. A change to only the directory
-    itself, such as removing a file directly in it, counts too. Where
-    `ap apply` skips the file for that reason, your directory stays, even
-    with nothing left in it.
+  - Where your directory holds a git-ignored file, a `.git` entry, or a bare
+    repository, at any depth, and the agent wrote a file or symlink in its
+    place, `ap apply` skips that file and says why, unless the directory
+    changed on your side. The directory stays, with its git-ignored files and
+    repositories, as if the agent had deleted it.
   - `ap apply` makes a directory only to hold what it applies, and gives
     each file it writes and each directory it makes the permission bits
     the agent gave it.
   - An `ap apply` killed while it writes a file can leave a copy of it in
-    the same directory, and the next `ap apply` of the run removes the
-    copy. An `ap discard`, `ap rm --force`, or `ap reset --force` that
-    throws the run's changes away removes the copy too, if it is still
-    there. One that can't remove the copy says why, exits 1, and keeps the
-    run's changes pending.
+    the same directory, until the next `ap apply` of the run, or an
+    `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's
+    changes away, removes it. One that throws the changes away, and can't
+    remove the copy, says why, exits 1, and keeps the run's changes pending.
   - When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply`
     of the run reports a file it applied as changed on your side, unless you
-    changed it since. A file of yours that it was about to apply, and that
-    is the same as the agent's, counts as one it applied. So does one you
-    can't read that took the place of what you had, with the agent's
-    permission bits and size.
+    changed it since. A file of yours that it was about to apply counts as
+    one it applied if it is the same as the agent's or, where you can't read
+    it, if it took the place of what you had, with the agent's permission
+    bits and size.
 - `ap apply` and `ap discard` fail while the run is active. After `ap apply`,
   the only changes still pending are files it couldn't apply, because they
   changed on your side too or a write failed, and `ap discard` removes them.
-  If the branch import fails, everything stays pending. Files it leaves out
-  on purpose, such as git-ignored ones, don't stay pending. `ap apply` exits
-  1 if anything stays pending.
-- `ap apply` and `ap discard` run one at a time, even for different runs,
-  because two runs can change the same file. One that starts while another
-  is running waits for it, and says so on standard error. `ap rm --force`
-  and `ap reset --force` take turns with them too, so they never delete
-  changes that an `ap apply` is landing. Any of the four that waits says so
-  on standard error, even if it then succeeds. `ap build --replace` takes
-  turns with them too, because it moves pending changes, and says so on
-  standard error when it waits.
-- `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
-  means an agent in the store if there is one, and a run otherwise. `ap`
-  never gives a run the name of an agent in the store.
+  If the branch import fails, everything stays pending. `ap apply` exits 1 if
+  anything stays pending.
+- `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and
+  `ap build --replace` take turns, even for different runs, because two runs
+  can change the same file, and none may delete or move changes that an
+  `ap apply` is landing. One that waits for its turn says so on standard error,
+  even if it then succeeds.
+- A name means an agent in the store if there is one, and a run otherwise.
+  `ap` never gives a run the name of an agent in the store.
 - With an agent name, `ap diff`, `ap apply`, and `ap discard` act on its
   single run with pending changes. If several runs have pending changes,
   each command lists them and exits 1, without a prompt. The list is newest
@@ -3557,9 +3515,9 @@ those can run commands.
 `ap run --share <directory>` adds a copy-on-write share for a single run.
 It can appear once and takes no destination: the path resolves against your
 current directory, it maps to `~/<directory name>`, and it becomes the
-working directory, ahead of any `WORKDIR` in the Agentfile. A destination
-that overlaps another one fails the run. The run fails if the path isn't a
-directory, or if its name is missing, as for `/`, or isn't UTF-8.
+working directory, ahead of any `WORKDIR` in the Agentfile. The run fails if
+the share's destination overlaps another one, if the path isn't a directory, or
+if its name is missing, as for `/`, or isn't UTF-8.
 
 ### WORKDIR
 
@@ -3577,19 +3535,16 @@ WORKDIR ~/app/packages/web
 
 <!-- waived: vendor -->
 Harnesses read project instructions, settings, and MCP servers from their
-working directory, so where they start decides which project they see. You
-need `WORKDIR` only to start somewhere other than the default: an Agentfile
-with one directory `SHARE` or `REPO` starts in it, and any other starts in
-`/home/agent` (see [Run](#run)).
+working directory, so where they start decides which project they
+see. <!-- waived: pointer -->[Run](#run) says where a harness starts without
+`WORKDIR`, or with `ap run --share`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-- `<path>` is a guest path (see [Paths](#paths)). It can be a subdirectory
-  of a share or repository.
+- `<path>` is a guest path (see [Paths](#paths)).
 - A path that isn't a directory when the run starts fails the run, and the
   error names it. `ap` doesn't create it.
-- `ap run --share` wins over `WORKDIR`.
 
 ### PERSIST
 
@@ -3597,7 +3552,7 @@ with one directory `SHARE` or `REPO` starts in it, and any other starts in
 PERSIST sessions | home
 ```
 
-Runs are ephemeral. `PERSIST` names the state that survives between runs.
+`PERSIST` names the state that survives between runs.
 
 ```
 PERSIST sessions
@@ -3615,24 +3570,24 @@ PERSIST sessions
   [MODE under OpenCode](#mode-under-opencode)
   says. <!-- waived: pointer -->Under Antigravity, this differs, as
   [PERSIST under Antigravity](#persist-under-antigravity) says.
-- With `AUTH login` and no `PERSIST home`, the rest of what a harness writes
-  in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in
-  the store while the run lasts. `ap run` removes it when the run ends, and
-  the next run of the agent removes what an ended run left, as on a host
-  that crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
+- Persisted state lives in the store, under the agent's name, together with
+  the sign-in from `AUTH login`. It survives rebuilds. `ap reset <agent>`
+  deletes it. <!-- waived: pointer -->[Grants](#grants) says where an image
+  with no local Agentfile keeps it.
+- Only `AUTH login` persists a sign-in. <!-- waived: pointer -->Under
+  OpenCode, this differs, as
+  [PERSIST under OpenCode](#persist-under-opencode) says.
+- While a run lasts, the store also holds files that it doesn't keep: with
+  `PERSIST home` and no `AUTH login`, the harness's login files, and with
+  `AUTH login` and no `PERSIST home`, the rest of what the harness writes in
+  the directory of its sign-in, such as
+  `~/.claude/history.jsonl`. `ap run` removes the files that it doesn't keep
+  when the run ends, and the next run of the agent removes what an ended run
+  left, such as the login files when `ap run` was killed, or any of them when
+  your host crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
   [AUTH under Claude Code](#auth-under-claude-code)
   says. <!-- waived: pointer -->Under OpenCode, this differs, as
   [MODE under OpenCode](#mode-under-opencode) says.
-- Persisted state lives in the store, under the agent's name, together with
-  the sign-in from `AUTH login`. An image with no local Agentfile keeps it
-  under its digest instead (see [Grants](#grants)). It survives rebuilds.
-  `ap reset <agent>` deletes it.
-- Only `AUTH login` persists a sign-in. Without it, `PERSIST home` leaves out
-  the harness's login files. <!-- waived: pointer -->Under OpenCode, this
-  differs, as [PERSIST under OpenCode](#persist-under-opencode) says.
-- Without `AUTH login`, the login files are in the store while a run with
-  `PERSIST home` lasts. `ap run` removes them when the run ends, and the
-  next run removes what a killed run left.
 - With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
   sign in again after you add `PERSIST home`, and a run after you remove
   `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes
@@ -3663,33 +3618,30 @@ PERSIST sessions
   refresh.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
-- With `PERSIST home`, only one run of the agent can be active at a time. A
-  second run fails, and the error names the active one. Files the adapter
-  manages (the harness binary and its generated configuration) are
-  regenerated from the image on every run. For other files that both the
-  agent and a rebuild changed, the agent's version wins. A repository from
-  `REPO` counts as one file here (see [REPO](#repo)). A share isn't part of
-  a persisted home: its destination always shows the share, and its changes
-  follow [SHARE](#share).
+- With `PERSIST home`, a second run of the agent fails while one is active, and
+  the error names the active one. Files the adapter manages (the harness binary
+  and its generated configuration) are regenerated from the image on every run.
+  For other files that both the agent and a rebuild changed, the agent's version
+  wins. A repository from `REPO` counts as one file here (see [REPO](#repo)). A
+  share isn't part of a persisted home: its destination always shows the share,
+  and its changes follow [SHARE](#share).
 - With `PERSIST home`, a run fails, and names the path, when the home has a
   symlink on the way to a share's destination or to a file the adapter
   manages, or a file above one.
-- A persisted home keeps whatever a run leaves in it, and later runs execute
-  with the same grants. <!-- waived: pointer -->Under Antigravity, this
-  differs, as [PERSIST under Antigravity](#persist-under-antigravity)
-  says. What a persisted home keeps includes shell startup files such as
-  `.bashrc`, programs in `~/.local/bin`, harness settings the adapter
-  doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
-  Code that ran once can leave something behind for every later run.
+- A persisted home keeps whatever a run leaves in it, such as `.bashrc`, a
+  program in `~/.local/bin`, or harness settings that the adapter doesn't
+  manage, and that can run code in every later run, with the same
+  grants. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PERSIST under Antigravity](#persist-under-antigravity) says.
 - `ap run --resume <agent>` resumes the harness's latest session for that
   directory, by session ID, so a headless session counts
   too. <!-- waived: pointer -->Under Antigravity, this differs, as
   [PERSIST under Antigravity](#persist-under-antigravity) says.
   `ap run --resume` needs `PERSIST sessions` or `PERSIST home`. It fails if
   that directory has no session, or if another run of the agent is active in
-  it. `PROMPT` isn't submitted again. A non-empty `-p` is submitted, and the
-  run is headless unless you add `-i`. Without one, the run is interactive. A
-  session continues on the agent's current image, even after a rebuild.
+  it. A resumed run ignores `PROMPT`, and takes `-p` and `-i` as any other run
+  does (see [Run](#run)). A session continues on the agent's current image,
+  even after a rebuild.
 
 ### PERMISSIONS
 
@@ -3726,11 +3678,9 @@ PERMISSIONS -read:.env
   covers creating, changing, renaming, and removing. A denied access fails
   with a permission error.
 - Rules apply to a file's real path, so a symlink can't get around them.
-  Renaming or hard-linking a denied path fails too. So does renaming a
-  directory above it, or creating a symlink at it or above it, because the
-  file would otherwise leave its rule behind. Renaming or hard-linking a
-  file to a denied path, or to a path above one, fails as well. A path
-  counts as denied here whether a `read` rule or a `write` rule denies it.
+  A rename or a hard link fails if it is from or to a path that a `read` or a
+  `write` rule denies, or a path above one, and so does creating a symlink at
+  such a path, because a file would otherwise leave its rule behind.
 - A `-` rule also covers what its path leads to through symlinks in shares,
   as they are when the run starts, and the path after each symlink on the
   way. So if `.github` is a symlink to `ci/github`,

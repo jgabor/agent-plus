@@ -180,7 +180,7 @@ fn a_shared_file_s_changes_land_in_pending_and_your_file_stays() {
     assert_eq!(base(&pending, "hello.txt"), state_of(&path));
 }
 
-// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): If a program on your host replaces a file that you share by itself, instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 #[test]
@@ -231,7 +231,6 @@ fn a_shared_file_the_agent_wrote_stays_its_own_when_you_replace_or_remove_yours(
 }
 
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
-// spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
 #[test]
 fn changes_survive_the_run_and_the_next_run_starts_from_your_files() {
     let tree = Tree::new("cow-runs");

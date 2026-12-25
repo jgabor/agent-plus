@@ -1226,7 +1226,8 @@ mod tests {
     /// From #1844: the walk of the agent's history holds the name of no more
     /// objects than it could read within 64 GiB, and says so at the next
     /// one. One named again counts once.
-    // spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
+    // spec(SHARE): | All the objects read to walk the history of `HEAD`, and then all those read for its tree | 64 GiB for each of the two |
+    // spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
     // spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
     #[test]
     fn a_history_that_names_more_objects_than_the_limit_holds_is_refused() {

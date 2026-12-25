@@ -4326,7 +4326,6 @@ mod tests {
 
     // spec(Grants): Persisted state lives in the local store under the image's digest, never under a local agent's name, so such an image never sees a local agent's sign-in.
     // spec(Grants): A new version of the image starts with empty state.
-    // spec(PERSIST): An image with no local Agentfile keeps it under its digest instead (see [Grants](#grants)).
     #[test]
     fn an_image_s_state_and_runs_are_under_its_digest_and_a_new_version_s_are_empty() {
         let host = Host::new("state");

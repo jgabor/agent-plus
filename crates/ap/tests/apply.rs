@@ -387,7 +387,7 @@ fn apply_lands_changed_added_and_deleted_files() {
     assert_eq!(stdout(&output), "");
 }
 
-// spec(SHARE): A file that changed on your side after the agent first wrote it is not applied, and `ap apply` reports it.
+// spec(SHARE): Where a file changed on your side after the agent first changed it, or you changed or added one after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
 // spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
 // spec(SHARE): `ap apply` exits 1 if anything stays pending.
 #[test]
@@ -480,7 +480,7 @@ fn a_path_that_isn_t_ascii_stays_pending_as_it_was() {
 /// nothing of, as they do with a directory it replaced. Neither moves the
 /// times of the directory above, so each is reported and stays pending,
 /// and a file you didn't change is deleted.
-// spec(SHARE): A file you changed or added beneath a directory after the agent removed or replaced it is not applied, `ap apply` reports it, and it stays pending.
+// spec(SHARE): Where a file changed on your side after the agent first changed it, or you changed or added one after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
 #[test]
 fn a_file_you_changed_beneath_a_directory_the_agent_removed_stays_pending() {
     let scratch = Scratch::new("conflict-beneath");
@@ -533,8 +533,7 @@ fn a_file_you_changed_beneath_a_directory_the_agent_removed_stays_pending() {
 /// directory the agent replaced, but each directory changed on your side
 /// all the same, so the agent's file and symlink are reported and stay
 /// pending, as your files do. A directory you left as it was is replaced.
-// spec(SHARE): Where the agent wrote a file or symlink in place of your directory, and you changed or added a file in it, at any depth, after the agent emptied it, the directory changed on your side too.
-// spec(SHARE): `ap apply` skips the agent's file, says so, and it stays pending.
+// spec(SHARE): The same holds for a file or symlink that the agent wrote in place of your directory, if you changed or added a file in the directory, at any depth, after the agent emptied it, or changed the directory itself, such as by removing a file directly in it.
 #[test]
 fn a_file_in_place_of_your_directory_where_you_changed_a_file_stays_pending() {
     let scratch = Scratch::new("conflict-replaced");
@@ -596,8 +595,8 @@ fn a_file_in_place_of_your_directory_where_you_changed_a_file_stays_pending() {
 /// and a symlink in place of another. You set the time of the first, and
 /// removed the one file in the second. Once `ap apply` removes the file the
 /// agent deleted, both are empty, and both stay, each time it runs.
-// spec(SHARE): A change to only the directory itself, such as removing a file directly in it, counts too.
-// spec(SHARE): Where `ap apply` skips the file for that reason, your directory stays, even with nothing left in it.
+// spec(SHARE): The same holds for a file or symlink that the agent wrote in place of your directory, if you changed or added a file in the directory, at any depth, after the agent emptied it, or changed the directory itself, such as by removing a file directly in it.
+// spec(SHARE): Your directory then stays, even with nothing left in it.
 #[test]
 fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {
     let scratch = Scratch::new("conflict-emptied");
@@ -1192,7 +1191,7 @@ fn a_directory_in_place_of_your_file_that_holds_nothing_applied_is_not_made() {
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
-// spec(SHARE): Files it leaves out on purpose, such as git-ignored ones, don't stay pending.
+// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
 #[test]
 fn git_ignored_files_are_counted_and_not_applied() {
     let scratch = Scratch::new("ignored");
@@ -1223,8 +1222,8 @@ fn git_ignored_files_are_counted_and_not_applied() {
 /// hold a git-ignored file, at any depth, are skipped, and each directory
 /// stays with its git-ignored files, as if the agent had deleted it. A file
 /// in place of a directory with no ignored file in it lands.
-// spec(SHARE): Where your directory holds a git-ignored file, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless it changed on your side.
-// spec(SHARE): The directory stays, with its git-ignored files, as if the agent had deleted it.
+// spec(SHARE): Where your directory holds a git-ignored file, a `.git` entry, or a bare repository, at any depth, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless the directory changed on your side.
+// spec(SHARE): The directory stays, with its git-ignored files and repositories, as if the agent had deleted it.
 #[test]
 fn a_file_in_place_of_your_directory_with_an_ignored_file_is_skipped() {
     let scratch = Scratch::new("ignored-replaced");
@@ -1275,7 +1274,7 @@ fn a_file_in_place_of_your_directory_with_an_ignored_file_is_skipped() {
 
 /// A git-ignored file you put in your directory after the agent replaced
 /// it is a change on your side, so the agent's file stays pending.
-// spec(SHARE): Where your directory holds a git-ignored file, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless it changed on your side.
+// spec(SHARE): Where your directory holds a git-ignored file, a `.git` entry, or a bare repository, at any depth, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless the directory changed on your side.
 #[test]
 fn an_ignored_file_you_add_where_the_agent_wrote_a_file_is_a_change_on_your_side() {
     let scratch = Scratch::new("ignored-added");
@@ -1304,8 +1303,8 @@ fn an_ignored_file_you_add_where_the_agent_wrote_a_file_is_a_change_on_your_side
 /// hold a `.git` entry or a bare repository, at any depth, are skipped, and
 /// each directory stays with its repository, as if the agent had deleted
 /// it. An empty `.git` directory counts too, and so does a `.GIT` file.
-// spec(SHARE): Where your directory holds a `.git` entry or a bare repository, at any depth, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless it changed on your side.
-// spec(SHARE): The directory stays, with its repository, as if the agent had deleted it.
+// spec(SHARE): Where your directory holds a git-ignored file, a `.git` entry, or a bare repository, at any depth, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why, unless the directory changed on your side.
+// spec(SHARE): The directory stays, with its git-ignored files and repositories, as if the agent had deleted it.
 #[test]
 fn a_file_in_place_of_your_directory_with_a_repository_is_skipped() {
     let scratch = Scratch::new("repository-replaced");
@@ -1392,9 +1391,8 @@ fn apply_fails_while_the_run_is_active() {
     assert_eq!(scratch.read("kept.txt"), "the agent's\n");
 }
 
-// spec(SHARE): `ap apply` and `ap discard` run one at a time, even for different runs, because two runs can change the same file.
-// spec(SHARE): One that starts while another is running waits for it, and says so on standard error.
-// spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
+// spec(SHARE): `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and `ap build --replace` take turns, even for different runs, because two runs can change the same file, and none may delete or move changes that an `ap apply` is landing.
+// spec(SHARE): One that waits for its turn says so on standard error, even if it then succeeds.
 #[test]
 fn apply_and_discard_run_one_at_a_time() {
     use std::io::{BufRead, BufReader, Read};
@@ -1468,7 +1466,7 @@ fn a_store_that_never_had_pending_changes_has_nothing_to_lock() {
     assert!(!scratch.store().join("pending").exists());
 }
 
-// spec(SHARE): `ap diff`, `ap apply`, and `ap discard` take an agent or a run.
+// spec(SHARE): A name means an agent in the store if there is one, and a run otherwise.
 // spec(SHARE): If several runs have pending changes, each command lists them and exits 1, without a prompt.
 #[test]
 fn apply_takes_an_agent_or_a_run_and_lists_several() {
@@ -1922,9 +1920,9 @@ fn a_branch_in_reftable_is_found() {
 /// With no list, or a fifo in its place, for which the share server keeps an
 /// empty file, the agent's refs are somewhere `ap` doesn't look, and the
 /// import is refused too.
-// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB.
-// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
-// spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
 #[test]
 fn a_reftable_larger_than_the_limit_stays_pending() {
     let cases = [
@@ -2110,7 +2108,7 @@ fn an_object_fsck_refuses_keeps_everything_pending() {
     assert_eq!(repository.scratch.read("README"), "hello\n");
 }
 
-// spec(SHARE): With no `git` on your host, `ap apply` fails the branch import, says so, and everything stays pending.
+// spec(SHARE): With no `git` on your host, or in a repository whose object format isn't SHA-1, `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(Host requirements): On every host, `ap apply` needs `git` to import a branch (see [SHARE](#share)).
 #[test]
 fn with_no_git_everything_stays_pending() {
@@ -2135,7 +2133,7 @@ fn with_no_git_everything_stays_pending() {
     assert_eq!(repository.records(), records);
 }
 
-// spec(SHARE): `ap apply` refuses a branch import into a repository whose object format isn't SHA-1, says so, and everything stays pending.
+// spec(SHARE): With no `git` on your host, or in a repository whose object format isn't SHA-1, `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_repository_that_isn_t_sha_1_keeps_everything_pending() {
     let repository = Repository::new("sha256", true, &["--object-format=sha256"]);
@@ -2176,8 +2174,7 @@ fn a_branch_that_exists_is_refused() {
 
 // spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
 // spec(SHARE): The files the agent wrote but didn't commit land as one last commit on the branch.
-// spec(SHARE): Its author and committer are `Agent+ <ap@localhost>`, its subject is `Uncommitted changes from <agent>/<run>`, and its time is when `ap apply` ran.
-// spec(SHARE): The last commit's time is in UTC.
+// spec(SHARE): Its author and committer are `Agent+ <ap@localhost>`, its subject is `Uncommitted changes from <agent>/<run>`, and its time is when `ap apply` ran, in UTC.
 #[test]
 fn uncommitted_files_land_as_one_last_commit() {
     // Your repository has commits or none, and the agent commits or doesn't.
@@ -2271,8 +2268,8 @@ fn uncommitted_files_land_as_one_last_commit() {
 /// A change on your side to a file the agent never wrote doesn't land in
 /// the last commit, which holds the file as the agent's `HEAD` does, but
 /// it lands on the branch once the agent commits it.
-// spec(SHARE): If the agent commits them, they land on its branch.
-// spec(SHARE): A file the agent never changed or removed is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn your_change_lands_only_if_the_agent_commits_it() {
     for commits in [false, true] {
@@ -2798,7 +2795,7 @@ fn a_file_a_stopped_apply_landed_is_left_as_it_is() {
 /// everything pending, so the next one lands it, and finds the file the
 /// first one landed already the agent's. It removes what the killed write
 /// left beside your file.
-// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, until the next `ap apply` of the run, or an `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away, removes it.
 #[test]
 fn an_interrupted_write_leaves_your_file_as_it_was() {
     use std::os::unix::process::ExitStatusExt;
@@ -2845,7 +2842,7 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
 /// made in place of yours leaves a copy there. The next one removes it
 /// before it looks for what you put beneath the directory since, so it
 /// doesn't report the copy as yours, and neither does `ap diff` before it.
-// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, until the next `ap apply` of the run, or an `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away, removes it.
 #[test]
 fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
     use std::os::unix::process::ExitStatusExt;
@@ -2889,7 +2886,7 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
 /// next one still finds each file that landed the agent's, even one the
 /// agent left so that you can't read it, and removes each partial copy.
 // spec(SHARE): When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply` of the run reports a file it applied as changed on your side, unless you changed it since.
-// spec(SHARE): So does one you can't read that took the place of what you had, with the agent's permission bits and size.
+// spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
 #[test]
 fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
     let files = [
@@ -2953,7 +2950,7 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
 /// you didn't change it since it landed. None of them stops the rest of
 /// the share, and neither does one of yours in place of the agent's symlink,
 /// or a pending copy that is gone.
-// spec(SHARE): So does one you can't read that took the place of what you had, with the agent's permission bits and size.
+// spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
 #[test]
 fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
     let scratch = Scratch::new("unreadable-landed");
@@ -3013,7 +3010,7 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
 /// Only a file that a stopped `ap apply` was about to land is taken as one
 /// it landed, and not one that it left for you, though you made that the
 /// same as the agent's too.
-// spec(SHARE): A file of yours that it was about to apply, and that is the same as the agent's, counts as one it applied.
+// spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
 #[test]
 fn a_file_you_made_the_agent_s_counts_as_landed_only_if_it_was_about_to() {
     let scratch = Scratch::new("made-the-same");
@@ -3065,7 +3062,7 @@ fn partial_copy(share: &Path, pending: &Path) {
     .unwrap();
 }
 
-// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, until the next `ap apply` of the run, or an `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away, removes it.
 #[test]
 fn throwing_the_changes_away_removes_what_a_killed_apply_left() {
     use std::os::unix::process::ExitStatusExt;
@@ -3102,7 +3099,7 @@ fn throwing_the_changes_away_removes_what_a_killed_apply_left() {
     }
 }
 
-// spec(SHARE): One that can't remove the copy says why, exits 1, and keeps the run's changes pending.
+// spec(SHARE): One that throws the changes away, and can't remove the copy, says why, exits 1, and keeps the run's changes pending.
 #[test]
 fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
     for at in 0..3 {
@@ -3141,7 +3138,7 @@ fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
 
 /// The journal names each file that landed too, where no copy is left, and
 /// you can move what holds the copy.
-// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, until the next `ap apply` of the run, or an `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away, removes it.
 #[test]
 fn discard_goes_on_where_no_partial_copy_is() {
     for moved in [false, true] {
@@ -3520,7 +3517,7 @@ fn a_head_that_is_a_symlink_still_names_the_branch() {
 /// A file you removed during the run, beneath your directory whose mode
 /// the agent changed, is in the last commit as the agent's `HEAD` holds it,
 /// and so there is none.
-// spec(SHARE): A file the agent never changed or removed is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_file_you_removed_beneath_your_directory_is_left_as_committed() {
     let keep = |share: &Path| {
@@ -3548,7 +3545,7 @@ fn a_file_you_removed_beneath_your_directory_is_left_as_committed() {
 /// A file you removed, with its directory, beneath a directory the agent
 /// wrote in, then changed the mode of, is in the last commit as the agent's
 /// `HEAD` holds it.
-// spec(SHARE): A file the agent never changed or removed is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_directory_you_removed_keeps_your_files_in_the_last_commit() {
     let keep = |share: &Path| {
@@ -3830,7 +3827,6 @@ fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
 /// that hold the agent's objects into your repository leaves everything
 /// pending, and the next one writes the whole branch. The kill hits the
 /// process that moves the file, which may be the `git` that `ap` runs.
-// spec(SHARE): The objects move into your repository all at once, as one pack.
 // spec(SHARE): An `ap apply` stopped before it wrote the branch leaves everything pending, and a later one imports the whole branch or none of it.
 #[test]
 fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
@@ -4178,7 +4174,8 @@ fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
 /// ignored file in it lands. From #834: the file in place of `logs` is 10
 /// GiB, sparse, and is skipped for this reason all the same.
 // spec(SHARE): Where the agent's `HEAD` holds a directory with a git-ignored file in it, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why.
-// spec(SHARE): The last commit holds the directory as if the agent had deleted it, so its git-ignored files are as that `HEAD` holds them.
+// spec(SHARE): Instead, the last commit holds the directory as if the agent had deleted it, so its git-ignored files are as that `HEAD` holds them.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_file_in_place_of_a_directory_with_an_ignored_file_is_skipped() {
     let files = [
@@ -4267,8 +4264,8 @@ fn a_file_in_place_of_a_directory_with_a_submodule_lands() {
 /// or replaced with a file, `ap apply` reads at most 64 MiB of paths, and
 /// at most a million, then refuses, within a fixed time.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
-// spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
-// spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_too_many_paths_beneath_what_the_agent_removed_stays_pending() {
     let cases = [("big", "the 64 MiB of"), ("wide", "the million")];
@@ -4300,9 +4297,9 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_removed_stays_pending() {
 /// MiB long, which costs almost nothing as a sparse file. Or it packs its
 /// commits twice, and each index is a byte more than 256 MiB long. `ap
 /// apply` refuses each before it reads it, within a fixed time.
-// spec(SHARE): `ap diff` and `ap apply` read none of the agent's objects or pack indexes larger than 512 MiB.
-// spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
-// spec(SHARE): They do the same when the agent's pack indexes are larger than 512 MiB in all, before they read one.
+// spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
 #[test]
 fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
     const LARGER: u64 = (512 << 20) + 1;
@@ -4396,8 +4393,8 @@ fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
 /// packed its refs, is a byte more than 512 MiB long, or 10 GiB, which
 /// costs almost nothing as a sparse file. `ap apply` refuses each before
 /// it reads it, within a fixed time.
-// spec(SHARE): Nor do they read the agent's `HEAD`, one of its loose refs, or its `packed-refs` when it is larger than that.
-// spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_ref_file_larger_than_the_limit_stays_pending() {
     let files = ["HEAD", "refs/heads/main", "packed-refs"];
@@ -4498,7 +4495,7 @@ fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
 /// `HEAD` does, no `huge`, and `notes`, and `ap apply` makes it within a
 /// fixed memory and time.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
-// spec(SHARE): The last commit holds that path as the agent's `HEAD` holds it.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
     let repository = Repository::new("too-large-file-commit", true, &[]);
@@ -4533,8 +4530,8 @@ fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
 /// `deep`, or one a byte longer beneath `deep1`. Beneath a directory the
 /// agent deleted, `ap apply` reads the first, and refuses the second.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
-// spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
-// spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_a_path_too_long_beneath_what_the_agent_removed_stays_pending() {
     for name in ["deep", "deep1"] {
@@ -4563,8 +4560,7 @@ fn a_head_with_a_path_too_long_beneath_what_the_agent_removed_stays_pending() {
 /// changed, holds a tree entry with a name that `git fsck --strict`
 /// refuses, which `ap apply` refuses before it runs `git fsck`.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
-// spec(SHARE): It reads no tree entry whose name is empty, `.`, or `..`, or holds a `/`, which `git fsck --strict` refuses.
-// spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_a_name_git_refuses_stays_pending() {
     for (case, name) in [
@@ -4673,7 +4669,7 @@ fn a_deep_directory_the_agent_deleted_lands_within_a_fixed_time() {
 /// commit. Each read has the limit to itself, so it lands. From #1232: the
 /// git-ignored file stays, so it is counted.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
-// spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
+// spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
 #[test]
 fn each_read_of_the_head_has_the_limit_to_itself() {
     let last = format!("d/{}{}f", "a/".repeat(400), "b/".repeat(14));
@@ -4761,7 +4757,7 @@ fn a_file_in_place_of_an_ignored_directory_is_skipped() {
 /// `ap apply` skips the files and symlinks in those directories and says
 /// why. A file the agent wrote elsewhere lands.
 // spec(SHARE): Where the agent's `HEAD` holds a git-ignored file, and a directory is in its place in the share, `ap apply` skips each file and symlink the agent wrote in that directory, and says why.
-// spec(SHARE): The last commit holds the git-ignored file as that `HEAD` holds it.
+// spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_directory_in_place_of_an_ignored_file_is_skipped() {
     let ignored = |share: &Path| {

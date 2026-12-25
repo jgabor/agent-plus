@@ -734,9 +734,8 @@ const SHARED: &str = "AGENT claude\nOS minimal\nNETWORK -\nSHARE ./data\n";
 /// stand-in for the `OS minimal` layer.
 const PAST_CHECKS: &str = "can't read the layer for OS minimal";
 
-// spec(SHARE): If it now resolves somewhere you haven't approved, the run asks for approval again (see [Grants](#grants)).
 // spec(Grants): If a share now resolves somewhere you haven't approved, for example because `data` became a symlink to `~/.ssh`, the run asks again.
-// spec(SHARE): A `<src>` outside the build context, and any `rw` share, is a [grant](#grants).
+// spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
 // spec(Grants): Without a terminal, a build or run that needs approval fails.
 // spec(Grants): What you approve then is added to the Agentfile's approval, so the next run doesn't ask.
 #[cfg(target_os = "linux")]
@@ -790,7 +789,7 @@ fn a_share_that_now_resolves_outside_asks_again_at_run() {
     assert!(!again.screen.contains("Approve"), "{}", again.screen);
 }
 
-// spec(SHARE): A `<src>` outside the build context, and any `rw` share, is a [grant](#grants).
+// spec(Grants): | Write access to host files | `SHARE` with `rw` |
 #[cfg(target_os = "linux")]
 #[test]
 fn an_rw_share_that_now_resolves_elsewhere_asks_again_at_run() {

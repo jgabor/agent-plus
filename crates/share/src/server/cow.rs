@@ -130,6 +130,7 @@
 //! open it, as it can't open a symlink there.
 
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use super::*;
 use crate::records::{self, Words, mode, number, quote, valid_path};
@@ -513,6 +514,40 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+/// [`super::beneath`], which counts the paths that a unit test compares.
+#[cfg(test)]
+fn beneath(path: &[u8], dir: &[u8]) -> bool {
+    tests::COMPARED.set(tests::COMPARED.get() + 1);
+    super::beneath(path, dir)
+}
+
+/// What `map` holds beneath `path`, in order. Those paths are next to each
+/// other in the map, so it visits only them, and the one after them.
+fn under<'a, T>(
+    map: &'a BTreeMap<Vec<u8>, T>,
+    path: &[u8],
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a T)> {
+    let start = Bound::Excluded(join(path, b""));
+    map.range((start, Bound::Unbounded))
+        .take_while(move |(key, _)| beneath(key, path))
+}
+
+/// What `map` holds at `path`, then beneath it, in order.
+fn at<'a, T>(
+    map: &'a BTreeMap<Vec<u8>, T>,
+    path: &[u8],
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a T)> {
+    (map.get_key_value(path).into_iter()).chain(under(map, path))
+}
+
+/// Removes `path` and everything beneath it from `map`, and returns them.
+fn take<T>(map: &mut BTreeMap<Vec<u8>, T>, path: &[u8]) -> Vec<(Vec<u8>, T)> {
+    let found: Vec<_> = at(map, path).map(|(key, _)| key.clone()).collect();
+    (found.iter())
+        .filter_map(|key| map.remove_entry(key))
+        .collect()
+}
+
 /// Each directory above a path, from the root down.
 fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
@@ -685,9 +720,8 @@ impl Kept {
             }
             b"DELETE" => {
                 if ours {
-                    self.entries.retain(|other, _| !beneath(other, &path));
-                    self.xattrs
-                        .retain(|other, _| *other != path && !beneath(other, &path));
+                    take(&mut self.entries, &path);
+                    take(&mut self.xattrs, &path);
                 }
                 Entry::Deleted
             }
@@ -1472,10 +1506,7 @@ impl Cow {
             Some(Entry::Symlink { .. }) => Layer::Symlink,
             Some(Entry::File { .. } | Entry::Special { .. }) => Layer::File,
             Some(Entry::Dir { .. }) => {
-                let start = [path, b"/"].concat();
-                let mut within = (self.entries.range(start.clone()..))
-                    .take_while(|(path, _)| path.starts_with(&start));
-                match within.any(|(_, entry)| shows(entry)) {
+                match under(&self.entries, path).any(|(_, entry)| shows(entry)) {
                     true => Layer::Directory,
                     false => Layer::EmptyDirectory,
                 }
@@ -2440,14 +2471,11 @@ impl Cow {
     /// What the records hold at `path` and beneath it, as a move to `to`
     /// puts it there.
     fn moved_to(&self, path: &[u8], to: &[u8]) -> Moved {
-        let at = |key: &[u8]| key == path || beneath(key, path);
         let there = |key: &[u8]| [to, &key[path.len()..]].concat();
-        let entries = (self.entries.iter())
-            .filter(|(key, entry)| at(key) && **entry != Entry::Deleted)
+        let entries = at(&self.entries, path)
+            .filter(|(_, entry)| **entry != Entry::Deleted)
             .map(|(key, entry)| (there(key), entry.clone()));
-        let xattrs = (self.xattrs.iter())
-            .filter(|(key, _)| at(key))
-            .map(|(key, held)| (there(key), held.clone()));
+        let xattrs = at(&self.xattrs, path).map(|(key, held)| (there(key), held.clone()));
         Moved {
             entries: entries.collect(),
             xattrs: xattrs.collect(),
@@ -2457,9 +2485,8 @@ impl Cow {
     /// Takes away what the records hold at `path` and beneath it, as a
     /// `DELETE` record does.
     fn clear(&mut self, path: &[u8]) {
-        let stays = |key: &[u8]| key != path && !beneath(key, path);
-        self.entries.retain(|key, _| stays(key));
-        self.xattrs.retain(|key, _| stays(key));
+        take(&mut self.entries, path);
+        take(&mut self.xattrs, path);
     }
 
     /// Puts what a move moved where it moved it.
@@ -2481,12 +2508,14 @@ impl Cow {
     /// Takes the nodes at `path` and beneath it away from their paths, and
     /// with `to`, gives each the same place beneath `to`.
     fn move_nodes(&mut self, path: &[u8], to: Option<&[u8]>) {
-        let at = |key: &&Vec<u8>| *key == path || beneath(key, path);
-        let found: Vec<_> = self.paths.keys().filter(at).cloned().collect();
-        for key in found {
-            let Some(node) = self.paths.remove(&key) else {
-                continue;
-            };
+        let taken = take(&mut self.paths, path);
+        self.place_nodes(taken, path, to);
+    }
+
+    /// Gives each node in `taken`, which was at `path` or beneath it, the
+    /// same place beneath `to`, or without `to`, no path.
+    fn place_nodes(&mut self, taken: Vec<(Vec<u8>, u64)>, path: &[u8], to: Option<&[u8]>) {
+        for (key, node) in taken {
             let moved = to.map(|to| [to, &key[path.len()..]].concat());
             if let Some(moved) = &moved {
                 self.paths.insert(moved.clone(), node);
@@ -2617,7 +2646,7 @@ impl Cow {
                 based.push(path.clone());
             }
         }
-        if target.is_some() || self.entries.keys().any(|key| beneath(key, &into)) {
+        if target.is_some() || under(&self.entries, &into).next().is_some() {
             // Read in order, the records drop what was there first.
             lines.push(line(&into, &Entry::Deleted));
         }
@@ -2731,27 +2760,9 @@ impl Cow {
         for (to, _) in recorded {
             self.record_moved(to)?;
         }
-        let paths: Vec<_> = (self.paths.keys())
-            .filter(|key| [from, into].iter().any(|at| *key == at || beneath(key, at)))
-            .cloned()
-            .collect();
-        let mut moved = Vec::new();
-        for key in paths {
-            let Some(node) = self.paths.remove(&key) else {
-                continue;
-            };
-            let (at, to) = match key == from || beneath(&key, from) {
-                true => (from, into),
-                false => (into, from),
-            };
-            moved.push(([to, &key[at.len()..]].concat(), node));
-        }
-        for (path, node) in moved {
-            if let Some(found) = self.nodes.get_mut(&node) {
-                found.path = Some(path.clone());
-            }
-            self.paths.insert(path, node);
-        }
+        let replaced = take(&mut self.paths, into);
+        self.move_nodes(from, Some(into));
+        self.place_nodes(replaced, into, Some(from));
         Ok(Vec::new())
     }
 
@@ -3304,6 +3315,124 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
 mod tests {
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd};
+
+    thread_local! {
+        /// How many paths `beneath` has compared on this thread.
+        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many paths `run` compares.
+    fn compared(run: impl FnOnce()) -> usize {
+        let before = COMPARED.get();
+        run();
+        COMPARED.get() - before
+    }
+
+    /// 100,000 paths outside `a`, on both sides of it in order.
+    fn outside() -> impl Iterator<Item = Vec<u8>> {
+        (0..50_000).flat_map(|n| [format!("Z/{n}").into(), format!("b/{n}").into()])
+    }
+
+    #[test]
+    fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
+        let base = std::env::temp_dir().join(format!("share-cow-compared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let [root, pending] = ["root", "pending"].map(|name| {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+            std::fs::File::open(base.join(name)).unwrap().into()
+        });
+        let mut share = Cow::new(root, None, pending, Owner::of_server()).unwrap();
+        let mut mkdir = |parent, name: &[u8]| {
+            let body = [&0o755u32.to_le_bytes()[..], &[0; 4], name, b"\0"].concat();
+            u64_at(&share.mkdir(parent, &body).unwrap(), 0).unwrap()
+        };
+        let a = mkdir(ROOT, b"a");
+        let b = mkdir(a, b"b");
+        mkdir(b, b"gone");
+        let from = mkdir(a, b"from");
+        mkdir(from, b"kept");
+        share.remove(b, b"gone\0", true).unwrap();
+        for (path, node) in outside().zip(1 << 32..) {
+            let entry = Entry::File { mode: 0o644 };
+            share.entries.insert(path.clone(), entry);
+            share.xattrs.insert(path.clone(), Xattrs::new());
+            share.paths.insert(path, node);
+        }
+
+        let removal = compared(|| {
+            share.remove(a, b"b\0", true).unwrap();
+        });
+        let rename = compared(|| {
+            let body = [&a.to_le_bytes()[..], b"from\0to\0"].concat();
+            share.rename(a, &body, false).unwrap();
+        });
+
+        let changed = share.entries.iter().filter(|(path, _)| path[0] == b'a');
+        let dir = Entry::Dir {
+            mode: 0o755,
+            opaque: false,
+        };
+        let expected: [(&[u8], _); 5] = [
+            (b"a", &dir),
+            (b"a/b", &Entry::Deleted),
+            (b"a/from", &Entry::Deleted),
+            (b"a/to", &dir),
+            (b"a/to/kept", &dir),
+        ];
+        let changed: Vec<_> = changed.map(|(path, entry)| (&path[..], entry)).collect();
+        assert_eq!(changed, expected);
+        assert_eq!(share.entries.len(), 100_005);
+        assert_eq!(share.xattrs.len(), 100_000);
+        assert_eq!(share.paths.len(), 100_004);
+        assert!(removal <= 36, "the removal compared {removal} paths");
+        assert!(rename <= 36, "the rename compared {rename} paths");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_paths_under_one_are_those_beneath_it() {
+        let paths = [
+            &b""[..],
+            b"a",
+            b"a!",
+            b"a-b",
+            b"a.b",
+            b"a/b",
+            b"a/b-c",
+            b"a/b/c",
+            b"a/b0",
+            b"a0",
+            b"a0/b",
+            b"ab",
+            b"ab/c",
+            b"a\xff",
+        ];
+        let map: BTreeMap<_, _> = paths.iter().map(|path| (path.to_vec(), ())).collect();
+        for path in paths.into_iter().chain([&b"b"[..], b"a/"]) {
+            let found: Vec<_> = under(&map, path).map(|(key, ())| key).collect();
+            let all: Vec<_> = map.keys().filter(|key| beneath(key, path)).collect();
+            assert_eq!(found, all, "beneath {:?}", String::from_utf8_lossy(path));
+        }
+    }
+
+    #[test]
+    fn a_delete_record_compares_only_the_paths_beneath_its_own() {
+        let file = || Entry::File { mode: 0o644 };
+        let mut kept = Kept::default();
+        for path in outside().chain([b"a".to_vec(), b"a/b".to_vec(), b"a-b".to_vec()]) {
+            kept.xattrs.insert(path.clone(), Xattrs::new());
+            kept.entries.insert(path, file());
+        }
+        let read = compared(|| {
+            let deleted = kept.read_line(b"DELETE \"a\"", &|_| true);
+            assert_eq!(deleted, Some(Some(b"a".to_vec())));
+        });
+        assert_eq!(kept.entries.get(&b"a"[..]), Some(&Entry::Deleted));
+        assert_eq!(kept.entries.get(&b"a-b"[..]), Some(&file()));
+        assert_eq!(kept.entries.len(), 100_002);
+        assert_eq!(kept.xattrs.len(), 100_001);
+        assert!(read <= 36, "the record compared {read} paths");
+    }
 
     #[test]
     fn a_path_s_parents_run_from_the_root_down() {

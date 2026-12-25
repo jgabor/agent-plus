@@ -3792,7 +3792,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
 #[test]
 fn only_the_desktop_tier_keeps_the_display_variables() {
     let scratch = Scratch::new("display-reserved");
-    common::seed_os_layers(&scratch.home.join(".local/share/ap"));
+    common::seed_os_layers(&scratch.store());
     // An Agentfile with no `OS` is in the `desktop` tier.
     for (at, (os, line, key)) in [
         ("OS desktop", "ENV WAYLAND_DISPLAY x", "WAYLAND_DISPLAY"),

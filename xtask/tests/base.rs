@@ -286,21 +286,32 @@ fn without_origin_main_nothing_is_compared() {
     );
 }
 
+/// Only the comparison's own call fails, because the gate runs git before it
+/// too, and would stop there if every call failed.
 #[test]
-fn a_git_that_cannot_run_is_a_problem() {
+fn a_git_failure_in_the_comparison_is_a_problem() {
     let repo = Repo::new("broken-git", CHECK_ONE, &[]);
     repo.write("crates/demo/src/lib.rs", NO_CHECK);
     repo.commit();
-    let output = repo
-        .gate_command()
-        .env("GIT_CONFIG_COUNT", "invalid")
-        .output()
-        .unwrap();
+    let call = "rev-parse --verify --quiet refs/remotes/origin/main^{commit}";
+    // The wrapper's directory is the first on `PATH`, so the rest has the real
+    // git.
+    let wrapper = format!(
+        r#"#!/bin/sh
+case "$*" in
+  *'{call}') echo "fatal: broken" >&2; exit 128 ;;
+esac
+PATH="${{PATH#*:}}"
+exec git "$@"
+"#
+    );
+    common::write_tool(&repo.bin.join("git"), &wrapper);
+    let output = repo.gate();
     assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    let stderr = stderr(&output);
     assert!(
-        !stdout(&output).contains("skip base"),
-        "{}",
-        stdout(&output)
+        stderr.contains(&format!("`git {call}` failed: fatal: broken")),
+        "{stderr}"
     );
 }
 

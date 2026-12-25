@@ -23,7 +23,7 @@ use crate::{Host, Received, Run, Start, Started, lock, next, outcome_line};
 use acp::{Answer, Content, Error, Id, Message, Method, Notification, Outcome, Request};
 use acp::{OptionKind, PermissionOption, RequestPermission, SessionUpdate, StopReason};
 use agentfile::Policy;
-use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest};
+use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest, frames};
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::mpsc::Receiver;
@@ -650,16 +650,6 @@ impl<R: Run + 'static> Chain<R> {
             .filter(|run| run.caller == *from)
             .ok_or_else(|| format!("run {name} isn't one that this agent started"))
     }
-}
-
-/// The frames of `messages`, in order.
-fn frames(messages: &[ToGuest]) -> Vec<u8> {
-    let mut frames = Vec::new();
-    for message in messages {
-        // Each one is checked before it is made, so it writes.
-        let _ = message.write(&mut frames);
-    }
-    frames
 }
 
 /// The frames of a turn of the run `name`, which ended with `stop`, or goes

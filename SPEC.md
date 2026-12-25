@@ -3480,8 +3480,9 @@ those can run commands.
   - As in an `rw` share, a name matches `.git` or one of those entries
     without its trailing dots, and without the code points that macOS
     filesystems ignore. The names of the directories above one of those
-    entries match the same way, so what the agent made in `x` and in `X.`
-    counts as in one directory.
+    entries match the same way, and however their accented letters are
+    encoded, so what the agent made in `x` and in `X.` counts as in one
+    directory.
   - Symlinks are never followed. A symlink is applied only if its target
     stays inside the share. Special files are never applied.
   - Git-ignored files are neither shown nor applied. `ap diff` and

@@ -2,11 +2,14 @@
 //! also holds how the names git finds a repository by match, for the server
 //! and for `ap apply`.
 
+use caseless::Caseless;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::decompose_canonical;
 
 /// What a share allows. A copy-on-write share keeps the agent's changes
 /// in a directory of its own, `P`. A share of kept state shows only what
@@ -392,16 +395,12 @@ pub fn bare(mut holds: impl FnMut(&CStr) -> bool) -> bool {
     holds(c"HEAD") && (holds(c"commondir") || holds(c"objects") && holds(c"refs"))
 }
 
-/// Appends `name` as a case-insensitive filesystem compares it: Unicode
-/// lowercase, the characters that fold to ASCII letters or sequences of
-/// them, and without Unicode `Default_Ignorable_Code_Point`s that HFS+,
-/// APFS, and Linux casefold ignore.
-fn fold_str(name: &str, out: &mut Vec<u8>) {
-    let mut utf8 = [0; 4];
-    for c in name.chars() {
-        match c {
-            // Unicode `Default_Ignorable_Code_Point` ranges.
-            '\u{00ad}'
+/// Whether HFS+, APFS, and Linux casefold ignore `c`, as they do Unicode's
+/// `Default_Ignorable_Code_Point`s.
+fn ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
             | '\u{034f}'
             | '\u{061c}'
             | '\u{115f}'..='\u{1160}'
@@ -417,25 +416,28 @@ fn fold_str(name: &str, out: &mut Vec<u8>) {
             | '\u{fff0}'..='\u{fff8}'
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}' => {}
-            // The Kelvin sign, the long s, sharp s, and final sigma.
-            '\u{212a}' => out.push(b'k'),
-            '\u{017f}' => out.push(b's'),
-            '\u{00df}' | '\u{1e9e}' => out.extend_from_slice(b"ss"),
-            '\u{03c2}' => out.extend_from_slice("\u{03c3}".as_bytes()),
-            // Ligatures that fold to more than one letter.
-            '\u{fb00}' => out.extend_from_slice(b"ff"),
-            '\u{fb01}' => out.extend_from_slice(b"fi"),
-            '\u{fb02}' => out.extend_from_slice(b"fl"),
-            '\u{fb03}' => out.extend_from_slice(b"ffi"),
-            '\u{fb04}' => out.extend_from_slice(b"ffl"),
-            '\u{fb05}' | '\u{fb06}' => out.extend_from_slice(b"st"),
-            c => {
-                for lower in c.to_lowercase() {
-                    out.extend_from_slice(lower.encode_utf8(&mut utf8).as_bytes());
-                }
-            }
-        }
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// Appends `name` as a case-insensitive filesystem compares it: without the
+/// code points it ignores, decomposed, case folded in full, and its marks in
+/// canonical order. The order comes last, as in Linux, because U+0345 is a
+/// mark that folds to a letter, and no mark moves past a letter. APFS moves
+/// it as a mark all the same, so there, two names with it can be one that
+/// this tells apart.
+fn fold_str(name: &str, out: &mut Vec<u8>) {
+    if name.is_ascii() {
+        out.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));
+        return;
+    }
+    let mut letters = String::with_capacity(name.len());
+    for c in name.chars().filter(|&c| !ignorable(c)) {
+        decompose_canonical(c, |c| letters.push(c));
+    }
+    let mut utf8 = [0; 4];
+    for c in letters.chars().default_case_fold().nfd() {
+        out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
     }
 }
 
@@ -469,8 +471,7 @@ pub(crate) fn fold(name: &[u8]) -> Option<String> {
 
 /// A directory's `path` beneath a share's root, to compare it with another:
 /// each name folded, without trailing dots, and followed by `/`, so that
-/// only the root is empty, and not a name that is all dots. It doesn't
-/// normalize Unicode, so a filesystem can match two paths this tells apart.
+/// only the root is empty, and not a name that is all dots.
 pub fn fold_dir(path: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(path.len() + 1);
     for name in path.split(|&byte| byte == b'/').filter(|n| !n.is_empty()) {
@@ -492,6 +493,8 @@ mod tests {
             (b"Lib./X", b"lib/x/"),
             ("li\u{200c}b/X.\u{200c}".as_bytes(), b"lib/x/"),
             (b"\xffX/A.b.", b"\xffx/a.b/"),
+            ("Caf\u{e9}".as_bytes(), "cafe\u{301}/".as_bytes()),
+            ("\u{b5}/\u{149}".as_bytes(), "\u{3bc}/\u{2bc}n/".as_bytes()),
         ] {
             assert_eq!(fold_dir(path), folded, "{path:?}");
         }

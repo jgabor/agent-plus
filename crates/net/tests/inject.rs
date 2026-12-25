@@ -89,21 +89,34 @@ fn a_head_whose_host_names_another_host_passes_unchanged() {
 // spec(SECRET): A value that holds a line break replaces the placeholder only in `Basic` credentials, where it is encoded, so the proxy never puts a line break in a header.
 #[test]
 fn a_value_with_a_line_break_is_never_put_in_a_header() {
-    let p = placeholder();
-    let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nx-api-key: {p}\r\n\r\n");
-    let both = b"one\r\nX-Injected: two";
     // A server can end a line at either byte alone.
-    for value in [&both[..], b"one\nX-Injected: two", b"one\rX-Injected: two"] {
-        assert_eq!(injecting(&head, value).0, head);
+    for value in ["one\r\nX-Injected: two", "one\nX: two", "one\rX: two"] {
+        goes_only_in_basic_credentials(value);
     }
-    // In `Basic` credentials, which are encoded, it is.
+}
+
+// spec(SECRET): A value that holds a NUL byte is treated as one that holds a line break is.
+#[test]
+fn a_value_with_a_nul_byte_is_never_put_in_a_header() {
+    goes_only_in_basic_credentials("one\0two");
+}
+
+/// Checks that `value` goes in no header as it is, but does go in `Basic`
+/// credentials, which are encoded.
+#[track_caller]
+fn goes_only_in_basic_credentials(value: &str) {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    let sent = STANDARD.encode(format!("git:{p}"));
-    let basic = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {sent}\r\n\r\n");
-    let real = STANDARD.encode("git:one\r\nX-Injected: two");
-    let expected = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {real}\r\n\r\n");
-    assert_eq!(injecting(&basic, both).0, expected);
+    let p = placeholder();
+    for header in ["x-api-key:", "Authorization: Bearer"] {
+        let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n{header} {p}\r\n\r\n");
+        assert_eq!(injecting(&head, value.as_bytes()).0, head);
+    }
+    let basic = |key: &str| {
+        let credentials = STANDARD.encode(format!("git:{key}"));
+        format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {credentials}\r\n\r\n")
+    };
+    assert_eq!(injecting(&basic(p), value.as_bytes()).0, basic(value));
 }
 
 #[test]

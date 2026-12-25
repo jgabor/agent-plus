@@ -1754,7 +1754,7 @@ fn prepare_replay(config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
         replay::snapshot_with_stop(
             replay_command(&config, &context),
             &options,
-            replay::TIMEOUT,
+            replay::limit(&context.env),
             || context.relays.was_stopped(),
         )
     } else {
@@ -1791,7 +1791,7 @@ fn emit_replay(
         replay_command(&replay_run.config, &replay_run.context),
         &options,
         snapshot,
-        replay::TIMEOUT,
+        replay::limit(&replay_run.context.env),
         || relays.is_some_and(Relays::was_stopped),
         |message| match ToHost::Acp(message).write(channel) {
             Ok(()) => true,

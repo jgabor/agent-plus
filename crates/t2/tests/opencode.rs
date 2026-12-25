@@ -24,7 +24,7 @@ use common::{
     Interactive, MAX_VMS, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds, extensions,
     forget_requests, listed, next_run, padded_system, peak_kib, pin, plain_text, plugin,
     proc_stat_in_group, prompt_end_turn, prompt_params, reaching, rendered, requests,
-    start_recording_session, start_upstream, wait_for_exit,
+    start_recording_session, start_upstream, wait_for_exit, whole_replay,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2399,7 +2399,8 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
         &format!(
             "ADD ./reach.js ~/.opencode/plugins/reach.js\nMODEL {model}\nMODE full\n\
              SHARE ./work rw\nWORKDIR ~/work\n\
-             AUTH login\nPERSIST sessions\n"
+             AUTH login\nPERSIST sessions\n{}",
+            whole_replay()
         ),
     );
     let mut seen = Vec::new();
@@ -2473,7 +2474,8 @@ fn a_subagent_s_turns_stay_out_of_opencode_s_transcript() {
     fs::create_dir_all(&work).unwrap();
     // With no `MODEL`, OpenCode's free models stay on.
     let lines = "MODE full\nSHARE ./work rw\nWORKDIR ~/work\n";
-    build_with_provider(&scratch, port, "anthropic", lines);
+    let lines = format!("{lines}{}", whole_replay());
+    build_with_provider(&scratch, port, "anthropic", &lines);
     let helps = calls(&[("shell", &[("command", "echo helped > helped.txt")])]);
     let input = [
         ("agent", "general"),
@@ -2502,7 +2504,8 @@ fn an_interactive_opencode_run_has_a_transcript_once_it_exits() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let model = "anthropic/fake";
-    build_with_provider(&scratch, port, "anthropic", &format!("MODEL {model}\n"));
+    let lines = format!("MODEL {model}\n{}", whole_replay());
+    build_with_provider(&scratch, port, "anthropic", &lines);
     let prompt = "thinking: Hello.";
     let mut command = reaching(scratch.run("opencode"), &upstream);
     command.args(["-i", "-p", prompt]);

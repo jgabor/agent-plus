@@ -37,6 +37,23 @@ use std::time::{Duration, Instant};
 /// below the host's 10-second `ap stop` grace window.
 pub const TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The variable of a run's environment that gives each of its replay passes
+/// this many seconds in place of [`TIMEOUT`], as [`limit`] says.
+pub const TEST_SECONDS: &str = "AP_TEST_REPLAY_SECONDS";
+
+/// How long each replay pass of a run with `env` may take, which is
+/// [`TIMEOUT`]. On a busy machine, a harness's ACP server can take longer than
+/// that to start, so a debug build of `ap`, which only tests run, reads
+/// [`TEST_SECONDS`] too. A release build ignores it.
+pub fn limit(env: &[(Vec<u8>, Vec<u8>)]) -> Duration {
+    if !cfg!(debug_assertions) {
+        return TIMEOUT;
+    }
+    (env.iter().find(|(key, _)| key == TEST_SECONDS.as_bytes()))
+        .and_then(|(_, seconds)| str::from_utf8(seconds).ok()?.parse().ok())
+        .map_or(TIMEOUT, Duration::from_secs)
+}
+
 /// Maximum `poll` slice inside a replay loop so a stop signal aborts the
 /// replay promptly.
 const STOP_POLL: Duration = Duration::from_millis(50);

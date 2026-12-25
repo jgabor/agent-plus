@@ -3961,7 +3961,9 @@ name resolves to as one of them.
   them in the order your host's resolver gives, but with IPv6 and IPv4
   addresses in turn. It starts on the next address 250 milliseconds after it
   started on the last one, or as soon as that one fails, and the earlier ones
-  can still answer.
+  can still answer. When a name has more than 16 addresses, the proxy uses
+  only the first 16, but with the first 8 of each family among them, or all
+  that a family with fewer has.
 - **UDP** follows the same rules, with names attributed through the
   resolver. QUIC to a host that needs decrypting is blocked, so clients
   fall back to TCP. UDP port 443 is denied to a host the proxy decrypts.

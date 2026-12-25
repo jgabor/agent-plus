@@ -1466,20 +1466,33 @@ it blocks is already planned. It still takes a worker slot. When choosing
 milestone work, the planner also leaves out any gap already covered by an open
 standalone `auto:*` issue (one with no parent, no sub-issues, and no
 `Milestone:` line, such as an adopted blocker) so it doesn't file a duplicate.
-An issue that someone else filed waits for the owner.
+A blocker that someone else filed waits for the owner.
 
 The planner works on one milestone at a time: the first on the roadmap with a
-step that doesn't pass, which `cargo xtask gaps` names. `gaps` runs no step
-marked `spend`, nor one that needs such a step, so for each of those it skips,
-it reads the open issue titled `Roadmap details`, which the nightly job last
-wrote. The step passes when that issue ticks it under the same id and name.
-Otherwise it keeps its milestone current. `cargo xtask gaps --json` includes
-`"spend": true` on each step that spends money or needs one that does, and
-`"spend": false` on every other step, so a paid step skipped for nightly stays
-distinct from a free step skipped for a failing prerequisite. The milestone's
-parent is the open issue that the owner has labeled, and whose body names that
-milestone in a `Milestone:` line. A parent whose milestone passes is never
-chosen, so leaving it open holds nothing up.
+step that doesn't pass. It first takes that milestone from the table in the
+[roadmap](#roadmap), as the nightly job last wrote it, so that a run that would
+file nothing runs no scan. A run stops there when every milestone is done, the
+worker slots are full, `next` names no issue because of handed-over PRs, or
+that milestone has no open, labeled parent below its limit. Otherwise it scans
+with `cargo xtask gaps`, unless the wait cache described below still matches. If
+an earlier scan still holds `target/tests.lock` in its checkout, the run stops
+instead. The milestone that the scan names decides where the planner files, so
+it makes these checks again for that one first.
+
+`gaps` runs no step marked `spend`, nor one that needs such a step, so for each
+of those it skips, it reads the open issue titled `Roadmap details`, which the
+nightly job last wrote. The step passes when that issue ticks it under the same
+id and name. Otherwise it keeps its milestone current. `cargo xtask gaps --json`
+includes `"spend": true` on each step that spends money or needs one that does,
+and `"spend": false` on every other step, so a paid step skipped for nightly
+stays distinct from a free step skipped for a failing prerequisite. The
+milestone's parent is the open issue that the owner has labeled, and whose body
+names that milestone in a `Milestone:` line.
+
+The planner never files under a parent whose milestone passes in the scan. But
+a milestone that passed since the nightly job ran can hold up the next one until
+that job runs again. The roadmap still names it, so a run stops without a scan
+when that milestone's parent is at the limit, or is no longer open.
 
 When a remaining step of the current milestone has `"spend": true` and
 `"state": "skip"`, the planner checks its `script` path in

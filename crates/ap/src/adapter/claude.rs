@@ -30,10 +30,11 @@ use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
+use guest::session::SERVERS_WITHIN;
 
 use super::{
-    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, SessionLock, SessionResume,
-    SystemLimit, Taking, json_member as member, version,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
+    SessionResume, SystemLimit, Taking, json_member as member, version,
 };
 use crate::lock::Locked;
 
@@ -142,6 +143,13 @@ pub const SET: &[&str] = &[
     "DISABLE_AUTOUPDATER",
     CONFIG_DIR_VARIABLE,
 ];
+
+/// How many milliseconds the first prompt waits for each MCP server to start.
+/// Without it, a headless Claude Code 2.1.323 and a session wait 30 seconds
+/// for every server when the file that `--mcp-config` names has one. When it
+/// has none, a headless run waits 2 seconds, and so does a session, or not at
+/// all with tool search. It isn't in [`SET`], so an `ENV` key can set it.
+pub const SERVERS_WAIT: &str = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
 
 /// The variables Claude Code reads for sign-in. Claude Code 2.1.325 picks its
 /// credential from these, in the code that names each source, and reads the
@@ -630,10 +638,24 @@ pub(super) fn resume_arguments(id: &str) -> Vec<String> {
     vec!["--resume".to_owned(), id.to_owned()]
 }
 
-/// Claude Code needs no extra per-run files beyond [`super::run_files`], and
-/// leaves its prompt to the guest.
-pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
-    Ok(PreparedRun::with_prompt(prompt))
+/// Has the first prompt of a headless run or a session wait
+/// [`SERVERS_WITHIN`] for the MCP servers, with [`SERVERS_WAIT`], unless
+/// Claude Code waits longer by itself, for a server in [`MCP_CONFIG`], or the
+/// run has the variable already. Claude Code needs no extra per-run files
+/// beyond [`super::run_files`], and leaves its prompt to the guest.
+pub(super) fn prepare_run(
+    context: &RunContext<'_>,
+    prompt: Option<Vec<u8>>,
+) -> Result<PreparedRun, String> {
+    let mut prepared = PreparedRun::with_prompt(prompt);
+    if context.taking != Taking::Interactive
+        && !context.env.contains_key(SERVERS_WAIT.as_bytes())
+        && (context.configured)(MCP_CONFIG)?.is_none_or(|servers| servers == mcp(&[]))
+    {
+        let wait = SERVERS_WITHIN.as_millis().to_string();
+        prepared.env.push((SERVERS_WAIT.to_owned(), wait));
+    }
+    Ok(prepared)
 }
 
 /// The arguments after `claude` for a run at `version`, up to the prompt.

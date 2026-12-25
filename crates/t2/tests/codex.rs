@@ -1571,14 +1571,22 @@ fn build_late(scratch: &Scratch, upstream: &Path, proxy: SocketAddr) {
     build_with_key(scratch, upstream, proxy, lines);
 }
 
+/// What the fake upstream in `upstream` kept of each request to the model that
+/// holds no tool's output yet, which is a turn's first. Fails if there is none.
+fn first_requests(upstream: &Path) -> String {
+    let first: String = (requests(upstream).into_iter())
+        .filter(|text| text.contains("/responses") && !text.contains("_call_output\""))
+        .collect();
+    assert!(!first.is_empty(), "no request to the model");
+    first
+}
+
 /// Checks that the first request to the model, which had its answer `waited`
 /// after a time before Codex started, names the late server of
 /// [`build_late`], and not the one that held it for the whole limit. Codex
 /// names a server there, and not each of its tools.
 fn saw_late_server(upstream: &Path, waited: Duration) {
-    let first: String = (requests(upstream).into_iter())
-        .filter(|text| text.contains("/responses") && !text.contains("_call_output\""))
-        .collect();
+    let first = first_requests(upstream);
     assert!(first.contains("mcp__notes"), "{first}");
     assert!(!first.contains("mcp__stuck"), "{first}");
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
@@ -1606,6 +1614,7 @@ fn a_headless_codex_run_s_first_prompt_waits_for_mcp_servers_to_start() {
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under Codex): From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the adapter sets `mcp_optional_startup_grace_ms` to `15000` in `/etc/codex/config.toml` in a headless run and in a session.
+// spec(MCP under Codex): Codex reads that file first, so a value in a project's `.codex/config.toml` wins.
 #[test]
 fn a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start() {
     let scratch = Scratch::new("codex-session-late");
@@ -1621,6 +1630,17 @@ fn a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start() {
     let session = client.new_session("codex", &project);
     prompt_end_turn(&mut client, &session, "Run the tool.");
     saw_late_server(&upstream, opened.elapsed());
+
+    // A project's own value, which is less than the server needs, wins.
+    let hurried = scratch.root.join("hurried");
+    fs::create_dir_all(hurried.join(".codex")).unwrap();
+    let own = "mcp_optional_startup_grace_ms = 1000\n";
+    fs::write(hurried.join(".codex/config.toml"), own).unwrap();
+    forget_requests(&upstream);
+    let session = client.new_session("codex", &hurried);
+    prompt_end_turn(&mut client, &session, "Run the tool.");
+    let first = first_requests(&upstream);
+    assert!(!first.contains("mcp__notes"), "{first}");
     client.hang_up();
 }
 

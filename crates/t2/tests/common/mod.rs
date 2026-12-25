@@ -815,22 +815,6 @@ pub fn forget_requests(upstream: &Path) {
     }
 }
 
-/// The names of the tools in the one request to the fake model in `upstream`
-/// that offers any, which is a turn's, and not a session's title's.
-pub fn offered(upstream: &Path) -> Vec<String> {
-    let requests = requests(upstream);
-    let mut offers = requests.iter().filter_map(|request| {
-        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
-        let tools = body.get("tools")?.as_array()?;
-        let names = tools.iter().filter_map(|tool| at(tool, &["name"]));
-        (!tools.is_empty()).then(|| names.collect())
-    });
-    let (Some(tools), None) = (offers.next(), offers.next()) else {
-        panic!("not one request with tools: {requests:?}");
-    };
-    tools
-}
-
 /// Strips ANSI escape sequences from `screen`, replacing control sequences
 /// with spaces so table columns stay readable.
 pub fn plain_text(screen: &str) -> String {

@@ -22,9 +22,9 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, LATE, MAX_VMS, NEVER, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds,
-    extensions, forget_requests, late, late_servers, listed, next_run, offered, padded_system,
-    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
-    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
+    extensions, forget_requests, late, late_servers, listed, next_run, padded_system, peak_kib,
+    pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params, reaching,
+    rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -3205,6 +3205,21 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
     }
 
     client.hang_up();
+}
+
+/// The names of the tools in the one request to the fake model in `upstream`
+/// that offers any, which is a turn's, and not a session's title's.
+fn offered(upstream: &Path) -> Vec<String> {
+    let requests = requests(upstream);
+    let mut offers = requests.iter().filter_map(|request| {
+        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
+        let tools = body.get("tools")?.as_array()?;
+        (!tools.is_empty()).then(|| tools.iter().map(|tool| field(tool, "name")).collect())
+    });
+    let (Some(tools), None) = (offers.next(), offers.next()) else {
+        panic!("not one request with tools: {requests:?}");
+    };
+    tools
 }
 
 /// Builds the agent `opencode`, with `lines`, and the servers `notes`, which

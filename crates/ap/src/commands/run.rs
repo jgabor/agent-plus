@@ -2992,6 +2992,9 @@ fn start_image(
         configured: &configured,
     };
     let prepared = ap::adapter::prepare_run(&run_context, prompt).map_err(fail)?;
+    for (key, value) in prepared.env {
+        env.insert(key.into_bytes(), value.into_bytes());
+    }
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
     let mut mounts: Vec<Mount> = (shares.iter().zip(&roots))

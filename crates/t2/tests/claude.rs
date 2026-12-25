@@ -32,7 +32,7 @@ mod common;
 use common::{
     Interactive, LATE, LATER, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED,
     NEVER, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
-    next_run, offered, padded_system, pin, plugin, reaching, rendered, requests, run_with_upstream,
+    next_run, padded_system, pin, plugin, reaching, rendered, requests, run_with_upstream,
     start_proxy_upstream, start_upstream,
 };
 
@@ -907,12 +907,13 @@ fn headless(scratch: &Scratch, upstream: &Path) {
 
 /// Checks that the first prompt, which had its answer `waited` after a time
 /// before Claude Code started, saw the late server of [`build_late`], and not
-/// the one that held it for the whole limit.
+/// the one that held it for the whole limit. A request names a tool only once
+/// its server has started, in its text when Claude Code defers the tool. It
+/// names a server that is still starting as `plugin:tools:stuck`.
 fn saw_late_server(upstream: &Path, waited: Duration) {
-    let tools = offered(upstream);
-    let has = |name: &str| tools.iter().any(|tool| tool == name);
-    assert!(has("mcp__plugin_tools_notes__note"), "{tools:?}");
-    assert!(!has("mcp__plugin_tools_stuck__note"), "{tools:?}");
+    let asked = requests(upstream).concat();
+    assert!(asked.contains("mcp__plugin_tools_notes__note"), "{asked}");
+    assert!(!asked.contains("mcp__plugin_tools_stuck__note"), "{asked}");
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
 }
 
@@ -967,9 +968,9 @@ fn claude_code_waits_longer_with_a_server_from_mcp() {
     );
     let (upstream, _started) = build_with_key(&scratch, &lines.concat());
     headless(&scratch, &upstream);
-    let tools = offered(&upstream);
-    for name in ["mcp__notes__note", "mcp__plugin_tools_jot__note"] {
-        assert!(tools.iter().any(|tool| tool == name), "{name}: {tools:?}");
+    let asked = requests(&upstream).concat();
+    for tool in ["mcp__notes__note", "mcp__plugin_tools_jot__note"] {
+        assert!(asked.contains(tool), "{tool}: {asked}");
     }
 }
 

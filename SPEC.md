@@ -4867,8 +4867,7 @@ the Codex version it locks again.
 - From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the
   adapter sets `mcp_optional_startup_grace_ms` to `15000` in
   `/etc/codex/config.toml` in a headless run and in a session. Codex reads that
-  file first, so a value in `~/.codex/config.toml` or in a project's
-  `.codex/config.toml` wins.
+  file first, so a value in a project's `.codex/config.toml` wins.
 
 #### WORKDIR under Codex
 

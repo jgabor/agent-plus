@@ -65,6 +65,7 @@ pub fn guest_env(
     let harness_env = match harness {
         Harness::Claude => {
             vars.push("DISABLE_AUTOUPDATER".to_owned());
+            vars.push(claude::SERVERS_WAIT.to_owned());
             claude::environment(
                 numeric_version.unwrap_or(""),
                 numeric_version.and(settings.effort),
@@ -1231,11 +1232,13 @@ pub struct RunContext<'a> {
     pub configured: Configured<'a>,
 }
 
-/// Per-run files and prompt state prepared by [`prepare_run`].
+/// Per-run files, variables, and prompt state prepared by [`prepare_run`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedRun {
     /// Extra files to write in the guest root, by guest path.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Variables to add to the run's.
+    pub env: Vec<(String, String)>,
     /// The prompt left for the guest to deliver, or `Some(Vec::new())` when
     /// the adapter took it over.
     pub prompt: Option<Vec<u8>>,
@@ -1244,26 +1247,27 @@ pub struct PreparedRun {
 }
 
 impl PreparedRun {
-    /// A run whose harness needs no extra files and leaves `prompt` to the
-    /// guest.
+    /// A run whose harness needs no extra files or variables, and leaves
+    /// `prompt` to the guest.
     pub(super) fn with_prompt(prompt: Option<Vec<u8>>) -> Self {
         Self {
             files: Vec::new(),
+            env: Vec::new(),
             prompt,
             adapter_prompt: None,
         }
     }
 }
 
-/// Prepares per-run configuration files and initial prompt delivery for
-/// `context`'s harness.
+/// Prepares per-run configuration files, variables, and initial prompt
+/// delivery for `context`'s harness.
 pub fn prepare_run(
     context: &RunContext<'_>,
     prompt: Option<Vec<u8>>,
 ) -> Result<PreparedRun, String> {
     match context.settings.agent.harness {
-        Harness::Claude => claude::prepare_run(prompt),
-        Harness::Codex => codex::prepare_run(prompt),
+        Harness::Claude => claude::prepare_run(context, prompt),
+        Harness::Codex => codex::prepare_run(context, prompt),
         Harness::Antigravity => antigravity::prepare_run(context, prompt),
         Harness::OpenCode => opencode::prepare_run(context, prompt),
     }
@@ -2369,6 +2373,7 @@ mod tests {
             }
             assert!(has(&vars, "CLAUDE_CODE_SANDBOXED"));
             assert!(has(&vars, "DISABLE_AUTOUPDATER"));
+            assert!(has(&vars, "CLAUDE_CODE_MCP_STARTUP_WAIT_MS"));
             assert!(!has(&vars, "ANTHROPIC_API_KEY"));
             assert!(!has(&vars, "CLAUDE_CONFIG_DIR"));
         }

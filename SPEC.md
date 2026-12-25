@@ -2565,6 +2565,9 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   subagent for Codex, or a hook on an event the harness never fires,
   produces a build warning that names it. `ap build --strict` makes that an
   error.
+- A plugin in the harness's own format gets the same warning for a component
+  that the harness wouldn't load or run as written, and keeps the component,
+  because `ap` installs such a plugin as it is.
 - Two components that the harness shows by the same name, from any
   combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 - A plugin's skill may share its name with one from another plugin or from

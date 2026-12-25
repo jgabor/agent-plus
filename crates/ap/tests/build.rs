@@ -9844,6 +9844,113 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     );
 }
 
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
+// spec(PLUGIN under Codex): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
+#[test]
+fn a_plugin_in_the_harness_s_own_format_gets_the_warnings_of_a_rendered_one() {
+    let line = "PLUGIN ./tools";
+    let hook = r#"{"type": "command", "command": "./stop.sh"}"#;
+    let codex_servers = r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+        "notes": {"type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/a"], "env": {"KEY": "${KEY}"}},
+        "events": {"type": "sse", "url": "https://events.example.com/sse"}}}"#;
+    let claude_hooks = format!(
+        r#"{{"hooks": {{"Stop": [{{"hooks": [{hook}]}}],
+            "Interrupt": [{{"hooks": [{hook}]}}, {{"hooks": [{hook}]}}]}}}}"#
+    );
+    let antigravity_servers = r#"{"mcpServers": {"notes": {"command": "${PLUGIN_ROOT}/serve", "env": {"KEY": "${KEY}"}}}}"#;
+    let antigravity_hooks = format!(
+        r#"{{"tidy": {{"Notification": [{hook}], "Stop": [{hook}, {{"type": "http", "url": "https://example.com"}}],
+            "PreToolUse": [{{"matcher": "run_command", "hooks": [
+                {{"command": "./check.sh", "if": "Bash(git push *)"}}]}}]}}}}"#
+    );
+    let subagent = "---\nname: self\ndescription: Works.\n---\n\nWork.\n";
+    type Write = fn(&Path, &str);
+    // The harness, its own format, where it goes, the files that the harness
+    // doesn't take as written, and why.
+    let cases: [(&str, Write, String, &[(&str, &str)], &[&str]); 3] = [
+        (
+            "codex:0.171.0",
+            agent_plugin,
+            format!("{CODEX_PLUGINS}/tools/local"),
+            &[("mcp.json", codex_servers)],
+            &[
+                "Codex expands no `${KEY}` in a plugin's MCP server, so the plugin `tools`'s MCP \
+                 server `notes` gets it as it is",
+                "Codex has no `sse` transport, and `ap` keeps the plugin `tools`'s MCP server \
+                 `events` as written",
+            ],
+        ),
+        (
+            "claude",
+            |dir, name| claude_plugin(dir, Some(name)),
+            format!("{CLAUDE_PLUGINS}/1"),
+            &[("hooks/hooks.json", &claude_hooks)],
+            &[
+                "Claude Code never fires `Interrupt`, and `ap` keeps the plugin `tools`'s hooks on \
+                 it as written",
+            ],
+        ),
+        (
+            "antigravity:1.5.30",
+            antigravity_plugin,
+            format!("{ANTIGRAVITY_PLUGINS}/tools"),
+            &[
+                ("mcp_config.json", antigravity_servers),
+                ("hooks.json", &antigravity_hooks),
+                ("agents/self.md", subagent),
+            ],
+            &[
+                "Antigravity expands no `${PLUGIN_ROOT}` where the plugin `tools`'s MCP server \
+                 `notes` has it, so the server gets it as it is",
+                "Antigravity loads no subagent with the name of one of its own, and `ap` keeps the \
+                 plugin `tools`'s subagent `self` as written",
+                "Antigravity never fires `Notification`, and `ap` keeps the plugin `tools`'s hooks \
+                 on it as written",
+                "Antigravity has no `http` hooks, and `ap` keeps the plugin `tools`'s `http` hooks \
+                 on `Stop` as written",
+                "Antigravity ignores a hook's `if`, and `ap` keeps the plugin `tools`'s \
+                 `PreToolUse` hooks with the `if` `Bash(git push *)` as written",
+            ],
+        ),
+    ];
+    for (agent, write, at, files, warnings) in cases {
+        let scratch = Scratch::new(&format!("plugin-own-warnings-{}", &agent[..5]));
+        let agentfile = format!("AGENT {agent}\nOS minimal\n{line}\nENV KEY val\n");
+        let dir = scratch.project("notes", &agentfile);
+        let tools = dir.join("tools");
+        write(&tools, "tools");
+        // With nothing that the harness doesn't take, it has no warning.
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "", "{agent}");
+
+        for (file, text) in files {
+            fs::create_dir_all(tools.join(file).parent().unwrap()).unwrap();
+            fs::write(tools.join(file), text).unwrap();
+        }
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(1), "{agent}");
+        let said: String = (warnings.iter())
+            .map(|warning| format!("Agentfile:3: {warning}\n"))
+            .collect();
+        assert_eq!(stderr(&output), said);
+
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stderr(&output),
+            said.replace("Agentfile:3: ", "Agentfile:3: warning: ")
+        );
+        // Each file is as its author wrote it.
+        let found = plugin_files(&scratch, "notes", line, &at);
+        for (file, text) in files {
+            assert_eq!(file_text(&found, file), *text, "{agent}: {file}");
+        }
+    }
+}
+
 // spec(PLUGIN under Codex): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
 #[test]
 fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {

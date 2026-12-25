@@ -209,9 +209,8 @@ pub struct Input {
     sources: [RawFd; 2],
     /// The commands beside the harness, by the id `ap run` gave each.
     execs: Mutex<BTreeMap<u32, Exec>>,
-    /// Sequences of events for the desktop's devices, not yet handed to
-    /// them.
-    events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
+    /// Events for the desktop's devices, not yet handed to them.
+    events: Mutex<Waiting>,
     keymap: Mutex<Kept>,
     /// The answers to the guest's calls of agents, by the id of each call,
     /// not yet handed to the vsock device.
@@ -227,6 +226,30 @@ struct Kept {
     index: u32,
     /// That layout, which computer use types in.
     layout: Arc<Layout>,
+}
+
+/// Sequences of events that wait for the desktop's devices, in order, each
+/// with the device that reports it as one.
+#[derive(Default)]
+struct Waiting(Vec<(Kind, Vec<InputEvent>)>);
+
+impl Waiting {
+    /// How many events the devices hold for these, with a report for each
+    /// sequence.
+    fn room_taken(&self) -> usize {
+        self.0.iter().map(|(_, events)| events.len() + 1).sum()
+    }
+
+    fn has_room(&self, events: &[InputEvent]) -> bool {
+        self.room_taken() + events.len() < MAX_QUEUED
+    }
+
+    /// Adds `events` for `device`.
+    fn push(&mut self, device: Kind, events: &[InputEvent]) {
+        if self.has_room(events) {
+            self.0.push((device, events.to_vec()));
+        }
+    }
 }
 
 /// A command beside the harness, until it ends.
@@ -251,7 +274,7 @@ impl Input {
             waker: Arc::default(),
             sources,
             execs: Mutex::new(BTreeMap::new()),
-            events: Mutex::new(Vec::new()),
+            events: Mutex::default(),
             keymap: Mutex::default(),
             answers: Mutex::default(),
         }
@@ -280,11 +303,7 @@ impl Input {
     /// a machine with no desktop.
     pub fn send_events(&self, device: Kind, events: &[InputEvent]) {
         let mut queued = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        // No device holds more than this, so more is dropped here.
-        let waiting: usize = queued.iter().map(|(_, events)| events.len() + 1).sum();
-        if events.len() < MAX_QUEUED - waiting.min(MAX_QUEUED) {
-            queued.push((device, events.to_vec()));
-        }
+        queued.push(device, events);
         drop(queued);
         self.waker.wake();
     }
@@ -1881,7 +1900,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             return;
         };
         let sent = mem::take(&mut *input.events.lock().unwrap_or_else(PoisonError::into_inner));
-        for (kind, events) in sent {
+        for (kind, events) in sent.0 {
             let device = self
                 .inputs
                 .iter_mut()
@@ -2354,6 +2373,7 @@ mod tests {
     use std::time::Instant;
     use vmm::deadline::STEP;
     use vmm::gpu::QUIET;
+    use vmm::input::{EV_SYN, SYN_REPORT};
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -3071,6 +3091,50 @@ mod tests {
             next: u16,
         ) {
             self.descriptor_at(table(queue), index, (address, len), flags, next);
+        }
+
+        /// Offers the device in `slot`, which [`Driver::start_in`] started
+        /// with `table`, a buffer of an event for each of its queue's
+        /// places, after `rounds` offers like it.
+        fn offer_events(&mut self, slot: u64, table: u32, rounds: u16) {
+            let (table, available) = (u64::from(table), u64::from(table) + 0x1000);
+            for index in 0..SIZE {
+                let buffer = table + 0x3000 + u64::from(index) * 8;
+                self.descriptor_at(table, index, (buffer, 8), WRITE, 0);
+                let at = available + 4 + u64::from(index) * 2;
+                self.memory().write(at, &index.to_le_bytes()).unwrap();
+            }
+            let published = (rounds + 1) * SIZE;
+            self.memory()
+                .write(available + 2, &published.to_le_bytes())
+                .unwrap();
+            self.set_in(slot, QUEUE_NOTIFY, 0);
+        }
+
+        /// Starts the device in `slot`, and takes each event it has, until
+        /// it has no more.
+        fn take_events(&mut self, slot: u64) -> Vec<InputEvent> {
+            // Tables of its own, because each queue's counts start at 0.
+            let table = 0x40_0000 + slot as u32 * 0x1_0000;
+            self.start_in(slot, table);
+            let mut events = Vec::new();
+            for round in 0.. {
+                self.offer_events(slot, table, round);
+                let mut used = [0; 2];
+                let at = u64::from(table) + 0x2000 + 2;
+                self.memory().read(at, &mut used).unwrap();
+                let new = u16::from_le_bytes(used) - round * SIZE;
+                for index in 0..new {
+                    let mut event = [0; InputEvent::BYTES];
+                    let buffer = u64::from(table) + 0x3000 + u64::from(index) * 8;
+                    self.memory().read(buffer, &mut event).unwrap();
+                    events.push(InputEvent::from_bytes(event));
+                }
+                if new < SIZE {
+                    break;
+                }
+            }
+            events
         }
 
         /// Writes the descriptor `index` of the queue whose table is at
@@ -3843,6 +3907,100 @@ mod tests {
         assert_eq!(*driver.pulses.borrow(), [9]);
     }
 
+    /// The slots of [`desktop`]'s keyboard and pointer.
+    const KEYBOARD: u64 = 3;
+    const POINTER: u64 = 4;
+    const KEY_A: u16 = 30;
+    const KEY_B: u16 = 48;
+    const REPORT: InputEvent = InputEvent {
+        kind: EV_SYN,
+        code: SYN_REPORT,
+        value: 0,
+    };
+
+    fn pressed(code: u16, value: i32) -> InputEvent {
+        InputEvent {
+            kind: EV_KEY,
+            code,
+            value,
+        }
+    }
+
+    fn moved(x: i32, y: i32) -> [InputEvent; 2] {
+        [(ABS_X, x), (ABS_Y, y)].map(|(code, value)| InputEvent {
+            kind: EV_ABS,
+            code,
+            value,
+        })
+    }
+
+    const TURNED: InputEvent = InputEvent {
+        kind: EV_REL,
+        code: REL_WHEEL,
+        value: 1,
+    };
+
+    /// Drags with a key held, for far more steps than any queue holds, over a
+    /// desktop that takes nothing, and then lets go of both. Once the desktop
+    /// takes events, it gets both releases, with the pointer where the drag
+    /// ended. With `full`, the devices' own queues are full by then, and
+    /// without it, nothing has emptied the host's.
+    fn lets_go(full: bool) {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, desktop(), None, Some(&input));
+        let mut send = |device, events: &[InputEvent]| {
+            input.send_events(device, events);
+            if full {
+                driver.woken();
+            }
+        };
+        send(Kind::Keyboard, &[pressed(KEY_A, 1)]);
+        if full {
+            for _ in 0..MAX_QUEUED / 4 {
+                send(Kind::Keyboard, &[pressed(KEY_B, 1)]);
+                send(Kind::Keyboard, &[pressed(KEY_B, 0)]);
+            }
+        }
+        // With these two, neither queue has room for a release after as many
+        // positions as fit.
+        send(Kind::Pointer, &[pressed(BTN_LEFT, 1)]);
+        send(Kind::Pointer, &[TURNED]);
+        let last = MAX_QUEUED as i32 - 1;
+        for step in 0..=last {
+            send(Kind::Pointer, &moved(step, step / 2));
+        }
+        send(Kind::Pointer, &[pressed(BTN_LEFT, 0)]);
+        send(Kind::Keyboard, &[pressed(KEY_A, 0)]);
+        let waiting = input.events.lock().unwrap().room_taken();
+        assert!(waiting <= MAX_QUEUED, "{waiting} places");
+
+        driver.woken();
+        let (pointer, keyboard) = (driver.take_events(POINTER), driver.take_events(KEYBOARD));
+        let [x, y] = moved(last, last / 2);
+        assert_eq!(
+            (pointer.last_chunk(), keyboard.last_chunk()),
+            (
+                Some(&[x, y, REPORT, pressed(BTN_LEFT, 0), REPORT]),
+                Some(&[pressed(KEY_A, 0), REPORT])
+            )
+        );
+        let [x, y] = moved(0, 0);
+        let start = [pressed(BTN_LEFT, 1), REPORT, TURNED, REPORT, x, y, REPORT];
+        assert_eq!(pointer.first_chunk(), Some(&start), "the drag's start");
+        assert_eq!(input.events.lock().unwrap().room_taken(), 0);
+    }
+
+    #[test]
+    fn letting_go_reaches_a_desktop_whose_events_wait_on_the_host() {
+        lets_go(false);
+    }
+
+    #[test]
+    fn letting_go_reaches_a_desktop_whose_devices_are_full() {
+        lets_go(true);
+    }
+
     #[test]
     fn without_a_network_device_its_slot_is_empty() {
         let memory = memory();
@@ -4303,26 +4461,17 @@ mod tests {
         assert_eq!(answer, (Vec::new(), false));
         assert!(!driver.was_reset(MORE_COMPUTING));
         // The keyboard's driver starts, with room for every event.
-        let (table, available, buffers): (u32, u32, u64) = (0x40_0000, 0x40_1000, 0x40_3000);
-        let size = SIZE;
+        let table = 0x40_0000;
         driver.start_in(3, table);
         let mut taken = 0;
         while driver.alarm().is_none() && taken < 64 {
-            for index in 0..size {
-                let buffer = buffers + u64::from(index) * 8;
-                driver.descriptor_at(u64::from(table), index, (buffer, 8), WRITE, 0);
-                let slot = u64::from(available) + 4 + u64::from(index) * 2;
-                memory.write(slot, &index.to_le_bytes()).unwrap();
-            }
-            taken += 1;
             // Each round comes a while after the last.
             driver
                 .hands
                 .now
                 .set(driver.now() + Duration::from_millis(1));
-            let published = (taken * size).to_le_bytes();
-            memory.write(u64::from(available) + 2, &published).unwrap();
-            driver.set_in(3, QUEUE_NOTIFY, 0);
+            driver.offer_events(3, table, taken);
+            taken += 1;
             driver.collect();
         }
         assert_eq!(driver.received(COMPUTING), [], "after {taken} rounds");

@@ -207,6 +207,9 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let origin = format!("\x1b[?6h{region}");
     // tmux still has origin mode on once the harness has left this screen.
     let left_origin = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{region}");
+    // An emoji that doesn't fit in the last column, then a wide character
+    // where it was.
+    let emoji = "\x1b[24;80H\u{2764}\u{fe0f}\x1b[23;79H中\x1b[3;3Htext";
     // What it adds to leave the alternate screen and origin mode, and where
     // the cursor is then: where the harness left it on the normal screen,
     // unless the harness turned on origin mode and is on that screen.
@@ -214,6 +217,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (title, "", "", (4, 6)),
         (&alternate, "\x1b[?6l\x1b[?1049l", "", (0, 0)),
         (region, "", "", (2, 6)),
+        (emoji, "", "", (2, 6)),
         (&origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
         (&left_origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
     ] {
@@ -223,8 +227,11 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
              \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[r\x1b8{homes}\
              \x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q"
         );
+        // `vt100` can panic on the emoji, which moves the cursor only until
+        // the next sequence puts it somewhere.
+        let modeled = format!("{drawn}{back}").replace('\u{fe0f}', "");
         let mut model = vt100::Parser::default();
-        model.process(format!("{drawn}{back}").as_bytes());
+        model.process(modeled.as_bytes());
         assert_eq!(model.screen().cursor_position(), cursor, "{drawn:?}");
         for (in_terminal, added) in [(true, back.as_str()), (false, "")] {
             let (name, _record, listener) = scratch.run();

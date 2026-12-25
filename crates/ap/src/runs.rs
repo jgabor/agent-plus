@@ -2541,6 +2541,53 @@ mod tests {
         assert_eq!(attached.dump(), yours.dump(), "after {drawn:?}");
     }
 
+    /// U+FE0F can widen the character before it. In the last column, there is
+    /// no room for that, so the emoji goes on the next line.
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_an_emoji_that_did_not_fit_in_the_last_column() {
+        const EMOJI: &str = "\u{2764}\u{fe0f}";
+        // The lines that end up at `rows`, from 1, and the last one's color.
+        let shows = |before: &str, rows: [u16; 2], expected: [&str; 2]| {
+            let drawn = drawn_after(before);
+            let mut terminal = vt100::Parser::default();
+            terminal.process(drawn.as_bytes());
+            let screen = terminal.screen();
+            let lines: Vec<String> = screen.rows(0, SIZE.columns).collect();
+            let shown = rows.map(|row| lines[usize::from(row) - 1].trim());
+            assert_eq!(shown, expected, "{before:?} {drawn:?}");
+            assert_eq!(screen.cursor_position(), (rows[1] - 1, 2), "{before:?}");
+            screen.cell(rows[1] - 1, 0).unwrap().fgcolor()
+        };
+        // The last line scrolls up, and a wide character fits where the emoji
+        // was.
+        let last = format!("\x1b[24;75Hlast \x1b[31m{EMOJI}");
+        let red = vt100::Color::Idx(1);
+        assert_eq!(shows(&last, [23, 24], ["last", EMOJI]), red);
+        let written = format!("{last}\x1b7\x1b[23;79H中\x1b8");
+        assert_eq!(shows(&written, [23, 24], ["last中", EMOJI]), red);
+        // So does the last line of a scroll region, and no other one does.
+        let region = format!("\x1b[2;5r\x1b[5;75Hlast {EMOJI}");
+        shows(&region, [4, 5], ["last", EMOJI]);
+        let above = format!("\x1b[5;75Hlast {EMOJI}");
+        shows(&above, [5, 6], ["last", EMOJI]);
+        // The harness can write it in pieces, and more can follow.
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        for piece in ["\x1b[24;80H\u{2764}", "\u{fe0f}", "\x1b[23;79H中"] {
+            execs.show(false, piece.as_bytes());
+        }
+        let drawn = String::from_utf8(execs.drawn()).unwrap();
+        assert!(drawn.contains(EMOJI) && drawn.contains('中'), "{drawn:?}");
+        // One column has no room for it on any line, so it stays narrow. What
+        // U+FE0F doesn't widen keeps it.
+        execs.resize(Size { columns: 1, ..SIZE }).unwrap();
+        execs.show(false, format!("\x1b[2J\x1b[H{EMOJI}x\u{fe0f}").as_bytes());
+        let drawn = drawn_at(Size { columns: 1, ..SIZE }, &execs.drawn());
+        assert!(drawn.contains("\u{2764}x\u{fe0f}"), "{drawn:?}");
+    }
+
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
     #[cfg(target_os = "linux")]
     #[test]

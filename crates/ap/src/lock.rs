@@ -62,6 +62,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ::store::is_digest;
 use agentfile::{Agent, Harness, Os, print_argument, read_arguments};
 use extensions::json::{self, Value};
 
@@ -1310,13 +1311,6 @@ fn is_positive_integer(text: &str) -> bool {
 /// Whether `text` is a SHA-1 commit in lowercase hex, as the lock writes it.
 fn is_commit(text: &str) -> bool {
     text.len() == 40
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn is_digest(text: &str) -> bool {
-    text.len() == 64
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

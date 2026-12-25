@@ -27,6 +27,10 @@ tests = { path = "../../others/tests" }
 const MAIN: &str = "fn main() {\n    println!(\"{}\", noted::name());\n}\n";
 pub const NOTED: &str = "Copyright 2026 The noted authors. Keep this notice.\n";
 pub const TAKEN: &str = "Copyright 2020 The authors noted took a table from.\n";
+/// A protocol that `noted` makes code from, which holds its own notice.
+const PROTOCOL: &str = "<protocol name=\"drawn\">\n  <copyright>\n    \
+     Copyright 2021 A &amp; B &lt;ab@example.com&gt;\n\n    Keep it.\n  </copyright>\n  \
+     <interface name=\"drawn\"/>\n</protocol>\n";
 /// What each checkout's own license says, which stands in for Apache-2.0's.
 pub const LICENSE: &str = "The license of this checkout.\n";
 pub const MUSL: &str = "Copyright 2005 The musl authors.\n";
@@ -62,6 +66,8 @@ impl Checkout {
             ),
             ("others/noted/LICENSE-MIT", NOTED),
             ("others/noted/table/COPYING", TAKEN),
+            ("others/noted/protocols/drawn.xml", PROTOCOL),
+            ("others/noted/protocols/bare.xml", "<protocol/>\n"),
             ("others/noted/tests/data/LICENSE", "For a test's data.\n"),
             ("others/macros/Cargo.toml", &macros),
             ("others/macros/src/lib.rs", ""),

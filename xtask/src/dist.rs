@@ -174,9 +174,20 @@ fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>,
     }
     for file in files {
         let text = read(&package.directory.join(&file))?;
-        texts.push((file, text));
+        if !file.ends_with(".xml") {
+            texts.push((file, text));
+        } else if let Some(notice) = protocol_notice(&text) {
+            texts.push((file, notice));
+        }
     }
     Ok(texts)
+}
+
+/// The notice inside a Wayland protocol, which a crate generates code from.
+fn protocol_notice(xml: &str) -> Option<String> {
+    let (_, rest) = xml.split_once("<copyright>")?;
+    let (notice, _) = rest.split_once("</copyright>")?;
+    Some(plain(notice))
 }
 
 /// Whether `license`, an SPDX expression or Cargo's older form with `/`, lets
@@ -199,9 +210,9 @@ fn covers_the_crate(path: &str) -> bool {
         && is_license(path)
 }
 
-/// Adds the files under `directory` that hold a license or a notice, each by
-/// its path from the crate's root, where `within` is the directory's. No crate
-/// is built from its `tests/`.
+/// Adds the files under `directory` that hold a license or a notice, or can, as
+/// a protocol's XML does, each by its path from the crate's root, where `within`
+/// is the directory's. No crate is built from its `tests/`.
 fn find_notices(directory: &Path, within: &str, files: &mut Vec<String>) -> Result<(), Problem> {
     let problem = |e: io::Error| Problem(format!("couldn't read {}: {e}", directory.display()));
     for entry in fs::read_dir(directory).map_err(problem)? {
@@ -212,7 +223,9 @@ fn find_notices(directory: &Path, within: &str, files: &mut Vec<String>) -> Resu
             if path != "tests" {
                 find_notices(&entry.path(), &format!("{path}/"), files)?;
             }
-        } else if !path.ends_with(".rs") && (is_license(&path) || is_notice(&path)) {
+        } else if path.ends_with(".xml")
+            || !path.ends_with(".rs") && (is_license(&path) || is_notice(&path))
+        {
             files.push(path);
         }
     }
@@ -317,8 +330,8 @@ impl Notices {
     }
 }
 
-/// The text of an HTML page that Rust's own tool wrote, with no more than one
-/// blank line in a row.
+/// The text of an HTML page that Rust's own tool wrote, or of an XML element,
+/// with no more than one blank line in a row.
 fn plain(html: &str) -> String {
     let mut text = String::new();
     let mut rest = html;
@@ -328,6 +341,9 @@ fn plain(html: &str) -> String {
     }
     text += rest;
     for (entity, character) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&#38;"),
         ("&#60;", "<"),
         ("&#62;", ">"),
         ("&#34;", "\""),
@@ -433,7 +449,10 @@ fn pack(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notices, covers_the_crate, fill, is_tag_of, offers_ours, plain};
+    use super::{
+        LINUX, Notices, covers_the_crate, crates_in_ap, fill, is_tag_of, offers_ours, plain,
+    };
+    use crate::workspace;
 
     #[test]
     fn a_tag_is_its_versions_or_a_candidates() {
@@ -523,12 +542,45 @@ mod tests {
     }
 
     #[test]
+    fn the_keymap_the_keysyms_and_the_protocols_in_ap_have_their_notices() {
+        let crates = crates_in_ap(&workspace::root().unwrap(), LINUX).unwrap();
+        let mut notices = Notices::default();
+        let bare = notices.add_crates(&crates, "Ours.").unwrap();
+        let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
+        assert!(bare.is_empty(), "{bare:?}");
+        for (name, file, words) in [
+            ("vmm", "src/us.xkb.LICENSE", "Erdal Ronahî\n"),
+            ("vmm", "src/us.xkb.LICENSE", "2002 Stanislav Brabec "),
+            (
+                "vmm",
+                "src/keysyms.txt.LICENSE",
+                "names of Hewlett Packard\n",
+            ),
+            ("wayrs-client", "wayland.xml", "2012-2013 Collabora, Ltd.\n"),
+            (
+                "wayrs-protocols",
+                "wayland-protocols/stable/xdg-shell/xdg-shell.xml",
+                "2015-2017 Samsung Electronics Co., Ltd\n",
+            ),
+        ] {
+            let given = notices.0.iter().any(|(covered, text)| {
+                text.contains(words)
+                    && covered.iter().any(|covers| {
+                        covers.starts_with(&format!("{name} "))
+                            && covers.ends_with(&format!(" ({file})"))
+                    })
+            });
+            assert!(given, "{name} {file}");
+        }
+    }
+
+    #[test]
     fn a_page_keeps_its_text_and_its_brackets() {
         let page = "<h3>a-1</h3>\n\n\n  <p><b>By:</b> A &#60;a@example.com&#62;</p>\n\
-                    <pre>\n&#34;As is&#34;, it&#39;s &#38;#60;</pre>";
+                    <pre>\n&#34;As is&#34;, it&#39;s &#38;#60; &amp;lt; &lt;&#38;amp;&gt;</pre>";
         assert_eq!(
             plain(page),
-            "a-1\n\n  By: A <a@example.com>\n\n\"As is\", it's &#60;\n"
+            "a-1\n\n  By: A <a@example.com>\n\n\"As is\", it's &#60; &lt; <&amp;>\n"
         );
     }
 }

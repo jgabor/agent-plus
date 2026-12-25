@@ -314,10 +314,13 @@ pub const ROWS: [(u16, &str, &str); 4] = [
 ];
 /// Each XKB keysym name, and its keysym in hexadecimal after a space, a line
 /// each, in the names' byte order. They are every name in libxkbcommon
-/// 1.13.3's `xkbcommon-keysyms.h`, without `XKB_KEY_`.
+/// 1.13.3's `xkbcommon-keysyms.h`, without `XKB_KEY_`. The notices in that
+/// header are in `keysyms.txt.LICENSE`.
 const KEYSYMS: &str = include_str!("keysyms.txt");
 /// The keymap that the guest's desktop starts with, as libxkbcommon writes
-/// it: the US layout of a `pc105` keyboard in Debian 13's `xkb-data`.
+/// it: the US layout of a `pc105` keyboard in Debian 13's `xkb-data`. Its
+/// license, `us.xkb.LICENSE`, is that package's `copyright` file, and then the
+/// notice in `symbols/inet`, which the file leaves out.
 const US: &str = include_str!("us.xkb");
 /// The keysym that Shift's key gives alone.
 const SHIFT_L: u32 = 0xffe1;

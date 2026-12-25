@@ -16,6 +16,10 @@ use std::process::Output;
 mod checkout;
 mod common;
 
+/// The notice in the protocol that `noted` ships, as text.
+#[cfg(target_os = "linux")]
+const DRAWN: &str = "    Copyright 2021 A & B <ab@example.com>\n\n    Keep it.\n";
+
 /// Refused, saying `message`, before anything was built.
 #[track_caller]
 fn assert_refused(checkout: &Checkout, output: &Output, message: &str) {
@@ -126,6 +130,10 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
             "\nnoted 0.0.0 (table/COPYING)\n{}\n\n{TAKEN}",
             "-".repeat(78)
         ),
+        &format!(
+            "\nnoted 0.0.0 (protocols/drawn.xml)\n{}\n\n{DRAWN}\n=",
+            "-".repeat(78)
+        ),
         "\nLLVM's libunwind (LLVM-exception)\n",
         "Copyrights in the Rust Standard Library are retained by their contributors.",
         &format!("\nmusl-1.2.5\n{}\n\n{MUSL}", "-".repeat(78)),
@@ -133,6 +141,7 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
         assert!(notices.contains(part), "{part}");
     }
     assert!(!notices.contains("For a test's data."));
+    assert!(!notices.contains("bare.xml"), "{notices}");
 }
 
 #[test]

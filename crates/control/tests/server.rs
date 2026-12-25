@@ -6,7 +6,7 @@ mod fake;
 use acp::{AgentInfo, RunInfo};
 use agentfile::{Policy, Sign};
 use control::{Connection, Effect, NOT_FOUND, Share, Started};
-use fake::{Client, Fake, MISSING, error_code, result, said, update};
+use fake::{Client, Fake, MISSING, SLOW, error_code, result, said, update};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -711,6 +711,69 @@ fn a_connection_s_sessions_end_when_it_closes() {
     acp.hang_up();
     assert!(run.stopped());
     assert!(!runs[1].stopped());
+}
+
+/// The `session/new` with this ID, for a session of [`SLOW`].
+fn new_slow_session(id: i64) -> Json {
+    let params = json!({"cwd": "/work", "mcpServers": [], "_meta": {"ap/agent": SLOW}});
+    json!({"jsonrpc": "2.0", "id": id, "method": "session/new", "params": params})
+}
+
+// spec(Sessions): A session that is slow to start holds up nothing else on its connection.
+#[test]
+fn a_session_that_is_slow_to_start_holds_up_nothing_else_on_its_connection() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    client.send(prompt(2, &session_id, "work"));
+    let turn = run.sent(0)["id"].clone();
+    let call = json!({"toolCallId": "c1", "title": "Run tests"});
+    run.guest(question(json!("q1"), &session_id, call));
+    let asked = client.read();
+    client.send(new_slow_session(3));
+    fake.wait_asked_for_slow();
+    // The first session's run gets its answer and its cancel, and the client
+    // gets the end of its turn, all before the second session starts.
+    let chosen = json!({"outcome": {"outcome": "selected", "optionId": "yes"}});
+    client.send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": chosen}));
+    assert_eq!(
+        run.sent(1),
+        json!({"jsonrpc": "2.0", "id": "q1", "result": chosen})
+    );
+    client.notify("session/cancel", json!({"sessionId": session_id}));
+    assert_eq!(run.sent(2)["method"], "session/cancel");
+    run.guest(turn_ends(&turn, "cancelled"));
+    assert_eq!(client.read(), result(2, json!({"stopReason": "cancelled"})));
+    let listed = json!({"sessions": [{"sessionId": session_id, "cwd": "/work"}]});
+    let answer = client.request(4, "session/list", json!({}));
+    assert_eq!(answer, result(4, listed));
+    // The second session is as any other once it has started.
+    fake.let_slow_start();
+    assert_eq!(client.read(), result(3, json!({"sessionId": "slow2"})));
+    client.send(prompt(5, "slow2", "work"));
+    assert_eq!(fake.run(1).1.sent(0)["method"], "session/prompt");
+}
+
+// spec(Sessions): A session that a connection started ends when that connection closes, when `ap api` ends, or when the standard input of `ap acp` closes, so a client that dies leaves no VM running.
+#[test]
+fn a_hang_up_while_a_session_starts_stops_the_others_at_once_and_it_once_it_has_started() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    client.new_session(1, "coder", "/work");
+    let (_, first) = fake.run(0);
+    client.send(new_slow_session(2));
+    fake.wait_asked_for_slow();
+    client.stop_sending();
+    first.wait_stopped();
+    assert_eq!(fake.started(), 1, "the second session's run hasn't started");
+    fake.let_slow_start();
+    let (_, second) = fake.run(1);
+    second.wait_stopped();
+    client.wait_served();
+    // A client that still reads gets the answer to its request.
+    assert_eq!(client.read(), result(2, json!({"sessionId": "slow2"})));
+    assert_eq!(client.next(), None);
 }
 
 #[test]

@@ -1672,6 +1672,7 @@ it, and stay commands.
 - A session that a connection started ends when that connection closes, when
   `ap api` ends, or when the standard input of `ap acp` closes, so a client
   that dies leaves no VM running.
+- A session that is slow to start holds up nothing else on its connection.
 - A session also ends with `session/close`, with `ap stop`, and after the 24
   hours of [Run](#run), as any run does.
 - When the agent isn't signed in, its run ends with the harness's error, and

@@ -45,8 +45,9 @@ is `/home/agent`:
 |---|---|
 | `/home/agent` | The agent's home, and where the harness starts when nothing else says |
 | `~/git/<repo>` | A repository that `REPO` cloned |
-| `~/<path>` | Files that `ADD` copied, and directories that `SHARE` shares |
+| `~/<path>` | Files and directories that `ADD` copied or `SHARE` shares |
 | `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `/etc/opencode`, `~/.agents/skills` | The harness's configuration, which the adapter wrote |
+| `~/.claude.json` | Claude Code's first-launch state, which the adapter wrote |
 
 A **run** is one start of an agent. Each has a name of eight characters,
 such as `k3x9q2mf`, which commands like `ap logs` and `ap stop` take.

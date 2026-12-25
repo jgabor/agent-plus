@@ -690,6 +690,15 @@ pub fn next_run(scratch: &Scratch, agent: &str, seen: &mut Vec<String>) -> Strin
     run
 }
 
+/// The Agentfile line for an agent whose replayed transcript a test reads. The
+/// VMs that run beside each other can hold back the start of a harness's ACP
+/// server for longer than `ap` gives a replay, and `ap trace` would then say
+/// that the transcript leaves something out. So each replay gets as long as any
+/// `ap` command, as a guard against a hang.
+pub fn whole_replay() -> String {
+    format!("ENV {} {WITHIN}\n", guest::replay::TEST_SECONDS)
+}
+
 /// The transcript of `run`, which has one turn.
 pub struct TracedTurn {
     /// The whole transcript, as `ap trace --json` prints it.

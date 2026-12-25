@@ -5,9 +5,13 @@
 //! is read back by it. The `h2` crate is the oracle on both ends in
 //! `crates/ap/tests/decrypt.rs`.
 
+use counting_alloc::{Counting, peak};
 use net::h2::{Frame, PREFACE, Priority, Reader, Writer};
 use net::hpack::Header;
 use net::{NameCheck, Refused};
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
 
 const NAME: &str = "host.ap.internal";
 const ENABLE_PUSH: u16 = 0x2;
@@ -562,4 +566,47 @@ fn part_of_an_http2_frame_is_held_until_the_rest_comes() {
     let mut input = client(&[]);
     input.extend_from_slice(&out[..FRAME + 9]);
     assert!(fed(&input, 64).holding);
+}
+
+/// Nothing makes a guest finish a frame, so the check never keeps the whole
+/// of a long one.
+#[test]
+fn an_unfinished_http2_frame_takes_little_memory() {
+    const LONGEST: usize = (1 << 24) - 1;
+    const LIMIT: usize = 1 << 18;
+    let started = client(&[headers(1, request("/allowed"), false)]);
+    // A DATA frame, a HEADERS frame, and one of type 0xbe, which nothing
+    // defines.
+    let unfinished = [(0x0, 1u32), (0x1, 3), (0xbe, 0)].map(|(kind, stream)| {
+        let mut check = NameCheck::http2(NAME);
+        let mut out = Vec::new();
+        check.feed(&started, &mut out).unwrap();
+        let mut head = (LONGEST as u32).to_be_bytes()[1..].to_vec();
+        head.extend([kind, 0]);
+        head.extend(stream.to_be_bytes());
+        let payload = [0; FRAME];
+        let (fed, held) = peak(|| {
+            check.feed(&head, &mut out)?;
+            let mut left = LONGEST - 1;
+            while left > 0 {
+                let piece = left.min(payload.len());
+                out.clear();
+                check.feed(&payload[..piece], &mut out)?;
+                left -= piece;
+            }
+            Ok(())
+        });
+        (kind, fed, held, check)
+    });
+    let held = unfinished.each_ref().map(|(kind, _, held, _)| (*kind, *held));
+    assert!(held.iter().all(|(_, held)| *held < LIMIT), "{held:?}");
+    let [data, headers, unknown] = unfinished;
+    // No header block may be that long.
+    assert_eq!(headers.1, Err(Refused));
+    for (_, fed, _, mut check) in [data, unknown] {
+        assert_eq!(fed, Ok(()));
+        assert!(check.holding());
+        assert_eq!(check.feed(&[0], &mut Vec::new()), Ok(()));
+        assert!(!check.holding());
+    }
 }

@@ -11094,11 +11094,11 @@ mod tests {
     #[test]
     fn the_h2_frames_target_applies_acknowledged_settings() {
         // A server's SETTINGS_MAX_FRAME_SIZE of 16385, its ACK, and DATA
-        // that long.
+        // that long, which reads as two frames.
         let data = "x".repeat(16385);
         let settings = "\0\0\x06\x04\0\0\0\0\0\0\x05\0\0\x40\x01\0\0\0\x04\x01\0\0\0\0";
         let longer = format!("{settings}\0\x40\x01\0\0\0\0\0\x01{data}");
-        assert_eq!(h2_frames_input(&longer), 3);
+        assert_eq!(h2_frames_input(&longer), 4);
         // Before the ACK, the DATA is too long.
         let early =
             format!("\0\0\x06\x04\0\0\0\0\0\0\x05\0\0\x40\x01\0\x40\x01\0\0\0\0\0\x01{data}");

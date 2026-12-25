@@ -181,9 +181,166 @@ fn an_acknowledged_max_frame_size_is_the_readers_limit_4_2() {
     assert_eq!(reader.frame(), Ok(Some(Frame::Settings(vec![]))));
     reader.apply(&[(MAX_FRAME_SIZE, 1 << 15)]);
     reader.push(&frame(DATA, 0, 1, &vec![0; 1 << 15]));
-    assert!(matches!(reader.frame(), Ok(Some(Frame::Data { .. }))));
+    while reader.holding() {
+        assert!(matches!(reader.frame(), Ok(Some(Frame::Data { .. }))));
+    }
     reader.push(&frame(DATA, 0, 1, &vec![0; (1 << 15) + 1])[..9]);
     assert_eq!(reader.frame(), Err(Error::FrameSize));
+}
+
+/// A client's reader past its first SETTINGS, which takes frames of up to
+/// `max`, and header blocks of up to `list_limit`.
+fn taking(max: usize, list_limit: usize) -> Reader {
+    let mut reader = Reader::client(list_limit);
+    reader.push(&start());
+    assert_eq!(reader.frame(), Ok(Some(Frame::Settings(vec![]))));
+    reader.apply(&[(MAX_FRAME_SIZE, max as u32)]);
+    reader
+}
+
+/// The header of a frame whose payload of `length` hasn't come.
+fn head(kind: u8, stream: u32, length: usize) -> Vec<u8> {
+    frame(kind, 0, stream, &vec![0; length])[..9].to_vec()
+}
+
+/// A DATA frame longer than 16,384 bytes reads as several, which flow
+/// control counts the same. Only the last has the padding, and ends the
+/// stream.
+#[test]
+fn a_long_data_frame_reads_as_shorter_ones_as_it_comes() {
+    let piece = |data: &[u8], padding, end_stream| Frame::Data {
+        stream: 1,
+        data: data.to_vec(),
+        padding,
+        end_stream,
+    };
+    let bytes: Vec<u8> = (0..40_000).map(|at| (at % 251) as u8).collect();
+    let padded = |length: usize, padding: u8| {
+        let mut payload = vec![padding];
+        payload.extend(&bytes[..length]);
+        payload.resize(payload.len() + usize::from(padding), 0);
+        frame(DATA, PADDED | END_STREAM, 1, &payload)
+    };
+    let cases = [
+        (
+            frame(DATA, 0, 1, &bytes[..16385]),
+            vec![
+                piece(&bytes[..16384], None, false),
+                piece(&bytes[16384..16385], None, false),
+            ],
+        ),
+        (
+            padded(40_000, 9),
+            vec![
+                piece(&bytes[..16384], None, false),
+                piece(&bytes[16384..32768], None, false),
+                piece(&bytes[32768..], Some(9), true),
+            ],
+        ),
+        // The last data and the padding fill a frame, or don't fit in one.
+        (
+            padded(32_512, 255),
+            vec![
+                piece(&bytes[..16384], None, false),
+                piece(&bytes[16384..32512], Some(255), true),
+            ],
+        ),
+        (
+            padded(32_513, 255),
+            vec![
+                piece(&bytes[..16384], None, false),
+                piece(&bytes[16384..32513], None, false),
+                piece(&[], Some(255), true),
+            ],
+        ),
+    ];
+    for (sent, wanted) in cases {
+        for size in [1, 1000, sent.len()] {
+            let mut reader = taking(1 << 20, LIST_LIMIT);
+            let mut frames = Vec::new();
+            for (at, chunk) in sent.chunks(size).enumerate() {
+                assert_eq!(reader.holding(), at > 0, "chunk {at} of {size}");
+                reader.push(chunk);
+                while let Some(frame) = reader.frame().unwrap() {
+                    frames.push(frame);
+                }
+            }
+            assert!(!reader.holding());
+            assert!(frames == wanted, "in chunks of {size}");
+        }
+    }
+}
+
+#[test]
+fn a_long_data_frame_where_none_may_come_is_an_error_at_its_start() {
+    let read = |mut reader: Reader, before: &[u8], stream| {
+        reader.push(&[before, &head(DATA, stream, 1 << 15), b"x"].concat());
+        reader.frame()
+    };
+    let reader = || taking(1 << 15, LIST_LIMIT);
+    assert_eq!(read(reader(), &[], 0), Err(Error::StreamId));
+    let block = frame(HEADERS, 0, 1, &[0x82]);
+    assert_eq!(read(reader(), &block, 1), Err(Error::Continuation));
+    let mut first = Reader::client(LIST_LIMIT);
+    first.apply(&[(MAX_FRAME_SIZE, 1 << 15)]);
+    assert_eq!(read(first, PREFACE, 1), Err(Error::Preface));
+}
+
+/// A reader may refuse what asks too much of it, by section 10.5: a header
+/// block that can't be within the list limit, and SETTINGS that don't fit
+/// in the first SETTINGS_MAX_FRAME_SIZE.
+#[test]
+fn a_frame_too_long_to_keep_is_an_error_from_its_header_10_5() {
+    let read = |kind, stream, length| {
+        let mut reader = taking(1 << 20, 100);
+        if kind == CONTINUATION {
+            reader.push(&frame(HEADERS, 0, stream, &[0x82]));
+            assert_eq!(reader.frame(), Ok(None));
+        }
+        reader.push(&head(kind, stream, length));
+        reader.frame()
+    };
+    // A block of 100 bytes, with a priority and the most padding.
+    for kind in [HEADERS, CONTINUATION] {
+        assert_eq!(read(kind, 1, 361), Ok(None));
+        assert_eq!(read(kind, 1, 362), Err(Error::ListSize));
+    }
+    assert_eq!(read(SETTINGS, 0, 16384), Ok(None));
+    assert_eq!(read(SETTINGS, 0, 16385), Err(Error::FrameSize));
+    assert_eq!(read(PING, 0, 16385), Err(Error::FrameSize));
+}
+
+#[test]
+fn a_long_goaway_keeps_the_start_of_its_debug_data_6_8() {
+    let mut reader = taking(1 << 20, LIST_LIMIT);
+    let mut payload = vec![0, 0, 0, 1, 0, 0, 0, 2];
+    payload.resize(1 << 20, b'd');
+    let bytes = frame(GOAWAY, 0, 0, &payload);
+    let (most, last) = bytes.split_at(bytes.len() - 1);
+    reader.push(most);
+    let goaway = Frame::GoAway {
+        last_stream: 1,
+        code: 2,
+        debug: vec![b'd'; 16384 - 8],
+    };
+    assert_eq!(reader.frame(), Ok(Some(goaway)));
+    assert_eq!(reader.frame(), Ok(None));
+    assert!(reader.holding());
+    reader.push(last);
+    assert_eq!(reader.frame(), Ok(None));
+    assert!(!reader.holding());
+}
+
+#[test]
+fn a_long_frame_of_an_unknown_type_is_skipped_as_it_comes_4_1() {
+    let mut reader = taking(1 << 20, LIST_LIMIT);
+    for chunk in frame(0xfa, 0xff, 0, &vec![7; 1 << 20]).chunks(1000) {
+        reader.push(chunk);
+        assert_eq!(reader.frame(), Ok(None));
+    }
+    assert!(!reader.holding());
+    reader.push(&frame(PING, ACK, 0, b"12345678"));
+    assert!(matches!(reader.frame(), Ok(Some(Frame::Ping { .. }))));
 }
 
 #[test]
@@ -858,7 +1015,15 @@ fn the_writer_writes_up_to_an_acknowledged_max_frame_size_4_2() {
     assert_eq!(reader.frame(), Ok(Some(Frame::Settings(vec![]))));
     reader.apply(&[(MAX_FRAME_SIZE, 1 << 15)]);
     assert_eq!(reader.frame(), Ok(Some(frames[0].clone())));
-    assert_eq!(reader.frame(), Ok(Some(frames[1].clone())));
+    // It reads a long DATA frame as shorter ones.
+    let piece = |end_stream| Frame::Data {
+        stream: 1,
+        data: vec![7; 1 << 14],
+        padding: None,
+        end_stream,
+    };
+    assert_eq!(reader.frame(), Ok(Some(piece(false))));
+    assert_eq!(reader.frame(), Ok(Some(piece(true))));
 }
 
 /// A peer's SETTINGS_HEADER_TABLE_SIZE of 0, once acknowledged, empties the

@@ -64,12 +64,14 @@ ends. Three things outlast a run:
 
 `ap build` turns an Agentfile into an **image** in your local **store**.
 
-Each build instruction, such as `PLUGIN` or `ADD`, makes one **layer**. A
-layer is keyed by its instruction, its arguments, and what they resolved
-to, such as a commit or a file's hash. So when you change one instruction,
-only its layer is built again. The store keeps each layer once, by the
-digest of its content, and every agent that needs it shares it. That is why
-the OS image and a harness download only once.
+An image is made of **layers**. `AGENT` makes one layer, and so does each
+`ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`. A layer is keyed by
+its instruction, its arguments, and what they resolved to, such as a commit
+or a file's hash. So when you change one of these instructions, only its
+layer is built again. Build instructions such as `PROMPT` and `MODEL` make no
+layer of their own. The store keeps each layer once, by the digest of its
+content, and every agent that needs it shares it. That is why the OS image
+and a harness download only once.
 
 The other instructions, such as `SHARE`, `NETWORK`, and `SECRET`, are run
 instructions. The image keeps them as requests, and `ap` binds them each

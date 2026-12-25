@@ -97,6 +97,7 @@ impl Runs for Scratch {
 
     fn stop(&self, name: &str, mut run: Started) {
         let network = network_processes(run.0.id());
+        assert!(!network.is_empty(), "the run has no network process");
         let stopped = self.ap(&["stop", name]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         let _ = run.0.wait();
@@ -333,7 +334,7 @@ fn a_rule_from_the_command_line_reaches_your_host_for_that_run_only() {
     let (run, name) = scratch.run_with("closed", &["--network=+host.ap.internal"]);
     assert_eq!(scratch.try_network(&name, &attempt), ["tcp host:ping"]);
     scratch.stop(&name, run);
-    assert_eq!(seen.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
 
     // The next run of the same image has only the Agentfile's rules.
     let (run, name) = scratch.run("closed");
@@ -789,7 +790,7 @@ fn a_run_that_ends_lists_the_hosts_it_blocked() {
         assert_eq!(stdout, "", "{stdout}");
         assert_eq!(unchanged(agent), before, "the run of {agent} changed it");
     }
-    assert_eq!(seen.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
 
     // A run that blocks nothing lists nothing.
     let quiet = format!("tcp allowed host.ap.internal {port}\n");
@@ -817,7 +818,7 @@ fn ap_logs_shows_the_run_s_network_decisions() {
     );
     let (lines, _, _, name) = run_to_end(&scratch, "logged", &script);
     assert_eq!(lines, ["allowed host:ping", "denied failed"]);
-    assert_eq!(seen.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
     let logs = scratch.ap(&["logs", &name]);
     assert_eq!(logs.status.code(), Some(0), "{logs:?}");
     let stdout = String::from_utf8(logs.stdout).unwrap();
@@ -940,7 +941,7 @@ fn a_url_rule_decides_each_https_request_to_your_host() {
     );
     assert_eq!(lines[2], "not-http failed", "{lines:?}");
     assert_eq!(
-        seen.settled(1),
+        seen.all(),
         ["/allowed/repo/info/refs?service=git-upload-pack"]
     );
     let logs = scratch.ap(&["logs", &name]);
@@ -1024,7 +1025,7 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
     assert_eq!(lines[0], "held 32", "{lines:?}");
     scratch.stop(&name, run);
     assert_eq!(
-        seen.settled(1),
+        seen.all(),
         [format!(
             "/repo/info/refs?service=git-upload-pack Bearer {SECRET_VALUE}"
         )]

@@ -19,7 +19,6 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -3237,7 +3236,7 @@ fn stty(terminal: &File, args: &[&str]) -> String {
 /// ignores job control from then on.
 #[track_caller]
 fn stop_reached(ap_run: u32) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + SHOWN_WITHIN;
     while !ignores_job_control(ap_run) {
         assert!(Instant::now() < deadline, "the stop didn't reach ap run");
         #[expect(
@@ -3609,37 +3608,76 @@ fn exec_within(scratch: &Scratch, name: &str, args: &[&str]) -> Output {
     }
 }
 
-/// More than the run process lets wait for the guest. That typing stopped
-/// with this much taken shows the rest waits for the program to read.
-const UNREAD: usize = 64 << 10;
-
 /// Writes lines of keys to `to` on a thread of its own until a write fails,
-/// and returns once they are held back: more than [`UNREAD`] was taken, and
-/// then none while a command of the run `name` went to the guest and back,
-/// through the processes that pass the keys on. A busy machine slows both.
-fn type_until_held_back(scratch: &Scratch, name: &str, mut to: impl Write + Send + 'static) {
-    let typed = Arc::new(AtomicUsize::new(0));
-    let typing = Arc::clone(&typed);
+/// and returns once the harness or the command holds them back: each process
+/// that passes them on is full, and waits for the next. `ap run`, as
+/// `ap_run`, passes them to the run process, and `taker` is the process they
+/// are written to.
+#[track_caller]
+fn type_until_held_back(ap_run: u32, taker: u32, mut to: impl Write + Send + 'static) {
     thread::spawn(move || {
         let mut line = [b'x'; 100];
         line[99] = b'\r';
-        while to.write_all(&line).is_ok() {
-            typing.fetch_add(line.len(), Ordering::Relaxed);
-        }
+        while to.write_all(&line).is_ok() {}
     });
     let deadline = Instant::now() + SHOWN_WITHIN;
-    loop {
-        let before = typed.load(Ordering::Relaxed);
-        printed(&exec_within(scratch, name, &["true"]), "");
-        let now = typed.load(Ordering::Relaxed);
-        if now == before && now > UNREAD {
-            return;
-        }
+    while !held_back(ap_run, taker) {
         assert!(
             Instant::now() < deadline,
-            "the keys were never held back: {now} bytes were taken"
+            "the keys were never held back{}{}",
+            described(taker),
+            described(run_process(ap_run))
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Whether a thread of `taker`, or of a process it started, sleeps in a
+/// write while every thread of it and of `ap_run`, the VM's too, sleeps as
+/// well. Nothing is left then that could make room for the write but the
+/// program in the guest. A thread that only waits for a CPU, on a busy
+/// machine, isn't asleep, and one that ran between the two looks shows it.
+fn held_back(ap_run: u32, taker: u32) -> bool {
+    let takers = [vec![taker], descendants(taker)].concat();
+    let all = [vec![ap_run], descendants(ap_run), takers.clone()].concat();
+    let before = asleep(&all);
+    let writing = takers.into_iter().flat_map(threads).any(|task| {
+        let call = proc_text(&format!("{task}/syscall"));
+        let number = call.split(' ').next().and_then(|call| call.parse().ok());
+        number.is_some_and(|number: libc::c_long| {
+            [libc::SYS_write, libc::SYS_sendto, libc::SYS_sendmsg].contains(&number)
+        })
+    });
+    writing && before.is_some() && before == asleep(&all)
+}
+
+/// How often each thread of the processes `pids` has slept and been
+/// preempted, by its directory in `/proc`, if all of them are asleep.
+fn asleep(pids: &[u32]) -> Option<Vec<(String, String)>> {
+    let mut slept = Vec::new();
+    for task in pids.iter().flat_map(|pid| threads(*pid)) {
+        let status = fs::read_to_string(format!("{task}/status")).ok()?;
+        if !status.lines().any(|line| line.starts_with("State:\tS")) {
+            return None;
+        }
+        let switches = (status.lines())
+            .filter(|line| line.contains("_ctxt_switches:"))
+            .collect();
+        slept.push((task, switches));
+    }
+    Some(slept)
+}
+
+/// The directory in `/proc` of each thread of the process `pid`.
+fn threads(pid: u32) -> Vec<String> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task"));
+    (tasks.into_iter().flatten().flatten())
+        .map(|task| task.path().to_string_lossy().into_owned())
+        .collect()
 }
 
 #[test]
@@ -3654,7 +3692,8 @@ fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
 
-    type_until_held_back(&scratch, &name, run.controller.try_clone().unwrap());
+    let ap_run = run.run.0.id();
+    type_until_held_back(ap_run, ap_run, run.controller.try_clone().unwrap());
     printed(&exec_within(&scratch, &name, &["id", "-un"]), "agent\n");
 }
 
@@ -3671,7 +3710,8 @@ fn ap_stop_reaches_an_interactive_harness_that_leaves_your_keys_unread() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
 
-    type_until_held_back(&scratch, &name, run.controller.try_clone().unwrap());
+    let ap_run = run.run.0.id();
+    type_until_held_back(ap_run, ap_run, run.controller.try_clone().unwrap());
     let started = Instant::now();
     printed(&scratch.ap(&["stop", &name]), "");
     let took = started.elapsed();
@@ -3726,7 +3766,7 @@ fn ap_exec_works_again_once_as_many_commands_as_can_run_at_once_have_ended() {
 fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connection() {
     let scratch = scratch("unread-input");
     scratch.build("busy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
-    let (_run, name) = start_headless(&scratch, "busy");
+    let (run, name) = start_headless(&scratch, "busy");
 
     // It never reads its input. It leaves a mark once its output has
     // nowhere to go, which it has only once its connection is gone.
@@ -3743,7 +3783,7 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
     let mut up = String::new();
     output.read_line(&mut up).unwrap();
     assert_eq!(up, "up\n");
-    type_until_held_back(&scratch, &name, deaf.0.stdin.take().unwrap());
+    type_until_held_back(run.0.id(), deaf.0.id(), deaf.0.stdin.take().unwrap());
     // `timeout` passes the signal on to `ap exec`.
     signal("-TERM", deaf.0.id());
     wait_within(&mut deaf, Duration::from_secs(10));

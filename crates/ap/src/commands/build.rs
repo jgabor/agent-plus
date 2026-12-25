@@ -4484,7 +4484,7 @@ SKILL ./warn
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
         assert_eq!(bounded.findings[0].line, 6);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy")] {
+        for (line, name) in [(2, "dup"), (4, "dup"), (5, "p-big:deploy")] {
             assert!(
                 bounded
                     .texts
@@ -4555,7 +4555,12 @@ SKILL skillful/codex-nested@main
             "{:?}",
             bounded.findings
         );
-        for (line, name) in [(2, "inner"), (2, "other"), (3, "parent"), (4, "parent")] {
+        for (line, name) in [
+            (2, "p-codex:inner"),
+            (2, "p-codex:other"),
+            (3, "parent"),
+            (4, "parent"),
+        ] {
             assert!(
                 bounded
                     .texts

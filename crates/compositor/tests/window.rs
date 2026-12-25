@@ -1407,9 +1407,9 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
     assert_eq!(titles(&compositor), ["first"]);
     for socket in [SOCKET, guest::agent::ACCESSIBILITY_BUS] {
         let limit = one_more_file();
-        // The client takes the last file, so the compositor has none for
-        // its end of the connection.
-        assert_dropped(&directory.join(socket));
+        // The client takes the last file, and holds it, so the compositor
+        // has none for its end of the connection.
+        let _client = dropped(&directory.join(socket));
         // It has finished with the connection, and opened its spare file
         // again, so no file is free for the next one it can't accept.
         assert_eq!(titles(&compositor), ["first"], "{socket}");
@@ -1438,7 +1438,7 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     // Root has no such limit, so this can't run as root.
     let started = thread::Builder::new().spawn(|| {});
     assert!(started.is_err(), "a thread started past the limit");
-    assert_dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
+    dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
     setrlimit(Resource::Nproc, limit).unwrap();
     let mut window = Opened::new(&compositor, "after", None);
     window.show(&directory.join("after"), 4, 4, 0);
@@ -1446,14 +1446,15 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     compositor.stop();
 }
 
-/// Connects to `socket`, and checks that the compositor drops the
-/// connection.
-fn assert_dropped(socket: &Path) {
-    let mut dropped = UnixStream::connect(socket).unwrap();
+/// Connects to `socket`, checks that the compositor drops the connection,
+/// and returns the client's end, whose file stays open while it is held.
+fn dropped(socket: &Path) -> UnixStream {
+    let mut client = UnixStream::connect(socket).unwrap();
     // A guard against a hang, far past the moment a drop takes.
-    dropped.set_read_timeout(Some(HANG)).unwrap();
-    let read = dropped.read(&mut [0]);
+    client.set_read_timeout(Some(HANG)).unwrap();
+    let read = client.read(&mut [0]);
     assert!(matches!(read, Ok(0)), "{socket:?}: {read:?}");
+    client
 }
 
 /// The title of each window, once the compositor has handled what it

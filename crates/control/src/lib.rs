@@ -22,8 +22,8 @@
 //! each message that it passes on as a line once. A message too long to
 //! write is never cut: an answer becomes an error that says so, a question
 //! is answered as cancelled, and an update is dropped. The connection has a
-//! thread that reads the client, and each session has one that reads its
-//! run.
+//! thread that reads the client, and each session has one that starts its
+//! run, and then one that reads it.
 //!
 //! [`calls`] answers a guest's calls to other agents on the same traits: a
 //! called run is a session's run, which `ap` talks to as the server does.
@@ -80,7 +80,7 @@ pub trait Host: Sync {
     fn runs(&self) -> Vec<RunInfo>;
 
     /// Starts a session's run, or gives the error that answers its
-    /// `session/new`.
+    /// `session/new`. Several threads can each start one at once.
     fn start(&self, start: &Start) -> Result<Started<Self::Run>, Error>;
 
     /// Tells you something, on standard error.
@@ -212,7 +212,8 @@ struct Server<'a, H: Host, W> {
 
 impl<H: Host, W: Write + Send> Server<'_, H, W> {
     /// Carries out `effects`, with no lock held, so that a client or a run
-    /// that is slow to read holds up no other.
+    /// that is slow to read, or a run that is slow to start, holds up no
+    /// other.
     fn perform<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
@@ -230,9 +231,11 @@ impl<H: Host, W: Write + Send> Server<'_, H, W> {
                 Effect::Runs(id) => self.write(&response(id, Ok(Answer::Runs(self.host.runs())))),
                 Effect::Warn(warning) => self.host.warn(&warning),
                 Effect::Start(id, start) => {
-                    let started = self.host.start(&start);
-                    let effects = lock(&self.connection).started(id, start, started);
-                    self.perform(scope, effects);
+                    scope.spawn(move || {
+                        let started = self.host.start(&start);
+                        let effects = lock(&self.connection).started(id, start, started);
+                        self.perform(scope, effects);
+                    });
                 }
                 Effect::Relay(session, run) => {
                     scope.spawn(move || self.relay(scope, &session, &*run));
@@ -322,6 +325,8 @@ pub struct Connection<'a, R> {
     /// The ID of the last request that the server sent, to the client or to
     /// a run.
     sent: i64,
+    /// Whether the client hung up, after which each run stops as it starts.
+    hung_up: bool,
 }
 
 struct Session<R> {
@@ -358,6 +363,7 @@ impl<'a, R> Connection<'a, R> {
             initialized: false,
             sessions: BTreeMap::new(),
             sent: 0,
+            hung_up: false,
         }
     }
 
@@ -480,7 +486,8 @@ impl<'a, R> Connection<'a, R> {
     }
 
     /// What the server does once the host started the run that the
-    /// `session/new` with this ID asked for, or failed to.
+    /// `session/new` with this ID asked for, or failed to. A run that starts
+    /// after the client hung up is stopped at once.
     pub fn started(
         &mut self,
         id: Id,
@@ -504,8 +511,11 @@ impl<'a, R> Connection<'a, R> {
         };
         self.sessions.insert(started.name.clone(), session);
         let session_id = started.name.clone();
+        // It stops before the answer, which a client that hung up may never
+        // read.
+        let stop = self.hung_up.then(|| Effect::Stop(run.clone()));
         // The client learns the session's ID before anything its run sends.
-        vec![
+        let begin = [
             answer(
                 id,
                 Ok(Answer::NewSession {
@@ -515,7 +525,8 @@ impl<'a, R> Connection<'a, R> {
                 }),
             ),
             Effect::Relay(started.name, run),
-        ]
+        ];
+        stop.into_iter().chain(begin).collect()
     }
 
     fn prompt(&mut self, id: Id, session_id: &str, prompt: Vec<Content>) -> Vec<Effect<R>> {
@@ -732,8 +743,10 @@ impl<'a, R> Connection<'a, R> {
     }
 
     /// What the client's hanging up does: it stops the run of each session
-    /// that the connection started.
+    /// that the connection started, and [`Connection::started`] stops each
+    /// one that is still starting.
     pub fn hang_up(&mut self) -> Vec<Effect<R>> {
+        self.hung_up = true;
         let sessions = self.sessions.values();
         sessions
             .map(|session| Effect::Stop(session.run.clone()))

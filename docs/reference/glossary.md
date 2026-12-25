@@ -165,9 +165,9 @@ terminal. `ap run -i` makes a run with a prompt interactive too. See
 
 ## Layer
 
-One part of an image. Each build instruction makes a layer of its own.
-The store keeps each layer once, by its content, and every agent that
-needs it shares it. See
+One part of an image. `AGENT` makes a layer, and so does each `ADD`,
+`REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`. The store keeps each layer
+once, by its content, and every agent that needs it shares it. See
 [Images and layers](../get-started/concepts.md#images-and-layers).
 
 ## Lockfile

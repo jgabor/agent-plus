@@ -96,6 +96,8 @@ fn find(toml: &'static str, table: Option<&str>, key: &str) -> Option<&'static s
 /// An HTTPS client that trusts a fixed set of roots.
 pub struct Client {
     config: Arc<ClientConfig>,
+    /// How long a server may send nothing before the download fails.
+    read_timeout: Duration,
 }
 
 impl Default for Client {
@@ -121,15 +123,30 @@ impl Client {
             .with_no_client_auth();
         Client {
             config: Arc::new(config),
+            read_timeout: TIMEOUT,
         }
     }
 
-    fn get(&self, url: &str) -> io::Result<Response> {
+    /// This client, but a server may send nothing for `read_timeout`.
+    pub fn with_read_timeout(self, read_timeout: Duration) -> Self {
+        Client {
+            read_timeout,
+            ..self
+        }
+    }
+
+    /// The response at `url`, for a download that `ap` asked for at `first`.
+    fn get(&self, url: &str, first: &str) -> io::Result<Response> {
         let url = Url::parse(url)?;
         let name = ServerName::try_from(url.host.to_owned()).map_err(|_| invalid(url.host))?;
         let connection =
             ClientConnection::new(self.config.clone(), name).map_err(io::Error::other)?;
-        let mut stream = StreamOwned::new(connection, connect(url.host, url.port)?);
+        let socket = Socket {
+            stream: connect(url.host, url.port, self.read_timeout)?,
+            read_timeout: self.read_timeout,
+            first: first.to_owned(),
+        };
+        let mut stream = StreamOwned::new(connection, socket);
         write!(
             stream,
             "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ap/{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
@@ -197,9 +214,9 @@ pub fn layer(layers: &Layers, client: &Client, pin: &Pin, level: i8) -> io::Resu
 
 /// The body at `url`, through at most one redirect.
 fn download(client: &Client, url: &str) -> io::Result<Body> {
-    let mut response = client.get(url)?;
+    let mut response = client.get(url, url)?;
     if let Some(location) = response.redirect() {
-        response = client.get(&location?)?;
+        response = client.get(&location?, url)?;
         if response.redirect().is_some() {
             return Err(bad_response("more than one redirect"));
         }
@@ -252,7 +269,45 @@ pub(crate) fn wrong_digest(actual: &str, pinned: &str) -> io::Error {
     )
 }
 
-type Tls = BufReader<StreamOwned<ClientConnection, TcpStream>>;
+type Tls = BufReader<StreamOwned<ClientConnection, Socket>>;
+
+/// A connection to a server, whose read fails with an error that says so when
+/// the server sends nothing for `read_timeout`.
+struct Socket {
+    stream: TcpStream,
+    read_timeout: Duration,
+    /// The URL that the download started from, for the error. The one that it
+    /// was redirected to can hold a signature.
+    first: String,
+}
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buffer).map_err(|error| {
+            // How Unix reports that a socket's read timeout ran out.
+            if error.kind() != io::ErrorKind::WouldBlock {
+                return error;
+            }
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the server for {} sent nothing for {:?}",
+                    self.first, self.read_timeout
+                ),
+            )
+        })
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 struct Response {
     status: u16,
@@ -418,12 +473,12 @@ fn ended_early() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "the download ended early")
 }
 
-fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
+fn connect(host: &str, port: u16, read_timeout: Duration) -> io::Result<TcpStream> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
     for address in (host, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, TIMEOUT) {
             Ok(stream) => {
-                stream.set_read_timeout(Some(TIMEOUT))?;
+                stream.set_read_timeout(Some(read_timeout))?;
                 stream.set_write_timeout(Some(TIMEOUT))?;
                 return Ok(stream);
             }

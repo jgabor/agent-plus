@@ -311,7 +311,7 @@ fn the_example_starts_in_its_repository_because_of_its_workdir() {
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
 // spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
 // spec(SHARE): The agent sees only what is under the share's root.
-// spec(SHARE): If a program on your host replaces a shared file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): If a program on your host replaces a file that you share by itself, instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
 #[test]
 fn a_run_shows_a_shared_file_and_nothing_beside_it() {
@@ -370,7 +370,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
 // spec(SHARE): The agent sees only what is under the share's root.
-// spec(SHARE): If a program on your host replaces a shared file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): If a program on your host replaces a file that you share by itself, instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.

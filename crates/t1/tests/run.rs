@@ -2457,7 +2457,7 @@ fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
 }
 
 // spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
-// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, as when `ap run` was killed or your host crashed.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, such as the login files when `ap run` was killed, or any of them when your host crashed.
 #[test]
 fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left() {
     let scratch = scratch("crashed-login");
@@ -6106,7 +6106,7 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
 // spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
-// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, as when `ap run` was killed or your host crashed.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, such as the login files when `ap run` was killed, or any of them when your host crashed.
 #[test]
 fn persist_home_keeps_the_agent_s_home_between_runs() {
     let scratch = scratch("persist-home");

@@ -916,7 +916,7 @@ fn first_line_in(
 /// on the first line, within a fixed time.
 // spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
 // spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
@@ -1001,7 +1001,7 @@ fn a_head_in_a_directory_whose_mode_the_agent_changed_is_not_read() {
 /// name, which `git fsck --strict` refuses, and `ap diff` says why on the
 /// first line.
 // spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_head_with_a_name_git_refuses_is_said_first() {
@@ -1017,7 +1017,7 @@ fn a_head_with_a_name_git_refuses_is_said_first() {
 /// which its git compresses to about half a MiB, loose or packed. `ap diff`
 /// says why on the first line, before it inflates, within a fixed time.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_object_larger_than_the_limit_is_said_first() {
@@ -1046,7 +1046,7 @@ fn an_object_larger_than_the_limit_is_said_first() {
 /// says why on the first line, and `ap apply` refuses the import, each
 /// within a fixed time.
 // spec(SHARE): | All the objects read to walk the history of `HEAD`, and then all those read for its tree | 64 GiB for each of the two |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_long_chain_of_large_deltas_is_said_first() {
@@ -1136,7 +1136,7 @@ fn commits_whose_nested_trees_name_one_file_many_times_are_counted() {
 /// costs almost nothing as a sparse file. `ap diff` says why on the first
 /// line, before it reads it, within a fixed time.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_ref_file_larger_than_the_limit_is_said_first() {
@@ -1179,7 +1179,7 @@ fn a_ref_file_larger_than_the_limit_is_said_first() {
 /// have the tables that the list names.
 // spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
 #[test]
 fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {

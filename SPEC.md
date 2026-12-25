@@ -3226,9 +3226,9 @@ How it works:
   never on your host, so it can't reach host files outside the share.
 - A directory that `ap` makes in the agent's home to hold a share or
   persisted state belongs to the agent, so the agent can write beside it.
-- If a program on your host replaces a shared file instead of changing it,
-  as some editors do when they save, opening it in the agent fails with a
-  `Stale file handle` error until the next run.
+- If a program on your host replaces a file that you share by itself, instead
+  of changing it, as some editors do when they save, opening it in the agent
+  fails with a `Stale file handle` error until the next run.
 - The agent can't remove or rename a shared file, which fails with a
   `Device or resource busy` error.
 - In a copy-on-write share, once the agent has written a shared file, it
@@ -3328,9 +3328,11 @@ who owns a file on your host.
 
 **Bringing changes back.** Unapplied copy-on-write changes are kept per run,
 and they survive the end of the run until you apply or discard them. If a run
-is killed while the agent renames a file or directory, or deletes a file or an
-empty directory, in a copy-on-write share, `ap diff` and `ap apply` still read
-the run, and find that change either made or not made.
+is killed while the agent renames a file or directory in a copy-on-write share,
+`ap diff` and `ap apply` still read the run, and find the rename either made or
+not made. If a run is killed while the agent deletes a file or an empty
+directory in a copy-on-write share, its pending changes have the deletion
+either made or not made.
 
 When `ap` reads git state that an agent wrote, here or in a persisted
 repository, it reads refs, objects, the index, and ignore files with its
@@ -3392,8 +3394,9 @@ those can run commands.
     holds it, so a change you made to it during the run is left out.
   - Where the agent's `HEAD` holds a directory with a git-ignored file in
     it, and the agent wrote a file or symlink in its place, `ap apply`
-    skips that file and says why. The last commit holds the directory as
-    if the agent had deleted it.
+    skips that file and says why. Instead, the last commit holds the
+    directory as if the agent had deleted it, so its git-ignored files are as
+    that `HEAD` holds them.
   - Where the agent's `HEAD` holds a git-ignored file, and a directory is in
     its place in the share, `ap apply` skips each file and symlink the agent
     wrote in that directory, and says why.
@@ -3414,18 +3417,20 @@ those can run commands.
     | All the objects read to walk the history of `HEAD`, and then all those read for its tree | 64 GiB for each of the two |
     | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
 
-    Past any of these limits, or at a tree entry whose name is empty, `.`, or
-    `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply`
-    refuses the branch import, says why, and everything stays pending.
-  - An object that a pack holds as a delta counts with that delta and every
-    object and delta beneath it, each time it is read. Each object, with its
-    delta, counts as at least 16 KiB. Each block of compressed data after the
-    first in an object or a delta counts as 4 KiB more, each time it is read.
+    Past any of these limits, or at an entry in the tree of `HEAD` whose name
+    is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why,
+    and `ap apply` refuses the branch import, says why, and everything stays
+    pending.
+  - Toward the 64 GiB, an object that a pack holds as a delta counts with that
+    delta and every object and delta beneath it, each time it is read. Each
+    object, with its delta, counts as at least 16 KiB. Each block of
+    compressed data after the first in an object or a delta counts as 4 KiB
+    more, each time it is read.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it.
   - Otherwise, changed, added, and deleted files are applied to your files,
-    even if a repository lies above or below the share.
-  - Where you changed or added a file after the agent first changed it, or
+    even if a repository lies above or below the share. Where a file changed
+    on your side after the agent first changed it, or you changed or added one
     after the agent removed or replaced a directory above it, the agent's
     change to that file is not applied, `ap apply` reports it, and it stays
     pending. The same holds for a file or symlink that the agent wrote in place
@@ -3511,8 +3516,8 @@ those can run commands.
 It can appear once and takes no destination: the path resolves against your
 current directory, it maps to `~/<directory name>`, and it becomes the
 working directory, ahead of any `WORKDIR` in the Agentfile. The run fails if
-its destination overlaps another one, if the path isn't a directory, or if its
-name is missing, as for `/`, or isn't UTF-8.
+the share's destination overlaps another one, if the path isn't a directory, or
+if its name is missing, as for `/`, or isn't UTF-8.
 
 ### WORKDIR
 
@@ -3578,8 +3583,8 @@ PERSIST sessions
   the directory of its sign-in, such as
   `~/.claude/history.jsonl`. `ap run` removes the files that it doesn't keep
   when the run ends, and the next run of the agent removes what an ended run
-  left, as when `ap run` was killed or your host
-  crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
+  left, such as the login files when `ap run` was killed, or any of them when
+  your host crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
   [AUTH under Claude Code](#auth-under-claude-code)
   says. <!-- waived: pointer -->Under OpenCode, this differs, as
   [MODE under OpenCode](#mode-under-opencode) says.

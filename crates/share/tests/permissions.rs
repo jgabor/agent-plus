@@ -462,7 +462,6 @@ fn a_write_rule_denies_creating_changing_renaming_and_removing() {
     }
 }
 
-// spec(PERMISSIONS): `write` covers creating, changing, renaming, and removing.
 #[test]
 fn a_write_rule_keeps_one_file_of_an_rw_share_as_it_was_and_the_file_beside_it_changes() {
     let tree = project("permissions-share");

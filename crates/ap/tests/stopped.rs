@@ -46,7 +46,7 @@ fn text(path: &Path) -> Option<String> {
 // server that stops anywhere in that rename leaves your file where it is,
 // unless `ap apply` lands the agent's there, and the agent's file at one of
 // its names.
-// spec(SHARE): If a run is killed while the agent renames a file or directory, or deletes a file or an empty directory, in a copy-on-write share, `ap diff` and `ap apply` still read the run, and find that change either made or not made.
+// spec(SHARE): If a run is killed while the agent renames a file or directory in a copy-on-write share, `ap diff` and `ap apply` still read the run, and find the rename either made or not made.
 #[test]
 fn a_rename_stopped_part_way_lands_the_agent_s_file_at_one_of_its_names() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR"))

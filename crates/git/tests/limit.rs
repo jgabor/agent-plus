@@ -182,7 +182,7 @@ fn a_chain_of_deltas_that_makes_more_than_the_total_is_refused_before_it_applies
 
 /// Each read counts, so a chain counts again for each object in it, and an
 /// entry that makes less than 16 KiB counts as 16 KiB.
-// spec(SHARE): An object that a pack holds as a delta counts with that delta and every object and delta beneath it, each time it is read.
+// spec(SHARE): Toward the 64 GiB, an object that a pack holds as a delta counts with that delta and every object and delta beneath it, each time it is read.
 // spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
 #[test]
 fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
@@ -630,7 +630,7 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
 /// can hold names far longer in all than the limit. The names count in
 /// full, whichever table holds them.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn names_in_reftable_larger_than_the_limit_in_all_are_refused() {
     let root = scratch("reftable-names");

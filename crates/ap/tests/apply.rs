@@ -387,7 +387,7 @@ fn apply_lands_changed_added_and_deleted_files() {
     assert_eq!(stdout(&output), "");
 }
 
-// spec(SHARE): Where you changed or added a file after the agent first changed it, or after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
+// spec(SHARE): Where a file changed on your side after the agent first changed it, or you changed or added one after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
 // spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
 // spec(SHARE): `ap apply` exits 1 if anything stays pending.
 #[test]
@@ -480,7 +480,7 @@ fn a_path_that_isn_t_ascii_stays_pending_as_it_was() {
 /// nothing of, as they do with a directory it replaced. Neither moves the
 /// times of the directory above, so each is reported and stays pending,
 /// and a file you didn't change is deleted.
-// spec(SHARE): Where you changed or added a file after the agent first changed it, or after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
+// spec(SHARE): Where a file changed on your side after the agent first changed it, or you changed or added one after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
 #[test]
 fn a_file_you_changed_beneath_a_directory_the_agent_removed_stays_pending() {
     let scratch = Scratch::new("conflict-beneath");
@@ -1921,7 +1921,7 @@ fn a_branch_in_reftable_is_found() {
 /// empty file, the agent's refs are somewhere `ap` doesn't look, and the
 /// import is refused too.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
 #[test]
 fn a_reftable_larger_than_the_limit_stays_pending() {
@@ -4174,7 +4174,7 @@ fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
 /// ignored file in it lands. From #834: the file in place of `logs` is 10
 /// GiB, sparse, and is skipped for this reason all the same.
 // spec(SHARE): Where the agent's `HEAD` holds a directory with a git-ignored file in it, and the agent wrote a file or symlink in its place, `ap apply` skips that file and says why.
-// spec(SHARE): The last commit holds the directory as if the agent had deleted it.
+// spec(SHARE): Instead, the last commit holds the directory as if the agent had deleted it, so its git-ignored files are as that `HEAD` holds them.
 // spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
 #[test]
 fn a_file_in_place_of_a_directory_with_an_ignored_file_is_skipped() {
@@ -4265,7 +4265,7 @@ fn a_file_in_place_of_a_directory_with_a_submodule_lands() {
 /// at most a million, then refuses, within a fixed time.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
 // spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_too_many_paths_beneath_what_the_agent_removed_stays_pending() {
     let cases = [("big", "the 64 MiB of"), ("wide", "the million")];
@@ -4298,7 +4298,7 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_removed_stays_pending() {
 /// commits twice, and each index is a byte more than 256 MiB long. `ap
 /// apply` refuses each before it reads it, within a fixed time.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
 #[test]
 fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
@@ -4394,7 +4394,7 @@ fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
 /// costs almost nothing as a sparse file. `ap apply` refuses each before
 /// it reads it, within a fixed time.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_ref_file_larger_than_the_limit_stays_pending() {
     let files = ["HEAD", "refs/heads/main", "packed-refs"];
@@ -4531,7 +4531,7 @@ fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
 /// agent deleted, `ap apply` reads the first, and refuses the second.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
 // spec(SHARE): | The paths in the tree of `HEAD`, each time it is read | A million paths, 64 MiB of paths in all, and 1024 bytes for each path |
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_a_path_too_long_beneath_what_the_agent_removed_stays_pending() {
     for name in ["deep", "deep1"] {
@@ -4560,7 +4560,7 @@ fn a_head_with_a_path_too_long_beneath_what_the_agent_removed_stays_pending() {
 /// changed, holds a tree entry with a name that `git fsck --strict`
 /// refuses, which `ap apply` refuses before it runs `git fsck`.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
-// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_head_with_a_name_git_refuses_stays_pending() {
     for (case, name) in [

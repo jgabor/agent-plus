@@ -908,7 +908,7 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     assert!(!state.join("oc-signed/sessions").exists());
 }
 
-// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, as when `ap run` was killed or your host crashed.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, such as the login files when `ap run` was killed, or any of them when your host crashed.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
@@ -2449,7 +2449,7 @@ fn a_run_keeps_a_pending_directory_for_each_copy_on_write_share() {
     assert!(!runs.has_pending(run).unwrap());
 }
 
-// spec(SHARE): The run fails if its destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 #[test]
 fn a_run_whose_share_destinations_overlap_fails() {
     let scratch = Scratch::new("share-overlap");
@@ -2523,7 +2523,7 @@ fn a_run_with_share_asks_nothing_and_keeps_its_changes_pending() {
     assert_eq!(roots, [project.as_path()]);
 }
 
-// spec(SHARE): The run fails if its destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2565,7 +2565,7 @@ fn a_run_takes_share_once_and_only_for_a_directory() {
     assert!(runs.list_pending().unwrap().is_empty());
 }
 
-// spec(SHARE): The run fails if its destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
+// spec(SHARE): The run fails if the share's destination overlaps another one, if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_share_overlaps_a_destination_fails() {

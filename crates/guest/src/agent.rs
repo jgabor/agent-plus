@@ -191,6 +191,9 @@ pub const BUNDLE_VARIABLES: [&str; 5] = [
     "CURL_CA_BUNDLE",
     "GIT_SSL_CAINFO",
 ];
+/// The variables that name the desktop's display, which [`name_display`]
+/// sets. Every adapter keeps them in the desktop tier.
+pub const DISPLAY_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 /// The name the init's own program runs under to start the harness.
 pub const AS_AGENT: &str = "ap-as-agent";
 /// The name the init's own program runs under to start a command beside the
@@ -1232,16 +1235,17 @@ fn read_again(kept: io::Result<()>) {
     }
 }
 
-/// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
-/// desktop's socket, and `DISPLAY` to name XWayland's display, in place of
-/// any value they had.
+/// Sets [`DISPLAY_VARIABLES`] in `env`, the first two to name the desktop's
+/// socket, and `DISPLAY` to name XWayland's display, in place of any value
+/// they had.
 pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+    let [wayland, runtime, x11] = DISPLAY_VARIABLES;
     set(
         env,
         &[
-            ("WAYLAND_DISPLAY", DISPLAY),
-            ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
-            ("DISPLAY", &format!(":{X11_DISPLAY}")),
+            (wayland, DISPLAY),
+            (runtime, RUNTIME_DIRECTORY),
+            (x11, &format!(":{X11_DISPLAY}")),
         ],
     );
 }

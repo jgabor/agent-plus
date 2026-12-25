@@ -22,7 +22,7 @@ use agentfile::{Auth, Effort, Harness, Mode, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use extensions::plugin::{Kind, Plugin};
-use guest::agent::BUNDLE_VARIABLES;
+use guest::agent::{BUNDLE_VARIABLES, DISPLAY_VARIABLES};
 use guest::protocol::Driver;
 
 use crate::lock::Locked;
@@ -34,10 +34,6 @@ pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 /// The variables SPEC.md's `Guest environment` lists for every run, beside
 /// [`RUN`] and [`BUNDLE_VARIABLES`].
 const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
-
-/// The variables SPEC.md's `Guest environment` lists for runs in the
-/// `desktop` tier.
-const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 
 /// The variables SPEC.md's `Guest environment` (including each harness's own
 /// section) lists for an agent with `settings`, `auth`, `persist`, and its
@@ -56,7 +52,7 @@ pub fn guest_env(
         .map(str::to_owned)
         .collect();
     if settings.os == Os::Desktop {
-        vars.extend(DESKTOP_ENV.iter().map(|&name| name.to_owned()));
+        vars.extend(DISPLAY_VARIABLES.iter().map(|&name| name.to_owned()));
     }
     let harness = settings.agent.harness;
     let numeric_version = version
@@ -101,10 +97,11 @@ pub fn name(harness: Harness) -> &'static str {
 
 /// What the adapter for `harness` keeps for itself: the variables `ap` and
 /// it set, which include the ones the guest points at the run's certificate
-/// authority, the ones the harness reads for sign-in, the one `AUTH key`
-/// reads, and the harness's own hosts. `provider` is the one that `MODEL`
-/// names, as [`agentfile::Settings::provider`] gives it. It decides OpenCode's
-/// key and hosts, so without one that the adapter knows, OpenCode has none.
+/// authority, the ones that name the display in the `desktop` tier, the ones
+/// the harness reads for sign-in, the one `AUTH key` reads, and the harness's
+/// own hosts. `provider` is the one that `MODEL` names, as
+/// [`agentfile::Settings::provider`] gives it. It decides OpenCode's key and
+/// hosts, so without one that the adapter knows, OpenCode has none.
 pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
     let mut providers = Vec::new();
     let (set, sign_in, key, hosts): (_, &[&str], _, &[&str]) = match harness {
@@ -137,6 +134,7 @@ pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
             .chain(set)
             .copied()
             .collect(),
+        desktop: &DISPLAY_VARIABLES,
         sign_in,
         key,
         hosts,

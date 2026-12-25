@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 use crate::settings::{named, names, word, word_list};
 use crate::text::one_quoted_string;
-use crate::{Error, ErrorKind, Harness, Instruction, Network, read_argument};
+use crate::{Error, ErrorKind, Harness, Instruction, Network, Os, read_argument};
 
 /// One `ENV` line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +99,8 @@ pub struct Reserved<'a> {
     pub harness: &'a str,
     /// The variables `ap` and the adapter set.
     pub set: Vec<&'a str>,
+    /// The variables `ap` sets in the `desktop` tier alone.
+    pub desktop: &'a [&'a str],
     /// The variables the harness reads for sign-in.
     pub sign_in: &'a [&'a str],
     /// The host variable that `AUTH key` reads, which the agent sees only as
@@ -125,6 +127,12 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
             Some(Ok(Item::Auth(Auth::Key))) => Some(instruction.line),
             _ => None,
         });
+    let desktop = match instructions.iter().find(|it| it.name == "OS") {
+        Some(os) => os.arguments == [Os::Desktop.name()],
+        None => Os::default() == Os::Desktop,
+    };
+    let sets =
+        |name: &str| reserved.set.contains(&name) || (desktop && reserved.desktop.contains(&name));
     let mut errors = Vec::new();
     for instruction in instructions {
         let message = match item(instruction) {
@@ -132,7 +140,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
                 let reads_key = value.iter().any(
                     |part| matches!(part, Part::Variable { name, .. } if name == reserved.key),
                 );
-                if reserved.set.contains(&key.as_str()) {
+                if sets(key) {
                     format!("`ap` sets `{key}` for {harness}, so `ENV` can't set it")
                 } else if reserved.sign_in.contains(&key.as_str()) {
                     format!(
@@ -157,7 +165,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
                     let host = crate::network::normal(host);
                     (reserved.hosts.iter()).any(|own| own.eq_ignore_ascii_case(&host))
                 });
-                if reserved.set.contains(&name.as_str()) {
+                if sets(name) {
                     format!("`ap` sets `{name}` for {harness}, so it can't be a `{what}`")
                 } else if reserved.sign_in.contains(&name.as_str()) {
                     format!(

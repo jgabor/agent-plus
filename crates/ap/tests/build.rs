@@ -3792,22 +3792,24 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
 #[test]
 fn only_the_desktop_tier_keeps_the_display_variables() {
     let scratch = Scratch::new("display-reserved");
-    for (at, (line, key)) in [
-        ("ENV WAYLAND_DISPLAY x", "WAYLAND_DISPLAY"),
-        ("ENV XDG_RUNTIME_DIR x", "XDG_RUNTIME_DIR"),
-        ("ENV DISPLAY x", "DISPLAY"),
-        ("SECRET DISPLAY visible", "DISPLAY"),
-        ("SEAL WAYLAND_DISPLAY visible", "WAYLAND_DISPLAY"),
+    // An Agentfile with no `OS` is in the `desktop` tier.
+    for (at, (os, line, key)) in [
+        ("OS desktop", "ENV WAYLAND_DISPLAY x", "WAYLAND_DISPLAY"),
+        ("OS desktop", "ENV XDG_RUNTIME_DIR x", "XDG_RUNTIME_DIR"),
+        ("OS desktop", "ENV DISPLAY x", "DISPLAY"),
+        ("OS desktop", "SECRET DISPLAY visible", "DISPLAY"),
+        ("OS desktop", "SEAL DISPLAY visible", "DISPLAY"),
+        ("", "ENV DISPLAY x", "DISPLAY"),
     ]
     .into_iter()
     .enumerate()
     {
         let dir = scratch.project(
             &format!("desktop-{at}"),
-            &format!("AGENT claude\nOS desktop\nENV OK 1\n{line}\n"),
+            &format!("AGENT claude\n{os}\nENV OK 1\n{line}\n"),
         );
         let output = scratch.ap(&dir, &["build", "-t", "notes"]);
-        assert_eq!(output.status.code(), Some(1), "{line}");
+        assert_eq!(output.status.code(), Some(1), "{os} {line}");
         let message = stderr(&output);
         assert_eq!(message.lines().count(), 1, "{message}");
         assert!(message.starts_with("Agentfile:4: "), "{message}");

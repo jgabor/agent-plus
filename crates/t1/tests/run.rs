@@ -2709,11 +2709,7 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
     let stop = thread::scope(|scope| {
         let stop = scope.spawn(|| scratch.ap(&["stop", &name]));
         // The run takes commands until the VM is off.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2280 replaces it"
-        )]
-        thread::sleep(Duration::from_secs(2));
+        stop_reached(run.0.id());
         printed(&scratch.exec(&name, &["echo", "still"], b""), "still\n");
         stop.join().unwrap()
     });
@@ -2849,16 +2845,7 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
             .spawn()
             .unwrap(),
     );
-    // `ap run` ignores job control once the stop reaches it.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ignores_job_control(run.0.id()) {
-        assert!(Instant::now() < deadline, "the stop didn't reach ap run");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(10));
-    }
+    stop_reached(run.0.id());
     // Then `ap run` resumes the run's other processes.
     let others = &processes[1..];
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3246,6 +3233,21 @@ fn stty(terminal: &File, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Waits until `ap stop` has reached the run that `ap_run` serves, which
+/// ignores job control from then on.
+#[track_caller]
+fn stop_reached(ap_run: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ignores_job_control(ap_run) {
+        assert!(Instant::now() < deadline, "the stop didn't reach ap run");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Whether `pid` ignores its terminal's job control, as `ap run` does once
 /// `ap stop` has reached it: both `SIGTTOU` and `SIGTTIN`.
 fn ignores_job_control(pid: u32) -> bool {
@@ -3607,10 +3609,15 @@ fn exec_within(scratch: &Scratch, name: &str, args: &[&str]) -> Output {
     }
 }
 
+/// More than the run process lets wait for the guest. That typing stopped
+/// with this much taken shows the rest waits for the program to read.
+const UNREAD: usize = 64 << 10;
+
 /// Writes lines of keys to `to` on a thread of its own until a write fails,
-/// and returns once nothing has taken any for a second. Returns how many
-/// bytes were taken by then.
-fn type_until_held_back(mut to: impl Write + Send + 'static) -> usize {
+/// and returns once they are held back: more than [`UNREAD`] was taken, and
+/// then none while a command of the run `name` went to the guest and back,
+/// through the processes that pass the keys on. A busy machine slows both.
+fn type_until_held_back(scratch: &Scratch, name: &str, mut to: impl Write + Send + 'static) {
     let typed = Arc::new(AtomicUsize::new(0));
     let typing = Arc::clone(&typed);
     thread::spawn(move || {
@@ -3621,25 +3628,19 @@ fn type_until_held_back(mut to: impl Write + Send + 'static) -> usize {
         }
     });
     let deadline = Instant::now() + SHOWN_WITHIN;
-    let mut before = 0;
     loop {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2280 replaces it"
-        )]
-        thread::sleep(Duration::from_secs(1));
+        let before = typed.load(Ordering::Relaxed);
+        printed(&exec_within(scratch, name, &["true"]), "");
         let now = typed.load(Ordering::Relaxed);
-        if now == before {
-            return now;
+        if now == before && now > UNREAD {
+            return;
         }
-        assert!(Instant::now() < deadline, "the keys were never held back");
-        before = now;
+        assert!(
+            Instant::now() < deadline,
+            "the keys were never held back: {now} bytes were taken"
+        );
     }
 }
-
-/// More than the run process lets wait for the guest. That typing stopped
-/// with this much taken shows the rest waits for the program to read.
-const UNREAD: usize = 64 << 10;
 
 #[test]
 fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
@@ -3653,8 +3654,7 @@ fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
 
-    let typed = type_until_held_back(run.controller.try_clone().unwrap());
-    assert!(typed > UNREAD, "{typed}");
+    type_until_held_back(&scratch, &name, run.controller.try_clone().unwrap());
     printed(&exec_within(&scratch, &name, &["id", "-un"]), "agent\n");
 }
 
@@ -3671,8 +3671,7 @@ fn ap_stop_reaches_an_interactive_harness_that_leaves_your_keys_unread() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
 
-    let typed = type_until_held_back(run.controller.try_clone().unwrap());
-    assert!(typed > UNREAD, "{typed}");
+    type_until_held_back(&scratch, &name, run.controller.try_clone().unwrap());
     let started = Instant::now();
     printed(&scratch.ap(&["stop", &name]), "");
     let took = started.elapsed();
@@ -3744,8 +3743,7 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
     let mut up = String::new();
     output.read_line(&mut up).unwrap();
     assert_eq!(up, "up\n");
-    let typed = type_until_held_back(deaf.0.stdin.take().unwrap());
-    assert!(typed > UNREAD, "{typed}");
+    type_until_held_back(&scratch, &name, deaf.0.stdin.take().unwrap());
     // `timeout` passes the signal on to `ap exec`.
     signal("-TERM", deaf.0.id());
     wait_within(&mut deaf, Duration::from_secs(10));

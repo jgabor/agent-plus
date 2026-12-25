@@ -699,13 +699,17 @@ const TOO_MANY_OPEN_FILES: i32 = 24;
 /// does, following no symlink. That can't empty a directory you can't write
 /// to, and a run's copy of your `.git` keeps your modes. It also holds a
 /// directory open for each level, and an agent's can go deeper than the
-/// limit on open files. If either stops it, this makes the directories
-/// writable, puts them side by side, and tries again.
+/// limit on open files. And another process can be in [`flatten`] with a
+/// directory beneath `dir`, as when a run that ended cleans up during an
+/// `ap reset`, and move something into it once it was emptied. If one of
+/// these stops it, this makes the directories writable, puts them side by
+/// side, and tries again.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
+    use io::ErrorKind::{DirectoryNotEmpty, PermissionDenied};
     let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {
         Err(error)
-            if error.kind() == io::ErrorKind::PermissionDenied
+            if matches!(error.kind(), DirectoryNotEmpty | PermissionDenied)
                 || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
         {
             flatten(dir)?;
@@ -719,13 +723,12 @@ pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
 /// own, and lets you read, write, and search it. It follows no symlink, and
 /// holds one directory open at a time. No path it uses has more than two
 /// names after `dir`, because the longest path in a deep tree is longer than
-/// any the kernel takes. Another process can remove `dir` meanwhile, as when
-/// two runs clean up after the same one, so what is gone is left out.
+/// any the kernel takes. Another process can remove what is in `dir`
+/// meanwhile, so what is gone is left out.
 fn flatten(dir: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(dir)?.is_dir() {
+    if !make_writable(dir)? {
         return Ok(());
     }
-    make_writable(dir)?;
     let mut left = directories(dir)?;
     let mut names = 0_u64..;
     while let Some(parent) = left.pop() {
@@ -734,8 +737,12 @@ fn flatten(dir: &Path) -> io::Result<()> {
                 .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
                 .find(|to| fs::symlink_metadata(to).is_err())
                 .unwrap_or_default();
-            if !gone(fs::rename(directory, &to))? {
-                left.push(to);
+            match fs::rename(directory, &to) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                moved => {
+                    moved?;
+                    left.push(to);
+                }
             }
         }
     }
@@ -752,26 +759,28 @@ fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
         entries => entries?,
     };
     for entry in entries {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() && !gone(make_writable(&entry.path()))? {
-            found.push(entry.path());
+        let path = entry?.path();
+        if make_writable(&path)? {
+            found.push(path);
         }
     }
     Ok(found)
 }
 
-/// Whether what `done` was done to was gone already.
-fn gone(done: io::Result<()>) -> io::Result<bool> {
-    match done {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        done => done.map(|()| false),
+/// Lets you read, write, and search the directory at `path`, and returns
+/// whether there is one.
+fn make_writable(path: &Path) -> io::Result<bool> {
+    let made = fs::symlink_metadata(path).and_then(|metadata| {
+        let mode = metadata.permissions().mode() | 0o700;
+        match metadata.is_dir() {
+            true => fs::set_permissions(path, fs::Permissions::from_mode(mode)).map(|()| true),
+            false => Ok(false),
+        }
+    });
+    match made {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        made => made,
     }
-}
-
-/// Lets you read, write, and search the directory `dir`.
-fn make_writable(dir: &Path) -> io::Result<()> {
-    let mode = fs::symlink_metadata(dir)?.permissions().mode();
-    fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700))
 }
 
 #[cfg(test)]

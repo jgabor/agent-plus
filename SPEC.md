@@ -3427,8 +3427,8 @@ those can run commands.
   on standard error, even if it then succeeds. `ap build --replace` takes
   turns with them too, because it moves pending changes, and says so on
   standard error when it waits. `ap rm` and `ap reset` without `--force`
-  take turns with them too, so they never make an `ap apply` fail, and say so
-  on standard error when they wait.
+  take turns with them too, so they never delete what a running `ap apply`
+  still uses, and say so on standard error when they wait.
 - `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
   means an agent in the store if there is one, and a run otherwise. `ap`
   never gives a run the name of an agent in the store.

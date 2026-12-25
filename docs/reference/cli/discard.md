@@ -34,9 +34,9 @@ lists those runs, newest first, and exits 1, without a prompt.
 - After [`ap apply`](apply.md), it removes the files that `ap apply`
   couldn't apply.
 
-`ap apply`, `ap discard`, `ap rm`, and `ap reset` run one at a time, even for
-different runs. One that starts while another runs waits for it, and says so
-on standard error.
+`ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace` run
+one at a time, even for different runs. One that starts while another runs
+waits for it, and says so on standard error.
 
 ## Output
 

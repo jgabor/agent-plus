@@ -378,7 +378,7 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     assert!(!runs.list_pending().unwrap().contains(&run));
 }
 
-// spec(SHARE): `ap rm` and `ap reset` without `--force` take turns with them too, so they never make an `ap apply` fail, and say so on standard error when they wait.
+// spec(SHARE): `ap rm` and `ap reset` without `--force` take turns with them too, so they never delete what a running `ap apply` still uses, and say so on standard error when they wait.
 #[cfg(target_os = "linux")]
 #[test]
 fn reset_waits_for_an_apply_that_has_landed_the_changes() {

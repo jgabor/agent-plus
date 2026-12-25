@@ -35,6 +35,11 @@
 //! directory before it makes the lock, so the guest looks there then, and knows
 //! that the sessions without a lock are another run's.
 //!
+//! Claude Code moves its file to another directory's folder, beside the one
+//! that the host names, when it goes on in that directory. The guest then
+//! finds the file there by its name, reads on from where it was, and watches
+//! that folder as it does the first.
+//!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
 //! the fake harness, which the tests run, writes one. The host trusts none
@@ -43,7 +48,7 @@
 use crate::agent::{ID, open_unfollowed};
 use crate::claude_trace::Copies;
 use crate::linux::{
-    Changes, DIRECTORY, MADE, READ, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended,
+    Changes, DIRECTORY, MADE, MOVED_AWAY, READ, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended,
 };
 use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
 use crate::session::{Out, call_update, reported};
@@ -79,6 +84,13 @@ const MOST_READ: u64 = 512 << 20;
 /// [`MOST_READ`] is. It is apart from that, so that they never end a
 /// transcript.
 const MOST_OLDER: u64 = MOST_READ / 2;
+
+/// How much each directory counts as that is searched for a file that moved,
+/// which the harness's user can also make any number of.
+const SEARCHED: u64 = 4 << 10;
+
+/// What the watch tells of in a directory that holds session files.
+const FOLLOWED: u32 = MADE | MOVED_AWAY | WRITTEN | READ;
 
 /// One item that a [`Reader`] gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +197,8 @@ pub(crate) fn answered(
 }
 
 /// The files in the directories that a harness keeps its sessions in, and how
-/// much of each is read. Each path is below the one directory held open.
+/// much of each is read. Each path is below the one directory held open, or
+/// leads from it to one beside it.
 pub struct Follower {
     /// Held open, so that its files are read there whatever its path leads to
     /// by then.
@@ -339,14 +352,8 @@ impl Follower {
         let above = path.components().count() < depth(self.format);
         let directory = self.open(&path)?;
         let at = path_of(&directory);
-        let number = self.watch.add(
-            &at,
-            if above {
-                MADE | READ
-            } else {
-                MADE | WRITTEN | READ
-            },
-        )?;
+        let events = if above { MADE | READ } else { FOLLOWED };
+        let number = self.watch.add(&at, events)?;
         self.watched.insert(number, path.clone());
         for entry in fs::read_dir(at)? {
             let entry = entry?;
@@ -475,6 +482,51 @@ impl Follower {
         self.older = older;
     }
 
+    /// Finds the session file that was at `path`, if Claude Code moved it to a
+    /// directory beside the one held open, and returns where it is. Claude Code
+    /// keeps its name, which no other session has, and goes on there, so that
+    /// directory is then watched too.
+    fn moved(&mut self, path: &Path) -> Option<PathBuf> {
+        if self.format != SessionFormat::Claude
+            || !self.is_followed(path)
+            || self.metadata(path).is_some()
+        {
+            return None;
+        }
+        let name = name_of(path);
+        let beside = fs::read_dir(path_of(&self.directory).join("..")).ok()?;
+        for entry in beside.flatten() {
+            self.left = self.left.saturating_sub(SEARCHED);
+            if self.left == 0 {
+                return None;
+            }
+            let directory = Path::new("..").join(entry.file_name());
+            if self.metadata(&directory.join(name)).is_none() {
+                continue;
+            }
+            // One made again since at the path of one that was watched has
+            // another number.
+            let opened = self.open(&directory).ok()?;
+            let number = self.watch.add(&path_of(&opened), FOLLOWED).ok()?;
+            if !self.watched.contains_key(&number) {
+                for (other, metadata) in self.look(directory).ok()? {
+                    if name_of(&other) != name && !self.files.contains_key(&other) {
+                        self.note(other, &metadata);
+                    }
+                }
+            }
+            let to = self.watched.get(&number)?.join(name);
+            if let Some(file) = self.files.remove(path) {
+                self.files.insert(to.clone(), file);
+            }
+            if let Some(older) = self.older.remove(path) {
+                self.older.insert(to.clone(), older);
+            }
+            return Some(to);
+        }
+        None
+    }
+
     /// Keeps that the file at `path` is found, if a lock says that it is the
     /// run's.
     fn find(&mut self, path: &Path) {
@@ -493,7 +545,7 @@ impl Follower {
         metadata.is_file().then_some(metadata)
     }
 
-    /// Opens what is at `path` below the directory held open, through no
+    /// Opens what is at `path` from the directory held open, through no
     /// symlink.
     fn open(&self, path: &Path) -> io::Result<fs::File> {
         let mut opened = self.directory.try_clone()?;
@@ -506,7 +558,7 @@ impl Follower {
     /// Whether the file at `path` is one of the harness's session files.
     fn is_followed(&self, path: &Path) -> bool {
         let name = name_of(path);
-        path.components().count() == depth(self.format) + 1
+        path.components().count() > depth(self.format)
             && (name.as_bytes().ends_with(PASSED.as_bytes())
                 || match self.format {
                     SessionFormat::PassThrough => false,
@@ -539,8 +591,8 @@ impl Follower {
     }
 
     /// Flushes any completed pending turn in each followed file when the
-    /// harness exits. A file of the run's that is gone was moved elsewhere,
-    /// with the turns that came after.
+    /// harness exits. A file of the run's that is gone was moved to where the
+    /// guest doesn't find it, with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
         let found = self.look_again();
         if self.started().is_some() {
@@ -568,6 +620,23 @@ impl Follower {
         Changes { names, lost }: Changes,
         taker: &mut Taker<F>,
     ) -> Result<(), Gone> {
+        // Where each file went that moved. This comes before what else the
+        // kernel tells of, which can be of the same file where it is now.
+        let mut away: BTreeSet<PathBuf> = (names.iter())
+            .filter(|(_, seen)| **seen & MOVED_AWAY != 0)
+            .filter_map(|((number, name), _)| Some(self.watched.get(number)?.join(name)))
+            .collect();
+        if lost {
+            let ours = self.files.iter().filter(|(_, file)| file.ours);
+            away.extend(ours.map(|(path, _)| path.clone()));
+        }
+        let mut moved = BTreeMap::new();
+        for path in away {
+            if let Some(to) = self.moved(&path) {
+                moved.insert(path, to);
+            }
+        }
+        self.spent(taker)?;
         let mut paths = BTreeSet::new();
         if lost {
             // A file that the harness made meanwhile isn't known, and what is
@@ -597,10 +666,14 @@ impl Follower {
                 continue;
             };
             let path = directory.join(name);
+            let to = moved.remove(&path);
+            let went = to.is_some();
+            let path = to.unwrap_or(path);
             if self.is_followed(&path) {
-                let made = seen & MADE != 0;
                 let written = seen & WRITTEN != 0;
                 let known = self.files.get(&path);
+                // Only this run can have moved one, so it goes on there.
+                let made = seen & MADE != 0 || went && known.is_some();
                 let noted = known.map(|file| file.read);
                 if !known.map_or(made, |file| file.ours)
                     && let Some(metadata) = self.metadata(&path)
@@ -677,6 +750,12 @@ impl Follower {
         for path in known.into_iter().chain(new) {
             self.find(&path);
             let opened = self.open(&path);
+            // One that is gone again before it was read has no turns here.
+            if !self.files.contains_key(&path)
+                && (opened.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
+            }
             let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
                 let reader = reader(name_of(path), self.format, &self.copies);
@@ -694,12 +773,18 @@ impl Follower {
                 // A file that is gone has no more turns.
                 Err(_) => {}
             }
-            if self.left == 0 {
-                taker.left_out()?;
-                return Err(Gone);
-            }
+            self.spent(taker)?;
         }
         Ok(())
+    }
+
+    /// Ends the transcript once no more can be read.
+    fn spent<F: FnMut(ToHost) -> bool>(&self, taker: &mut Taker<F>) -> Result<(), Gone> {
+        if self.left > 0 {
+            return Ok(());
+        }
+        taker.left_out()?;
+        Err(Gone)
     }
 }
 

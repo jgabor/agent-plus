@@ -40,6 +40,7 @@ const IN_MOVED_TO: u32 = 0x80;
 const IN_CREATE: u32 = 0x100;
 const IN_Q_OVERFLOW: u32 = 0x4000;
 const IN_ONLYDIR: u32 = 0x0100_0000;
+const IN_ONESHOT: u32 = 0x8000_0000;
 /// A poll's timeout that never ends.
 const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
@@ -564,6 +565,9 @@ pub struct Watch(File);
 /// there, or what is made or moved there.
 pub const WRITTEN: u32 = IN_MODIFY | IN_MOVED_TO;
 pub const MADE: u32 = IN_CREATE | IN_MOVED_TO;
+/// The same as [`WRITTEN`], but the watch on the directory ends once it told
+/// of one change.
+pub const WRITTEN_ONCE: u32 = WRITTEN | IN_ONESHOT;
 
 /// What a [`Watch`] saw since it was last read.
 pub struct Changes {
@@ -583,8 +587,8 @@ impl Watch {
         Ok(Watch(unsafe { File::from_raw_fd(fd) }))
     }
 
-    /// Watches `directory` too, for `events`, which is [`WRITTEN`] or
-    /// [`MADE`]. Returns the number that its changes have, which is the one
+    /// Watches `directory` too, for `events`, which is [`WRITTEN`], [`MADE`],
+    /// or [`WRITTEN_ONCE`]. Returns the number that its changes have, which is the one
     /// it had if it is watched already.
     pub fn add(&self, directory: &Path, events: u32) -> io::Result<i32> {
         let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
@@ -1243,7 +1247,7 @@ mod oracle {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
         POLLIN POLLRDHUP F_SETFD FIONREAD
-        IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR
+        IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ONESHOT
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH
         TIOCSCTTY TIOCSWINSZ TIOCSPTLCK TIOCGPTPEER

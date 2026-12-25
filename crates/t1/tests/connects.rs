@@ -1262,8 +1262,9 @@ const ATTEMPT_VARIABLE: &str = "AP_CONNECTS_ATTEMPT";
 const TARGET_VARIABLE: &str = "AP_CONNECTS_TARGET";
 const LINK_VARIABLE: &str = "AP_CONNECTS_LINK";
 const PEER_VARIABLE: &str = "AP_CONNECTS_PEER";
-/// How long the check waits for a confined process to say something.
-const QUIET: Duration = Duration::from_secs(3);
+/// How long the check waits for a confined process to say something: a
+/// guard against a hang, far past the slowest run seen.
+const QUIET: Duration = Duration::from_secs(120);
 const AF_UNIX: c_int = 1;
 const SOCK_STREAM: c_int = 1;
 const SOCK_SEQPACKET: c_int = 5;
@@ -1413,8 +1414,13 @@ extern "C" fn connecting_network_process() {
 
 /// Makes one attempt in its own process, and returns how that process
 /// ended, and what it said on its link, with `answered ARP` once it answers
-/// the request this side sends after its outcome.
-fn attempt(directory: &Path, attempt: Attempt, peer: SocketAddr) -> (ExitStatus, Vec<String>) {
+/// the request this side sends after its outcome. A process that stays quiet
+/// for [`QUIET`] is an error.
+fn attempt(
+    directory: &Path,
+    attempt: Attempt,
+    peer: SocketAddr,
+) -> Result<(ExitStatus, Vec<String>), String> {
     let (mine, theirs) = link();
     mine.set_read_timeout(Some(QUIET)).unwrap();
     let target = directory.join("unrelated");
@@ -1433,9 +1439,20 @@ fn attempt(directory: &Path, attempt: Attempt, peer: SocketAddr) -> (ExitStatus,
     drop(copy);
     let mut said = Vec::new();
     let mut buffer = [0; 2048];
-    // A read of nothing is the end of the link: the process has died.
-    while let Ok(len @ 1..) = mine.recv(&mut buffer) {
-        let message = &buffer[..len];
+    loop {
+        let message = match mine.recv(&mut buffer) {
+            Ok(len @ 1..) => &buffer[..len],
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{}: the wait for the process ran out after {QUIET:?}, said {said:?}",
+                    attempt.name()
+                ));
+            }
+            // A read of nothing is the end of the link: the process has died.
+            _ => break,
+        };
         if message.get(12..14) == Some(&[0x08, 0x06]) {
             said.push("answered ARP".to_owned());
             break;
@@ -1446,7 +1463,7 @@ fn attempt(directory: &Path, attempt: Attempt, peer: SocketAddr) -> (ExitStatus,
         }
     }
     drop(mine);
-    (child.wait().unwrap(), said)
+    Ok((child.wait().unwrap(), said))
 }
 
 #[test]
@@ -1459,7 +1476,13 @@ fn a_network_process_that_may_connect_still_can_t_start_a_process_or_open_a_file
     let peer = listener.local_addr().unwrap();
     let mut failures = Vec::new();
     for each in ATTEMPTS {
-        let (exit, said) = attempt(&directory, each, peer);
+        let (exit, said) = match attempt(&directory, each, peer) {
+            Ok(ended) => ended,
+            Err(failure) => {
+                failures.push(failure);
+                continue;
+            }
+        };
         println!("{}: {exit:?}, {said:?}", each.name());
         let name = each.name();
         let attempting = format!("attempting {name}");

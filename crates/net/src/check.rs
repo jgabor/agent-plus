@@ -305,9 +305,18 @@ fn first(held: &[u8]) -> Result<Option<State>, Refused> {
         None => return short(),
         Some(_) => return Ok(Some(State::Text)),
     }
-    let Some(end) = line.iter().position(|&byte| byte == b'\n') else {
+    // No known method starts with a digit, so after one, a control character
+    // ends text before a line feed does: the NUL in a `git://` request, or
+    // the bytes of an LDAP bind. Such a client may wait before it sends a
+    // line feed. After any other word, the line could still be a request.
+    let digit = line[0].is_ascii_digit();
+    let ends = |&byte: &u8| byte == b'\n' || digit && byte.is_ascii_control() && !whitespace(byte);
+    let Some(end) = line.iter().position(ends) else {
         return short();
     };
+    if line[end] != b'\n' {
+        return Ok(Some(State::Text));
+    }
     // A line that a lenient server could read as a request, including an
     // HTTP/0.9 `GET` with no version, reads as HTTP, so the strict parser
     // decides it.

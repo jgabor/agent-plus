@@ -343,6 +343,38 @@ fn traffic_that_is_neither_tls_nor_http_passes() {
     passes(b"\x00\x01\x02");
 }
 
+#[test]
+fn a_binary_protocol_that_starts_like_a_request_line_passes_at_once() {
+    // `git clone git://`, and an anonymous LDAP bind. Neither client sends
+    // more until the server answers.
+    passes(b"0033git-upload-pack /project.git\0host=myserver.com\0");
+    passes(b"\x30\x0c\x02\x01\x01\x60\x07\x02\x01\x03\x04\x00\x80\x00");
+    // Binds whose length byte is other whitespace.
+    for length in [b'\t', b'\n', 0x0b, b'\r', b' '] {
+        passes(&[b'0', length, 0x02, 0x01, 0x01, 0x60]);
+    }
+}
+
+#[test]
+fn a_request_line_with_a_control_character_is_refused() {
+    for line in [
+        "GET /\0 HTTP/1.1",
+        "GET \0/ HTTP/1.1",
+        "GET / HTTP/1.1\0",
+        "GET /\0",
+        " GET /\0 HTTP/1.1",
+        "get /\x01 HTTP/1.1",
+        "x.Y_1 /\x7f HTTP/1.1",
+    ] {
+        refused(format!("{line}\r\nHost: example.com\r\n\r\n").as_bytes());
+    }
+    // One whose method starts with a digit, with whitespace that is a
+    // control character, or with one only after its line.
+    refused(b"0GET\x0b/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    refused(b"0GET\x0c/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    refused(b"0GET / HTTP/1.1\r\nHost: example.com\r\n\r\n\0");
+}
+
 /// What a mail client sends before its TLS starts.
 const STARTTLS: &[u8] = b"EHLO\texample.com\r\nSTARTTLS\r\n";
 
@@ -362,6 +394,8 @@ fn tls_where_text_ends_gets_the_hello_check() {
     // that doesn't read as a request.
     let xmpp = b"<stream:stream><starttls/>";
     refused_after(&after(xmpp, "other.example"), xmpp);
+    // So is a word that starts with a digit, and a space.
+    refused_after(&after(b"0 ", "other.example"), b"0 ");
     // Empty lines before a hello are text too.
     refused_after(&after(b"\r\n", "other.example"), b"\r\n");
     // A hello cut off holds, as one from the first byte does.

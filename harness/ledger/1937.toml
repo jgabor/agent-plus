@@ -1,0 +1,40 @@
+issue = 1937
+pr = 3448
+commit = "0555edcc34a3f5e63f56e1bc1203882ed3855f0b"
+base = "b20ed931f9d82c41fd9de8643d22fa4df06a823c"
+batch = { top = "e6b34621e1f7ecce8a10c6ad016a8aa9106caa7a", prs = [3448, 3452] }
+date = "2026-12-25"
+host = "linux-x86_64"
+spec = { proven = 2231, promises = 2300, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 14103536
+boot_ms = 129.38
+desktop_idle_mib = 0.14
+idle_mib = 60.13
+kernel_bytes = 15655304
+noop_build_ms = 1.44
+os_bytes = 183574528
+run_ms = 163.01
+spec_general = 1839
+spec_general_unproven = 69
+spec_promises = 2300
+spec_unproven = 69
+version_ms = 0.33
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 21.2
+lint = 178.6
+tests = 359.5
+journey = 215.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.4, 4 = 0.5, 5 = 16.3, 6 = 0.1, 7 = 0.4, 8 = 16.1, 9 = 0.8, 10 = 5.2, 11 = 1.9, 14 = 17.9, 15 = 3.2, 16 = 6.3, 17 = 13.9, 18 = 3.0, 19 = 19.1, 20 = 9.4, 22 = 33.4, 24 = 0.2, 25 = 3.9, 26 = 6.5, 27 = 28.8, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/floor_guest_host.rs", seconds = 47.3 }, { package = "t1", name = "tests/acp.rs", seconds = 36.4, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 36.4 }, sum = 59.3 }, { package = "ap", name = "tests/apply.rs", seconds = 30.5, tests = 107, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 30.5 }, sum = 168.3 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 28.7, tests = 15, longest = { name = "a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server", seconds = 28.6 }, sum = 299.0 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 26.7, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 26.7 }, sum = 26.7 }, { package = "ap", name = "tests/build.rs", seconds = 22.0, tests = 306, longest = { name = "a_remote_source_with_a_chain_of_deltas_of_240_mib_fetches", seconds = 15.9 }, sum = 247.5 }, { package = "t1", name = "tests/run.rs", seconds = 21.4, tests = 103, longest = { name = "ap_stop_resumes_a_suspended_ap_run_and_stops_the_run", seconds = 11.5 }, sum = 310.0 }, { package = "t1", name = "tests/api.rs", seconds = 21.0, tests = 3, longest = { name = "a_client_takes_turns_in_a_session_on_ap_api_s_socket", seconds = 20.9 }, sum = 61.5 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 20.3, tests = 3, longest = { name = "ap_boot_boots_a_machine_that_holds_no_agent", seconds = 20.2 }, sum = 59.4 }, { package = "t1", name = "tests/ap_boot.rs", seconds = 20.1, tests = 3, longest = { name = "a_commands_streams_arrive_whole_and_separate_with_its_status", seconds = 20.1 }, sum = 39.4 }]
+
+[downloads]
+layers = 1
+files = 8

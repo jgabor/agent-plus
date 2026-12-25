@@ -335,6 +335,10 @@ fn turn(text: &str) -> String {
     ASKED.replace("Go.", text) + ANSWERED
 }
 
+/// How long a message can take before the run counts as hung.
+#[cfg(target_os = "linux")]
+const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The messages that the run sends, up to one that holds `text`, or to the
 /// last. It leaves nothing out.
 #[cfg(target_os = "linux")]
@@ -342,10 +346,13 @@ fn until(
     received: &std::sync::mpsc::Receiver<guest::protocol::ToHost>,
     text: Option<&str>,
 ) -> Vec<Vec<u8>> {
+    use std::sync::mpsc::RecvTimeoutError;
     let mut messages = Vec::new();
-    for message in received {
-        let guest::protocol::ToHost::Acp(line) = message else {
-            panic!("unexpected {message:?}");
+    loop {
+        let line = match received.recv_timeout(HANG) {
+            Ok(guest::protocol::ToHost::Acp(line)) => line,
+            Err(RecvTimeoutError::Disconnected) if text.is_none() => break,
+            other => panic!("{other:?} came before {text:?}"),
         };
         let last = text.is_some_and(|text| std::str::from_utf8(&line).unwrap().contains(text));
         messages.push(line);

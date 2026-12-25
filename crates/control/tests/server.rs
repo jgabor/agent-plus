@@ -5,7 +5,7 @@ mod fake;
 
 use acp::{AgentInfo, RunInfo};
 use agentfile::{Policy, Sign};
-use control::{Connection, Effect, NOT_FOUND, Share, Started};
+use control::{Connection, Effect, LinkedFiles, NOT_FOUND, Share, Started};
 use fake::{Client, Fake, MISSING, SLOW, error_code, result, said, update};
 use serde_json::{Value as Json, json};
 use std::os::unix::fs::symlink;
@@ -965,7 +965,10 @@ fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
     // The connection alone, so that the run ends only once the test says.
     let mut connection = Connection::new(None);
     let client = |connection: &mut Connection<()>, message: Json| {
-        connection.from_client(acp::read(message.to_string().as_bytes()))
+        connection.from_client(
+            acp::read(message.to_string().as_bytes()),
+            &LinkedFiles::new(),
+        )
     };
     let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1}});
     client(&mut connection, init);

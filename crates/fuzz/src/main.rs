@@ -4556,7 +4556,8 @@ fn control_input(input: &str) -> (usize, usize) {
             {
                 served.links.extend(links(prompt).cloned());
             }
-            connection.from_client(message)
+            let files = message.as_ref().map(control::linked_files);
+            connection.from_client(message, &files.unwrap_or_default())
         };
         served.perform(&host, &mut connection, effects);
     }

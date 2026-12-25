@@ -36,6 +36,8 @@ const REMOVE_DIR: u64 = 1 << 4;
 const REMOVE_FILE: u64 = 1 << 5;
 const MAKE_DIR: u64 = 1 << 7;
 const MAKE_REG: u64 = 1 << 8;
+const MAKE_SOCK: u64 = 1 << 9;
+const MAKE_FIFO: u64 = 1 << 10;
 const MAKE_SYM: u64 = 1 << 12;
 const REFER: u64 = 1 << 13;
 /// Every right that [`LEAST`] knows, which is every right but the ones later
@@ -68,8 +70,10 @@ struct PathBeneath {
 /// What a process may do beneath a root, or to a root that is a file.
 pub enum Access {
     Read,
-    /// Reading, and changing files, directories, and symlinks. Never
-    /// running a file, or making a device, a FIFO, or a socket.
+    /// Reading, and changing files, directories, symlinks, FIFOs, and
+    /// sockets. Never running a file, or making a device. Landlock checks a
+    /// move or a link of a FIFO or a socket as it checks making one, so only
+    /// a filter can keep a process that moves them from making them.
     ReadWrite,
 }
 
@@ -96,6 +100,8 @@ fn allowed(access: &Access) -> u64 {
                 | REMOVE_FILE
                 | MAKE_DIR
                 | MAKE_REG
+                | MAKE_SOCK
+                | MAKE_FIFO
                 | MAKE_SYM
                 | REFER
                 | TRUNCATE
@@ -354,12 +360,14 @@ mod tests {
     }
 
     #[test]
-    fn a_read_write_root_never_runs_a_file_or_makes_a_special_one() {
+    fn a_read_write_root_never_runs_a_file_or_makes_a_device() {
         let rights = allowed(&Access::ReadWrite);
         let execute = 1;
-        let special = (1 << 6) | (1 << 9) | (1 << 10) | (1 << 11);
-        assert_eq!(rights & (execute | special | IOCTL_DEV), 0);
-        assert_eq!(rights & (REFER | TRUNCATE), REFER | TRUNCATE);
-        assert_eq!(rights.count_ones(), 10);
+        let device = (1 << 6) | (1 << 11);
+        assert_eq!(rights & (execute | device | IOCTL_DEV), 0);
+        // What moving a FIFO or a socket takes.
+        let moved = MAKE_FIFO | MAKE_SOCK | REFER;
+        assert_eq!(rights & (moved | TRUNCATE), moved | TRUNCATE);
+        assert_eq!(rights.count_ones(), 12);
     }
 }

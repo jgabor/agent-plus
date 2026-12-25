@@ -68,10 +68,11 @@
 //! directory, then shares it. The kernel lets the lock go before it shares
 //! it again, so two `--resume`s that start in that instant can both
 //! resume, and a run that starts while `--resume` reads the history waits
-//! for it. It reads the history on your host for the
-//! harness's latest session in the run's working directory, as
-//! [`ap::adapter::latest_session`] says, and starts the harness with that
-//! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
+//! for it. It reads the history on your host for the harness's latest
+//! session in the directory that the run's working directory
+//! [`resolves_to`], as [`ap::adapter::latest_session`] says, and starts the
+//! harness with that session's ID, and with the prompt from `-p` or none,
+//! never `PROMPT`.
 //! OpenCode keeps its history in the database that holds its sign-in, so each
 //! run with `AUTH login` holds that lock alone, beside the sign-in, and
 //! `--resume` has OpenCode find the session in the guest, as
@@ -3000,6 +3001,7 @@ fn start_image(
         .collect();
     let placed = place_rules(&files.permissions, &[&directory, &own_directory], &mounts)
         .map_err(unreadable)?;
+    let real_directory = resolves_to(&directory, &mounts);
     for (opened, mut rules) in roots.iter_mut().zip(placed) {
         for rule in &mut rules {
             // A file share's server sees the file by its name in its root,
@@ -3038,8 +3040,8 @@ fn start_image(
     let resumed = match (args.resume, ap::adapter::session_resume(harness), &history) {
         (false, _, _) | (true, SessionResume::Guest, _) => None,
         (true, SessionResume::Host, Some(history)) => {
-            let latest = ap::adapter::latest_session(harness, &history.join("tree"), &directory);
-            let latest = latest
+            let tree = history.join("tree");
+            let latest = ap::adapter::latest_session(harness, &tree, &real_directory)
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
                 .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
             Some(latest)
@@ -3567,6 +3569,20 @@ fn leads_to(path: &Path, mounts: &[Mount], targets: &mut Targets) -> Vec<PathBuf
     }
     add(&mut reached, real);
     reached
+}
+
+/// The path by which the harness knows its working directory, the guest path
+/// `directory`: the one its kernel resolves, with each symlink that
+/// [`leads_to`] finds followed. A program that reads a name that isn't UTF-8
+/// as text has U+FFFD in it too. A path that leads nowhere fails the run in
+/// the guest, whatever this gives for it.
+fn resolves_to(directory: &str, mounts: &[Mount]) -> String {
+    leads_to(Path::new(directory), mounts, &mut Targets::new())
+        .pop()
+        .map_or_else(
+            || directory.to_owned(),
+            |real| real.to_string_lossy().into_owned(),
+        )
 }
 
 /// The guest paths that the symlinks beneath the guest path `path` lead to,
@@ -5404,6 +5420,38 @@ mod tests {
         let placed = placed_in(&["-read:sessions/a"]).unwrap();
         assert_eq!(placed[0], pairs(&[("-read:5", "sessions/a")]));
         assert_eq!(placed[2], pairs(&[("-read:5", "a")]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_working_directory_resolves_through_the_symlinks_in_shares() {
+        let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("repos/app")).unwrap();
+        for (target, link) in [
+            ("repos/app", "current"),
+            ("/home/agent/work/current", "again"),
+            ("/srv", "outside"),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+        }
+        let work = File::open(&root).unwrap();
+        let mounts = [Mount {
+            host: Some(&work),
+            ..mount("/home/agent/work", true)
+        }];
+        for (directory, real) in [
+            ("/home/agent", "/home/agent"),
+            ("/home/agent/work/repos/app", "/home/agent/work/repos/app"),
+            ("/home/agent/work/current", "/home/agent/work/repos/app"),
+            (
+                "/home/agent/work/again/src",
+                "/home/agent/work/repos/app/src",
+            ),
+            ("/home/agent/work/outside/www", "/srv/www"),
+        ] {
+            assert_eq!(resolves_to(directory, &mounts), real);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

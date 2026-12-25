@@ -496,6 +496,11 @@ fn fake(more: &str) -> String {
     )
 }
 
+/// An Agentfile whose harness is the fake one, as Codex, with `more` lines.
+fn fake_codex(more: &str) -> String {
+    format!("AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}")
+}
+
 /// Whether the fake harness saw `name` in its environment.
 fn has_env(report: &str, name: &str) -> bool {
     let line = report.lines().next().unwrap();
@@ -665,10 +670,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {
     let scratch = scratch("codex-home");
-    scratch.build(
-        "codex",
-        &format!("AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n"),
-    );
+    scratch.build("codex", &fake_codex(""));
     let report = scratch.run(&["codex", "-p", PROMPT]);
     assert_eq!(
         seen(&report, "CODEX_HOME"),
@@ -4936,10 +4938,7 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
 
     // Codex starts in `/tmp` here, so its report lists what the run's
     // database directory holds.
-    let codex = format!(
-        "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
-         ENV FAKE_HARNESS_WRITE state.sqlite\nWORKDIR /tmp\nPERSIST sessions\n"
-    );
+    let codex = fake_codex("ENV FAKE_HARNESS_WRITE state.sqlite\nWORKDIR /tmp\nPERSIST sessions\n");
     scratch.build("switched", &codex);
     let first = scratch.run(&["switched", "-p", "session c1 codex"]);
     assert_eq!(sessions(&first), [], "{first}");
@@ -5471,13 +5470,7 @@ fn replay_killed_run_leaves_no_transcript() {
 #[test]
 fn ap_run_resume_starts_codex_with_its_latest_session() {
     let scratch = scratch("resume-codex");
-    scratch.build(
-        "kept",
-        &format!(
-            "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
-             PERSIST sessions\n"
-        ),
-    );
+    scratch.build("kept", &fake_codex("PERSIST sessions\n"));
     scratch.run(&["kept", "-p", "say first"]);
     let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
     let latest = session_holding(&resumed, "first");
@@ -5494,6 +5487,48 @@ fn ap_run_resume_starts_codex_with_its_latest_session() {
     );
     let again = scratch.run(&["--resume", "kept", "-p", PROMPT]);
     assert_eq!(session_holding(&again, "again"), latest, "{again}");
+}
+
+/// Checks that `ap run --resume` finds the session of the directory that the
+/// working directory's symlink leads to. `agentfile` gives an agent's lines
+/// from the ones it adds.
+fn resumes_through_a_symlink(scratch: &Scratch, agentfile: impl Fn(&str) -> String) {
+    let lines = format!("PERSIST sessions\n{}", linked_work(scratch, "kept"));
+    scratch.build("kept", &agentfile(&lines));
+    let work = scratch.root.join("kept/work");
+    fs::create_dir(work.join("repos/other")).unwrap();
+    let link = |target: &str| {
+        fs::remove_file(work.join("current")).unwrap();
+        std::os::unix::fs::symlink(target, work.join("current")).unwrap();
+    };
+    scratch.run(&["kept", "-p", "say first"]);
+    // The share's history has a later session, in another directory.
+    link("repos/other");
+    scratch.run(&["kept", "-p", "say elsewhere"]);
+    link("repos/app");
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
+    assert_eq!(
+        string(&resumed, &["directory"]),
+        "/home/agent/work/repos/app",
+        "{resumed}"
+    );
+    let first = session_holding(&resumed, "first");
+    assert!(
+        array(&resumed, &["arguments"]).contains(&first),
+        "{resumed}"
+    );
+}
+
+// spec(PERSIST across harnesses): Under Claude Code and Codex, when the working directory goes through a symlink in a share, `ap run --resume` looks for a session in the directory that the symlink leads to when the run starts.
+#[test]
+fn ap_run_resume_finds_claude_codes_session_through_a_symlink() {
+    resumes_through_a_symlink(&scratch("resume-link"), fake);
+}
+
+// spec(PERSIST across harnesses): Under Claude Code and Codex, when the working directory goes through a symlink in a share, `ap run --resume` looks for a session in the directory that the symlink leads to when the run starts.
+#[test]
+fn ap_run_resume_finds_codexs_session_through_a_symlink() {
+    resumes_through_a_symlink(&scratch("resume-link-codex"), fake_codex);
 }
 
 // spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
@@ -5961,10 +5996,7 @@ fn approving(state: &str, keys: &[&str]) -> String {
 #[test]
 fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
     let scratch = scratch("login-codex");
-    let codex = format!(
-        "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
-         AUTH login\nSYSTEM Be careful.\n"
-    );
+    let codex = fake_codex("AUTH login\nSYSTEM Be careful.\n");
     scratch.build("signed", &codex);
     let (status, _, said) = run_signed(&scratch, "signed", "signed-in");
     assert_eq!(status, Some(1), "{said}");

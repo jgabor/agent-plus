@@ -698,6 +698,7 @@ fn file_uri(path: &Path) -> String {
 
 // spec(Sessions): A prompt takes text, links to files, and files that the client put in it, which reach the harness as text.
 // spec(Sessions): A link to a file inside a share reaches the harness as the file's guest path, and any other link as the client sent it.
+// spec(Sessions): Each symlink in a link's path is followed first, so where the file really is decides whether a share holds it.
 #[test]
 fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
     let scratch = scratch("prompt");
@@ -705,11 +706,15 @@ fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
     let project = scratch.root.join("my project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("seen.txt"), "on your host\n").unwrap();
+    // The path you opened goes through a symlink.
+    let opened = scratch.root.join("opened");
+    symlink(&project, &opened).unwrap();
+    symlink(&scratch.home, project.join("out")).unwrap();
     let mut client = Client::start(&scratch);
-    let session = client.session("sessions", &project);
+    let session = client.session("sessions", &opened);
 
-    let elsewhere = file_uri(&scratch.root.join("elsewhere.txt"));
-    let notes = file_uri(&project.join("notes.md"));
+    let elsewhere = file_uri(&opened.join("out/elsewhere.txt"));
+    let notes = file_uri(&opened.join("notes.md"));
     let link = |uri: &str| {
         format!(
             r#"{{"type":"resource_link","uri":{},"name":"a"}}"#,
@@ -719,6 +724,7 @@ fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
     let prompt = [
         r#"{"type":"text","text":"read these"}"#.to_owned(),
         link(&file_uri(&project.join("seen.txt"))),
+        link(&file_uri(&opened.join("seen.txt"))),
         link(&elsewhere),
         link("https://example.com/notes"),
         format!(
@@ -739,7 +745,8 @@ fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
     assert_eq!(
         string(&report(&updates), &["prompt"]),
         format!(
-            "read these\n/home/agent/my project/seen.txt\n{elsewhere}\nhttps://example.com/notes\n\
+            "read these\n/home/agent/my project/seen.txt\n/home/agent/my project/seen.txt\n\
+             {elsewhere}\nhttps://example.com/notes\n\
              <context ref=\"{notes}\">\nheld by the client\n</context>"
         )
     );

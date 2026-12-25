@@ -8,7 +8,10 @@ use agentfile::{Policy, Sign};
 use control::{Connection, Effect, NOT_FOUND, Share, Started};
 use fake::{Client, Fake, MISSING, SLOW, error_code, result, said, update};
 use serde_json::{Value as Json, json};
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::sync::Arc;
+use std::{fs, process};
 
 const PARSE: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -1252,23 +1255,51 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
 }
 
 // spec(Sessions): A link to a file inside a share reaches the harness as the file's guest path, and any other link as the client sent it.
+// spec(Sessions): Each symlink in a link's path is followed first, so where the file really is decides whether a share holds it.
 #[test]
 fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
+    // `/home/me` stands for this directory, which holds no symlink but these.
+    let me = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("links-{}", process::id()));
+    fs::create_dir_all(me.join("my project/src")).unwrap();
+    fs::create_dir_all(me.join("other")).unwrap();
+    let me = me.canonicalize().unwrap();
+    for file in ["my project/src/main.rs", "notes.txt", "other/b.rs"] {
+        fs::write(me.join(file), "").unwrap();
+    }
+    for (path, target) in [
+        ("opened", "my project"),
+        ("source", "opened/src"),
+        ("todo.txt", "notes.txt"),
+        ("elsewhere", "other"),
+        ("my project/todo.txt", "../notes.txt"),
+        ("my project/elsewhere", "../other"),
+    ] {
+        symlink(me.join(target), me.join(path)).unwrap();
+    }
     let share = |guest: &str, host: &str| Share {
         guest: guest.into(),
-        host: host.into(),
+        host: me.join(host),
     };
     let fake = Arc::new(Fake {
         shares: vec![
-            share("/home/agent/my project", "/home/me/my project"),
-            share("/data/notes.txt", "/home/me/notes.txt"),
+            share("/home/agent/my project", "my project"),
+            share("/data/notes.txt", "notes.txt"),
         ],
         ..Fake::new()
     });
     let mut client = Client::initialized(&fake);
-    let session_id = client.new_session(1, "coder", "/home/me/my project");
+    let session_id = client.new_session(1, "coder", me.join("opened").to_str().unwrap());
     let (_, run) = fake.run(0);
-    let link = |uri: &str| json!({"type": "resource_link", "uri": uri, "name": "a"});
+    let escaped: String = (me.to_str().unwrap().bytes())
+        .map(|byte| match byte {
+            b'/' => "/".to_owned(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let link = |uri: &str| {
+        let uri = uri.replace("/home/me", &escaped);
+        json!({"type": "resource_link", "uri": uri, "name": "a"})
+    };
     // Each link the client sends, and the link that reaches the run.
     let links = [
         (
@@ -1310,6 +1341,35 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
         (
             "file:///home/me/my%20project/a%23b.rs",
             "/home/agent/my project/a#b.rs",
+        ),
+        // Through a symlink, whether or not the file is there.
+        (
+            "file:///home/me/opened/src/main.rs",
+            "/home/agent/my project/src/main.rs",
+        ),
+        ("file:///home/me/opened", "/home/agent/my project"),
+        ("file:///home/me/opened/src/", "/home/agent/my project/src/"),
+        (
+            "file:///home/me/opened/new/a.rs",
+            "/home/agent/my project/new/a.rs",
+        ),
+        (
+            "file:///home/me/source/main.rs",
+            "/home/agent/my project/src/main.rs",
+        ),
+        ("file:///home/me/todo.txt", "/data/notes.txt"),
+        ("file:///home/me/opened/todo.txt", "/data/notes.txt"),
+        (
+            "file:///home/me/elsewhere/b.rs",
+            "file:///home/me/elsewhere/b.rs",
+        ),
+        (
+            "file:///home/me/my%20project/elsewhere/b.rs",
+            "file:///home/me/my%20project/elsewhere/b.rs",
+        ),
+        (
+            "file:///home/me/opened/../notes.txt",
+            "file:///home/me/opened/../notes.txt",
         ),
         // Outside every share, or not a file on your host, as it was sent.
         (
@@ -1374,6 +1434,7 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
     expected.extend(reached);
     expected.push(file);
     assert_eq!(run.sent(0)["params"]["prompt"], json!(expected));
+    fs::remove_dir_all(&me).unwrap();
 }
 
 // spec(Messages): A message is at most 4 MiB.

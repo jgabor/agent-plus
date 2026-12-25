@@ -1672,6 +1672,8 @@ it, and stay commands.
   which reach the harness as text.
 - A link to a file inside a share reaches the harness as the file's guest
   path, and any other link as the client sent it.
+- Each symlink in a link's path is followed first, so where the file really is
+  decides whether a share holds it.
 - A session's `$NAME` values and secrets come from the environment of the
   `ap api` or `ap acp` that started it (see [Variables](#variables)).
 - A connection can prompt, cancel, and close only the sessions that it

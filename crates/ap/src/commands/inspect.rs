@@ -57,11 +57,10 @@ pub fn run(args: &Args) -> u8 {
     if let Some(destination) = &args.network {
         return ask(&args.name, destination);
     }
-    match inspect(args) {
-        Ok(text) => {
-            output::print(text);
-            0
-        }
+    let printed =
+        inspect(args).and_then(|text| output::write(text).map_err(|error| format!("ap: {error}")));
+    match printed {
+        Ok(()) => 0,
         Err(message) => {
             output::eprintln(message);
             1
@@ -99,7 +98,10 @@ fn ask(name: &str, destination: &str) -> u8 {
     let sign = if answer.allows { '+' } else { '-' };
     // The destination was read, so it holds only visible ASCII.
     let rule = output::chosen(&answer.rule);
-    output::println(format_args!("{sign} {destination}  {rule}"));
+    if let Err(error) = output::write(format!("{sign} {destination}  {rule}\n")) {
+        output::eprintln(format_args!("ap: {error}"));
+        return 125;
+    }
     if let (true, ap::network::Asked::Name { name, .. }) = (answer.allows, &asked) {
         output::eprintln(format_args!(
             "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check"

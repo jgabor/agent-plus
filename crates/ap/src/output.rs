@@ -11,13 +11,12 @@
 
 #![expect(
     clippy::print_stdout,
-    clippy::print_stderr,
     clippy::disallowed_methods,
     reason = "this is the module that writes to your terminal"
 )]
 
 use std::fmt::{self, Display};
-use std::io;
+use std::io::{self, Write};
 
 /// `value`, which a source, an agent, or a remote chose, as a message shows
 /// it: with each control character, bidirectional control, and whitespace
@@ -46,9 +45,24 @@ pub fn println(text: impl Display) {
     println!("{text}");
 }
 
-/// Writes `text` and a newline to standard error, as `eprintln!` does.
+/// Writes `bytes` to standard output, or says why it can't. A reader that
+/// went away, as `head` does once it has its lines, has nothing more to see,
+/// so that is no failure. What it writes shows as it is, as with [`stdout`].
+pub fn write(bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    let mut stdout = stdout().lock();
+    match (stdout.write_all(bytes.as_ref())).and_then(|()| stdout.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("can't write to standard output: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Writes `text` and a newline to standard error. Unlike `eprintln!`, it goes
+/// on when it can't, because a failure has nowhere left to show, and the
+/// command still has its exit status to give.
 pub fn eprintln(text: impl Display) {
-    eprintln!("{text}");
+    let _ = writeln!(stderr(), "{text}");
 }
 
 /// Standard output, for a caller that writes bytes, or that handles a write

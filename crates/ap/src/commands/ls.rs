@@ -14,14 +14,14 @@ pub fn parse(args: &[OsString]) -> Option<()> {
 
 /// Lists the agents, and returns the exit status.
 pub fn run() -> u8 {
-    match list() {
-        Ok((lines, warnings)) => {
-            for warning in warnings {
-                output::eprintln(format_args!("ap: {warning}"));
-            }
-            output::print(lines);
-            0
+    let printed = list().and_then(|(lines, warnings)| {
+        for warning in warnings {
+            output::eprintln(format_args!("ap: {warning}"));
         }
+        output::write(lines).map_err(|error| format!("ap: {error}"))
+    });
+    match printed {
+        Ok(()) => 0,
         Err(message) => {
             output::eprintln(message);
             1

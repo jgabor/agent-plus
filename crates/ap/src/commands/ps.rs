@@ -47,11 +47,11 @@ pub fn run(all: bool) -> u8 {
                 .collect()
         }),
     };
-    match listed {
-        Ok(rows) => {
-            output::print(table(rows, all));
-            0
-        }
+    let printed = listed
+        .map_err(|error| error.to_string())
+        .and_then(|rows| output::write(table(rows, all)));
+    match printed {
+        Ok(()) => 0,
         Err(error) => {
             output::eprintln(format_args!("ap: {error}"));
             1

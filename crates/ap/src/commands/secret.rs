@@ -97,14 +97,11 @@ fn subcommand(secret: &Secret) -> Result<(), String> {
         }
         Secret::Show(name) => {
             let command = commands.get(name).ok_or_else(|| none(name))?;
-            output::println(command);
-            Ok(())
+            output::write(format!("{command}\n"))
         }
         Secret::Ls => {
-            for name in commands.keys() {
-                output::println(name);
-            }
-            Ok(())
+            let lines: String = commands.keys().map(|name| format!("{name}\n")).collect();
+            output::write(lines)
         }
         Secret::Rm(name) => {
             commands.remove(name).ok_or_else(|| none(name))?;

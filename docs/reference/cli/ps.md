@@ -47,6 +47,7 @@ status.
 | Status | When |
 |---|---|
 | 0 | It listed the runs, even when there are none |
+| 1 | It couldn't list the runs, or write the list. It says so on standard error |
 
 ## Examples
 

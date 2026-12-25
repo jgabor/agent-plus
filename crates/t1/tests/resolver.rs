@@ -43,8 +43,9 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HAR
 /// up, as the name and the first address, or the name and `getent`'s
 /// status. `getent` stops at the first nameserver, which answers, and fails
 /// alike for a silent one and for a name that doesn't exist. So `ask` sends
-/// the address `$1` an `A` query, with the ID 0x1234, and prints the bytes
-/// that come back. The name is in labels, as `printf` escapes.
+/// an `A` query to the address that the script is given, with the ID 0x1234,
+/// and prints the bytes that come back. The name is in labels, as `printf`
+/// escapes.
 const SCRIPT: &str = r#"
 resolver=$1
 grep -v '^#' /etc/resolv.conf

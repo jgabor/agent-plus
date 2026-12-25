@@ -21,6 +21,7 @@ use common::{
     Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds,
     forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text,
     prompt_end_turn, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
+    whole_replay,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2522,7 +2523,11 @@ fn antigravity_headless_and_resumed_runs_have_transcripts() {
         &scratch,
         port,
         "agy",
-        "MODE full\nMODEL gemini-3.8-flash\nSHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n",
+        &format!(
+            "MODE full\nMODEL gemini-3.8-flash\n\
+             SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n{}",
+            whole_replay()
+        ),
     );
     let write = write_file_call("/home/agent/work/hello.txt", "hello from agy\n");
     set_tool(&upstream, Some(&write));
@@ -2566,7 +2571,8 @@ fn antigravity_interactive_run_has_a_transcript_once_it_exits() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     fs::write(upstream.join("command"), "echo interactive-ok").unwrap();
-    let (mut run, name) = start_antigravity(&scratch, &upstream, port, "agy", "MODE full\n");
+    let extra = format!("MODE full\n{}", whole_replay());
+    let (mut run, name) = start_antigravity(&scratch, &upstream, port, "agy", &extra);
     run.wait_until("the prompt", WITHIN, |shown| {
         plain_text(shown).contains("for shortcuts")
     });
@@ -2619,8 +2625,11 @@ fn antigravity_replays_start_no_mcp_server() {
         &scratch,
         port,
         "agy",
-        "MODE full\nMCP ./mcp\nPLUGIN ./plugin\n\
-         SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n",
+        &format!(
+            "MODE full\nMCP ./mcp\nPLUGIN ./plugin\n\
+             SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n{}",
+            whole_replay()
+        ),
     );
 
     // The model calls a tool of each server, so the run has started both.
@@ -2667,8 +2676,9 @@ fn antigravity_replays_offline_with_a_key_and_without_one() {
         scratch.build(
             agent,
             &format!(
-                "AGENT antigravity:{}\nOS minimal\n{auth}NETWORK -\nSHARE ./given /given ro\n",
-                pin.version
+                "AGENT antigravity:{}\nOS minimal\n{auth}NETWORK -\nSHARE ./given /given ro\n{}",
+                pin.version,
+                whole_replay()
             ),
             &pin.lock,
         );

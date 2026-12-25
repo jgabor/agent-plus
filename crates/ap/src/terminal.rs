@@ -388,10 +388,11 @@ impl State {
             && let Some(cell) = screen.cell(row, column - 1)
         {
             let emoji = format!("{}{WIDENS}", cell.contents());
-            // With a column more, it has room here on any screen.
-            let mut line = vt100::Parser::new(NonZeroU16::MIN, columns.saturating_add(1), 0);
-            line.process(emoji.as_bytes());
-            if line.screen().cell(0, 0).is_some_and(vt100::Cell::is_wide) {
+            // Two columns have room for it.
+            let two = NonZeroU16::MIN.saturating_add(1);
+            let mut alone = vt100::Parser::new(NonZeroU16::MIN, two, 0);
+            alone.process(emoji.as_bytes());
+            if alone.screen().cell(0, 0).is_some_and(vt100::Cell::is_wide) {
                 if columns > NonZeroU16::MIN {
                     let moved = format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}");
                     push(&mut self.pending, moved);

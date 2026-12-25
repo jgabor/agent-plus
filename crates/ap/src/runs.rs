@@ -2541,8 +2541,8 @@ mod tests {
         assert_eq!(attached.dump(), yours.dump(), "after {drawn:?}");
     }
 
-    /// U+FE0F widens the character before it. In the last column, there is no
-    /// room for that, so the emoji goes on the next line.
+    /// U+FE0F can widen the character before it. In the last column, there is
+    /// no room for that, so the emoji goes on the next line.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
     #[cfg(target_os = "linux")]
     #[test]

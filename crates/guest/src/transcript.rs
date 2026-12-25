@@ -1061,7 +1061,10 @@ mod tests {
             woken
         };
         assert!(!wakes(&mut follower), "before a session starts");
-        home.add(LOCK, "");
+        // Codex makes this one first, and it is no session's.
+        for lock in ["thread-writer-locks/.coordination.lock", LOCK] {
+            home.add(lock, "");
+        }
         assert_eq!(sent(&mut follower), []);
         for _ in 0..2 {
             assert!(wakes(&mut follower), "while its file isn't found");

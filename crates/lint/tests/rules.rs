@@ -692,3 +692,67 @@ fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
         ]
     );
 }
+
+#[test]
+fn trigger_overlap_names_only_the_first_skill_that_a_later_one_overlaps() {
+    let deploy = described("deploy", "Deploy web services to staging.");
+    let pdf = described("pdf", "Read, merge, split, rotate PDF files.");
+    // `ship` overlaps `deploy` and `launch`, and `scan` overlaps only `pdf`.
+    let skills = [
+        skill(3, "deploy", &deploy),
+        skill(4, "pdf", &pdf),
+        skill(5, "launch", &deploy),
+        skill(5, "ship", &deploy),
+        skill(6, "scan", &pdf),
+    ];
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [
+            warning(
+                5,
+                "trigger-overlap: skills deploy and launch share 5 of 5 words"
+            ),
+            warning(
+                5,
+                "trigger-overlap: skills deploy and ship share 5 of 5 words"
+            ),
+            warning(6, "trigger-overlap: skills pdf and scan share 6 of 6 words"),
+        ]
+    );
+}
+
+#[test]
+fn trigger_overlap_compares_the_first_skills_by_line_then_name_and_says_which_it_leaves_out() {
+    // Each description is a word of its own, but for the last two in the
+    // order of the comparison, which overlap.
+    let count = 1_001;
+    let owned: Vec<(String, String)> = (0..count)
+        .map(|index| {
+            let name = format!("s{index:04}");
+            let text = described(&name, &format!("word{}", index.min(count - 2)));
+            (name, text)
+        })
+        .collect();
+    let mut skills: Vec<Skill> = owned
+        .iter()
+        .map(|(name, text)| skill(4, name, text))
+        .collect();
+    skills.reverse();
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [warning(
+            4,
+            "trigger-overlap: compares only the first 1000 of 1001 skills, and none from s1000 on"
+        )]
+    );
+
+    // With one fewer, every two are compared.
+    skills.pop();
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [warning(
+            4,
+            "trigger-overlap: skills s0999 and s1000 share 1 of 1 word"
+        )]
+    );
+}

@@ -1414,6 +1414,55 @@ PLUGIN ./ops
     }
 }
 
+/// The local plugin has 4,096 skills, as many as a remote one can. In the first
+/// case their descriptions are the same, and in the second each has 170 words of
+/// its own. `ap lint` compares the first 1,000 and names each at most once. The
+/// CPU and memory limits are far above what that takes, and below what
+/// comparing every two skills, and keeping a finding for each pair, takes.
+// spec(ap lint): `trigger-overlap` flags a skill at most once, and names the first skill before it, by line and then by name, that it overlaps.
+// spec(ap lint): Past 1,000 skills, it compares only the first 1,000, by line and then by name, and one more finding names the first skill that it leaves out.
+#[cfg(target_os = "linux")]
+#[test]
+fn trigger_overlap_on_a_plugin_with_thousands_of_skills_is_bounded() {
+    const SKILLS: usize = 4096;
+    let left_out = "Agentfile:2: warning: trigger-overlap: compares only the first 1000 of 4096 \
+                    skills, and none from s1000 on";
+    let same = |_| "Deploy web services to staging.".to_string();
+    let own = |index| {
+        let words = (0..170).map(|word| format!("{:05x}", index * 170 + word));
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let cases: [(&str, &dyn Fn(usize) -> String, usize); 2] =
+        [("same", &same, 999), ("own", &own, 0)];
+    for (case, description, overlaps) in cases {
+        let scratch = Scratch::new(&format!("overlap-bound-{case}"));
+        scratch.write(&[
+            ("Agentfile", "AGENT claude\nPLUGIN ./ops\n"),
+            ("ops/.claude-plugin/plugin.json", "{\"name\":\"ops\"}\n"),
+        ]);
+        for index in 0..SKILLS {
+            let name = format!("s{index:04}");
+            let text = described_skill(&name, &description(index));
+            scratch.write(&[(&format!("ops/skills/{name}/SKILL.md"), &text)]);
+        }
+        let mut expected: Vec<String> = (1..=overlaps)
+            .map(|index| {
+                format!(
+                    "Agentfile:2: warning: trigger-overlap: skills s0000 and s{index:04} share 5 \
+                     of 5 words"
+                )
+            })
+            .collect();
+        expected.insert(0, left_out.to_string());
+
+        let mut command = scratch.command(&scratch.agent(), &["lint"]);
+        common::repo::limit_cpu(&mut command, 20);
+        common::repo::limit_memory(&mut command, 512 << 20);
+        let output = command.output().unwrap();
+        assert_eq!(printed(&output, 0), expected, "{case}");
+    }
+}
+
 // spec(ap lint): It escapes control characters and bidirectional overrides in a name that a source chose, as approval prompts do.
 #[test]
 fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {

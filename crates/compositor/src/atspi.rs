@@ -270,7 +270,7 @@ impl Found {
         self.left.last_mut()?.pop_front()
     }
 
-    /// Counts `bytes` more text of the element just read, and returns
+    /// Counts `bytes` more text of the element being read, and returns
     /// whether it fits.
     fn text(&mut self, bytes: usize) -> bool {
         self.text += bytes;
@@ -402,14 +402,20 @@ impl App {
     /// Asks the element `id` to take the action named `action`.
     pub fn act(&mut self, id: &str, action: &str) -> io::Result<()> {
         self.deadline = Instant::now() + self.limit;
-        let names = self.actions(id)?;
-        let Some(index) = names.iter().position(|name| name == action) else {
+        let [count] = self.calls([call(id, PROPERTIES, "Get", &(ACTION, "NActions"))?])?;
+        let mut found = None;
+        for index in 0..action_count(&count)? {
+            if self.action_name(id, index)? == action {
+                found.get_or_insert(index);
+            }
+        }
+        let Some(index) = found else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
                 format!("the element takes no action `{action}`"),
             ));
         };
-        let [done] = self.calls([call(id, ACTION, "DoAction", &(index as i32))?])?;
+        let [done] = self.calls([call(id, ACTION, "DoAction", &index)?])?;
         if body::<bool>(&done)? {
             Ok(())
         } else {
@@ -475,13 +481,22 @@ impl App {
         } else {
             (None, None)
         };
-        let actions = if interfaces.iter().any(|i| i == ACTION) {
-            self.action_names(&id, &count)?
+        let count = if interfaces.iter().any(|i| i == ACTION) {
+            action_count(&count)?
         } else {
-            Vec::new()
+            0
         };
-        if !found.text(name.len() + actions.iter().map(String::len).sum::<usize>()) {
+        if !found.text(name.len()) {
             return Ok(None);
+        }
+        // Each name can be as long as a message, so it counts as it comes.
+        let mut actions = Vec::new();
+        for index in 0..count {
+            let action = self.action_name(&id, index)?;
+            if !found.text(action.len()) {
+                return Ok(None);
+            }
+            actions.push(action);
         }
         let element = Element {
             id,
@@ -499,30 +514,10 @@ impl App {
         Ok(Some((element, paths.collect())))
     }
 
-    /// The names of the actions that the element `id` takes, by their
-    /// indexes.
-    fn actions(&mut self, id: &str) -> io::Result<Vec<String>> {
-        let [count] = self.calls([call(id, PROPERTIES, "Get", &(ACTION, "NActions"))?])?;
-        self.action_names(id, &count)
-    }
-
-    /// The names of the actions that the element `id` takes, given `count`,
-    /// the reply that counts them.
-    fn action_names(&mut self, id: &str, count: &Message) -> io::Result<Vec<String>> {
-        let count = property::<i32>(count)?;
-        let count = usize::try_from(count)
-            .map_err(|_| malformed(format!("the element takes {count} actions")))?;
-        if count > MAX_ACTIONS {
-            return Err(too_many(format!(
-                "the element takes more than {MAX_ACTIONS} actions"
-            )));
-        }
-        (0..count as i32)
-            .map(|index| {
-                let [name] = self.calls([call(id, ACTION, "GetName", &index)?])?;
-                body::<String>(&name)
-            })
-            .collect()
+    /// The name of the action that the element `id` takes at `index`.
+    fn action_name(&mut self, id: &str, index: i32) -> io::Result<String> {
+        let [name] = self.calls([call(id, ACTION, "GetName", &index)?])?;
+        body(&name)
     }
 
     /// Sends the calls together, and returns the replies to them in the same
@@ -724,6 +719,20 @@ fn property<T: TryFrom<OwnedVariant, Error = zbus::Error>>(reply: &Message) -> i
     T::try_from(body::<OwnedVariant>(reply)?).map_err(malformed)
 }
 
+/// How many actions an element takes, from `reply`, which counts them.
+fn action_count(reply: &Message) -> io::Result<i32> {
+    let count = property::<i32>(reply)?;
+    if count < 0 {
+        return Err(malformed(format!("the element takes {count} actions")));
+    }
+    if count > MAX_ACTIONS as i32 {
+        return Err(too_many(format!(
+            "the element takes more than {MAX_ACTIONS} actions"
+        )));
+    }
+    Ok(count)
+}
+
 fn malformed(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, error)
 }
@@ -837,7 +846,8 @@ pub(crate) mod tests {
         }
 
         fn get_name(&self, index: i32) -> String {
-            self.asked.send(("GetName", index)).unwrap();
+            // Most tests drop the receiver, as they don't check these calls.
+            let _ = self.asked.send(("GetName", index));
             self.names[index as usize].to_owned()
         }
 

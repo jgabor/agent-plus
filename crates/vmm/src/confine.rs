@@ -785,6 +785,7 @@ mod tests {
     const EXECVE: u32 = 59;
     const EXECVEAT: u32 = 322;
     const F_SETOWN: u32 = 8;
+    const O_TRUNC: u32 = 0o1000;
     const MAP_SHARED: u32 = 1;
     const MAP_PRIVATE: u32 = 2;
     const MAP_STACK: u32 = 0x2_0000;
@@ -1102,14 +1103,15 @@ mod tests {
                 RET_KILL_PROCESS
             );
         }
-        // Not from the working directory, and never with access mode 3,
-        // which Landlock doesn't check, or with `openat2`, whose flags the
-        // filter can't read.
+        // Not from the working directory, and never with access mode 3 or
+        // `O_TRUNC`, which Landlock may not check, or with `openat2`, whose
+        // flags the filter can't read.
         let cwd = u64::from(AT_FDCWD);
         for args in [
             [cwd, 0, 0, 0, 0, 0],
             [4, 0, 3, 0, 0, 0],
             [4, 0, 0o1000_0003, 0, 0, 0],
+            [4, 0, u64::from(O_TRUNC), 0, 0, 0],
         ] {
             assert_eq!(times_call(OPENAT, args), RET_KILL_PROCESS, "{args:?}");
         }
@@ -1158,6 +1160,27 @@ mod tests {
         assert_eq!(share_call(READ, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [STDERR, 0, 0, 0, 0, 0]), RET_ALLOW);
+    }
+
+    // #3413: before Linux 6.2, Landlock lets an open for reading alone empty
+    // the file.
+    #[test]
+    fn no_share_server_empties_a_file_as_it_opens_it() {
+        for changes in [
+            Changes::Nothing,
+            Changes::Files,
+            Changes::FilesModesAndTimes,
+        ] {
+            let rules = share_server_rules(SOCKET as RawFd, changes, &[], None);
+            for access in [0, 1, 2] {
+                let open = |flags| {
+                    let args = [4, 0, access | flags, 0, 0, 0];
+                    run_rules(&rules, AUDIT_ARCH_X86_64, OPENAT, args)
+                };
+                assert_eq!(open(O_TRUNC), RET_KILL_PROCESS, "{changes:?} {access}");
+                assert_eq!(open(0), RET_ALLOW, "{changes:?} {access}");
+            }
+        }
     }
 
     #[test]

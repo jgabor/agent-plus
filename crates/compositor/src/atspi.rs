@@ -825,7 +825,7 @@ pub(crate) mod tests {
 
     struct Action {
         names: Vec<&'static str>,
-        done: Sender<i32>,
+        asked: Sender<(&'static str, i32)>,
     }
 
     // From at-spi2-core's xml/Action.xml.
@@ -837,23 +837,27 @@ pub(crate) mod tests {
         }
 
         fn get_name(&self, index: i32) -> String {
+            self.asked.send(("GetName", index)).unwrap();
             self.names[index as usize].to_owned()
         }
 
         fn do_action(&self, index: i32) -> bool {
-            self.done.send(index).unwrap();
+            self.asked.send(("DoAction", index)).unwrap();
             true
         }
     }
 
     /// An app that serves `objects` at their paths, on its connection to the
-    /// compositor as its bus, which zbus makes as a bus's client, and the
-    /// indexes of the actions that it is asked to take. Unless `objects`
-    /// has the app's root, its root has the first object as its one window.
-    pub(crate) fn serve(objects: &[(&'static str, Node)]) -> (App, Connection, Receiver<i32>) {
+    /// compositor as its bus, which zbus makes as a bus's client, and each
+    /// call that it gets about one action, with the action's index. Unless
+    /// `objects` has the app's root, its root has the first object as its one
+    /// window.
+    pub(crate) fn serve(
+        objects: &[(&'static str, Node)],
+    ) -> (App, Connection, Receiver<(&'static str, i32)>) {
         let (theirs, ours) = UnixStream::pair().unwrap();
         let compositor = thread::spawn(move || App::accept(ours));
-        let (done, acted) = mpsc::channel();
+        let (asked, calls) = mpsc::channel();
         let mut app = connection::Builder::unix_stream(theirs);
         if !objects.iter().any(|(path, _)| *path == ROOT) {
             let root = Node {
@@ -870,12 +874,12 @@ pub(crate) mod tests {
             }
             if !node.actions.is_empty() {
                 let names = node.actions.clone();
-                let done = done.clone();
-                app = app.serve_at(*path, Action { names, done });
+                let asked = asked.clone();
+                app = app.serve_at(*path, Action { names, asked });
             }
         }
         let app = zbus::block_on(app.build()).unwrap();
-        (compositor.join().unwrap().unwrap(), app, acted)
+        (compositor.join().unwrap().unwrap(), app, calls)
     }
 
     /// A window with a button that takes two actions, and a panel with no
@@ -959,13 +963,13 @@ pub(crate) mod tests {
 
     #[test]
     fn an_element_is_asked_for_an_action_by_that_actions_index() {
-        let (mut app, _served, acted) = serve(&window());
+        let (mut app, _served, calls) = serve(&window());
         app.act(BUTTON, "press").unwrap();
-        assert_eq!(acted.recv().unwrap(), 1);
+        assert_eq!(calls.try_iter().last(), Some(("DoAction", 1)));
         let error = app.act(BUTTON, "toss").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
         app.act(BUTTON, "click").unwrap();
-        assert_eq!(acted.recv().unwrap(), 0);
+        assert_eq!(calls.try_iter().last(), Some(("DoAction", 0)));
     }
 
     // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
@@ -1063,6 +1067,45 @@ pub(crate) mod tests {
         assert_eq!(unread, 2);
     }
 
+    // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
+    #[test]
+    fn an_elements_actions_are_read_up_to_the_first_name_that_does_not_fit() {
+        // The window's element holds half of the text. Returns the calls that
+        // the button under it gets about its actions, and what the read
+        // returns.
+        let half: &str = "x".repeat(MAX_TEXT / 2).leak();
+        let read = |name, actions| {
+            let root = Node {
+                name: half,
+                children: vec![BUTTON],
+                ..Node::default()
+            };
+            let button = Node {
+                name,
+                actions,
+                ..Node::default()
+            };
+            let (mut app, _served, calls) = serve(&[(WINDOW, root), (BUTTON, button)]);
+            let window = app.window(half);
+            (calls.try_iter().collect::<Vec<_>>(), window)
+        };
+        // The second of its three names doesn't fit.
+        let (calls, window) = read("", vec!["click", half, "press"]);
+        assert_eq!(calls, [("GetName", 0), ("GetName", 1)]);
+        let window = window.unwrap();
+        assert_eq!((window.children, window.unread), (vec![], 1));
+        // Nor does its own name, so none of its actions' names are read.
+        let (calls, window) = read(half, vec!["click"]);
+        assert_eq!(calls, []);
+        let window = window.unwrap();
+        assert_eq!((window.children, window.unread), (vec![], 1));
+        // An element with too many actions is an error all the same.
+        let (calls, window) = read(half, vec!["click"; MAX_ACTIONS + 1]);
+        assert_eq!(calls, []);
+        let error = window.unwrap_err();
+        assert!(error.to_string().contains("actions"), "{error}");
+    }
+
     #[test]
     fn a_tree_keeps_room_only_for_the_elements_still_to_read_that_fit() {
         let mut found = Found {
@@ -1104,10 +1147,10 @@ pub(crate) mod tests {
         let (mut app, _served, _) = serve(&[(WINDOW, root.clone())]);
         let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        let (mut app, _served, acted) = serve(&[(WINDOW, root)]);
+        let (mut app, _served, calls) = serve(&[(WINDOW, root)]);
         let error = app.act(WINDOW, "click").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        assert!(acted.try_recv().is_err());
+        assert!(calls.try_recv().is_err());
     }
 
     #[test]

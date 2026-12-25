@@ -183,7 +183,7 @@ fn a_quoted_path_is_text() {
     );
 }
 
-// spec(Text values): **Bare path.** A value that is one argument and starts with an unquoted `./`, `../`, `/`, or `~/` is a path.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 #[test]
 fn a_slash_prompt_is_a_path_unless_quoted() {
     assert_eq!(text_of("PROMPT \"/review\"\n"), literal("/review"));

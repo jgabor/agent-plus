@@ -3720,7 +3720,9 @@ fn rank(path: &Path) -> usize {
 /// of that path, and not by those of what it finds. A `+write` rule for a
 /// path longer than that opens what it covers, and this looks for no symlink
 /// there, because the agent could have made it. A `-read` rule needs none of
-/// this, because the guest can't read a symlink it covers.
+/// this, because the guest can't read a symlink it covers, except one from
+/// the image in a persisted home, where no `-read` rule hides what the image
+/// holds.
 ///
 /// A rule that covers no mount from any of `directories` is an error that
 /// names its path from the first. Every error is returned, in rule order.

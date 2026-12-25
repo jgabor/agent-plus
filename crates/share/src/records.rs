@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -217,18 +217,29 @@ fn hold(state: &Path) -> io::Result<(File, u64)> {
         .write(true)
         .open(state.join("records"))?;
     records.lock()?;
-    let whole = read(state)?.len() as u64;
+    let whole = read_held(&records, state)?.len() as u64;
     records.set_len(whole)?;
     Ok((records, whole))
 }
 
 /// What counts of the records of the share of kept state in the directory
-/// `state`, or nothing where no server has served it.
+/// `state`, or nothing where no server has served it. It shares the records'
+/// `flock` meanwhile, because another run's server can change them, and take
+/// back what it wrote.
 pub fn read(state: &Path) -> io::Result<Vec<u8>> {
-    let mut text = match fs::read(state.join("records")) {
+    let records = match File::open(state.join("records")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        text => text?,
+        records => records?,
     };
+    records.lock_shared()?;
+    read_held(&records, state)
+}
+
+/// What counts of `records`, those of the share of kept state in the
+/// directory `state`, whose `flock` the caller holds.
+fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    records.read_to_end(&mut text)?;
     text.truncate(counted_in(&text, &state.join("tree")));
     Ok(text)
 }
@@ -275,7 +286,35 @@ fn sync_filesystem(file: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
+
+    #[test]
+    fn records_are_read_only_once_the_server_that_changes_them_lets_them_go() {
+        let state = std::env::temp_dir().join(format!("ap-records-read-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let server = File::create(state.join("records")).unwrap();
+        server.lock().unwrap();
+        // What a server takes back when a removal fails.
+        server.write_all_at(b"DELETE \"a\"\n", 0).unwrap();
+        let (starts, started) = mpsc::channel();
+        let read = thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                starts.send(()).unwrap();
+                read(&state)
+            });
+            started.recv().unwrap();
+            server.set_len(0).unwrap();
+            server.write_all_at(b"FILE \"b\" 644\n", 0).unwrap();
+            server.unlock().unwrap();
+            reader.join().unwrap()
+        });
+        assert_eq!(read.unwrap(), b"FILE \"b\" 644\n");
+        fs::remove_dir_all(&state).unwrap();
+    }
 
     #[test]
     fn a_move_counts_once_its_group_is_whole_and_the_tree_shows_it() {

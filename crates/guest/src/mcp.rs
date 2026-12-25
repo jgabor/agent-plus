@@ -2160,306 +2160,305 @@ mod tests {
         assert_eq!(exchange(&good_notif, &host), [(202, String::new())]);
     }
 
-    /// A request of `2026-07-28` to call `tool`.
+    /// What a client that gives up on a call stops. The kernel of a guest
+    /// tells of a hang-up in a way that macOS's doesn't.
     #[cfg(target_os = "linux")]
-    fn modern_call(tool: &str, arguments: &str) -> String {
-        let headers = [
-            ("MCP-Protocol-Version", "2026-07-28"),
-            ("Mcp-Method", "tools/call"),
-            ("Mcp-Name", tool),
-        ];
-        let meta = concat!(
-            r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-            r#""io.modelcontextprotocol/clientCapabilities":{}}"#
-        );
-        post_with(
-            &headers,
-            &format!(
-                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{meta}}}}}"#
-            ),
-        )
-    }
+    mod giving_up {
+        use super::*;
+        use std::sync::mpsc::{Sender, channel};
 
-    /// A batch's three steps, and what they ask the host for.
-    const STEPS: &str = r#"{"steps":[{"name":"key","arguments":{"keys":"a"}},{"name":"key","arguments":{"keys":"b"}},{"name":"key","arguments":{"keys":"c"}}]}"#;
+        /// A request of `2026-07-28` to call `tool`.
+        fn modern_call(tool: &str, arguments: &str) -> String {
+            let headers = [
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", tool),
+            ];
+            let meta = concat!(
+                r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+                r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+            );
+            post_with(
+                &headers,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{meta}}}}}"#
+                ),
+            )
+        }
 
-    fn keys(keys: &[&str]) -> Vec<Tool> {
-        let key = |keys: &&str| Tool::Host(Computer::Key((*keys).to_owned()));
-        keys.iter().map(key).collect()
-    }
+        /// A batch's three steps, and what they ask the host for.
+        const STEPS: &str = r#"{"steps":[{"name":"key","arguments":{"keys":"a"}},{"name":"key","arguments":{"keys":"b"}},{"name":"key","arguments":{"keys":"c"}}]}"#;
 
-    /// The tools that the host is asked for when the client sends `sent`, and
-    /// closes the connection during the first.
-    #[cfg(target_os = "linux")]
-    fn asked_of_a_client_that_hangs_up(sent: &str) -> Vec<Tool> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        // A guard against a hang.
-        server.set_read_timeout(Some(IDLE)).unwrap();
-        client.write_all(sent.as_bytes()).unwrap();
-        let (client, asked) = (RefCell::new(Some(client)), RefCell::default());
-        let host = |tool: &Tool, _: Client| {
-            Vec::push(&mut asked.borrow_mut(), tool.clone());
-            if let Some(client) = client.take() {
-                drop(client);
-                // Nothing is ever sent here, so this waits for the hang-up.
-                let (quiet, _open) = UnixStream::pair().unwrap();
-                linux::wait_readable_or_hung_up(quiet.as_fd(), server.as_fd()).unwrap();
-            }
-            Ok(Carried::Settled)
-        };
-        serve(
-            &mut &server,
-            Some(server.as_fd()),
-            &Calls::default(),
-            DESKTOP,
-            &host,
-        );
-        asked.into_inner()
-    }
+        fn keys(keys: &[&str]) -> Vec<Tool> {
+            let key = |keys: &&str| Tool::Host(Computer::Key((*keys).to_owned()));
+            keys.iter().map(key).collect()
+        }
 
-    // spec(Agents calling agents): A tool call stops once its client gives up on it.
-    // spec(Agents calling agents): In version `2026-07-28`, a client gives up on a call by closing the connection that it came on.
-    // spec(Agents calling agents): Once a client has given up on a call, no later step of its `batch` is carried out, and the server no longer waits for a called agent's turn.
-    // spec(Agents calling agents): A computer-use tool that has begun finishes.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_2026_07_28_batch_ends_at_the_step_during_which_its_client_hangs_up() {
-        let batch = modern_call("batch", STEPS);
-        assert_eq!(asked_of_a_client_that_hangs_up(&batch), keys(&["a"]));
-        // A request that the client sent behind it, still unread, doesn't
-        // hide the hang-up, and isn't carried out.
-        let behind = modern_call("key", r#"{"keys":"d"}"#);
-        assert_eq!(
-            asked_of_a_client_that_hangs_up(&(batch + &behind)),
-            keys(&["a"])
-        );
-    }
+        /// The tools that the host is asked for when the client sends `sent`, and
+        /// closes the connection during the first.
+        fn asked_of_a_client_that_hangs_up(sent: &str) -> Vec<Tool> {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            // A guard against a hang.
+            server.set_read_timeout(Some(IDLE)).unwrap();
+            client.write_all(sent.as_bytes()).unwrap();
+            let (client, asked) = (RefCell::new(Some(client)), RefCell::default());
+            let host = |tool: &Tool, _: Client| {
+                Vec::push(&mut asked.borrow_mut(), tool.clone());
+                if let Some(client) = client.take() {
+                    drop(client);
+                    // Nothing is ever sent here, so this waits for the hang-up.
+                    let (quiet, _open) = UnixStream::pair().unwrap();
+                    linux::wait_readable_or_hung_up(quiet.as_fd(), server.as_fd()).unwrap();
+                }
+                Ok(Carried::Settled)
+            };
+            serve(
+                &mut &server,
+                Some(server.as_fd()),
+                &Calls::default(),
+                DESKTOP,
+                &host,
+            );
+            asked.into_inner()
+        }
 
-    // spec(Agents calling agents): In the other two versions, a closed connection stops nothing.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_older_version_s_batch_goes_on_after_its_client_hangs_up() {
-        let body = format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
-        );
-        for version in ["2025-11-25", "2025-06-18"] {
-            let headers = [("MCP-Protocol-Version", version), ("Mcp-Session-Id", "s")];
-            let batch = post_with(&headers, &body);
+        // spec(Agents calling agents): A tool call stops once its client gives up on it.
+        // spec(Agents calling agents): In version `2026-07-28`, a client gives up on a call by closing the connection that it came on.
+        // spec(Agents calling agents): Once a client has given up on a call, no later step of its `batch` is carried out, and the server no longer waits for a called agent's turn.
+        // spec(Agents calling agents): A computer-use tool that has begun finishes.
+        #[test]
+        fn a_2026_07_28_batch_ends_at_the_step_during_which_its_client_hangs_up() {
+            let batch = modern_call("batch", STEPS);
+            assert_eq!(asked_of_a_client_that_hangs_up(&batch), keys(&["a"]));
+            // A request that the client sent behind it, still unread, doesn't
+            // hide the hang-up, and isn't carried out.
+            let behind = modern_call("key", r#"{"keys":"d"}"#);
             assert_eq!(
-                asked_of_a_client_that_hangs_up(&batch),
-                keys(&["a", "b", "c"]),
-                "{version}"
+                asked_of_a_client_that_hangs_up(&(batch + &behind)),
+                keys(&["a"])
             );
         }
-    }
 
-    /// Everything that the server answers to `sent`, on a connection that
-    /// shares `calls` with others.
-    fn answered(sent: &str, calls: &Calls, offered: Offered, host: Host) -> String {
-        let mut connection = Connection {
-            sent: io::Cursor::new(sent.as_bytes().to_vec()),
-            step: usize::MAX,
-            answered: Vec::new(),
-        };
-        serve(&mut connection, None, calls, offered, host);
-        String::from_utf8(connection.answered).unwrap()
-    }
-
-    /// The session that the server gives a client that starts with
-    /// `initialize`.
-    fn session(calls: &Calls) -> String {
-        let initialize = post(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
-        );
-        let answer = answered(&initialize, calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
-        let (_, after) = answer.split_once("Mcp-Session-Id: ").unwrap();
-        after.split_once("\r\n").unwrap().0.to_owned()
-    }
-
-    /// Calls a batch with the ID `id` in `session`. During its first step, a
-    /// `notifications/cancelled` with the params `cancelled` comes from the
-    /// session `of`, on a connection of its own. Returns the tools that the
-    /// host is asked for, and the batch's answer.
-    fn cancelled(
-        session: &str,
-        of: Option<&str>,
-        id: &str,
-        cancelled: &str,
-    ) -> (Vec<Tool>, String) {
-        let calls = Calls::default();
-        let asked = RefCell::new(Vec::new());
-        let host = |tool: &Tool, _: Client| {
-            asked.borrow_mut().push(tool.clone());
-            if asked.borrow().len() == 1 {
-                let headers: Vec<_> = of.map(|of| ("Mcp-Session-Id", of)).into_iter().collect();
-                let cancel = post_with(
-                    &headers,
-                    &format!(
-                        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
-                    ),
+        // spec(Agents calling agents): In the other two versions, a closed connection stops nothing.
+        #[test]
+        fn an_older_version_s_batch_goes_on_after_its_client_hangs_up() {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
+            );
+            for version in ["2025-11-25", "2025-06-18"] {
+                let headers = [("MCP-Protocol-Version", version), ("Mcp-Session-Id", "s")];
+                let batch = post_with(&headers, &body);
+                assert_eq!(
+                    asked_of_a_client_that_hangs_up(&batch),
+                    keys(&["a", "b", "c"]),
+                    "{version}"
                 );
-                let taken = answered(&cancel, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
-                assert_eq!(taken.as_bytes(), ACCEPTED);
             }
-            Ok(Carried::Settled)
-        };
-        let batch = post_with(
-            &[("Mcp-Session-Id", session)],
-            &format!(
-                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
-            ),
-        );
-        let answer = answered(&batch, &calls, DESKTOP, &host);
-        assert!(calls.lock().is_empty(), "a call is kept after its answer");
-        (asked.into_inner(), answer)
-    }
-
-    // spec(Agents calling agents): There, a client gives up on a call by sending `notifications/cancelled` with the call's ID, and with the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
-    // spec(Agents calling agents): A call that this stops is answered with an error.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_older_version_s_batch_ends_when_its_client_cancels_it_and_no_other_client_can() {
-        let calls = Calls::default();
-        let (ours, theirs) = (session(&calls), session(&calls));
-        assert_ne!(ours, theirs);
-        for (id, request) in [("7", r#""requestId":7"#), (r#""a""#, r#""requestId":"a""#)] {
-            let (asked, answer) = cancelled(&ours, Some(&ours), id, request);
-            assert_eq!(asked, keys(&["a"]), "{id}");
-            assert!(answer.contains(r#""isError":true"#), "{answer}");
-            assert!(answer.contains(GAVE_UP), "{answer}");
         }
-        for (of, request) in [
-            // Another client's call can have the same ID.
-            (Some(theirs.as_str()), r#""requestId":7"#),
-            (None, r#""requestId":7"#),
-            // Another call of the client's, and none.
-            (Some(ours.as_str()), r#""requestId":8"#),
-            (Some(ours.as_str()), r#""requestId":"7""#),
-            (Some(ours.as_str()), r#""reason":"no ID""#),
-        ] {
-            let (asked, answer) = cancelled(&ours, of, "7", request);
-            assert_eq!(asked, keys(&["a", "b", "c"]), "{of:?} {request}");
-            assert!(!answer.contains("isError"), "{answer}");
+
+        /// Everything that the server answers to `sent`, on a connection that
+        /// shares `calls` with others.
+        fn answered(sent: &str, calls: &Calls, offered: Offered, host: Host) -> String {
+            let mut connection = Connection {
+                sent: io::Cursor::new(sent.as_bytes().to_vec()),
+                step: usize::MAX,
+                answered: Vec::new(),
+            };
+            serve(&mut connection, None, calls, offered, host);
+            String::from_utf8(connection.answered).unwrap()
         }
-    }
 
-    /// A host that is asked for a call, and never answers it. It gives the
-    /// test its end of the connection.
-    #[cfg(target_os = "linux")]
-    fn never_answers(
-        asked: &std::sync::mpsc::Sender<UnixStream>,
-        tool: &Tool,
-        client: Client,
-    ) -> Result<Carried, String> {
-        let Tool::Call(call) = tool else {
-            panic!("{tool:?}");
-        };
-        let (guest, host) = UnixStream::pair().unwrap();
-        asked.send(host).unwrap();
-        call_host(&mut Answering(guest, client), call)
-    }
+        /// The session that the server gives a client that starts with
+        /// `initialize`.
+        fn session(calls: &Calls) -> String {
+            let initialize = post(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
+            );
+            let answer = answered(&initialize, calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
+            let (_, after) = answer.split_once("Mcp-Session-Id: ").unwrap();
+            after.split_once("\r\n").unwrap().0.to_owned()
+        }
 
-    /// Reads the call on `host`, a host's end of a connection, and then waits
-    /// until the server hangs up on it.
-    #[cfg(target_os = "linux")]
-    fn await_hang_up(mut host: UnixStream) {
-        // A guard against a hang.
-        host.set_read_timeout(Some(IDLE)).unwrap();
-        assert!(matches!(
-            ToHost::read(&mut host),
-            Ok(Some(ToHost::Call(Call::Wait { .. })))
-        ));
-        assert_eq!(host.read(&mut [0]).unwrap(), 0);
-    }
+        /// Calls a batch with the ID `id` in `session`. During its first step, a
+        /// `notifications/cancelled` with the params `cancelled` comes from the
+        /// session `of`, on a connection of its own. Returns the tools that the
+        /// host is asked for, and the batch's answer.
+        fn cancelled(
+            session: &str,
+            of: Option<&str>,
+            id: &str,
+            cancelled: &str,
+        ) -> (Vec<Tool>, String) {
+            let calls = Calls::default();
+            let asked = RefCell::new(Vec::new());
+            let host = |tool: &Tool, _: Client| {
+                asked.borrow_mut().push(tool.clone());
+                if asked.borrow().len() == 1 {
+                    let headers: Vec<_> = of.map(|of| ("Mcp-Session-Id", of)).into_iter().collect();
+                    let cancel = post_with(
+                        &headers,
+                        &format!(
+                            r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
+                        ),
+                    );
+                    let taken = answered(&cancel, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
+                    assert_eq!(taken.as_bytes(), ACCEPTED);
+                }
+                Ok(Carried::Settled)
+            };
+            let batch = post_with(
+                &[("Mcp-Session-Id", session)],
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
+                ),
+            );
+            let answer = answered(&batch, &calls, DESKTOP, &host);
+            assert!(calls.lock().is_empty(), "a call is kept after its answer");
+            (asked.into_inner(), answer)
+        }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_2026_07_28_wait_agent_ends_when_its_client_hangs_up_and_frees_its_connection() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let (asked, hosts) = std::sync::mpsc::channel();
-        let host: Shared =
-            Arc::new(move |tool: &Tool, client: Client| never_answers(&asked, tool, client));
-        thread::spawn(move || accept(&listener, CALLING, &host));
-        let wait = modern_call("wait_agent", r#"{"run":"ab12cd34"}"#);
-        let mut waiting: Vec<_> = (0..CONNECTIONS)
-            .map(|_| {
-                let mut client = TcpStream::connect(address).unwrap();
-                client.write_all(wait.as_bytes()).unwrap();
-                (client, hosts.recv_timeout(IDLE).unwrap())
-            })
-            .collect();
-        let mut refused = String::new();
-        let mut next = TcpStream::connect(address).unwrap();
-        next.read_to_string(&mut refused).unwrap();
-        assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+        // spec(Agents calling agents): There, a client gives up on a call by sending `notifications/cancelled` with the call's ID, and with the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
+        // spec(Agents calling agents): A call that this stops is answered with an error.
+        #[test]
+        fn an_older_version_s_batch_ends_when_its_client_cancels_it_and_no_other_client_can() {
+            let calls = Calls::default();
+            let (ours, theirs) = (session(&calls), session(&calls));
+            assert_ne!(ours, theirs);
+            for (id, request) in [("7", r#""requestId":7"#), (r#""a""#, r#""requestId":"a""#)] {
+                let (asked, answer) = cancelled(&ours, Some(&ours), id, request);
+                assert_eq!(asked, keys(&["a"]), "{id}");
+                assert!(answer.contains(r#""isError":true"#), "{answer}");
+                assert!(answer.contains(GAVE_UP), "{answer}");
+            }
+            for (of, request) in [
+                // Another client's call can have the same ID.
+                (Some(theirs.as_str()), r#""requestId":7"#),
+                (None, r#""requestId":7"#),
+                // Another call of the client's, and none.
+                (Some(ours.as_str()), r#""requestId":8"#),
+                (Some(ours.as_str()), r#""requestId":"7""#),
+                (Some(ours.as_str()), r#""reason":"no ID""#),
+            ] {
+                let (asked, answer) = cancelled(&ours, of, "7", request);
+                assert_eq!(asked, keys(&["a", "b", "c"]), "{of:?} {request}");
+                assert!(!answer.contains("isError"), "{answer}");
+            }
+        }
 
-        let (client, host) = waiting.pop().unwrap();
-        drop(client);
-        await_hang_up(host);
-        // The connection is free a little after the call ends, so this asks
-        // again until the server takes another in its place.
-        let ping = post(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
-        let ping = ping.replacen("Host:", "Connection: close\r\nHost:", 1);
-        let deadline = Instant::now() + IDLE;
-        loop {
+        /// A host that is asked for a call, and never answers it. It gives the
+        /// test its end of the connection.
+        fn never_answers(
+            asked: &Sender<UnixStream>,
+            tool: &Tool,
+            client: Client,
+        ) -> Result<Carried, String> {
+            let Tool::Call(call) = tool else {
+                panic!("{tool:?}");
+            };
+            let (guest, host) = UnixStream::pair().unwrap();
+            asked.send(host).unwrap();
+            call_host(&mut Answering(guest, client), call)
+        }
+
+        /// Reads the call on `host`, a host's end of a connection, and then waits
+        /// until the server hangs up on it.
+        fn await_hang_up(mut host: UnixStream) {
+            // A guard against a hang.
+            host.set_read_timeout(Some(IDLE)).unwrap();
+            assert!(matches!(
+                ToHost::read(&mut host),
+                Ok(Some(ToHost::Call(Call::Wait { .. })))
+            ));
+            assert_eq!(host.read(&mut [0]).unwrap(), 0);
+        }
+
+        #[test]
+        fn a_2026_07_28_wait_agent_ends_when_its_client_hangs_up_and_frees_its_connection() {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let (asked, hosts) = channel();
+            let host: Shared =
+                Arc::new(move |tool: &Tool, client: Client| never_answers(&asked, tool, client));
+            thread::spawn(move || accept(&listener, CALLING, &host));
+            let wait = modern_call("wait_agent", r#"{"run":"ab12cd34"}"#);
+            let mut waiting: Vec<_> = (0..CONNECTIONS)
+                .map(|_| {
+                    let mut client = TcpStream::connect(address).unwrap();
+                    client.write_all(wait.as_bytes()).unwrap();
+                    (client, hosts.recv_timeout(IDLE).unwrap())
+                })
+                .collect();
+            let mut refused = String::new();
             let mut next = TcpStream::connect(address).unwrap();
-            let mut answer = String::new();
-            let _ = next.write_all(ping.as_bytes());
-            let _ = next.read_to_string(&mut answer);
-            if answer.starts_with("HTTP/1.1 200 ") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "{answer}");
-        }
-    }
+            next.read_to_string(&mut refused).unwrap();
+            assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_call_of_an_agent_reads_the_host_s_answer_until_its_client_gives_up() {
-        let calls = Calls::default();
-        let id = mcp::Id::Number(1);
-        let socket = calls.begin("session", &id).unwrap();
-        let client = Client(Some(socket.as_fd()));
-        let call = Call::Wait {
-            run: "ab12cd34".to_owned(),
-        };
-        let (guest, mut host) = UnixStream::pair().unwrap();
-        let turn = ToGuest::Turn {
-            run: "ab12cd34".to_owned(),
-            stop: None,
-        };
-        turn.write(&mut host).unwrap();
-        assert_eq!(
-            call_host(&mut Answering(guest, client), &call),
-            Ok(Carried::Turn {
+            let (client, host) = waiting.pop().unwrap();
+            drop(client);
+            await_hang_up(host);
+            // The connection is free a little after the call ends, so this asks
+            // again until the server takes another in its place.
+            let ping = post(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+            let ping = ping.replacen("Host:", "Connection: close\r\nHost:", 1);
+            let deadline = Instant::now() + IDLE;
+            loop {
+                let mut next = TcpStream::connect(address).unwrap();
+                let mut answer = String::new();
+                let _ = next.write_all(ping.as_bytes());
+                let _ = next.read_to_string(&mut answer);
+                if answer.starts_with("HTTP/1.1 200 ") {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{answer}");
+            }
+        }
+
+        #[test]
+        fn a_call_of_an_agent_reads_the_host_s_answer_until_its_client_gives_up() {
+            let calls = Calls::default();
+            let id = mcp::Id::Number(1);
+            let socket = calls.begin("session", &id).unwrap();
+            let client = Client(Some(socket.as_fd()));
+            let call = Call::Wait {
+                run: "ab12cd34".to_owned(),
+            };
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let turn = ToGuest::Turn {
                 run: "ab12cd34".to_owned(),
                 stop: None,
-                text: String::new(),
-            })
-        );
+            };
+            turn.write(&mut host).unwrap();
+            assert_eq!(
+                call_host(&mut Answering(guest, client), &call),
+                Ok(Carried::Turn {
+                    run: "ab12cd34".to_owned(),
+                    stop: None,
+                    text: String::new(),
+                })
+            );
 
-        let (asked, hosts) = std::sync::mpsc::channel();
-        thread::scope(|scope| {
-            let waits = scope.spawn(|| never_answers(&asked, &Tool::Call(call.clone()), client));
-            let host = hosts.recv_timeout(IDLE).unwrap();
-            calls.end("session", &id);
-            await_hang_up(host);
-            assert!(waits.join().unwrap().is_err());
-        });
-    }
+            let (asked, hosts) = channel();
+            thread::scope(|scope| {
+                let waits =
+                    scope.spawn(|| never_answers(&asked, &Tool::Call(call.clone()), client));
+                let host = hosts.recv_timeout(IDLE).unwrap();
+                calls.end("session", &id);
+                await_hang_up(host);
+                assert!(waits.join().unwrap().is_err());
+            });
+        }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_pixel_level_tool_does_nothing_if_its_client_gave_up_before_its_turn() {
-        assert_eq!(in_turn(Client(None), || Ok(1)), Ok(1));
-        let (ours, socket) = UnixStream::pair().unwrap();
-        let client = Client(Some(socket.as_fd()));
-        assert_eq!(in_turn(client, || Ok(1)), Ok(1));
-        drop(ours);
-        let act = || -> Result<(), String> { panic!("the client gave up") };
-        assert_eq!(in_turn(client, act), Err(GAVE_UP.to_owned()));
+        #[test]
+        fn a_pixel_level_tool_does_nothing_if_its_client_gave_up_before_its_turn() {
+            assert_eq!(in_turn(Client(None), || Ok(1)), Ok(1));
+            let (ours, socket) = UnixStream::pair().unwrap();
+            let client = Client(Some(socket.as_fd()));
+            assert_eq!(in_turn(client, || Ok(1)), Ok(1));
+            drop(ours);
+            let act = || -> Result<(), String> { panic!("the client gave up") };
+            assert_eq!(in_turn(client, act), Err(GAVE_UP.to_owned()));
+        }
     }
 }

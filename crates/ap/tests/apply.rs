@@ -1085,6 +1085,42 @@ fn symlinks_are_never_followed_and_special_files_never_applied() {
     assert_eq!(scratch.read("docs/file"), "not for outside\n");
 }
 
+/// Over two runs, the agent makes a symlink whose target has `..` after a
+/// name, and then a symlink at that name, which would lead the first out of
+/// the share.
+// spec(SHARE): A symlink is applied only if its target stays inside the share.
+#[test]
+fn a_later_run_can_t_lead_a_symlink_that_landed_out_of_the_share() {
+    let scratch = Scratch::new("symlink-later");
+    let share = &scratch.share;
+    fs::write(scratch.root.join("notes"), "beside the share\n").unwrap();
+    let (first, pending) = scratch.run("notes", 1);
+    dir(&pending, "bin", 0o755);
+    link(&pending, "bin/x", "../lib/x");
+    link(&pending, "link", "a/../notes");
+    let (second, later) = scratch.run("notes", 2);
+    link(&later, "a", ".");
+
+    let first = scratch.ap(&["apply", &first]);
+    let second = scratch.ap(&["apply", &second]);
+
+    let led_out = fs::read_to_string(share.join("link"));
+    assert!(led_out.is_err(), "`link` leads to {led_out:?}");
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        "skipped link: it is a symlink whose target has `..` after a name\n"
+    );
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(stdout(&second), "");
+    assert_eq!(scratch.names(""), ["a", "bin"]);
+    // One whose target climbs only before any name lands.
+    assert_eq!(
+        fs::read_link(share.join("bin/x")).unwrap(),
+        Path::new("../lib/x")
+    );
+}
+
 /// A symlink to a file the agent replaced goes by the file you have, because
 /// that replacement may not land.
 #[test]

@@ -110,6 +110,13 @@ exit 3"#;
 }
 
 #[test]
+fn it_exits_with_128_and_the_signal_that_ends_its_command() {
+    // SIGKILL is 9, and no process can ignore it.
+    let output = client(&["--", "sh", "-c", "kill -KILL $$"], "");
+    assert_eq!(output.status.code(), Some(128 + 9), "{output:?}");
+}
+
+#[test]
 fn it_fails_when_the_server_hangs_up_before_it_answers() {
     let (path, listener) = socket("hangs-up");
     let server = thread::spawn(move || {

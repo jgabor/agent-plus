@@ -452,9 +452,8 @@ impl Decrypted {
     /// Whether it reads more from the guest: only once what came before has
     /// gone on, and, once the rules allowed a request, only once the
     /// destination's handshake is done. Until then, the check holds at most
-    /// a head, or part of an HTTP/2 header block or of a frame no longer than
-    /// one, so a denied request or a close is seen however long the
-    /// destination takes.
+    /// a head, or as much of an HTTP/2 header block or frame, so a denied
+    /// request or a close is seen however long the destination takes.
     fn takes_from_guest(&self) -> bool {
         let waiting = match &self.stage {
             Stage::Tls(guest, client) => {

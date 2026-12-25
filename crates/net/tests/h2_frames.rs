@@ -176,12 +176,10 @@ fn a_frame_past_settings_max_frame_size_is_an_error_from_its_header_4_2() {
 
 #[test]
 fn an_acknowledged_max_frame_size_is_the_readers_limit_4_2() {
-    let mut reader = Reader::client(LIST_LIMIT);
-    reader.push(&start());
-    assert_eq!(reader.frame(), Ok(Some(Frame::Settings(vec![]))));
-    reader.apply(&[(MAX_FRAME_SIZE, 1 << 15)]);
+    let mut reader = taking(1 << 15, LIST_LIMIT);
     reader.push(&frame(DATA, 0, 1, &vec![0; 1 << 15]));
-    while reader.holding() {
+    // It reads as two frames.
+    for _ in 0..2 {
         assert!(matches!(reader.frame(), Ok(Some(Frame::Data { .. }))));
     }
     reader.push(&frame(DATA, 0, 1, &vec![0; (1 << 15) + 1])[..9]);
@@ -235,6 +233,14 @@ fn a_long_data_frame_reads_as_shorter_ones_as_it_comes() {
                 piece(&bytes[..16384], None, false),
                 piece(&bytes[16384..32768], None, false),
                 piece(&bytes[32768..], Some(9), true),
+            ],
+        ),
+        // A Pad Length byte of 0 makes the frame too long.
+        (
+            padded(16_384, 0),
+            vec![
+                piece(&bytes[..16384], None, false),
+                piece(&[], Some(0), true),
             ],
         ),
         // The last data and the padding fill a frame, or don't fit in one.

@@ -21,9 +21,11 @@
 mod common;
 
 use std::fs::{self, File, TryLockError};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use common::repo::limit_files;
 use common::{open_once_read, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs, Subject, sha256};
 
@@ -38,7 +40,8 @@ impl Scratch {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("reset")
             .join(name);
-        let _ = fs::remove_dir_all(&root);
+        // A test that failed can leave a directory you can't write to.
+        let _ = store::remove_tree(&root);
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         common::seed_os(&home.join(".local/share/ap"));
@@ -63,6 +66,13 @@ impl Scratch {
 
     fn ap(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
+    }
+
+    /// Runs `ap` with a limit of 256 open files, which it can't raise.
+    fn limited(&self, args: &[&str]) -> Output {
+        let mut command = self.command(args);
+        limit_files(&mut command, 256);
+        command.output().unwrap()
     }
 
     /// Starts `ap` with these arguments, and leaves it running.
@@ -135,6 +145,24 @@ impl Scratch {
         fs::create_dir(pending.join("tree")).unwrap();
         fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();
         run.name
+    }
+}
+
+/// Fills `dir` with 2,500 directories, each in the one before, whose paths
+/// grow longer than any that the kernel takes. The deepest one holds a file,
+/// and can't be written to. Each 500 are made on their own, and those made
+/// before then move into the last of them.
+fn nest(dir: &Path) {
+    let (all, more) = (dir.join("d"), dir.join("more"));
+    let deepest = more.join(vec!["d"; 499].join("/"));
+    fs::create_dir_all(&deepest).unwrap();
+    fs::write(deepest.join("file"), "").unwrap();
+    fs::set_permissions(&deepest, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::rename(&more, &all).unwrap();
+    for _ in 0..4 {
+        fs::create_dir_all(&deepest).unwrap();
+        fs::rename(&all, deepest.join("d")).unwrap();
+        fs::rename(&more, &all).unwrap();
     }
 }
 
@@ -599,4 +627,34 @@ fn reset_of_a_digest_the_store_has_nothing_under_fails() {
     scratch.finished_run(&digest, 1);
     scratch.ok(&["reset", &digest]);
     refused(&digest, nothing());
+}
+
+/// From #3431: `ap` held a directory open for each level it went down.
+#[test]
+fn reset_deletes_state_nested_deeper_than_the_limit_on_open_files() {
+    let scratch = Scratch::new("deep");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    nest(&scratch.store().join("state/notes"));
+
+    let output = scratch.limited(&["reset", "notes"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!scratch.has_state("notes"));
+}
+
+/// As above, for a run's pending changes, which `ap rm --force` and
+/// `ap reset --force` remove as `ap discard` does.
+#[test]
+fn discard_deletes_changes_nested_deeper_than_the_limit_on_open_files() {
+    let scratch = Scratch::new("deep-discard");
+    scratch.build("notes");
+    let run = scratch.pending_run("notes", 1);
+    let pending = scratch.store().join("pending").join(&run);
+    nest(&pending.join("1/tree"));
+
+    let output = scratch.limited(&["discard", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!pending.exists());
 }

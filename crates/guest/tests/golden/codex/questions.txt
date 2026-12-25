@@ -101,6 +101,16 @@ codex> {"method":"mcpServer/elicitation/request","id":12,"params":{"threadId":"t
 codex> {"method":"item/tool/call","id":13,"params":{"threadId":"thr_1","turnId":"turn_1","callId":"call_12","namespace":null,"tool":"lookup","arguments":{}}}
   to codex: {"id":13,"error":{"code":-32601,"message":"ap doesn't answer item/tool/call"}}
 host> {"jsonrpc":"2.0","id":99,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
+# A patch that also asks to write in a directory for the session shows it.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"fileChange","id":"call_13","changes":[{"path":"/srv/data/log.txt","kind":{"type":"add"},"diff":"ok\n"}],"status":"inProgress"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_13","title":"Edit /srv/data/log.txt","kind":"edit","status":"pending","content":[{"type":"diff","path":"/srv/data/log.txt","newText":"ok\u000a"}],"locations":[{"path":"/srv/data/log.txt"}]}}}
+codex> {"method":"item/fileChange/requestApproval","id":14,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_13","reason":"Write outside /work?","grantRoot":"/srv/data"}}
+  to host: {"jsonrpc":"2.0","id":14,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"call_13","title":"Edit /srv/data/log.txt","kind":"edit","content":[{"type":"diff","path":"/srv/data/log.txt","newText":"ok\u000a"}],"locations":[{"path":"/srv/data/log.txt"}],"rawInput":{"grantRoot":"/srv/data"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"allow_always","name":"Always allow","kind":"allow_always"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
+host> {"jsonrpc":"2.0","id":14,"result":{"outcome":{"outcome":"selected","optionId":"allow_always"}}}
+  to codex: {"id":14,"result":{"decision":"acceptForSession"}}
+codex> {"method":"serverRequest/resolved","params":{"threadId":"thr_1","requestId":14}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"fileChange","id":"call_13","changes":[{"path":"/srv/data/log.txt","kind":{"type":"add"},"diff":"ok\n"}],"status":"completed"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_13","status":"completed","content":[{"type":"diff","path":"/srv/data/log.txt","newText":"ok\u000a"}]}}}
 codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_9","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
 codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"msg_9","delta":"done"}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}

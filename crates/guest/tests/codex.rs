@@ -9,7 +9,7 @@ mod driven;
 
 use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
-    StopReason, ToolContent, ToolStatus, Value,
+    StopReason, ToolContent, ToolKind, ToolStatus, Value,
 };
 use driven::{answers, path, text, updates};
 use guest::codex::SHOWN;
@@ -309,7 +309,8 @@ fn each_answer_to_a_question_reaches_codex() {
             always(),
             once(),
             once(),
-            once()
+            once(),
+            always()
         ]
     );
     let answers_to_codex: Vec<String> = (to_codex("questions").iter())
@@ -353,10 +354,28 @@ fn each_answer_to_a_question_reaches_codex() {
             "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
             "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
             "ap doesn't answer item/tool/call",
+            "acceptForSession",
         ]
     );
     // The turn goes on after the refusal, to its end.
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+// spec(ap acp under Codex): When Codex asks about a patch, and names a directory that it also asks to write in for the rest of the session, the question's `rawInput` holds that directory as `grantRoot`.
+#[test]
+fn a_question_about_a_patch_shows_the_directory_that_codex_asks_to_write_in() {
+    let sent = golden("questions");
+    let roots: Vec<Option<&str>> = (sent.iter())
+        .filter_map(|message| match message {
+            Message::Request {
+                request: Request::RequestPermission(asked),
+                ..
+            } if asked.tool_call.kind == Some(ToolKind::Edit) => Some(&asked.tool_call),
+            _ => None,
+        })
+        .map(|call| text(call.raw_input.as_ref()?.get("grantRoot")))
+        .collect();
+    assert_eq!(roots, [None, Some("/srv/data")]);
 }
 
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |

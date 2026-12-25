@@ -599,17 +599,22 @@ impl Drop for Work {
 
 /// What `git <what>` printed, once it succeeded.
 fn run(mut command: Command, what: &str) -> io::Result<Output> {
+    let none = || {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "`ap build` needs `git` on your host to fetch a remote source, and there is none",
+        ))
+    };
     let output = match command.output() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(io::Error::new(
-                error.kind(),
-                "`ap build` needs `git` on your host to fetch a remote source, and there is none",
-            ));
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return none(),
         output => output?,
     };
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
+        // What starts `git` on macOS says this, where [`program`] uses it.
+        if said.starts_with("sandbox-exec: execvp() of 'git' failed: No such file") {
+            return none();
+        }
         let own = || {
             (said.lines())
                 .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))

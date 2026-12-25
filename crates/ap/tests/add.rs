@@ -495,17 +495,20 @@ fn the_key_covers_the_instruction_its_arguments_and_every_file() {
     let changed = key("./data", Some("/opt/data"), "/opt/data");
     assert_ne!(changed, first);
 
-    // So does a mode, a name, or a symlink target.
+    // So does a file's or a directory's mode, a name, or a symlink target.
     chmod(&s.context.join("data/sub/b.txt"), 0o600);
     let moded = key("./data", Some("/opt/data"), "/opt/data");
     assert_ne!(moded, changed);
+    chmod(&s.context.join("data/sub"), 0o700);
+    let dir_moded = key("./data", Some("/opt/data"), "/opt/data");
+    assert_ne!(dir_moded, moded);
     fs::rename(
         s.context.join("data/sub/b.txt"),
         s.context.join("data/sub/c.txt"),
     )
     .unwrap();
     let renamed = key("./data", Some("/opt/data"), "/opt/data");
-    assert_ne!(renamed, moded);
+    assert_ne!(renamed, dir_moded);
     symlink("a.txt", s.context.join("data/l")).unwrap();
     let linked = key("./data", Some("/opt/data"), "/opt/data");
     assert_ne!(linked, renamed);

@@ -2580,11 +2580,12 @@ mod tests {
         }
         let drawn = String::from_utf8(execs.drawn()).unwrap();
         assert!(drawn.contains(EMOJI) && drawn.contains('中'), "{drawn:?}");
-        // One column has no room for it on any line, so it stays narrow.
+        // One column has no room for it on any line, so it stays narrow. What
+        // U+FE0F doesn't widen keeps it.
         execs.resize(Size { columns: 1, ..SIZE }).unwrap();
-        execs.show(false, format!("\x1b[2J\x1b[H{EMOJI}next").as_bytes());
+        execs.show(false, format!("\x1b[2J\x1b[H{EMOJI}x\u{fe0f}").as_bytes());
         let drawn = drawn_at(Size { columns: 1, ..SIZE }, &execs.drawn());
-        assert!(drawn.contains("\u{2764}n"), "{drawn:?}");
+        assert!(drawn.contains("\u{2764}x\u{fe0f}"), "{drawn:?}");
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.

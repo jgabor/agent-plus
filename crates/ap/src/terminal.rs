@@ -377,27 +377,25 @@ impl State {
     /// Reads [`WIDENS`]. A character in the last column has no room to become
     /// wide, so it moves to the next line. If that scrolls, `vt100` 0.18.1
     /// moves another cell, and can panic later, so it gets the character
-    /// where it fits instead.
+    /// where it fits instead. On a screen of one column, that is nowhere, and
+    /// the character stays as it is.
     fn widen(&mut self) {
         self.flush();
         let screen = self.model.screen();
         let columns = screen.size().1;
-        // One column never has room, so the character stays as it is.
-        if columns == NonZeroU16::MIN {
-            return;
-        }
         let (row, column) = screen.cursor_position();
         if column == columns.get()
             && let Some(cell) = screen.cell(row, column - 1)
         {
             let emoji = format!("{}{WIDENS}", cell.contents());
-            let mut line = vt100::Parser::new(NonZeroU16::MIN, columns, 0);
+            // With a column more, it has room here on any screen.
+            let mut line = vt100::Parser::new(NonZeroU16::MIN, columns.saturating_add(1), 0);
             line.process(emoji.as_bytes());
             if line.screen().cell(0, 0).is_some_and(vt100::Cell::is_wide) {
-                push(
-                    &mut self.pending,
-                    format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}"),
-                );
+                if columns > NonZeroU16::MIN {
+                    let moved = format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}");
+                    push(&mut self.pending, moved);
+                }
                 return;
             }
         }

@@ -10848,6 +10848,64 @@ fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup(
     );
 }
 
+/// A Claude Code plugin's hooks, some of whose handlers have an `if`. Claude
+/// Code runs a handler with an empty `if` on every call, and one with any
+/// other `if` on no event but a tool's.
+const HOOKS_WITH_IF: &str = r#"{"hooks": {
+    "PreToolUse": [
+        {"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "./deny.sh", "if": "Bash(git push *)"},
+            {"type": "command", "command": "./check.sh"},
+            {"type": "command", "command": "./log.sh", "if": ""}]},
+        {"matcher": "Edit", "hooks": [
+            {"type": "command", "command": "./deny.sh", "if": "Edit(*.lock)"}]}],
+    "PostToolUse": [{"hooks": [
+        {"type": "command", "command": "./sync.sh", "if": "Bash(git *)"},
+        {"type": "prompt", "prompt": "Check.", "if": "Bash(git *)"}]}],
+    "Stop": [{"hooks": [
+        {"type": "command", "command": "./stop.sh", "if": "Bash(git *)"}]}]}}"#;
+
+/// The warning for the handlers on `event` with the `if` `rule` that `ap`
+/// leaves out for `harness`.
+fn if_warning(harness: &str, event: &str, rule: &str) -> String {
+    format!(
+        "Agentfile:3: warning: {harness} ignores a hook's `if`, so `ap` leaves out the \
+         plugin `tools`'s `{event}` hooks with the `if` `{rule}`\n"
+    )
+}
+
+// spec(PLUGIN under Codex): A handler with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Codex ignores an `if` and would run the handler on every call.
+#[test]
+fn a_hook_handler_with_an_if_is_left_out_for_codex() {
+    let scratch = Scratch::new("plugin-hook-if-to-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let hooks = dir.join("tools/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("hooks.json"), HOOKS_WITH_IF).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let left_out = |event, rule| if_warning("Codex", event, rule);
+    assert_eq!(
+        stderr(&output),
+        [
+            left_out("PreToolUse", "Bash(git push *)"),
+            left_out("PreToolUse", "Edit(*.lock)"),
+            // Codex has `prompt` hooks, so one warning covers both handlers.
+            left_out("PostToolUse", "Bash(git *)"),
+            left_out("Stop", "Bash(git *)"),
+        ]
+        .concat()
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert_eq!(
+        file_text(&found, "hooks/hooks.json"),
+        "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": \
+         [{\"type\": \"command\", \"command\": \"./check.sh\"}, {\"type\": \"command\", \
+         \"command\": \"./log.sh\", \"if\": \"\"}]}]\n  }\n}\n"
+    );
+}
+
 // spec(PLUGIN under Antigravity): One with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Antigravity ignores an `if` and would run the handler on every call.
 // spec(PLUGIN under Antigravity): A hook left with no handlers is left out too.
 #[test]
@@ -10859,33 +10917,10 @@ fn a_hook_handler_with_an_if_is_left_out_for_antigravity() {
     );
     let hooks = dir.join("tools/hooks");
     fs::create_dir_all(&hooks).unwrap();
-    // Claude Code runs a handler with an empty `if` on every call, and one
-    // with any other `if` on no event but a tool's.
-    fs::write(
-        hooks.join("hooks.json"),
-        r#"{"hooks": {
-            "PreToolUse": [
-                {"matcher": "Bash", "hooks": [
-                    {"type": "command", "command": "./deny.sh", "if": "Bash(git push *)"},
-                    {"type": "command", "command": "./check.sh"},
-                    {"type": "command", "command": "./log.sh", "if": ""}]},
-                {"matcher": "Edit", "hooks": [
-                    {"type": "command", "command": "./deny.sh", "if": "Edit(*.lock)"}]}],
-            "PostToolUse": [{"hooks": [
-                {"type": "command", "command": "./sync.sh", "if": "Bash(git *)"},
-                {"type": "prompt", "prompt": "Check.", "if": "Bash(git *)"}]}],
-            "Stop": [{"hooks": [
-                {"type": "command", "command": "./stop.sh", "if": "Bash(git *)"}]}]}}"#,
-    )
-    .unwrap();
+    fs::write(hooks.join("hooks.json"), HOOKS_WITH_IF).unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let left_out = |event: &str, rule: &str| {
-        format!(
-            "Agentfile:3: warning: Antigravity ignores a hook's `if`, so `ap` leaves out the \
-             plugin `tools`'s `{event}` hooks with the `if` `{rule}`\n"
-        )
-    };
+    let left_out = |event, rule| if_warning("Antigravity", event, rule);
     assert_eq!(
         stderr(&output),
         [

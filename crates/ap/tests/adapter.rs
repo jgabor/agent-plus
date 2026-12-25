@@ -3025,23 +3025,19 @@ fn codex_waits_for_servers_by_a_setting_above_the_images_tables() {
         };
         adapter::prepare_run(&context, None).unwrap().files
     };
-    // An image that has no servers holds an empty file, so that the guest has
-    // the directory the run's goes in.
-    let image = codex_file(&[], codex::MCP_CONFIG).unwrap();
-    assert_eq!(image, b"");
+    // An image with no server or plugin has no such file.
     let servers = codex::mcp(&mcp_servers());
-    for tables in [&image[..], &servers[..]] {
-        let config = [&b"mcp_optional_startup_grace_ms = 15000\n\n"[..], tables].concat();
+    for tables in [None, Some(&servers[..])] {
+        let setting = &b"mcp_optional_startup_grace_ms = 15000\n\n"[..];
+        let config = [setting, tables.unwrap_or_default()].concat();
         let expected = [(codex::MCP_CONFIG.to_owned(), config)];
         for taking in [Taking::Headless, Taking::Session] {
-            assert_eq!(written("0.171.0", taking, Some(tables)), expected);
-            assert_eq!(written("0.151.0", taking, Some(tables)), expected);
-            assert_eq!(written("0.150.0", taking, Some(tables)), []);
+            assert_eq!(written("0.171.0", taking, tables), expected);
+            assert_eq!(written("0.151.0", taking, tables), expected);
+            assert_eq!(written("0.150.0", taking, tables), []);
         }
-        assert_eq!(written("0.171.0", Taking::Interactive, Some(tables)), []);
+        assert_eq!(written("0.171.0", Taking::Interactive, tables), []);
     }
-    // An image that an earlier `ap` built can lack the file.
-    assert_eq!(written("0.171.0", Taking::Headless, None), []);
     // A `-c` override would win over a project's value. Real Codex takes the
     // project's in T2.
     for mode in MODES {
@@ -3088,13 +3084,15 @@ fn each_adapter_has_a_first_prompt_wait_15_seconds_for_mcp_servers() {
                 let written = prepared.files.iter().find(|(at, _)| at == path);
                 String::from_utf8(written.unwrap().1.clone()).unwrap()
             };
-            let holds = match (harness, adapter::driver(&settings, version, None)) {
-                (Claude, _) => prepared.env.iter().any(|(_, value)| value == "15000"),
-                (Codex, _) => file(path).contains("startup_grace_ms = 15000"),
+            let holds = match (harness, taking) {
+                (Claude, _) => (prepared.env.iter())
+                    .any(|(name, value)| name == claude::SERVERS_WAIT && value == "15000"),
+                (Codex, _) => file(path).starts_with("mcp_optional_startup_grace_ms = 15000\n"),
                 (OpenCode, _) => file(opencode::PLUGIN).contains("within = 15000"),
-                (Antigravity, Driver::PassThrough(session)) if taking == Taking::Session => {
-                    session.servers.is_some()
-                }
+                (Antigravity, Taking::Session) => matches!(
+                    adapter::driver(&settings, version, None),
+                    Driver::PassThrough(session) if session.servers.is_some()
+                ),
                 (Antigravity, _) => !file(path).contains("timeoutSeconds"),
             };
             assert!(holds, "{harness:?} {taking:?}: {prepared:?}");

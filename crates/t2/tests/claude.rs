@@ -31,9 +31,9 @@ use t1::remote::Remote;
 mod common;
 use common::{
     Interactive, LATE, LATER, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED,
-    NEVER, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
-    next_run, padded_system, pin, plugin, reaching, rendered, requests, run_with_upstream,
-    start_proxy_upstream, start_upstream,
+    NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
+    native_hook, next_run, padded_system, pin, plugin, reaching, rendered, requests,
+    run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -956,11 +956,7 @@ fn claude_code_waits_longer_with_a_server_from_mcp() {
         plugin(&scratch, "claude", "claude"),
     ];
     let directory = scratch.root.join("claude");
-    late_servers(
-        &directory.join("mcp"),
-        "/usr/local/lib/ap/mcp/1/server.sh",
-        &[("notes", LATER)],
-    );
+    late_servers(&directory.join("mcp"), SERVER_SCRIPT, &[("notes", LATER)]);
     // The plugin's starts last, so nothing but the harness's wait for it
     // holds the prompt then.
     late_servers(

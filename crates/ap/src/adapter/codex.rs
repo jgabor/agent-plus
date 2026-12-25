@@ -277,11 +277,10 @@ screen_reader_detection_done = true
 ";
 
 /// The files the adapter puts in the configuration layer, by guest path, in
-/// path order: an empty [`MCP_CONFIG`], which the MCP servers and plugins
-/// replace, and which [`prepare_run`] adds to, `SYSTEM`'s values in
-/// [`INSTRUCTIONS`], if there are any, then [`CONFIGURATION`].
+/// path order: `SYSTEM`'s values in [`INSTRUCTIONS`], if there are any, then
+/// [`CONFIGURATION`].
 pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
-    let mut files = vec![(MCP_CONFIG, Vec::new())];
+    let mut files = Vec::new();
     if !system.is_empty() {
         files.push((INSTRUCTIONS, super::system(system)));
     }
@@ -739,11 +738,10 @@ pub(super) fn resume_arguments(id: &str) -> Vec<String> {
 
 /// Has the first prompt of a headless run or a session wait
 /// [`SERVERS_WITHIN`] for the MCP servers, where Codex 0.171.0 waits 1 second
-/// by itself. The setting goes in [`MCP_CONFIG`], before the tables that the
+/// by itself. The setting goes in [`MCP_CONFIG`], before any tables that the
 /// image has there, because Codex reads that file below the user's and a
-/// project's, and a `-c` override would shorten a wait that they set. An agent
-/// that an earlier `ap` built can lack the file, and its directory, so it keeps
-/// Codex's own wait. Leaves the prompt to the guest.
+/// project's, and a `-c` override would shorten a wait that they set. Leaves
+/// the prompt to the guest.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     prompt: Option<Vec<u8>>,
@@ -751,11 +749,10 @@ pub(super) fn prepare_run(
     let mut prepared = PreparedRun::with_prompt(prompt);
     if context.taking != Taking::Interactive
         && version(context.version).as_slice() >= STARTUP_GRACE_FROM.as_slice()
-        && let Some(tables) = (context.configured)(MCP_CONFIG)?
     {
         let grace = SERVERS_WITHIN.as_millis();
         let mut config = format!("mcp_optional_startup_grace_ms = {grace}\n\n").into_bytes();
-        config.extend(tables);
+        config.extend((context.configured)(MCP_CONFIG)?.unwrap_or_default());
         prepared.files.push((MCP_CONFIG.to_owned(), config));
     }
     Ok(prepared)

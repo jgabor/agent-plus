@@ -29,9 +29,9 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED,
-    NEVER, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
-    next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests, run_with_upstream,
-    start_proxy_upstream, start_upstream,
+    NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
+    native_hook, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
+    run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -1565,7 +1565,7 @@ fn build_late(scratch: &Scratch, upstream: &Path, proxy: SocketAddr) {
     let lines = extensions(scratch, "codex");
     late_servers(
         &scratch.root.join("codex/mcp"),
-        "/usr/local/lib/ap/mcp/1/server.sh",
+        SERVER_SCRIPT,
         &[("notes", LATE), ("stuck", NEVER)],
     );
     build_with_key(scratch, upstream, proxy, lines);

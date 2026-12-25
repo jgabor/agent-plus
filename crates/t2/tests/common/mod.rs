@@ -467,6 +467,10 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Where the guest has the script of the first `MCP` line's server that
+/// [`extensions`] installs.
+pub const SERVER_SCRIPT: &str = "/usr/local/lib/ap/mcp/1/server.sh";
+
 /// Puts beside the Agentfile of the agent `name` a skill, `tidy-notes`, at
 /// `./skills/tidy-notes`, and at `./mcp` a `.mcp.json`, which `ap build`
 /// reads for any harness. Its one server, `notes`, is a shell script

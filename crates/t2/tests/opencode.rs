@@ -21,10 +21,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, LATE, MAX_VMS, NEVER, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds,
-    extensions, forget_requests, late, late_servers, listed, next_run, padded_system, peak_kib,
-    pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params, reaching,
-    rendered, requests, start_recording_session, start_upstream, wait_for_exit,
+    Interactive, LATE, MAX_VMS, NEVER, SERVER_SCRIPT, Scratch, Slots, TracedTurn, UPSTREAM_LINES,
+    event_kinds, extensions, forget_requests, late, late_servers, listed, next_run, padded_system,
+    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
+    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -1237,7 +1237,7 @@ fn opencode_lists_the_skill_and_the_servers_it_was_given() {
     let lines = extensions(&scratch, "opencode");
     let work = scratch.root.join("opencode/work");
     fs::create_dir_all(work.join(".opencode")).unwrap();
-    let script = "/usr/local/lib/ap/mcp/1/server.sh";
+    let script = SERVER_SCRIPT;
     // The project's own `notes` would fail to start.
     let servers = format!(
         r#"{{"mcp":{{"servers":{{"notes":{{"type":"local","command":["false"]}},"project":{{"type":"local","command":["{script}"]}}}}}}}}"#
@@ -3147,7 +3147,11 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
 
     let mcp_lines = extensions(&scratch, "opencode");
     // Every server starts here, so the last one to start ends the wait.
-    late_servers(&scratch, &[("notes", LATE)]);
+    late_servers(
+        &scratch.root.join("opencode/mcp"),
+        SERVER_SCRIPT,
+        &[("notes", LATE)],
+    );
     let plug_lines = plugin(&scratch, "opencode", "claude");
     build_with_provider(
         &scratch,
@@ -3227,16 +3231,15 @@ fn offered(upstream: &Path) -> Vec<String> {
 /// `opencode.json` whose server `project` starts as late as `notes`.
 fn build_late(scratch: &Scratch, port: u16, project: &Path, lines: &str) {
     let installed = extensions(scratch, "opencode");
-    let server = "/usr/local/lib/ap/mcp/1/server.sh";
     late_servers(
         &scratch.root.join("opencode/mcp"),
-        server,
+        SERVER_SCRIPT,
         &[("notes", LATE), ("stuck", NEVER)],
     );
     fs::create_dir_all(project).unwrap();
     let own = format!(
         r#"{{"mcp":{{"servers":{{"project":{{"type":"local","command":["/bin/sh","-c","{}"],"codemode":false}}}}}}}}"#,
-        late(server, LATE)
+        late(SERVER_SCRIPT, LATE)
     );
     fs::write(project.join("opencode.json"), own).unwrap();
     build_with_provider(

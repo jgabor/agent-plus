@@ -3624,9 +3624,11 @@ fn type_until_held_back(ap_run: u32, taker: u32, mut to: impl Write + Send + 'st
     while !held_back(ap_run, taker) {
         assert!(
             Instant::now() < deadline,
-            "the keys were never held back{}{}",
-            described(taker),
-            described(run_process(ap_run))
+            "the keys were never held back{}",
+            on_the_way(ap_run, taker)
+                .into_iter()
+                .map(described)
+                .collect::<String>()
         );
         #[expect(
             clippy::disallowed_methods,
@@ -3642,9 +3644,11 @@ fn type_until_held_back(ap_run: u32, taker: u32, mut to: impl Write + Send + 'st
 /// the write then. A thread that only waits for a CPU, on a busy machine,
 /// isn't asleep, and one that ran between the two looks shows it.
 fn held_back(ap_run: u32, taker: u32) -> bool {
+    let all = on_the_way(ap_run, taker);
+    let Some(before) = asleep(&all) else {
+        return false;
+    };
     let takers = [vec![taker], descendants(taker)].concat();
-    let all = [vec![ap_run], descendants(ap_run), takers.clone()].concat();
-    let before = asleep(&all);
     let writing = takers.into_iter().flat_map(threads).any(|task| {
         let call = proc_text(&format!("{task}/syscall"));
         let number = call.split(' ').next().and_then(|call| call.parse().ok());
@@ -3652,7 +3656,15 @@ fn held_back(ap_run: u32, taker: u32) -> bool {
             [libc::SYS_write, libc::SYS_sendto, libc::SYS_sendmsg].contains(&number)
         })
     });
-    writing && before.is_some() && before == asleep(&all)
+    writing && asleep(&all) == Some(before)
+}
+
+/// `ap_run`, `taker`, and every process they started, each once.
+fn on_the_way(ap_run: u32, taker: u32) -> Vec<u32> {
+    let mut pids = [vec![ap_run, taker], descendants(ap_run), descendants(taker)].concat();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
 /// How often each thread of the processes `pids` has slept and been

@@ -91,6 +91,9 @@ component where OpenCode reads that kind of file.
   Codex or Antigravity, a subagent for Codex, any hook for OpenCode, or a
   hook on an event the harness never fires, gets a build warning that names
   it.
+- `ap` installs a plugin in the harness's own format as it is. It warns about
+  a component there that the harness wouldn't load or run as written, and
+  keeps it.
 - For Codex and Antigravity, a hook handler of a type the harness doesn't
   have, such as Claude Code's `http`, is left out with a warning that names
   it. A hook left with no handler is left out too.

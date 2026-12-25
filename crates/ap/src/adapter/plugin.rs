@@ -367,12 +367,81 @@ pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize
 }
 
 /// The warnings for `plugin`, in `harness`'s own format: its hooks, which
-/// Codex loads none of from a root `plugin.json`.
+/// Codex loads none of from a root `plugin.json`, and what [`translate`] would
+/// leave out or warn about in its servers, subagents, and hooks, which stay.
 pub fn own_warnings(harness: Harness, plugin: &Plugin) -> Vec<String> {
-    (plugin.left_out.iter())
+    let name = &plugin.name;
+    let kept = |(why, what): (String, String)| {
+        format!("{why}, and `ap` keeps the plugin `{name}`'s {what} as written")
+    };
+    let mut warnings: Vec<String> = (plugin.left_out.iter())
         .filter(|left_out| harness == Harness::Codex && left_out.part == Part::Hooks)
-        .map(|left_out| left_out_warning(harness, &plugin.name, left_out))
-        .collect()
+        .map(|left_out| left_out_warning(harness, name, left_out))
+        .collect();
+    for server in &plugin.servers {
+        warnings.extend(match no_transport(harness, server) {
+            Some(why) => Some(kept((why, format!("MCP server `{}`", server.name)))),
+            None => unexpanded_warning(harness, name, server, false),
+        });
+    }
+    // Claude Code reads the folders in `agents/` too, so it loads each one.
+    if harness == Harness::Antigravity {
+        warnings.extend(agents(harness, plugin).filter_map(|(agent, why)| {
+            let why = format!("{} {}", super::name(harness), why?.0);
+            Some(kept((why, format!("subagent `{}`", agent.name))))
+        }));
+    }
+    for hook in &plugin.hooks {
+        if let Some(unfired) = unfired(harness, &hook.event) {
+            warnings.push(kept(unfired));
+            continue;
+        }
+        let handlers = hook.group.get("hooks").and_then(Value::as_array);
+        warnings.extend(
+            (handlers.unwrap_or_default().iter())
+                .filter_map(|handler| unrun(harness, &hook.event, handler))
+                .map(kept),
+        );
+    }
+    once_each(warnings)
+}
+
+/// Why `harness` runs no hook on `event`, if it fires none, and what that is
+/// about in a plugin.
+fn unfired(harness: Harness, event: &str) -> Option<(String, String)> {
+    let fired: &[&str] = match harness {
+        Harness::Claude => &CLAUDE_EVENTS,
+        Harness::Codex => &CODEX_EVENTS,
+        Harness::Antigravity => &ANTIGRAVITY_EVENTS,
+        Harness::OpenCode => &[],
+    };
+    let why = || format!("{} never fires `{event}`", super::name(harness));
+    (!fired.contains(&event)).then(|| (why(), "hooks on it".to_string()))
+}
+
+/// Why Codex or Antigravity doesn't run `handler`, of a hook on `event`, as
+/// written, and what that is about in a plugin: it has a type that they don't
+/// have, or an `if`, which Codex 0.171.0 and Antigravity 1.5.30 ignore.
+fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, String)> {
+    let known: &[&str] = match harness {
+        Harness::Codex => &CODEX_HANDLERS,
+        Harness::Antigravity => &ANTIGRAVITY_HANDLERS,
+        Harness::Claude | Harness::OpenCode => return None,
+    };
+    let shown = super::name(harness);
+    let text = |key| handler.get(key).and_then(Value::as_str);
+    if let Some(kind) = text("type").filter(|kind| !known.contains(kind)) {
+        return Some((
+            format!("{shown} has no `{kind}` hooks"),
+            format!("`{kind}` hooks on `{event}`"),
+        ));
+    }
+    // Claude Code runs a handler with an empty `if` on every call.
+    let rule = text("if").filter(|rule| !rule.is_empty())?;
+    Some((
+        format!("{shown} ignores a hook's `if`"),
+        format!("`{event}` hooks with the `if` `{rule}`"),
+    ))
 }
 
 /// What turns the files of a plugin written for another harness into a
@@ -521,16 +590,12 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     for left_out in &plugin.left_out {
         (rendering.warnings).push(left_out_warning(harness, name, left_out));
     }
-    // The hooks on each event the harness fires, and a warning for each
-    // other event, and for Codex and Antigravity, for each type of handler
-    // it doesn't have and each `if`, which Codex 0.171.0 and Antigravity
-    // 1.5.30 ignore.
-    let (fired, known): (&[&str], &[&str]) = match harness {
-        Harness::Claude => (&CLAUDE_EVENTS, &[]),
-        Harness::Codex => (&CODEX_EVENTS, &CODEX_HANDLERS),
-        Harness::Antigravity => (&ANTIGRAVITY_EVENTS, &ANTIGRAVITY_HANDLERS),
-        Harness::OpenCode => (&[], &[]),
+    let left_out = |(why, what): (String, String)| {
+        format!("{why}, so `ap` leaves out the plugin `{name}`'s {what}")
     };
+    // The hooks on each event the harness fires, and a warning for each
+    // other event, and for each handler that the harness doesn't run as
+    // written.
     let mut hook_warnings = Vec::new();
     let mut warn = |warning: String| {
         if !hook_warnings.contains(&warning) {
@@ -540,10 +605,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     let mut events: Vec<(&str, Vec<Value>)> = Vec::new();
     for hook in &plugin.hooks {
         let event = hook.event.as_str();
-        if !fired.contains(&event) {
-            warn(format!(
-                "{shown} never fires `{event}`, so `ap` leaves out the plugin `{name}`'s hooks on it"
-            ));
+        if let Some(unfired) = unfired(harness, event) {
+            warn(left_out(unfired));
             continue;
         }
         let mut group = hook.group.clone();
@@ -617,30 +680,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
             }
         }
-        if !known.is_empty() {
-            let left_out = take_handlers(&mut group, |handler| {
-                let text = |key| handler.get(key).and_then(Value::as_str);
-                if let Some(kind) = text("type").filter(|kind| !known.contains(kind)) {
-                    return Some(format!(
-                        "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
-                         `{kind}` hooks on `{event}`"
-                    ));
-                }
-                // Claude Code runs a handler with an empty `if` on every call.
-                let rule = text("if").filter(|rule| !rule.is_empty())?;
-                Some(format!(
-                    "{shown} ignores a hook's `if`, so `ap` leaves out the plugin `{name}`'s \
-                     `{event}` hooks with the `if` `{rule}`"
-                ))
-            });
-            let some_left_out = !left_out.is_empty();
-            left_out.into_iter().for_each(&mut warn);
-            // A group that this leaves with no handlers goes too, so that it
-            // isn't a hook on an event the harness fires.
-            let handlers = group.get("hooks").and_then(Value::as_array);
-            if some_left_out && handlers.is_some_and(<[Value]>::is_empty) {
-                continue;
-            }
+        let taken = take_handlers(&mut group, |handler| {
+            unrun(harness, event, handler).map(left_out)
+        });
+        let some_taken = !taken.is_empty();
+        taken.into_iter().for_each(&mut warn);
+        // A group that this leaves with no handlers goes too, so that it
+        // isn't a hook on an event the harness fires.
+        let handlers = group.get("hooks").and_then(Value::as_array);
+        if some_taken && handlers.is_some_and(<[Value]>::is_empty) {
+            continue;
         }
         match events.iter_mut().find(|(seen, _)| *seen == event) {
             Some((_, groups)) => groups.push(group),
@@ -684,36 +733,21 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     let places = codex_plugin.then(|| codex_places(name));
     let mut servers = Vec::new();
     for server in &plugin.servers {
-        let left_out = |why: String| {
-            format!(
-                "{why}, so `ap` leaves out the plugin `{name}`'s MCP server `{}`",
-                server.name
-            )
-        };
+        let left_out = |why| left_out((why, format!("MCP server `{}`", server.name)));
         match harness {
             Harness::Claude => servers.push(for_claude(server, plugin.format)),
             Harness::Codex => match for_codex(server, places.as_ref()) {
                 Ok(server) => {
-                    if let Some(variable) = unexpanded(&server.transport, harness, codex_plugin) {
-                        rendering.warnings.push(format!(
-                            "Codex expands no `{variable}` in a plugin's MCP server, so the \
-                             plugin `{name}`'s MCP server `{}` gets it as it is",
-                            server.name
-                        ));
-                    }
+                    let warning = unexpanded_warning(harness, name, &server, codex_plugin);
+                    rendering.warnings.extend(warning);
                     servers.push(server);
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
             Harness::Antigravity => match for_antigravity(server, plugin.format, name) {
                 Ok(server) => {
-                    if let Some(variable) = unexpanded(&server.transport, harness, false) {
-                        rendering.warnings.push(format!(
-                            "Antigravity expands no `{variable}` where the plugin `{name}`'s MCP \
-                             server `{}` has it, so the server gets it as it is",
-                            server.name
-                        ));
-                    }
+                    let warning = unexpanded_warning(harness, name, &server, false);
+                    rendering.warnings.extend(warning);
                     servers.push(server);
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
@@ -1618,6 +1652,13 @@ fn for_claude(server: &Server, format: Format) -> Server {
     }
 }
 
+/// Why `harness` can't start `server`, if it doesn't have its transport.
+fn no_transport(harness: Harness, server: &Server) -> Option<String> {
+    let missing = super::missing_transport(harness, &server.transport)?;
+    let shown = super::name(harness);
+    Some(format!("{shown} has no `{missing}` transport"))
+}
+
 /// `server`, read from a Claude Code or Codex plugin, as an Agent Plugins
 /// `mcp.json` has it for Codex, or, with `places` from [`codex_places`], as
 /// the `.mcp.json` of a plugin with `.codex-plugin/plugin.json` has it, or
@@ -1629,8 +1670,8 @@ fn for_claude(server: &Server, format: Format) -> Server {
 /// says, from the plugin, or else where Codex runs, so one with none gets
 /// `.`, which starts it in the plugin, as Codex starts one in `mcp.json`.
 fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, String> {
-    if let Some(missing) = super::missing_transport(Harness::Codex, &server.transport) {
-        return Err(format!("Codex has no `{missing}` transport"));
+    if let Some(why) = no_transport(Harness::Codex, server) {
+        return Err(why);
     }
     let mut transport = renamed(
         &server.transport,
@@ -1673,8 +1714,8 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
 /// with no `cwd` starts in the plugin, as Codex starts it, and an Agent
 /// Plugins or Codex server's `./` `cwd` is in the plugin, as Codex reads it.
 fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server, String> {
-    if let Some(missing) = super::missing_transport(Harness::Antigravity, &server.transport) {
-        return Err(format!("Antigravity has no `{missing}` transport"));
+    if let Some(why) = no_transport(Harness::Antigravity, server) {
+        return Err(why);
     }
     let mut transport = renamed(
         &server.transport,
@@ -1832,6 +1873,32 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
     }
 }
 
+/// The warning for `server` of the plugin named `name`, as `harness` reads it,
+/// when it gets a `${...}` as it is, as [`unexpanded`] says.
+fn unexpanded_warning(
+    harness: Harness,
+    name: &str,
+    server: &Server,
+    codex_plugin: bool,
+) -> Option<String> {
+    let variable = || unexpanded(&server.transport, harness, codex_plugin);
+    match harness {
+        Harness::Claude | Harness::OpenCode => None,
+        Harness::Codex => Some(format!(
+            "Codex expands no `{}` in a plugin's MCP server, so the plugin `{name}`'s MCP server \
+             `{}` gets it as it is",
+            variable()?,
+            server.name
+        )),
+        Harness::Antigravity => Some(format!(
+            "Antigravity expands no `{}` where the plugin `{name}`'s MCP server `{}` has it, so \
+             the server gets it as it is",
+            variable()?,
+            server.name
+        )),
+    }
+}
+
 /// The first `${...}` in a server's values that the server gets as it is.
 /// Codex leaves any but the two it sets in `mcp.json`, and any at all in the
 /// `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, as
@@ -1851,7 +1918,7 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
             cwd,
         } => {
             let rest = (args.iter().chain(env.values()))
-                .chain(cwd.iter().filter(|_| antigravity))
+                .chain(cwd)
                 .map(|value| (value.as_str(), !codex_plugin));
             (std::iter::once((command.as_str(), !codex_plugin && !antigravity)))
                 .chain(rest)

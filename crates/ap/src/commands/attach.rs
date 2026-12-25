@@ -88,8 +88,10 @@ const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
 /// [`KEYBOARD_OFF`], whose end an old terminal may read as underlining.
 const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q";
 
-/// What an interactive run's harness has drawn on your terminal, or `None`
-/// once [`put_back`] has put your terminal back, and nothing more is drawn.
+/// Your terminal, as an interactive run's harness has left it, or `None` once
+/// [`put_back`] has put it back, and nothing more is drawn. It follows the
+/// modes, which are all set in ASCII, so it reads nothing else. An emoji in
+/// the last column can make `vt100` 0.18.1 panic.
 type Drawn = Mutex<Option<vt100::Parser>>;
 
 /// The arguments of `ap attach`.
@@ -299,7 +301,8 @@ fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<End> {
                     let Some(terminal) = drawn.as_mut() else {
                         continue;
                     };
-                    terminal.process(&bytes);
+                    let ascii: Vec<u8> = bytes.iter().copied().filter(u8::is_ascii).collect();
+                    terminal.process(&ascii);
                 }
                 pass_on(output::stdout(), &bytes)
             }

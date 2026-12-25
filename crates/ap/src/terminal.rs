@@ -34,6 +34,9 @@ const MAX_STRING: usize = 8 * 1024;
 /// the oldest.
 const MAX_FLAGS: usize = 8;
 
+/// Shows the character before it as an emoji, which can make it wide.
+const WIDENS: char = '\u{fe0f}';
+
 /// Turns off origin mode, the scroll region, and the character sets.
 const PLAIN: &str = "\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f";
 
@@ -371,6 +374,36 @@ impl State {
         self.pending.push_str("\x1b[?25h\x1b[?1l\x1b>");
     }
 
+    /// Reads [`WIDENS`]. A character in the last column has no room to become
+    /// wide, so it moves to the next line. If that scrolls, `vt100` 0.18.1
+    /// moves another cell, and can panic later, so it gets the character
+    /// where it fits instead.
+    fn widen(&mut self) {
+        self.flush();
+        let screen = self.model.screen();
+        let columns = screen.size().1;
+        // One column never has room, so the character stays as it is.
+        if columns == NonZeroU16::MIN {
+            return;
+        }
+        let (row, column) = screen.cursor_position();
+        if column == columns.get()
+            && let Some(cell) = screen.cell(row, column - 1)
+        {
+            let emoji = format!("{}{WIDENS}", cell.contents());
+            let mut line = vt100::Parser::new(NonZeroU16::MIN, columns, 0);
+            line.process(emoji.as_bytes());
+            if line.screen().cell(0, 0).is_some_and(vt100::Cell::is_wide) {
+                push(
+                    &mut self.pending,
+                    format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}"),
+                );
+                return;
+            }
+        }
+        self.pending.push(WIDENS);
+    }
+
     /// The keyboard flags of the screen in use.
     fn flags(&mut self) -> &mut Vec<u16> {
         self.flush();
@@ -402,6 +435,9 @@ impl State {
 
 impl Perform for State {
     fn print(&mut self, character: char) {
+        if character == WIDENS {
+            return self.widen();
+        }
         let set = self.sets.names[usize::from(self.sets.shifted)];
         self.pending.push(match character {
             '_'..='~' if set == b'0' => GRAPHICS[character as usize - '_' as usize],

@@ -4755,9 +4755,8 @@ it there too.
   another format, `ap trace` says on standard error that the transcript leaves
   something out.
 - Codex keeps a session in a directory for the day. When another run that
-  shares the sessions made that directory after this run started, `ap` doesn't
-  see the session. If it saw no other of the run's, `ap trace` says on
-  standard error that the transcript leaves something out.
+  shares the sessions made that directory after this run started, the session
+  is still in the transcript. The other run's sessions aren't.
 
 #### ap acp under Codex
 

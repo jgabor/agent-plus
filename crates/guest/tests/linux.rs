@@ -13,8 +13,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::thread::{JoinHandleExt, RawPthread};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EPERM: i32 = 1;
 const EACCES: i32 = 13;
@@ -114,26 +116,60 @@ fn counting_what_is_not_a_pipe_is_an_error() {
     assert!(bytes_waiting(null.as_fd()).is_err());
 }
 
-extern "C" fn ignore(_signal: c_int) {}
+/// Waits until `done` is true, and fails the test after a minute.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} took over a minute");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The system call that `poll` makes.
+#[cfg(target_arch = "x86_64")]
+const POLL: libc::c_long = libc::SYS_poll;
+#[cfg(target_arch = "aarch64")]
+const POLL: libc::c_long = libc::SYS_ppoll;
+
+/// Whether thread `tid` of this process waits in `poll`.
+fn waits_in_poll(tid: libc::pid_t) -> bool {
+    let syscall = fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).unwrap();
+    // A thread that isn't blocked has `running` in place of the number.
+    syscall.split_whitespace().next() == Some(POLL.to_string().as_str())
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupted(_signal: c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
 
 /// A signal interrupts `poll`, and the wait must go on through it.
 #[test]
 fn a_signal_does_not_end_the_wait_for_a_program() {
-    // SAFETY: the handler does nothing, so it is safe in any context.
-    unsafe { signal(SIGUSR1, ignore) };
+    // SAFETY: the handler only stores to an atomic, which is safe in any
+    // context.
+    unsafe { signal(SIGUSR1, interrupted) };
     let (output, _output_writer) = pipe().unwrap();
     let (ended, ended_writer) = pipe().unwrap();
-    let waiter = thread::spawn(move || program_has_ended(output.as_fd(), ended.as_fd()));
+    let (started, waiting) = channel();
+    let waiter = thread::spawn(move || {
+        // SAFETY: `gettid` takes nothing, and returns an integer.
+        started.send(unsafe { libc::gettid() }).unwrap();
+        program_has_ended(output.as_fd(), ended.as_fd())
+    });
 
-    for _ in 0..10 {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for a set time, until #2282 replaces it"
-        )]
-        thread::sleep(Duration::from_millis(20));
-        // SAFETY: the thread can't be joined before this loop ends.
-        assert_eq!(unsafe { pthread_kill(waiter.as_pthread_t(), SIGUSR1) }, 0);
-    }
+    let tid = waiting.recv().unwrap();
+    wait_until("the wait for the program", || waits_in_poll(tid));
+    // SAFETY: the thread isn't joined yet.
+    assert_eq!(unsafe { pthread_kill(waiter.as_pthread_t(), SIGUSR1) }, 0);
+    // The handler runs once the signal has ended that `poll`. Until then, the
+    // program's end could end it instead.
+    wait_until("the signal", || INTERRUPTED.load(Ordering::SeqCst));
     drop(ended_writer);
 
     assert!(waiter.join().unwrap().unwrap());

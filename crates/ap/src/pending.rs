@@ -27,9 +27,11 @@ use crate::unified;
 
 mod branch;
 mod kept;
+mod symlinks;
 
 pub use branch::{Import, commits_line, land};
 pub use kept::settle;
+pub use symlinks::Symlinks;
 
 /// How much of a file git reads to decide whether it is binary.
 const BINARY_PROBE: usize = 8000;

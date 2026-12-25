@@ -86,8 +86,10 @@
 //!
 //! Each `PERMISSIONS` rule goes to the share server of each share it
 //! covers, persisted state's among them, as [`place_rules`] says, and that
-//! server refuses what the rules deny. A rule that covers no share and no
-//! persisted state fails with 125, before any VM starts.
+//! server refuses what the rules deny. A `-` rule follows the symlinks in
+//! persisted state too, as [`ap::pending::Symlinks`] reads them. A rule that
+//! covers no share and no persisted state fails with 125, before any VM
+//! starts.
 //!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
@@ -156,6 +158,7 @@ use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
 use ap::output;
 use ap::paths::{self, HostPath};
+use ap::pending::Symlinks;
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
@@ -2985,23 +2988,47 @@ fn start_image(
     let prepared = ap::adapter::prepare_run(&run_context, prompt).map_err(fail)?;
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
-    let mounts: Vec<Mount> = (shares.iter().zip(&roots))
+    let mut mounts: Vec<Mount> = (shares.iter().zip(&roots))
         .map(|(path, opened)| {
             let directory = opened.file.is_none();
             // As the run starts, a directory share shows the guest what
-            // your host holds. A share of kept state shows only what the
-            // guest wrote.
-            let host = (directory && !opened.mode.keeps()).then_some(&opened.directory);
+            // your host holds.
+            let shows = (directory && !opened.mode.keeps()).then_some(&opened.directory);
             Mount {
                 path,
                 directory,
-                host,
+                shows: shows.map(Shows::Host),
             }
         })
         .collect();
+    // Only the symlinks in shares count here, as SPEC.md's PERSIST across
+    // harnesses says.
+    let real_directory = resolves_to(&directory, &mounts);
+    // Only a `-` rule follows the symlinks in persisted state.
+    let follows = files.permissions.iter().any(|rule| !rule.allow);
+    let kept: Vec<Option<Symlinks>> = (shares.iter().zip(&roots))
+        .map(|(path, opened)| {
+            if !(follows && opened.mode.keeps()) {
+                return Ok(None);
+            }
+            let symlinks = match opened.overlay {
+                true => {
+                    let store = ::store::Layers::new(root);
+                    let layers = (record.layers.iter()).map(|layer| store.open(&layer.digest));
+                    Symlinks::home(&opened.host, layers, path)
+                }
+                false => Symlinks::kept(&opened.host),
+            };
+            symlinks
+                .map(Some)
+                .map_err(|error| fail(format!("can't read the symlinks in `{path}`: {error}")))
+        })
+        .collect::<Result<_, _>>()?;
+    for (mount, kept) in mounts.iter_mut().zip(&kept) {
+        mount.shows = mount.shows.or(kept.as_ref().map(Shows::Kept));
+    }
     let placed = place_rules(&files.permissions, &[&directory, &own_directory], &mounts)
         .map_err(unreadable)?;
-    let real_directory = resolves_to(&directory, &mounts);
     for (opened, mut rules) in roots.iter_mut().zip(placed) {
         for rule in &mut rules {
             // A file share's server sees the file by its name in its root,
@@ -3458,11 +3485,42 @@ fn in_upper(path: &CStr) -> CString {
 pub(super) struct Mount<'a> {
     pub path: &'a str,
     pub directory: bool,
-    /// The directory on your host that a directory share shows the guest,
-    /// as the run opened it, where the run follows the symlinks a rule's
-    /// path passes through. A build has none, and follows none, and
-    /// neither does persisted state.
-    pub host: Option<&'a File>,
+    /// What a directory shows the guest as the run starts, where the run
+    /// follows the symlinks a rule's path passes through. A build has none,
+    /// and follows none.
+    pub shows: Option<Shows<'a>>,
+}
+
+/// What a [`Mount`] shows the guest.
+#[derive(Clone, Copy)]
+pub(super) enum Shows<'a> {
+    /// A directory on your host, as the run opened it.
+    Host(&'a File),
+    /// Persisted state, by the symlinks in it.
+    Kept(&'a Symlinks),
+}
+
+impl Shows<'_> {
+    /// The target of the symlink at `path`, which is beneath the mount's
+    /// root, if one is there.
+    fn symlink_at(self, path: &Path) -> Option<PathBuf> {
+        match self {
+            Shows::Host(host) => paths::symlink_beneath(host, path),
+            Shows::Kept(symlinks) => symlinks.at(path),
+        }
+    }
+
+    /// Each symlink beneath `path`, as [`paths::symlinks_beneath`] says.
+    fn symlinks_beneath(
+        self,
+        path: &Path,
+        looks_at: impl Fn(&Path, bool) -> bool,
+    ) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+        match self {
+            Shows::Host(host) => paths::symlinks_beneath(host, path, looks_at),
+            Shows::Kept(symlinks) => Ok(symlinks.beneath(path, looks_at)),
+        }
+    }
 }
 
 /// The mount that serves the guest path `path`, the nearest directory share
@@ -3491,10 +3549,10 @@ fn covering<'p>(path: &'p Path, mounts: &[Mount]) -> Vec<(usize, &'p Path)> {
 const MOST_SYMLINKS: usize = 40;
 
 /// The target of the symlink that the guest sees at the guest path `path`,
-/// as a mount with a `host` shows it, if one is there.
+/// as a mount that `shows` one has it, if one is there.
 fn symlink_at(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
     let (index, rest) = serving(path, mounts)?;
-    paths::symlink_beneath(mounts[index].host?, rest)
+    mounts[index].shows?.symlink_at(rest)
 }
 
 /// What [`symlink_at`] found at each guest path it looked at, so that the
@@ -3603,7 +3661,7 @@ fn beneath_leads_to(
     let mut looked = 0;
     while let Some(from) = next {
         for (index, rest) in covering(&from, mounts) {
-            let Some(host) = mounts[index].host else {
+            let Some(shows) = mounts[index].shows else {
                 continue;
             };
             let guest = |rest: &Path| Path::new(mounts[index].path).join(rest);
@@ -3619,7 +3677,7 @@ fn beneath_leads_to(
                 let hidden = (mounts.iter()).any(|mount| Path::new(mount.path) == at);
                 !(hidden || opened(&at) || directory && known.contains(&at))
             };
-            let symlinks = paths::symlinks_beneath(host, rest, looks_at)
+            let symlinks = (shows.symlinks_beneath(rest, looks_at))
                 .map_err(|(rest, error)| (guest(&rest), error))?;
             for symlink in symlinks {
                 for to in leads_to(&guest(&symlink), mounts, targets) {
@@ -3719,12 +3777,12 @@ pub(super) fn check_permissions(
         .map(|share| Mount {
             path: share.path,
             directory: share.directory,
-            host: None,
+            shows: None,
         })
         .chain(persisted.iter().map(|path| Mount {
             path,
             directory: true,
-            host: None,
+            shows: None,
         }))
         .collect();
     place_rules(rules, &[directory], &mounts)?;
@@ -5189,7 +5247,7 @@ mod tests {
         Mount {
             path,
             directory,
-            host: None,
+            shows: None,
         }
     }
 
@@ -5347,11 +5405,11 @@ mod tests {
         let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
         let mounts = [
             Mount {
-                host: Some(&work),
+                shows: Some(Shows::Host(&work)),
                 ..mount("/home/agent/work", true)
             },
             Mount {
-                host: Some(&lib),
+                shows: Some(Shows::Host(&lib)),
                 ..mount("/home/agent/lib", true)
             },
             mount("/home/agent/.claude/projects", true),
@@ -5423,6 +5481,40 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    // spec(PERMISSIONS): A `-` rule follows the symlinks in persisted state in the same way, both those that an earlier run left and those that come from the image.
+    // spec(PERMISSIONS): So when an earlier run left `~/notes` as a symlink to `~/private` in a persisted home, `-read:~/notes/key` covers `~/private/key` too.
+    #[test]
+    fn a_run_s_rule_follows_the_symlinks_in_persisted_state() {
+        let state = std::env::temp_dir().join(format!("ap-run-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let records = "SYMLINK \"notes\" \"private\"\nDIR \"docs\" 755\n\
+             SYMLINK \"docs/api\" \"../work/api\"\nDIR \"docs/drafts\" 755\n\
+             SYMLINK \"docs/drafts/out\" \"../../secret\"\n";
+        fs::write(state.join("records"), records).unwrap();
+        let symlinks = Symlinks::kept(&state).unwrap();
+        fs::remove_dir_all(&state).unwrap();
+        let mounts = [
+            Mount {
+                shows: Some(Shows::Kept(&symlinks)),
+                ..mount("/home/agent", true)
+            },
+            mount("/home/agent/work", true),
+        ];
+        let rules = ["-read:~/notes/key", "-write:~/docs", "+write:~/docs/drafts"];
+        let home = [
+            ("-read:4", "notes/key"),
+            ("-read:4", "private/key"),
+            ("-write:3", "docs"),
+            ("+write:4", "docs/drafts"),
+        ];
+        // The symlink that the `+write` rule covers adds nothing.
+        assert_eq!(
+            placed(&rules, &["/home/agent/work"], &mounts).unwrap(),
+            [pairs(&home), pairs(&[("-write:3", "api")])]
+        );
+    }
+
     #[test]
     fn a_working_directory_resolves_through_the_symlinks_in_shares() {
         let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
@@ -5437,7 +5529,7 @@ mod tests {
         }
         let work = File::open(&root).unwrap();
         let mounts = [Mount {
-            host: Some(&work),
+            shows: Some(Shows::Host(&work)),
             ..mount("/home/agent/work", true)
         }];
         for (directory, real) in [
@@ -5514,11 +5606,11 @@ mod tests {
         let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
         let mounts = [
             Mount {
-                host: Some(&work),
+                shows: Some(Shows::Host(&work)),
                 ..mount("/home/agent/work", true)
             },
             Mount {
-                host: Some(&lib),
+                shows: Some(Shows::Host(&lib)),
                 ..mount("/home/agent/lib", true)
             },
             mount("/home/agent/work/shadowed/file", false),
@@ -5584,7 +5676,7 @@ mod tests {
         fs::create_dir_all(root.join("docs/a")).unwrap();
         let share = File::open(&root).unwrap();
         let mounts = [Mount {
-            host: Some(&share),
+            shows: Some(Shows::Host(&share)),
             ..mount("/home/agent/work", true)
         }];
         let with_mode = |mode: u32| {

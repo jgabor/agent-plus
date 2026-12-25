@@ -787,142 +787,95 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
 
 #[test]
 fn a_start_whose_counts_dont_match_its_strings_is_refused() {
-    let body = |argc: u32, envc: u32, strings: &[u8]| {
-        [
-            &[START][..],
-            &argc.to_le_bytes(),
-            &envc.to_le_bytes(),
-            strings,
-        ]
-        .concat()
+    // The counts are of arguments, variables, shares, files, files written
+    // only when absent, and a replay's arguments and variables.
+    type Body<'a> = ([u32; 7], &'a [u8]);
+    let read = |(counts, strings): Body| {
+        let counts = counts.map(u32::to_le_bytes).concat();
+        to_guest(frame(&[&[START][..], &counts, strings].concat()))
     };
-    let bad: [Vec<u8>; 9] = [
-        vec![START],
-        vec![START, 1, 0, 0, 0],
-        body(1, 0, b""),
-        body(1, 0, b"h\0"),
-        body(0, 0, b"/d\0"),
-        body(1, 1, b"h\0/d\0"),
-        body(1, 1, b"h\0=v\0/d\0"),
-        body(1, 0, b"h\0/d\0p\0extra\0"),
-        body(u32::MAX, u32::MAX, b"h\0/d\0"),
+    // Each body that is read, then bodies that differ from it by one defect,
+    // so that the reader gets as far as the check for that defect.
+    let cases: [(Body, &[Body]); 7] = [
+        (
+            ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0"),
+            &[
+                // No strings, and no directory.
+                ([1, 0, 0, 0, 0, 0, 0], b""),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0"),
+                // No arguments.
+                ([0, 0, 0, 0, 0, 0, 0], b"/d\0\0\0\0p\0"),
+                // More arguments than strings, which leaves no directory.
+                ([u32::MAX, u32::MAX, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0"),
+                // A string after the prompt, and a prompt with no NUL.
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0extra\0"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p"),
+                // Transcripts whose directory isn't absolute, and none at all.
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0t\0\0p\0"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0"),
+                // A replay's variable without its arguments.
+                ([1, 0, 0, 0, 0, 0, 1], b"h\0/d\0\0\0\0p\0"),
+            ],
+        ),
+        (
+            ([1, 1, 0, 0, 0, 0, 0], b"h\0K=v\0/d\0\0\0\0"),
+            &[
+                // No variable, and one with no name.
+                ([1, 1, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0"),
+                ([1, 1, 0, 0, 0, 0, 0], b"h\0=v\0/d\0\0\0\0"),
+            ],
+        ),
+        (
+            ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/y\0\0/d\0\0\0\0"),
+            &[
+                // Names from the image that aren't each one name.
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x//y\0\0/d\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0/x\0\0/d\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/..\0\0/d\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0.\0\0/d\0\0\0\0"),
+            ],
+        ),
+        (
+            ([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0\0/d\0\0\0\0"),
+            // A file share with a path from the image.
+            &[([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0x\0\0/d\0\0\0\0")],
+        ),
+        (
+            ([1, 0, 0, 1, 0, 0, 0], b"h\0/w\0c\0/d\0\0\0\0"),
+            &[
+                // A file whose path isn't absolute, and one with no contents.
+                ([1, 0, 0, 1, 0, 0, 0], b"h\0w\0c\0/d\0\0\0\0"),
+                ([1, 0, 0, 1, 0, 0, 0], b"h\0/w\0"),
+            ],
+        ),
+        (
+            ([1, 0, 0, 0, 1, 0, 0], b"h\0/v\0e\0/d\0\0\0\0"),
+            // A file written only when absent whose path isn't absolute.
+            &[([1, 0, 0, 0, 1, 0, 0], b"h\0v\0e\0/d\0\0\0\0")],
+        ),
+        (
+            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0\0"),
+            // A replay with unknown flags.
+            &[([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0\0")],
+        ),
     ];
-    for body in bad {
+    for (good, bad) in cases {
         assert!(
-            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
-            "{body:?}"
+            matches!(read(good), Ok(Some(ToGuest::Start(_)))),
+            "{good:?}"
         );
+        for &bad in bad {
+            assert!(
+                matches!(read(bad), Err(ProtocolError::Malformed)),
+                "{bad:?}"
+            );
+        }
     }
-    assert!(to_guest(frame(&body(1, 0, b"h\0/d"))).is_err());
-    // A file whose path isn't absolute.
-    let relative = [
-        &[START][..],
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        b"h\0w\0c\0/d\0\0\0",
-    ]
-    .concat();
-    assert!(matches!(
-        to_guest(frame(&relative)),
-        Err(ProtocolError::Malformed)
-    ));
-    // A file with a path and no contents, which leaves no directory.
-    let cut = [
-        &[START][..],
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        b"h\0/w\0",
-    ]
-    .concat();
-    assert!(matches!(
-        to_guest(frame(&cut)),
-        Err(ProtocolError::Malformed)
-    ));
-    // A file written only when absent whose path isn't absolute.
-    let relative = [
-        &[START][..],
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        &1u32.to_le_bytes(),
-        b"h\0v\0e\0/d\0\0\0",
-    ]
-    .concat();
-    assert!(matches!(
-        to_guest(frame(&relative)),
-        Err(ProtocolError::Malformed)
-    ));
-    // Names from the image that aren't each one name, and a file share
-    // with any.
-    for share in [
-        &b"/i\0\0x//y\0"[..],
-        b"/i\0\0/x\0",
-        b"/i\0\0x/..\0",
-        b"/i\0\0.\0",
-        b"/f\0n\0x\0",
-    ] {
-        let body = [
-            &[START][..],
-            &1u32.to_le_bytes(),
-            &0u32.to_le_bytes(),
-            &1u32.to_le_bytes(),
-            &0u32.to_le_bytes(),
-            &0u32.to_le_bytes(),
-            b"h\0",
-            share,
-            b"/d\0\0\0",
-        ]
-        .concat();
-        assert!(
-            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
-            "{share:?}"
-        );
-    }
-    // Transcripts whose directory isn't absolute, and none at all.
-    for strings in [&b"h\0/d\0\0t\0"[..], b"h\0/d\0\0"] {
-        let body = [&[START][..], &1u32.to_le_bytes(), &[0; 24], strings].concat();
-        assert!(
-            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
-            "{strings:?}"
-        );
-    }
-    // Replay counts with zero replay args and non-zero replay env, or invalid flags.
-    let bad_replay_counts = [
-        &[START][..],
-        &1u32.to_le_bytes(),
-        &[0; 16],
-        &0u32.to_le_bytes(),
-        &1u32.to_le_bytes(),
-        b"h\0/d\0\0\0\0",
-    ]
-    .concat();
-    assert!(matches!(
-        to_guest(frame(&bad_replay_counts)),
-        Err(ProtocolError::Malformed)
-    ));
-    let bad_replay_flags = [
-        &[START][..],
-        &1u32.to_le_bytes(),
-        &[0; 16],
-        &1u32.to_le_bytes(),
-        &0u32.to_le_bytes(),
-        b"h\0/d\0\0\0\0r\0x\0\0\0",
-    ]
-    .concat();
-    assert!(matches!(
-        to_guest(frame(&bad_replay_flags)),
-        Err(ProtocolError::Malformed)
-    ));
-    // A size that is cut short.
+    // Counts that are cut short, and sizes that are cut short or too long.
     for body in [
-        &[START_IN_TERMINAL, 1, 0, 0][..],
+        &[START][..],
+        &[START, 1, 0, 0, 0],
+        &[START_IN_TERMINAL, 1, 0, 0],
         &[RESIZE, 1, 0, 2],
         &[RESIZE, 1, 0, 2, 0, 0],
     ] {

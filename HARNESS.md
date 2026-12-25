@@ -1187,7 +1187,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
 | `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive) and its installer, and prints the archive's SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
-| `cargo xtask next` | Prints claimable issues as JSON |
+| `cargo xtask next [--exclude <issue>...]` | Prints claimable issues as JSON, without the excluded ones. Falls back to REST when GraphQL quota is exhausted |
 | `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
 | `cargo xtask status <issue> --thread <link>` | Replaces the holder's status comment with stdin, sets its `Thread` and renews its `Lease until`, and exits 1 for any other thread |
@@ -1226,6 +1226,12 @@ checkout, or a worktree whose directory is gone. Both are otherwise null. So
 that git lets a branch go to a new worktree, `next` first runs `git worktree
 prune`, which forgets each worktree whose directory was deleted or moved, unless
 it is locked.
+
+Each `--exclude <issue>` leaves out one claimable issue, and gives its worker
+slot to the next one that can start. The excluded issue still holds its
+`Touches`, so a later issue that overlaps it is left out too. `next` reads the
+owner and the open issues through GraphQL. When that quota is exhausted, it
+reads them through REST instead, and prints the same array.
 
 `claim` prints `{"issue", "comment", "branch", "replaced"}`. `replaced` is the
 thread of the last claim, or null if there was none or it was this thread.

@@ -315,7 +315,6 @@ fn rm_of_an_unknown_agent_fails_and_names_it() {
 
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 // spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
-// spec(ap trace): `ap rm`, with or without `--force`, keeps an active run's transcript, as it keeps the run's log (see [`ap rm`](#ap-rm)).
 #[test]
 fn rm_deletes_the_logs_of_finished_runs_and_keeps_an_active_run_s() {
     let scratch = Scratch::new("logs");
@@ -580,7 +579,7 @@ fn rm_keeps_a_run_that_gains_pending_changes_while_it_removes_the_agent() {
 
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
 // spec(ap rm): `ap rm --force` keeps an active run's pending changes, as it keeps the run's log.
-// spec(ap trace): `ap rm`, with or without `--force`, keeps an active run's transcript, as it keeps the run's log (see [`ap rm`](#ap-rm)).
+// spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 #[test]
 fn rm_force_deletes_the_pending_changes_of_the_agent_s_finished_runs() {
     let scratch = Scratch::new("force");

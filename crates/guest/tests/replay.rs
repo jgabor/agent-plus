@@ -573,8 +573,8 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     assert!(text.contains("Second reply"), "{text}");
 }
 
-// spec(ap trace): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
-// spec(ap trace): When a non-resumed run modifies an earlier persisted session, `ap` skips that session and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace across harnesses): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
+// spec(ap trace across harnesses): When a non-resumed run modifies an earlier persisted session, `ap` skips that session and `ap trace` says on standard error that the transcript leaves something out.
 #[test]
 fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_sessions() {
     let (_turn, harness) = turn();
@@ -774,7 +774,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
     assert_valid_acp_messages(&resumed_other.messages);
 }
 
-// spec(ap trace): A replayed turn that finished without a harness stop reason is recorded with stop reason `end_turn`, while the run's last turn has no answer if it has no agent update or an unfinished tool call.
+// spec(ap trace across harnesses): A replayed turn that finished without a harness stop reason is recorded with stop reason `end_turn`, while the run's last turn has no answer if it has no agent update or an unfinished tool call.
 #[test]
 fn replay_omits_answer_for_cut_short_last_turn_and_records_end_turn_for_finished_turns() {
     let (_turn, harness) = turn();
@@ -1129,7 +1129,7 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     );
 }
 
-// spec(ap trace): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.
+// spec(ap trace across harnesses): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.
 #[test]
 fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_processes() {
     assert_eq!(replay::TIMEOUT, Duration::from_secs(8));
@@ -1311,7 +1311,7 @@ fn assert_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot)
     assert_eq!(played, expected, "{name} differs from its golden file");
 }
 
-// spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+// spec(ap trace across harnesses): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
 #[test]
 fn replay_reads_what_antigravity_replays() {
     let (_turn, _) = turn();
@@ -1337,12 +1337,12 @@ fn replay_reads_what_antigravity_replays() {
     }
 }
 
-// spec(ap trace): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
-// spec(ap trace): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
-// spec(ap trace): OpenCode doesn't replay whether you interrupted a turn, its run's end cut it short, or an error ended it.
-// spec(ap trace): So, even then, the turn has stop reason `end_turn`, if the agent sent an update in it and left no tool call unfinished.
-// spec(ap trace): A `!` command that you give OpenCode isn't in the transcript, because OpenCode doesn't replay it.
-// spec(ap trace): The `session_info_update` with which OpenCode marks a compaction isn't in the transcript, because it is none of a turn's updates.
+// spec(ap trace across harnesses): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
+// spec(ap trace across harnesses): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
+// spec(ap trace under OpenCode): OpenCode doesn't replay whether you interrupted a turn, its run's end cut it short, or an error ended it.
+// spec(ap trace under OpenCode): So, even then, the turn has stop reason `end_turn`, if the agent sent an update in it and left no tool call unfinished.
+// spec(ap trace under OpenCode): A `!` command that you give OpenCode isn't in the transcript, because OpenCode doesn't replay it.
+// spec(ap trace under OpenCode): The `session_info_update` with which OpenCode marks a compaction isn't in the transcript, because it is none of a turn's updates.
 #[test]
 fn replay_reads_what_opencode_replays() {
     let (_turn, _) = turn();

@@ -31,7 +31,7 @@ fn tokens(responses: u64, input: u64, output: u64) -> Option<TurnUsage> {
     })
 }
 
-// spec(ap trace): | `codex` | `rollout-<time>-<id>.jsonl` under `~/.codex/sessions/<year>/<month>/<day>/` (see [PERSIST](#persist)), appended in place including on `--resume` | `token_usage_record` `payload.usage`, summed over each response in `payload.turn_id`: `inputTokens` is `input_tokens` (includes cached reads and writes); `outputTokens` is `output_tokens` (includes reasoning); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cached_input_tokens`), `cachedWriteTokens` (`cache_write_input_tokens`), and `thoughtTokens` (`reasoning_output_tokens`) are absent when the turn's sum is `0` or omitted, because Codex writes `0` when the model omits them (OpenAI's Responses API omits cache writes) | `turn_context.payload.model` of the turn's last `turn_context` entry before the turn ends | None (prints `-`) | No API stop reason (`task_complete` records completion and `turn_aborted` records interruption) | Subagent turns and tokens (each subagent keeps its own `rollout-<time>-<id>.jsonl` with `thread_source: "subagent"`; the parent keeps only the spawn/wait calls and final reply); a command's output or an MCP tool's result past 64 KiB; reasoning summaries unless enabled (`turn_context.payload.summary` defaults to `"none"`); transient streaming deltas, plan updates, approvals, and hooks. Nothing is left out on compaction or rollback: earlier turns stay in the file before a `compacted` or `thread_rolled_back` marker |
+// spec(ap trace across harnesses): | `codex` | `rollout-<time>-<id>.jsonl` under `~/.codex/sessions/<year>/<month>/<day>/` (see [PERSIST](#persist)), appended in place including on `--resume` | `token_usage_record` `payload.usage`, summed over each response in `payload.turn_id`: `inputTokens` is `input_tokens` (includes cached reads and writes); `outputTokens` is `output_tokens` (includes reasoning); `totalTokens` is `inputTokens` + `outputTokens`; `cachedReadTokens` (`cached_input_tokens`), `cachedWriteTokens` (`cache_write_input_tokens`), and `thoughtTokens` (`reasoning_output_tokens`) are absent when the turn's sum is `0` or omitted, because Codex writes `0` when the model omits them (OpenAI's Responses API omits cache writes) | `turn_context.payload.model` of the turn's last `turn_context` entry before the turn ends | None (prints `-`) | No API stop reason (`task_complete` records completion and `turn_aborted` records interruption) | Subagent turns and tokens (each subagent keeps its own `rollout-<time>-<id>.jsonl` with `thread_source: "subagent"`; the parent keeps only the spawn/wait calls and final reply); a command's output or an MCP tool's result past 64 KiB; reasoning summaries unless enabled (`turn_context.payload.summary` defaults to `"none"`); transient streaming deltas, plan updates, approvals, and hooks. Nothing is left out on compaction or rollback: earlier turns stay in the file before a `compacted` or `thread_rolled_back` marker |
 #[test]
 fn codex_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     let got = answers(&play_golden("trace_turn"));
@@ -44,9 +44,9 @@ fn codex_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
     }
 }
 
-// spec(ap trace): A call that starts, messages, or interrupts a subagent of Codex's is a tool call.
-// spec(ap trace): With Codex's newer tools for subagents, one that fails isn't in the transcript.
-// spec(ap trace): The transcript leaves out an image that Codex makes, a pause that it takes, and what a hook tells it.
+// spec(ap trace under Codex): A call that starts, messages, or interrupts a subagent of Codex's is a tool call.
+// spec(ap trace under Codex): With Codex's newer tools for subagents, one that fails isn't in the transcript.
+// spec(ap trace under Codex): The transcript leaves out an image that Codex makes, a pause that it takes, and what a hook tells it.
 #[test]
 fn codex_tool_calls_come_whole_once_they_end() {
     let got = answers(&play_golden("trace_tools"));
@@ -54,15 +54,15 @@ fn codex_tool_calls_come_whole_once_they_end() {
     assert_eq!(got.len(), 5);
 }
 
-// spec(ap trace): Each message that Codex takes starts a turn, even one that it takes while it works.
-// spec(ap trace): A turn that such a message cuts short, or that you interrupt, has stop reason `cancelled`.
-// spec(ap trace): A `!` command that you give Codex starts no turn, and is a tool call that is part of none.
-// spec(ap trace): Neither does a slash command that Codex runs itself, such as `/compact`.
-// spec(ap trace): When Codex goes on by itself towards a goal that you gave it with `/goal`, what it says and does is in the transcript, but is part of no turn.
-// spec(ap trace): No total counts the tokens that Codex uses when no turn is open, as it does for `/compact` and for a goal, and `ap trace` says on standard error that the transcript leaves something out.
-// spec(ap trace): It says so too when an error ends what Codex does then.
-// spec(ap trace): A tool call of Codex's comes once it ends, so one of a command that Codex left running can come in a later turn, or after the last one.
-// spec(ap trace): A `/review` in Codex is a turn that reports no tokens and no model, because a subagent does the review.
+// spec(ap trace under Codex): Each message that Codex takes starts a turn, even one that it takes while it works.
+// spec(ap trace under Codex): A turn that such a message cuts short, or that you interrupt, has stop reason `cancelled`.
+// spec(ap trace under Codex): A `!` command that you give Codex starts no turn, and is a tool call that is part of none.
+// spec(ap trace under Codex): Neither does a slash command that Codex runs itself, such as `/compact`.
+// spec(ap trace under Codex): When Codex goes on by itself towards a goal that you gave it with `/goal`, what it says and does is in the transcript, but is part of no turn.
+// spec(ap trace under Codex): No total counts the tokens that Codex uses when no turn is open, as it does for `/compact` and for a goal, and `ap trace` says on standard error that the transcript leaves something out.
+// spec(ap trace under Codex): It says so too when an error ends what Codex does then.
+// spec(ap trace under Codex): A tool call of Codex's comes once it ends, so one of a command that Codex left running can come in a later turn, or after the last one.
+// spec(ap trace under Codex): A `/review` in Codex is a turn that reports no tokens and no model, because a subagent does the review.
 #[test]
 fn a_codex_session_has_a_turn_for_each_message() {
     let got = answers(&play_golden("trace_session"));
@@ -89,8 +89,8 @@ fn a_codex_session_has_a_turn_for_each_message() {
     );
 }
 
-// spec(ap trace): A turn that you interrupt in Codex reports no tokens, because Codex keeps none for a response that it cut short, and doesn't say whether it cut one.
-// spec(ap trace): A turn that an error ends in Codex has that error as its answer, with ACP's code for a missing sign-in when Codex isn't signed in.
+// spec(ap trace under Codex): A turn that you interrupt in Codex reports no tokens, because Codex keeps none for a response that it cut short, and doesn't say whether it cut one.
+// spec(ap trace under Codex): A turn that an error ends in Codex has that error as its answer, with ACP's code for a missing sign-in when Codex isn't signed in.
 // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
 #[test]
 fn a_codex_turn_ends_as_codex_says() {
@@ -108,7 +108,7 @@ fn a_codex_turn_ends_as_codex_says() {
     assert_eq!((stop, meta.usage), (Ok(StopReason::Cancelled), None));
 }
 
-// spec(ap trace): A session that Codex starts for itself, and not for you, isn't in the transcript.
+// spec(ap trace under Codex): A session that Codex starts for itself, and not for you, isn't in the transcript.
 #[test]
 fn a_session_of_codex_s_own_gives_nothing() {
     assert!(play_golden("trace_subagent").is_empty());
@@ -256,7 +256,7 @@ mod live {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // spec(ap trace): When a message to Codex holds more than text, when Codex moves its session file elsewhere, or when it resumes a session that an older version kept in another format, `ap trace` says on standard error that the transcript leaves something out.
+    // spec(ap trace under Codex): When a message to Codex holds more than text, when Codex moves its session file elsewhere, or when it resumes a session that an older version kept in another format, `ap trace` says on standard error that the transcript leaves something out.
     #[test]
     fn what_codex_keeps_otherwise_is_left_out() {
         let sent = |lines: &[&str], moved: bool| {

@@ -589,7 +589,7 @@ impl Socket {
             let _ = state.take_keymap(&keymap, &layout);
         }
         if let Some(first) = first {
-            take(&mut state.display, state.init.as_ref(), first)?;
+            report(take(&mut state.display, state.init.as_ref(), first));
         }
         let handle = event_loop.handle();
         // Before any request is answered, so XWayland's socket exists once
@@ -617,10 +617,7 @@ impl Socket {
         let mut spare = spare_file(&self.bus);
         handle
             .insert_source(readable(self.bus), move |_, bus, _| {
-                accept_each(bus, &mut spare, |stream| {
-                    connected(stream, &apps);
-                    Ok(())
-                });
+                accept_each(bus, &mut spare, |stream| connected(stream, &apps));
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
@@ -873,20 +870,17 @@ fn alive(pid: u32) -> bool {
 
 /// Takes an app's connection to the accessibility bus on a thread of its
 /// own, because the handshake waits for the app, and keeps it in `apps` by
-/// the app's process ID. A connection whose handshake fails is dropped.
-fn connected(stream: UnixStream, apps: &Arc<Apps>) {
-    let Ok(peer) = peer(&stream) else {
-        return;
-    };
-    let Ok(pid) = u32::try_from(peer.pid) else {
-        return;
-    };
+/// the app's process ID. A connection whose handshake fails, or that no
+/// thread can start for, is dropped.
+fn connected(stream: UnixStream, apps: &Arc<Apps>) -> io::Result<()> {
+    let pid = u32::try_from(peer(&stream)?.pid).map_err(io::Error::other)?;
     let apps = Arc::clone(apps);
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || {
         if let Ok(app) = App::accept(stream) {
             apps.add(pid, app);
         }
-    });
+    })?;
+    Ok(())
 }
 
 /// A source that wakes the event loop while `fd` has something to read.
@@ -927,9 +921,14 @@ fn accept_each(
                 Err(error)
             }
         };
-        if let Err(error) = taken {
-            eprintln!("compositor: dropped a connection: {error}");
-        }
+        report(taken);
+    }
+}
+
+/// Says on standard error why a connection was dropped, if it was.
+fn report(taken: io::Result<()>) {
+    if let Err(error) = taken {
+        eprintln!("compositor: dropped a connection: {error}");
     }
 }
 
@@ -951,7 +950,7 @@ fn take(display: &mut DisplayHandle, init: Option<&Handle>, stream: UnixStream) 
         // SAFETY: `geteuid` takes nothing, and can't fail.
         Some(init) if peer(&stream)?.uid == 0 && unsafe { libc::geteuid() } != 0 => {
             let init = init.clone();
-            thread::spawn(move || answer_init(stream, &init));
+            thread::Builder::new().spawn(move || answer_init(stream, &init))?;
         }
         _ => {
             display.insert_client(stream, Arc::new(ClientState::default()))?;

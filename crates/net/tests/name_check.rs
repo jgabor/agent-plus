@@ -368,8 +368,10 @@ fn a_request_line_with_a_control_character_is_refused() {
     ] {
         refused(format!("{line}\r\nHost: example.com\r\n\r\n").as_bytes());
     }
-    // One whose method starts with a digit, with the control character
-    // only after its line.
+    // One whose method starts with a digit, with whitespace that is a
+    // control character, or with one only after its line.
+    refused(b"0GET\x0b/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    refused(b"0GET\x0c/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
     refused(b"0GET / HTTP/1.1\r\nHost: example.com\r\n\r\n\0");
 }
 
@@ -392,6 +394,8 @@ fn tls_where_text_ends_gets_the_hello_check() {
     // that doesn't read as a request.
     let xmpp = b"<stream:stream><starttls/>";
     refused_after(&after(xmpp, "other.example"), xmpp);
+    // So is a word that starts with a digit, and a space.
+    refused_after(&after(b"0 ", "other.example"), b"0 ");
     // Empty lines before a hello are text too.
     refused_after(&after(b"\r\n", "other.example"), b"\r\n");
     // A hello cut off holds, as one from the first byte does.

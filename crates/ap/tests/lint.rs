@@ -650,7 +650,8 @@ fn another_repository_that_a_marketplace_names_is_read_from_the_download_cache()
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
-            "Agentfile:2: warning: skill-size: skill tools:report has 501 lines, over 500".to_string(),
+            "Agentfile:2: warning: skill-size: skill tools:report has 501 lines, over 500"
+                .to_string(),
             format!(
                 "Agentfile:3: warning: not checked: {private_url} needs your git credentials, and \
                  the Agentfile's approval doesn't cover them. Run `ap build` to approve them"

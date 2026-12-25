@@ -194,6 +194,16 @@ fn push_component_rows(
     }
 }
 
+/// `skills` by line, without each one whose shown name an earlier one has,
+/// which `ap build` reports.
+fn distinct_skills(skills: &[build::SkillText]) -> Vec<&build::SkillText> {
+    let mut skills: Vec<&build::SkillText> = skills.iter().collect();
+    skills.sort_by_key(|skill| skill.line);
+    let mut named = HashSet::new();
+    skills.retain(|skill| named.insert(skill.name.as_str()));
+    skills
+}
+
 /// Computes the `ap lint --cost` table and stderr findings (errors and `not
 /// checked` warnings, with no rule findings) for `reading`. Returns `None` for
 /// the table when an error stopped reading.
@@ -253,16 +263,10 @@ fn cost(reading: build::Reading) -> (Vec<Finding>, Option<String>) {
         }
     }
 
-    // Skills (deduplicated by shown name, earliest line wins).
+    // Skills
     if let Some(loading) = ap::adapter::loading(harness, ContextPart::Skill) {
         let mode = cost_mode(loading);
-        let mut skills: Vec<&build::SkillText> = cost_data.skills.iter().collect();
-        skills.sort_by_key(|skill| skill.line);
-        let mut named = HashSet::new();
-        for skill in skills {
-            if !named.insert(skill.name.as_str()) {
-                continue;
-            }
+        for skill in distinct_skills(&texts.skills) {
             if skill.text.len() > lint::MAX_FILE {
                 rows.push(lint::cost::Row::component_over_limit(
                     skill.line,
@@ -359,13 +363,7 @@ pub fn find(reading: build::Reading) -> Vec<Finding> {
         .map(|value| value.text.clone())
         .collect();
     let written = ap::adapter::system(&values);
-    // Of two skills with one name, which `ap build` reports, the rules read
-    // only the one on the earlier line.
-    let mut skills: Vec<&build::SkillText> = texts.skills.iter().collect();
-    skills.sort_by_key(|skill| skill.line);
-    let mut named = HashSet::new();
-    skills.retain(|skill| named.insert(skill.name.as_str()));
-    let skills: Vec<lint::Skill> = (skills.into_iter())
+    let skills: Vec<lint::Skill> = (distinct_skills(&texts.skills).into_iter())
         .map(|skill| lint::Skill {
             line: skill.line,
             name: &skill.name,

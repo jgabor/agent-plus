@@ -34,7 +34,7 @@ use acp::{
     TranscriptMeta, TurnUsage,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -54,6 +54,10 @@ const PART: usize = 64 << 10;
 /// hold up the run's end or fill the guest's memory. A directory, which holds
 /// a name here and a watch in the kernel, isn't counted.
 const MOST_READ: u64 = 512 << 20;
+
+/// How much each directory counts as that is searched for a file that moved,
+/// which the harness's user can also make any number of.
+const SEARCHED: u64 = 4 << 10;
 
 /// One item that a [`Reader`] gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,8 +174,8 @@ pub struct Follower {
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
     format: SessionFormat,
-    /// The session files, by name, which no two sessions share.
-    files: BTreeMap<OsString, Followed>,
+    /// The session files, by what [`Follower::key`] gives each.
+    files: BTreeMap<PathBuf, Followed>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
     /// How much more can be read.
@@ -244,7 +248,7 @@ impl Follower {
     /// from where it ends now, unless it is followed already.
     fn go_on_in(&mut self, path: PathBuf) -> io::Result<()> {
         for (path, length) in self.look(path)? {
-            (self.files.entry(name_of(&path).to_owned()))
+            (self.files.entry(self.key(&path)))
                 .or_insert_with(|| Followed::new(path, length, self.format));
         }
         Ok(())
@@ -279,24 +283,47 @@ impl Follower {
         Ok(found)
     }
 
-    /// Finds the session file named `name`, which isn't where it was, in
-    /// another directory that is watched. Claude Code can have moved it to any
-    /// directory beside the one held open, and goes on there, so that one is
+    /// What the session file at `path` is known by. Claude Code moves one, but
+    /// keeps its name, which no other session has.
+    fn key(&self, path: &Path) -> PathBuf {
+        match self.format {
+            SessionFormat::Claude => PathBuf::from(name_of(path)),
+            SessionFormat::PassThrough | SessionFormat::Codex => path.to_owned(),
+        }
+    }
+
+    /// Finds the session file named `name`, which Claude Code moved to a
+    /// directory beside the one held open. It goes on there, so that one is
     /// then watched too.
     fn moved(&mut self, name: &OsStr) -> Option<PathBuf> {
-        let is_in = |directory: &PathBuf| self.open(&directory.join(name)).is_ok();
-        if let Some(directory) = self.watched.values().find(|directory| is_in(directory)) {
-            return Some(directory.join(name));
-        }
         if self.format != SessionFormat::Claude {
             return None;
         }
         let beside = fs::read_dir(path_of(&self.directory).join("..")).ok()?;
-        let directory = (beside.flatten())
-            .map(|entry| Path::new("..").join(entry.file_name()))
-            .find(is_in)?;
-        self.go_on_in(directory.clone()).ok()?;
-        Some(directory.join(name))
+        for entry in beside.flatten() {
+            self.left = self.left.saturating_sub(SEARCHED);
+            if self.left == 0 {
+                return None;
+            }
+            let directory = Path::new("..").join(entry.file_name());
+            let path = directory.join(name);
+            let found = self.open(&path).and_then(|file| file.metadata());
+            if !found.is_ok_and(|metadata| metadata.is_file()) {
+                continue;
+            }
+            // One made again since at the path of one that was watched has
+            // another number.
+            let opened = self.open(&directory).ok()?;
+            let number = self.watch.add(&path_of(&opened), WRITTEN).ok()?;
+            if !self.watched.contains_key(&number) {
+                let known = self.files.len();
+                self.go_on_in(directory).ok()?;
+                let more = (self.files.len() - known) as u64;
+                self.left = self.left.saturating_sub(more * PART as u64);
+            }
+            return Some(path);
+        }
+        None
     }
 
     /// Opens what is at `path` from the directory held open, through no
@@ -405,20 +432,20 @@ impl Follower {
             }
         }
         for path in paths {
-            let name = name_of(&path).to_owned();
-            let file = self.files.entry(name.clone()).or_insert_with(|| {
+            let key = self.key(&path);
+            let file = self.files.entry(key.clone()).or_insert_with(|| {
                 self.left = self.left.saturating_sub(PART as u64);
                 Followed::new(path, 0, self.format)
             });
             let mut path = file.path.clone();
             let mut opened = self.open(&path);
             if (opened.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-                && let Some(moved) = self.moved(&name)
+                && let Some(moved) = self.moved(name_of(&path))
             {
                 opened = self.open(&moved);
                 path = moved;
             }
-            let Some(file) = self.files.get_mut(&name) else {
+            let Some(file) = self.files.get_mut(&key) else {
                 continue;
             };
             file.path = path;
@@ -906,6 +933,60 @@ mod tests {
             assert_eq!(got[0], acp(PROMPT), "{each}");
             assert_eq!(got[1..6], said, "{each}");
             assert_eq!(got[6..], [acp(ANSWER)], "{each}");
+        }
+    }
+
+    #[test]
+    fn a_folder_made_again_is_watched_again() {
+        let above = Sessions::new("remade");
+        let (home, other) = (above.0.join("a"), above.0.join("b"));
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        let mut got = sent(&mut follower);
+        for _ in 0..2 {
+            fs::create_dir(&other).unwrap();
+            fs::rename(home.join(SESSION), other.join(SESSION)).unwrap();
+            got.extend(sent(&mut follower));
+            // It comes after the guest looked, so only a watch tells of it.
+            above.add(&format!("b/{SESSION}"), format!("{SAID}\n"));
+            got.extend(sent(&mut follower));
+            fs::rename(other.join(SESSION), home.join(SESSION)).unwrap();
+            fs::remove_dir(&other).unwrap();
+            got.extend(sent(&mut follower));
+        }
+        assert_eq!(got, [acp(PROMPT), acp(SAID), acp(SAID)]);
+    }
+
+    #[test]
+    fn what_a_moved_session_makes_the_guest_look_at_counts_as_read() {
+        // Directories that hold nothing, and then one with other sessions.
+        for (directories, sessions) in [(100, 0), (0, 10)] {
+            let above = Sessions::new("flood");
+            let home = above.0.join("a");
+            for directory in 0..directories {
+                fs::create_dir(above.0.join(directory.to_string())).unwrap();
+            }
+            fs::create_dir(above.0.join("b")).unwrap();
+            for session in 0..sessions {
+                above.add(&format!("b/{session}.acp.jsonl"), "");
+            }
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            follower.left = 4 * PART as u64;
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+            // With no other session, it goes where no folder is.
+            let to = if sessions > 0 { "b" } else { "b/deeper" };
+            fs::create_dir_all(above.0.join(to)).unwrap();
+            fs::rename(home.join(SESSION), above.0.join(to).join(SESSION)).unwrap();
+            let mut got = Vec::new();
+            let send = |message| {
+                got.push(message);
+                true
+            };
+            let changes = follower.watch.changes().unwrap();
+            let read = follower.read(changes, &mut Taker { send, said: false });
+            assert!(read.is_err(), "{sessions}");
+            assert_eq!(got, [ToHost::LeftOut], "{sessions}");
         }
     }
 

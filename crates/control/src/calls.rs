@@ -487,7 +487,8 @@ impl<R: Run + 'static> Chain<R> {
     /// What a message from the called run `name` does: the agent's text adds
     /// to its turn's, the answer to the turn's prompt ends the turn, or stops
     /// the run if its agent isn't signed in, and a question goes to whoever
-    /// started the first run. Anything else is dropped.
+    /// started the first run. Anything else is dropped, and so is all that a
+    /// run sends once the chain stopped it for its sign-in.
     pub fn from_run(&mut self, name: &str, bytes: &[u8]) -> Vec<Effect<R>> {
         let Some(called) = self.runs.get_mut(name) else {
             return Vec::new();
@@ -495,6 +496,13 @@ impl<R: Run + 'static> Chain<R> {
         let Some(run) = called.run.clone() else {
             return Vec::new();
         };
+        if let Turn::Going {
+            signed_out: Some(_),
+            ..
+        } = called.turn
+        {
+            return Vec::new();
+        }
         match acp::read(bytes) {
             Ok(Message::Notification(Notification::Update {
                 update: SessionUpdate::AgentMessage(Content::Text(part)),

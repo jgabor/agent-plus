@@ -286,7 +286,7 @@ fn a_handed_over_pr_that_fails_goes_back_to_a_worker() {
 }
 
 /// The machine can have failed since `main` passed, so a pass counts only
-/// until a PR merges.
+/// until `main` moves.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failure_after_a_merge_proves_main_again() {
@@ -313,6 +313,71 @@ fn a_failure_after_a_merge_proves_main_again() {
     for one in [ten, twelve] {
         assert_handed_back(&repo, one, "Failed: checks-kept");
     }
+}
+
+/// A `main` that failed says nothing about the newer `main` that a merge made,
+/// so the next failure can be the change's. Until then, one proof of `main`
+/// is enough for every PR that fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failure_after_a_merge_proves_a_main_that_failed_again() {
+    let repo = changing(
+        "handed-main-failed-again",
+        &[("crates/demo/src/lib.rs", CHECK_ONE)],
+        &[(JOURNEY_READS, "x\n")],
+    );
+    let five = repo.passing(5, "3-a", 3);
+    let ten = repo.passing(10, "8-y", 8);
+    let says = Pr {
+        closes: &[5],
+        ..Pr::default()
+    };
+    repo.other_pr_with(12, "5-v", &says, &[("crates/demo/src/lib.rs", NO_CHECK)]);
+    let twelve = Handed {
+        pr: 12,
+        branch: "5-v",
+        issue: 5,
+    };
+    repo.waits(&[ten, twelve], &[five, NINE]);
+    // It needs no proof, so it merges while every proof fails.
+    repo.set_green(&repo.head());
+    let before = repo.main();
+    let bin = repo.bin.display();
+    let fails = format!("if [ ! -f '{bin}/merges' ]; then rm '{bin}/ran'; exit 1; fi");
+    let output = repo.refreshed("cargo fmt --all", &fails);
+    assert_code(&output, 1);
+    assert_eq!(repo.squashed(&before), [9]);
+    assert_eq!(mains(&output), 2, "{}", stdout(&output));
+    assert_keeps_its_place(&repo, ten);
+    assert_handed_back(&repo, twelve, "Failed: checks-kept");
+}
+
+/// Another run can merge a PR whenever the refresh doesn't hold the slot, as
+/// while it proves `main`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failure_after_another_run_moved_main_proves_main_again() {
+    let repo = Repo::new("handed-main-moved-again");
+    let five = repo.passing(5, "3-a", 3);
+    repo.waits(&[], &[five, NINE]);
+    let elsewhere = repo.git(&["commit-tree", "-p", "main", "-m", "moved", "main^{tree}"]);
+    let elsewhere = elsewhere.trim();
+    repo.git(&[
+        "push",
+        "-q",
+        "origin",
+        &format!("{elsewhere}:refs/heads/spare"),
+    ]);
+    // Every proof fails, and `main` moves during the second, which is its own.
+    let bin = repo.bin.display();
+    let fails = format!(
+        "rm '{bin}/ran'; echo >> '{bin}/proofs'; if [ $(wc -l < '{bin}/proofs') = 2 ]; then {}; fi; exit 1",
+        repo.update_ref("refs/heads/main", elsewhere)
+    );
+    let output = repo.refreshed("cargo fmt --all", &fails);
+    assert_code(&output, 1);
+    assert_eq!(repo.main(), elsewhere);
+    assert_eq!(mains(&output), 2, "{}", stdout(&output));
 }
 
 /// A batch of handed-over PRs is one turn, and so is one PR that the owner

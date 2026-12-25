@@ -66,7 +66,7 @@ impl Repo {
     }
 
     /// A green `xtask/gate` on this commit, as a proof leaves it.
-    fn set_green(&self, head: &str) {
+    pub(super) fn set_green(&self, head: &str) {
         let status = format!(
             "{{\"statuses\":[{{\"context\":\"xtask/gate\",\"state\":\"success\",\"description\":\"{GREEN}\"}}]}}\n"
         );

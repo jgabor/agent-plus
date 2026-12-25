@@ -48,6 +48,11 @@ search to load any T3 Code tool below that isn't already available.
    minute. It prints `note: pauses the command` on stderr, then `note: the
    command goes on`, and ends as it would have. A pause isn't a failure, but a
    time limit inside the command counts it.
+
+   On Linux, before the review and after any later gate, read what `cargo xtask
+   gate --sandbox` says about the spec count. If the count is level, and neither
+   the journey nor a budget rises, write the `Hill: none, <reason>` line for the
+   PR body now. The reason says why the PR can't raise a count.
 4. For each status update, pipe the whole comment to `cargo xtask status
    <issue> --thread <id>`. Keep its format. It sets `Thread` and `Lease until`
    itself. If it exits 1, this thread no longer holds the issue, so stop and
@@ -62,7 +67,10 @@ search to load any T3 Code tool below that isn't already available.
    it to confirm that no decision a user could observe is left only in the PR
    body, and that the PR moves no deciding code out of the files that
    HARNESS.md's "What waits for the owner" lists, and adds none to the rest of
-   `xtask/src/`.
+   `xtask/src/`. If the PR needs a `Hill: none, <reason>` line, give the
+   reviewer the line, and ask it to confirm that the reason is true, which
+   means that the PR can't raise a count. A line that you add or change after
+   the review needs the same confirmation, even when a Mac's review stands.
 
    Pick the first `target` from the list for your own provider that isn't
    blocked and works, and say in the PR which one ran. On the Linux host,
@@ -183,10 +191,8 @@ search to load any T3 Code tool below that isn't already available.
 
 6. Open the PR and link it with T3 Code's `link_pull_request` tool.
    `xtask/gate` is the only check, and no bot reviews this repository, so don't
-   wait for either. If `cargo xtask gate --sandbox` said that the spec count
-   is level, and neither the journey nor a budget rises, add a
-   `Hill: none, <reason>` line to the PR body before you run `hand-over` or
-   `prepare`.
+   wait for either. If the review confirmed a `Hill:` line, put it in the PR
+   body as it was confirmed.
 
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the
@@ -202,13 +208,14 @@ search to load any T3 Code tool below that isn't already available.
    When it exits 1, nothing was handed over. If it says that the branch
    conflicts with `main`, rebase the branch, prove it again, push it with
    `--force-with-lease`, and run the command again. If it prints
-   `fail hill-line`, fix the PR body, and run it again. If it says the issue is
-   held by another thread, stop and change nothing more. If it prints `fail
-   owner`, because the PR waits for the owner, or refuses on autonomy labels, go
-   on as for any other PR, which is with `cargo xtask prepare <pr> --thread
-   <id>`. So do the same when a count fell, which only the owner can accept: the
-   refresh gives such a PR back, with `Failed: hills`, `Failed: journey`, or
-   `Failed: budgets`. Never merge or squash a PR yourself.
+   `fail hill-line`, fix the PR body, get the line confirmed as step 5 says, and
+   run it again. If it says the issue is held by another thread, stop and change
+   nothing more. If it prints `fail owner`, because the PR waits for the owner,
+   or refuses on autonomy labels, go on as for any other PR, which is with
+   `cargo xtask prepare <pr> --thread <id>`. So do the same when a count fell,
+   which only the owner can accept: the refresh gives such a PR back, with
+   `Failed: hills`, `Failed: journey`, or `Failed: budgets`. Never merge or
+   squash a PR yourself.
 
    Start `prepare` as a background command, with the longest timeout the harness
    allows (or no timeout if it takes none). A PR that waits for the owner needs

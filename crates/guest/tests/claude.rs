@@ -34,7 +34,6 @@ fn models(name: &str) -> Vec<String> {
         .collect()
 }
 
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
 // spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 // spec(ap acp under Claude Code): Claude Code reports a subagent's tool calls, and not its text or its reasoning.
 #[test]
@@ -116,7 +115,6 @@ fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
 }
 
 // spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
-// spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
 #[test]
 fn edit_write_and_notebook_edit_give_a_diff_of_the_file_they_changed() {
     let sent = golden("diffs");
@@ -168,7 +166,7 @@ fn edit_write_and_notebook_edit_give_a_diff_of_the_file_they_changed() {
 }
 
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
-// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity or OpenCode, whose turn ends there.
+// spec(ap acp across harnesses): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity or OpenCode, whose turn ends there.
 // spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else, unless the harness writes it as text in the turn.
 // spec(ap acp across harnesses): Questions that `ap acp` declines because they want an answer other than yes or no include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
 #[test]
@@ -266,7 +264,7 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
 }
 
 // spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
-// spec(ap acp): Each entry of a plan has the `priority` `medium`, because no harness gives one.
+// spec(ap acp across harnesses): Each entry of a plan has the `priority` `medium`, because no harness gives one.
 #[test]
 fn todo_write_task_create_and_task_update_make_a_plan() {
     let sent = golden("plans");

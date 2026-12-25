@@ -157,7 +157,7 @@ fn a_name_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     );
 }
 
-// spec(ap logs): On any other failed write, it says so on standard error and exits 1.
+// spec(Commands): If `ap ls`, `ap inspect`, `ap logs`, `ap ps`, `ap secret`, or `ap --version` can't write its standard output, or `ap logs` its standard error, it says so on standard error and exits with status 1, or 125 for `ap inspect --network`.
 #[cfg(target_os = "linux")]
 #[test]
 fn logs_fails_when_it_cannot_write() {
@@ -185,7 +185,7 @@ fn logs_fails_when_it_cannot_write() {
     }
 }
 
-// spec(ap logs): If what reads `ap logs`'s standard output or standard error goes away, as `head` does once it has its lines, `ap logs` stops there and exits 0.
+// spec(Commands): If what reads that output goes away, as `head` does once it has its lines, the command says nothing about it and exits as if it had written it all.
 #[test]
 fn logs_is_done_when_its_reader_goes_away() {
     let scratch = Scratch::new("unread");

@@ -222,7 +222,6 @@ fn show_and_rm_fail_for_a_name_with_no_command() {
     assert_eq!(scratch.ok(&["secret", "ls"]), "OTHER\n");
 }
 
-// spec(ap secret): v0.1.0 has no secret store on any host.
 // spec(ap secret): `ap secret set <name>` without `--command` says that v0.1.0 has no secret store, names `--command` beside the environment variable that [SECRET](#secret) reads first, and exits 1.
 // spec(ap secret): It reads no value.
 // spec(ap secret): `ap` never keeps a secret's value on disk in the clear.

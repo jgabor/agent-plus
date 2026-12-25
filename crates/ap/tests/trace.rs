@@ -730,7 +730,9 @@ fn trace_handles_overlapping_turns_out_of_turn_updates_and_active_open_turns() {
     assert_eq!(stdout(&json_output), format!("{}\n", lines.join("\n")));
 }
 
-// spec(ap trace): If the run doesn't exist, or its transcript was deleted, `ap trace` says so on standard error and exits 1.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap logs` does the same for a log that was deleted, and `ap trace` for a transcript that was deleted.
 #[test]
 fn trace_fails_with_status_1_for_unknown_or_deleted_transcript() {
     let scratch = Scratch::new("missing-run");

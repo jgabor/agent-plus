@@ -194,7 +194,9 @@ fn a_run_started_with_another_xdg_runtime_dir_is_reached() {
     }
 }
 
-// spec(ap exec): If the run has finished or doesn't exist, `ap exec` says so on standard error and exits with status 125.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_has_finished_or_does_not_exist_fails_with_125() {
@@ -238,7 +240,7 @@ fn a_run_that_ends_while_the_command_runs_fails_with_125() {
     );
 }
 
-// spec(ap exec): If what reads `ap exec`'s standard output or standard error goes away, as `head` does once it has its lines, `ap exec` exits with status 141 when the command next writes there.
+// spec(Commands): If what reads the standard output or standard error of `ap attach` or `ap exec` goes away, the command exits with status 141 when the run, or the command that `ap exec` runs, next writes there.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_exec_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away() {

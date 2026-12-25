@@ -106,7 +106,9 @@ fn ctrl_close_bracket_leaves_an_interactive_run_s_attach_with_status_0() {
     }
 }
 
-// spec(ap attach): If the run has finished or doesn't exist, `ap attach` says so on standard error and exits with status 125.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 #[cfg(target_os = "linux")]
 #[test]
 fn attaching_to_a_run_that_has_finished_or_does_not_exist_fails_with_125() {
@@ -171,7 +173,7 @@ fn an_attach_that_ap_run_cuts_off_says_why_and_fails_with_125() {
     run.join().unwrap();
 }
 
-// spec(ap attach): If what reads `ap attach`'s standard output or standard error goes away, `ap attach` exits with status 141 when the run next writes there.
+// spec(Commands): If what reads the standard output or standard error of `ap attach` or `ap exec` goes away, the command exits with status 141 when the run, or the command that `ap exec` runs, next writes there.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away() {

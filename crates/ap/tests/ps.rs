@@ -406,7 +406,7 @@ fn other_arguments_print_usage() {
     }
 }
 
-// spec(Commands): If `ap ls`, `ap inspect`, `ap ps`, `ap secret`, or `ap --version` can't write its standard output, it says so on standard error and exits with status 1, or 125 for `ap inspect --network`.
+// spec(Commands): If `ap ls`, `ap inspect`, `ap logs`, `ap ps`, `ap secret`, or `ap --version` can't write its standard output, or `ap logs` its standard error, it says so on standard error and exits with status 1, or 125 for `ap inspect --network`.
 #[cfg(target_os = "linux")]
 #[test]
 fn output_that_can_t_be_written_is_an_error() {

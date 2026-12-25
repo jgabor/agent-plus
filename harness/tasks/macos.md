@@ -30,7 +30,8 @@ result from that run. Never run them again.
    `target/macos.log` stays until the tests replace it:
 
    ```sh
-   rm -rf target/debug && mkdir -p target
+   rm -rf target/debug target/aarch64-unknown-linux-musl target/t1-guest &&
+     mkdir -p target
    ```
 
    If it fails, reply with its error and stop. File nothing.

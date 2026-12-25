@@ -5,9 +5,13 @@
 //! its argument says, as the `network` process or the `share-server`, and
 //! allocates. It exits 0 if it lived.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only Linux runs this")
+)]
+
 use std::ffi::{c_int, c_long, c_void};
 
-const BRK: c_long = 12;
 const PAGE: usize = 4096;
 const PROT_NONE: c_int = 0;
 const MAP_PRIVATE: c_int = 2;
@@ -32,19 +36,25 @@ unsafe extern "C" {
 
 /// Maps a page past the program break, and checks that the break can't
 /// grow into it.
+#[cfg(target_os = "linux")]
 fn block_the_break() {
     // SAFETY: `brk` with 0 changes nothing, and returns the break.
-    let start = unsafe { syscall(BRK, 0) } as usize;
+    let start = unsafe { syscall(libc::SYS_brk, 0) } as usize;
     let page = start.next_multiple_of(PAGE);
     let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
     // SAFETY: the mapping is new, and replaces nothing.
     let mapped = unsafe { mmap(page as *mut c_void, PAGE, PROT_NONE, flags, -1, 0) };
     assert_eq!(mapped as usize, page, "a page past the break");
     // SAFETY: `brk` returns the break it kept when it can't move it.
-    let grown = unsafe { syscall(BRK, page + 2 * PAGE) } as usize;
+    let grown = unsafe { syscall(libc::SYS_brk, page + 2 * PAGE) } as usize;
     assert_eq!(grown, start, "the break grew past the page");
 }
 
+/// This runs only on Linux.
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let process = std::env::args().nth(1).expect("which process to be");
     block_the_break();

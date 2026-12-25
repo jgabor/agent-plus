@@ -1,7 +1,7 @@
-//! Builds programs that run inside a guest, which are static musl binaries,
-//! but for the compositor. The gate's `cargo test` builds for the GNU target,
-//! so tests ask for them. Each program builds once in a process, which every
-//! test of it shares.
+//! Builds programs that run inside a guest, which are static musl binaries
+//! for the host's own architecture, but for the compositor. The gate's `cargo
+//! test` builds for the GNU target, so tests ask for them. Each program builds
+//! once in a process, which every test of it shares.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -9,9 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-const TARGET: &str = "x86_64-unknown-linux-musl";
+const TARGET: &str = if cfg!(target_arch = "aarch64") {
+    "aarch64-unknown-linux-musl"
+} else {
+    "x86_64-unknown-linux-musl"
+};
 /// The compositor links libxkbcommon, which a static binary can't.
-const DYNAMIC: &str = "x86_64-unknown-linux-gnu";
+const DYNAMIC: &str = if cfg!(target_arch = "aarch64") {
+    "aarch64-unknown-linux-gnu"
+} else {
+    "x86_64-unknown-linux-gnu"
+};
 
 /// Builds the binary `name` of this package, and returns its path.
 pub fn build(name: &str) -> PathBuf {

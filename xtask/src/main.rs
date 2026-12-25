@@ -15,6 +15,7 @@ mod fuzz;
 mod gaps;
 mod gate;
 mod group;
+mod guest;
 mod journey;
 mod json;
 mod ledger;

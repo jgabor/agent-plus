@@ -17,6 +17,12 @@ if [ -n "${XTASK_STARTED-}" ]; then
   exec "$@"
 fi
 
+# Cargo can join the runners of two nested worktrees, and then it starts one
+# guard through the other. The last one sees the program, so it decides.
+if [ "${1##*/}" = worktree-cargo.sh ]; then
+  exec "$@"
+fi
+
 # What Cargo asks the compiler before it builds anything, and the build of
 # xtask itself, which comes before xtask can take a lock.
 case "$* " in

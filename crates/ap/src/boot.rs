@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
+#[cfg(target_os = "macos")]
+use std::io::Read;
 use std::io::{self, Write};
 use std::mem;
 use std::os::fd::{OwnedFd, RawFd};
@@ -42,6 +44,17 @@ use crate::fetch::{self, Client};
 use crate::filter::Filter;
 use crate::output;
 use crate::store::Store;
+#[cfg(target_os = "macos")]
+use crate::targz::GzipReader;
+
+/// The guest's `ap`, as a gzip file, because a Linux guest can't run a Mac's.
+/// `cargo xtask run` builds it first, and names it in `AP_GUEST`. In any
+/// other build, `.cargo/config.toml` names an empty file.
+#[cfg(target_os = "macos")]
+pub static GUEST: &[u8] = include_bytes!(env!(
+    "AP_GUEST",
+    "build ap for macOS in a clone of its repository, whose .cargo/config.toml sets AP_GUEST"
+));
 
 const KVM: &str = "/dev/kvm";
 const INIT_PATH: &str = "/init";
@@ -483,6 +496,8 @@ pub struct Layer {
 pub enum Error {
     /// This `ap` can't run as the guest's init.
     DynamicallyLinked,
+    /// This `ap` was built for a Mac, with no guest inside.
+    NoGuest,
     /// `/dev/kvm` can't be opened.
     Kvm(io::Error),
     /// The guest was still running when the timeout passed.
@@ -508,6 +523,12 @@ impl fmt::Display for Error {
                 f,
                 "this ap is dynamically linked, so it can't run as the guest's init; \
                  build it with `--target x86_64-unknown-linux-musl`"
+            ),
+            Error::NoGuest => write!(
+                f,
+                "this ap was built with no guest inside, so it can't start a VM; \
+                 build and sign it with \
+                 `cargo xtask run cargo run --package ap -- boot`"
             ),
             Error::Kvm(error) => write!(f, "can't open {KVM}: {error}"),
             Error::TimedOut => write!(f, "the guest didn't finish before the timeout"),
@@ -545,6 +566,41 @@ fn interpreter_free(file: &[u8]) -> Option<bool> {
         }
     }
     Some(true)
+}
+
+/// The program that runs as the guest's init, which is this one.
+#[cfg(target_os = "linux")]
+fn guest_init() -> Result<Vec<u8>, Error> {
+    // First, because what the rest says to do doesn't help on such a host.
+    vmm::supported().map_err(|error| failed("can't start the VM", error))?;
+    let init = fs::read("/proc/self/exe").map_err(|error| failed("can't read ap itself", error))?;
+    if !is_static(&init) {
+        return Err(Error::DynamicallyLinked);
+    }
+    Ok(init)
+}
+
+/// The program that runs as the guest's init, which this one has inside.
+#[cfg(target_os = "macos")]
+fn guest_init() -> Result<Vec<u8>, Error> {
+    // First, because no Mac starts a VM with nothing to run in it.
+    let init = unpack_guest(GUEST)?;
+    vmm::supported().map_err(|error| failed("can't start the VM", error))?;
+    Ok(init)
+}
+
+/// Unpacks `guest`, which is [`GUEST`], or empty in an `ap` that was built
+/// without it.
+#[cfg(target_os = "macos")]
+pub fn unpack_guest(guest: &[u8]) -> Result<Vec<u8>, Error> {
+    if guest.is_empty() {
+        return Err(Error::NoGuest);
+    }
+    let mut init = Vec::new();
+    GzipReader::new(guest)
+        .and_then(|mut reader| reader.read_to_end(&mut init))
+        .map_err(|error| failed("can't unpack the guest's ap", error))?;
+    Ok(init)
 }
 
 /// Checks that this device can be opened for reading and writing, as a VM
@@ -665,8 +721,8 @@ struct Devices {
     calls: bool,
 }
 
-/// Boots the pinned kernel with this program as its init, and relays what
-/// the guest reports to `output`.
+/// Boots the pinned kernel with [`guest_init`], and relays what the guest
+/// reports to `output`.
 fn relayed(
     timeout: Duration,
     devices: Devices,
@@ -674,12 +730,7 @@ fn relayed(
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
-    // First, because what the rest says to do doesn't help on such a host.
-    vmm::supported().map_err(|error| failed("can't start the VM", error))?;
-    let init = fs::read("/proc/self/exe").map_err(|error| failed("can't read ap itself", error))?;
-    if !is_static(&init) {
-        return Err(Error::DynamicallyLinked);
-    }
+    let init = guest_init()?;
     check_kvm(Path::new(KVM))?;
 
     let store = Store::from_env().map_err(|error| failed("can't find the store", error))?;

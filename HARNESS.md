@@ -445,16 +445,15 @@ is built from a package's `tests/` directory, or from the packages `compositor`,
 neither side of that rule, or when a Rust file that counts there includes a file
 that doesn't.
 
-**Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
-video tools below, and fails there only for a fault on macOS. A test, or
-the part of one, that needs Linux is compiled for Linux only, with
-`#[cfg(target_os = "linux")]`. It boots a VM, builds for musl, needs a
-systemd scope or a limit on the memory
-or time of a process tree, reads `/proc`, makes a Linux system call or
-passes Linux's number for an option or a signal, makes a file name that
-APFS refuses or folds, or reaches code that doesn't run on macOS yet, such
-as `ap run` and the share server. The Mac runs every other test, and the
-gate on Linux runs them all for `main` as it is. Of
+**Tests on macOS.** `cargo xtask run cargo test --workspace` passes on a Mac
+that has the video tools below, and fails there only for a fault on macOS. A
+test, or the part of one, that needs Linux is compiled for Linux only, with
+`#[cfg(target_os = "linux")]`. It boots a VM, builds for x86_64 musl, needs a
+systemd scope or a limit on the memory or time of a process tree, reads
+`/proc`, makes a Linux system call or passes Linux's number for an option or a
+signal, makes a file name that APFS refuses or folds, or reaches code that
+doesn't run on macOS yet, such as `ap run` and the share server. The Mac runs
+every other test, and the gate on Linux runs them all for `main` as it is. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
 `quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
 which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
@@ -465,6 +464,19 @@ workspace package except `t1`, `t2`, `compositor`, and `guest` for unguarded
 references to `/proc/`, `systemd-run`, musl target triples, and full-proof
 `xtask/tests/merge/` helpers (outside stand-in proofs). It prints each
 finding on stderr, then `pass macos-tests` or `fail macos-tests`.
+
+**A Mac's `ap`.** A Mac's guest is Linux, so its init is an `ap` built for
+`aarch64-unknown-linux-musl`, which the Mac's `ap` has inside, as a gzip file.
+On a Mac, when the command of `cargo xtask run` is one of Cargo's that builds
+`ap`, `xtask` builds the guest's first, with `--release` if the command has it,
+and names its file in `AP_GUEST`, which the Mac's build reads. For any other
+build, such as T0's lint for macOS, `.cargo/config.toml` names an empty file. An
+`ap` with that inside says at its first boot which build it needs. macOS lets a
+program start a VM only when its signature has the Hypervisor entitlement. So on
+a Mac, Cargo starts each program through `harness/sign-macos.sh`, which signs it
+ad hoc with `crates/ap/ap.entitlements`, and with it the `ap` that a package's
+tests start. `gzip` and `codesign` come with macOS, so the Mac needs nothing but
+the toolchain.
 
 **Documents.** The gate's `docs` check holds SPEC.md, README.md, HARNESS.md,
 AGENTS.md, and the Markdown files in `harness/tasks/` to the rules that
@@ -1172,7 +1184,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask refresh` | Runs the [refresh](#refresh), which proves and merges the `land-needed` PRs that the owner approved, and the PRs that workers handed over |
 | `cargo xtask land <pr>` | Runs the [merge sequence](#merge-sequence) through the squash, under the rules for the owner |
 | `cargo xtask prove <pr> <merge\|prepare\|land> [--keep <file>]` | Proves a PR that changes `xtask/` outside `xtask/tests/` with its own xtask, in its rebased tree, for the [merge sequence](#merge-sequence) |
-| `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does |
+| `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr, and first builds the guest's `ap` for a command that builds the Mac's, as [Check tiers](#check-tiers) says. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does |
 | `cargo xtask places [--since <hours>]` | Prints, from the [record of the places](#check-tiers), what took a place in the last 24 hours, or the hours given, by command, and then what holds one now |
 | `cargo xtask nightly` | Runs the [nightly sequence](#nightly-job) |
 | `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) and the second machine's warm disk again at `origin/main`, as the nightly job's `sandbox` and `vm` steps do, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails in either, and 2 when a build fails or `main` has no setup script |
@@ -2407,7 +2419,9 @@ by the morning after the commit that brought it, and it blocks no PR.
   can't reach GitHub. It starts the tests once, and takes its result from that
   run.
 - Before the tests start, and never while they run, the task deletes
-  `target/debug`, so each run builds everything from nothing. Cargo never
+  `target/debug`, and the guest's programs in
+  `target/aarch64-unknown-linux-musl` and `target/t1-guest`, so each run builds
+  everything from nothing. Cargo never
   removes the output of an older build, so the checkout would otherwise grow
   each night, until the Mac's free disk fell below the minimum that the
   dispatcher needs to start work. `target/macos.log` stays until the new run

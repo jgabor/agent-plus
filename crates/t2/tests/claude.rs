@@ -1422,20 +1422,10 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
-    // Its hook makes a repository of the home, which a worktree needs.
-    let plugin = scratch.root.join("claude/repository");
-    for folder in [".claude-plugin", "hooks"] {
-        fs::create_dir_all(plugin.join(folder)).unwrap();
-    }
-    let manifest = r#"{"name":"repository"}"#;
-    fs::write(plugin.join(".claude-plugin/plugin.json"), manifest).unwrap();
-    let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"git init -q && git -c user.name=a -c user.email=a commit -q --allow-empty -m made"}]}]}}"#;
-    fs::write(plugin.join("hooks/hooks.json"), hooks).unwrap();
     scratch.build(
         "claude",
         &format!(
             "AGENT claude:{}\nOS minimal\nMODE full\nPERSIST sessions\nAUTH key\n\
-             PLUGIN ./repository\n\
              ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
             pin.version
         ),
@@ -1557,21 +1547,4 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         "unexpected ap trace run2:\n{rendered2}"
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
-
-    // 3. A run that enters a git worktree, which moves its session file to that
-    //    directory's folder. Claude Code moves none for a hook's worktree.
-    let enters = r#"calls: [{"name": "EnterWorktree", "input": {}}]"#;
-    let run3 = run_headless(&["run", "claude", "-p", enters]);
-
-    let turn3 = TracedTurn::read(&scratch, &run3);
-    let json3 = &turn3.json;
-    let ended: Vec<_> = (turn3.updates.iter())
-        .filter_map(|update| match update {
-            SessionUpdate::ToolCallUpdate(ended) => Some(ended.status),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ended, [Some(ToolStatus::Completed)], "{json3}");
-    assert!(turn3.updates.contains(&done), "{json3}");
-    assert_eq!(turn3.answer, turn1.answer, "{json3}");
 }

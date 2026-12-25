@@ -3638,9 +3638,9 @@ fn type_until_held_back(ap_run: u32, taker: u32, mut to: impl Write + Send + 'st
 
 /// Whether a thread of `taker`, or of a process it started, sleeps in a
 /// write while every thread of it and of `ap_run`, the VM's too, sleeps as
-/// well. Nothing is left then that could make room for the write but the
-/// program in the guest. A thread that only waits for a CPU, on a busy
-/// machine, isn't asleep, and one that ran between the two looks shows it.
+/// well. Only a program in the guest that reads or prints can make room for
+/// the write then. A thread that only waits for a CPU, on a busy machine,
+/// isn't asleep, and one that ran between the two looks shows it.
 fn held_back(ap_run: u32, taker: u32) -> bool {
     let takers = [vec![taker], descendants(taker)].concat();
     let all = [vec![ap_run], descendants(ap_run), takers.clone()].concat();
@@ -3768,9 +3768,12 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
     scratch.build("busy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (run, name) = start_headless(&scratch, "busy");
 
-    // It never reads its input. It leaves a mark once its output has
-    // nowhere to go, which it has only once its connection is gone.
-    let script = "trap '' PIPE; echo up; while echo tick; do sleep 0.1; done; touch /tmp/released";
+    // It never reads its input. Once `ap exec` is killed, it leaves a mark
+    // when its output has nowhere to go, which it has only once its
+    // connection is gone. It prints nothing before the kill, because each
+    // message from the guest can also say that it takes more input.
+    let script = "trap '' PIPE; echo up; until test -e /tmp/killed; do sleep 0.1; done; \
+                  while echo tick; do sleep 0.1; done; touch /tmp/released";
     let mut deaf = Started(
         scratch
             .exec_command(&name, &["sh", "-c", script])
@@ -3787,6 +3790,7 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
     // `timeout` passes the signal on to `ap exec`.
     signal("-TERM", deaf.0.id());
     wait_within(&mut deaf, Duration::from_secs(10));
+    printed(&exec_within(&scratch, &name, &["touch", "/tmp/killed"]), "");
 
     let deadline = Instant::now() + ANSWERED_WITHIN;
     loop {

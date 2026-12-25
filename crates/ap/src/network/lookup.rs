@@ -135,16 +135,37 @@ impl Lookups {
     }
 }
 
-/// The addresses your host's resolver has for `name`, in its order, each
-/// once.
+/// The addresses your host's resolver has for `name`, as [`keep`] chooses
+/// them.
 fn look_up(name: &str) -> Vec<IpAddr> {
-    let mut found: Vec<IpAddr> = Vec::new();
-    for address in (name, 0).to_socket_addrs().into_iter().flatten() {
-        if !found.contains(&address.ip()) && found.len() < MOST_ADDRESSES {
-            found.push(address.ip());
+    let found = (name, 0).to_socket_addrs().into_iter().flatten();
+    keep(found.map(|address| address.ip()))
+}
+
+/// The addresses of `found` that an answer holds, in its order, each once.
+/// Neither family takes the half of an answer that the other can fill, so
+/// one that doesn't answer can't hide the other.
+fn keep(found: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
+    let mut kept: Vec<IpAddr> = Vec::new();
+    for address in found {
+        if !kept.contains(&address) {
+            kept.push(address);
         }
     }
-    found
+    let ipv6 = kept.iter().filter(|address| address.is_ipv6()).count();
+    let ipv4 = kept.len() - ipv6;
+    let beside = |other: usize| MOST_ADDRESSES - other.min(MOST_ADDRESSES / 2);
+    let (mut ipv6_left, mut ipv4_left) = (beside(ipv4), beside(ipv6));
+    kept.retain(|address| {
+        let left = match address {
+            IpAddr::V6(_) => &mut ipv6_left,
+            IpAddr::V4(_) => &mut ipv4_left,
+        };
+        let fits = *left > 0;
+        *left = left.saturating_sub(1);
+        fits
+    });
+    kept
 }
 
 /// Your host's own addresses: each address on one of its interfaces, as
@@ -419,6 +440,46 @@ mod tests {
                 "deny   denied.example  the default",
             ]
         );
+    }
+
+    // spec(NETWORK): When a name has more than 16 addresses, the proxy uses only the first 16, but with the first 8 of each family among them, or all that a family with fewer has.
+    #[test]
+    fn an_answer_has_room_for_both_families() {
+        type Runs<'a> = &'a [(u8, std::ops::RangeInclusive<u8>)];
+        // Each run is a family, 6 or 4, and the last parts of its addresses.
+        let addresses = |runs: Runs| -> Vec<IpAddr> {
+            let run = |(family, parts): &(u8, std::ops::RangeInclusive<u8>)| {
+                let prefix = if *family == 6 {
+                    "2001:db8::"
+                } else {
+                    "192.0.2."
+                };
+                (parts.clone()).map(move |part| format!("{prefix}{part}").parse().unwrap())
+            };
+            runs.iter().flat_map(run).collect()
+        };
+        // What the network process reads when the resolver gives `found`.
+        let answered = |found: Runs, expected: Runs| {
+            let kept = keep(addresses(found).into_iter());
+            let message = write_answer(1, &kept, &Ok(Vec::new()));
+            assert!(message.len() <= LONGEST, "{found:?}");
+            let (_, answer) = read_answer(&message).unwrap();
+            let answer: Vec<IpAddr> = answer.into_iter().map(|(address, _)| address).collect();
+            assert_eq!(answer, addresses(expected), "{found:?}");
+        };
+        answered(&[(6, 1..=16), (4, 1..=1)], &[(6, 1..=15), (4, 1..=1)]);
+        answered(&[(4, 1..=20), (6, 1..=3)], &[(4, 1..=13), (6, 1..=3)]);
+        answered(&[(6, 1..=20), (4, 1..=20)], &[(6, 1..=8), (4, 1..=8)]);
+        // A family that has no other, or leaves it enough, loses nothing.
+        answered(&[(6, 1..=20)], &[(6, 1..=16)]);
+        answered(&[(6, 1..=12), (4, 1..=4)], &[(6, 1..=12), (4, 1..=4)]);
+        // The resolver's order stays, also where the families are mixed.
+        answered(
+            &[(6, 1..=2), (4, 1..=1), (6, 3..=16), (4, 2..=2)],
+            &[(6, 1..=2), (4, 1..=1), (6, 3..=14), (4, 2..=2)],
+        );
+        // An address that the resolver gives twice counts once.
+        answered(&[(6, 1..=1), (6, 1..=16)], &[(6, 1..=16)]);
     }
 
     #[test]

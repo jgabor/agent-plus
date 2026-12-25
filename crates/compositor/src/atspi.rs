@@ -270,7 +270,7 @@ impl Found {
         self.left.last_mut()?.pop_front()
     }
 
-    /// Counts `bytes` more text of the element just read, and returns
+    /// Counts `bytes` more text of the element being read, and returns
     /// whether it fits.
     fn text(&mut self, bytes: usize) -> bool {
         self.text += bytes;
@@ -402,14 +402,20 @@ impl App {
     /// Asks the element `id` to take the action named `action`.
     pub fn act(&mut self, id: &str, action: &str) -> io::Result<()> {
         self.deadline = Instant::now() + self.limit;
-        let names = self.actions(id)?;
-        let Some(index) = names.iter().position(|name| name == action) else {
+        let [count] = self.calls([call(id, PROPERTIES, "Get", &(ACTION, "NActions"))?])?;
+        let mut found = None;
+        for index in 0..action_count(&count)? {
+            if self.action_name(id, index)? == action {
+                found.get_or_insert(index);
+            }
+        }
+        let Some(index) = found else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
                 format!("the element takes no action `{action}`"),
             ));
         };
-        let [done] = self.calls([call(id, ACTION, "DoAction", &(index as i32))?])?;
+        let [done] = self.calls([call(id, ACTION, "DoAction", &index)?])?;
         if body::<bool>(&done)? {
             Ok(())
         } else {
@@ -475,13 +481,22 @@ impl App {
         } else {
             (None, None)
         };
-        let actions = if interfaces.iter().any(|i| i == ACTION) {
-            self.action_names(&id, &count)?
+        let count = if interfaces.iter().any(|i| i == ACTION) {
+            action_count(&count)?
         } else {
-            Vec::new()
+            0
         };
-        if !found.text(name.len() + actions.iter().map(String::len).sum::<usize>()) {
+        if !found.text(name.len()) {
             return Ok(None);
+        }
+        // Each name can be as long as a message, so it counts as it comes.
+        let mut actions = Vec::new();
+        for index in 0..count {
+            let action = self.action_name(&id, index)?;
+            if !found.text(action.len()) {
+                return Ok(None);
+            }
+            actions.push(action);
         }
         let element = Element {
             id,
@@ -499,30 +514,10 @@ impl App {
         Ok(Some((element, paths.collect())))
     }
 
-    /// The names of the actions that the element `id` takes, by their
-    /// indexes.
-    fn actions(&mut self, id: &str) -> io::Result<Vec<String>> {
-        let [count] = self.calls([call(id, PROPERTIES, "Get", &(ACTION, "NActions"))?])?;
-        self.action_names(id, &count)
-    }
-
-    /// The names of the actions that the element `id` takes, given `count`,
-    /// the reply that counts them.
-    fn action_names(&mut self, id: &str, count: &Message) -> io::Result<Vec<String>> {
-        let count = property::<i32>(count)?;
-        let count = usize::try_from(count)
-            .map_err(|_| malformed(format!("the element takes {count} actions")))?;
-        if count > MAX_ACTIONS {
-            return Err(too_many(format!(
-                "the element takes more than {MAX_ACTIONS} actions"
-            )));
-        }
-        (0..count as i32)
-            .map(|index| {
-                let [name] = self.calls([call(id, ACTION, "GetName", &index)?])?;
-                body::<String>(&name)
-            })
-            .collect()
+    /// The name of the action that the element `id` takes at `index`.
+    fn action_name(&mut self, id: &str, index: i32) -> io::Result<String> {
+        let [name] = self.calls([call(id, ACTION, "GetName", &index)?])?;
+        body(&name)
     }
 
     /// Sends the calls together, and returns the replies to them in the same
@@ -724,6 +719,20 @@ fn property<T: TryFrom<OwnedVariant, Error = zbus::Error>>(reply: &Message) -> i
     T::try_from(body::<OwnedVariant>(reply)?).map_err(malformed)
 }
 
+/// How many actions an element takes, from `reply`, which counts them.
+fn action_count(reply: &Message) -> io::Result<i32> {
+    let count = property::<i32>(reply)?;
+    if count < 0 {
+        return Err(malformed(format!("the element takes {count} actions")));
+    }
+    if count > MAX_ACTIONS as i32 {
+        return Err(too_many(format!(
+            "the element takes more than {MAX_ACTIONS} actions"
+        )));
+    }
+    Ok(count)
+}
+
 fn malformed(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, error)
 }
@@ -825,7 +834,7 @@ pub(crate) mod tests {
 
     struct Action {
         names: Vec<&'static str>,
-        done: Sender<i32>,
+        asked: Sender<(&'static str, i32)>,
     }
 
     // From at-spi2-core's xml/Action.xml.
@@ -837,23 +846,28 @@ pub(crate) mod tests {
         }
 
         fn get_name(&self, index: i32) -> String {
+            // Most tests drop the receiver, as they don't check these calls.
+            let _ = self.asked.send(("GetName", index));
             self.names[index as usize].to_owned()
         }
 
         fn do_action(&self, index: i32) -> bool {
-            self.done.send(index).unwrap();
+            self.asked.send(("DoAction", index)).unwrap();
             true
         }
     }
 
     /// An app that serves `objects` at their paths, on its connection to the
-    /// compositor as its bus, which zbus makes as a bus's client, and the
-    /// indexes of the actions that it is asked to take. Unless `objects`
-    /// has the app's root, its root has the first object as its one window.
-    pub(crate) fn serve(objects: &[(&'static str, Node)]) -> (App, Connection, Receiver<i32>) {
+    /// compositor as its bus, which zbus makes as a bus's client, and each
+    /// call that it gets about one action, with the action's index. Unless
+    /// `objects` has the app's root, its root has the first object as its one
+    /// window.
+    pub(crate) fn serve(
+        objects: &[(&'static str, Node)],
+    ) -> (App, Connection, Receiver<(&'static str, i32)>) {
         let (theirs, ours) = UnixStream::pair().unwrap();
         let compositor = thread::spawn(move || App::accept(ours));
-        let (done, acted) = mpsc::channel();
+        let (asked, calls) = mpsc::channel();
         let mut app = connection::Builder::unix_stream(theirs);
         if !objects.iter().any(|(path, _)| *path == ROOT) {
             let root = Node {
@@ -870,12 +884,12 @@ pub(crate) mod tests {
             }
             if !node.actions.is_empty() {
                 let names = node.actions.clone();
-                let done = done.clone();
-                app = app.serve_at(*path, Action { names, done });
+                let asked = asked.clone();
+                app = app.serve_at(*path, Action { names, asked });
             }
         }
         let app = zbus::block_on(app.build()).unwrap();
-        (compositor.join().unwrap().unwrap(), app, acted)
+        (compositor.join().unwrap().unwrap(), app, calls)
     }
 
     /// A window with a button that takes two actions, and a panel with no
@@ -959,13 +973,18 @@ pub(crate) mod tests {
 
     #[test]
     fn an_element_is_asked_for_an_action_by_that_actions_index() {
-        let (mut app, _served, acted) = serve(&window());
+        let (mut app, _served, calls) = serve(&window());
+        let taken = || {
+            let taken = calls.try_iter().filter(|(call, _)| *call == "DoAction");
+            taken.map(|(_, index)| index).collect::<Vec<_>>()
+        };
         app.act(BUTTON, "press").unwrap();
-        assert_eq!(acted.recv().unwrap(), 1);
+        assert_eq!(taken(), [1]);
         let error = app.act(BUTTON, "toss").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+        assert_eq!(taken(), []);
         app.act(BUTTON, "click").unwrap();
-        assert_eq!(acted.recv().unwrap(), 0);
+        assert_eq!(taken(), [0]);
     }
 
     // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
@@ -1063,6 +1082,45 @@ pub(crate) mod tests {
         assert_eq!(unread, 2);
     }
 
+    // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
+    #[test]
+    fn an_elements_actions_are_read_up_to_the_first_name_that_does_not_fit() {
+        // Returns the calls that the button under the window's element, which
+        // is named `title`, gets about its actions, and what the read returns.
+        let half: &str = "x".repeat(MAX_TEXT / 2).leak();
+        let read = |title, name, actions| {
+            let root = Node {
+                name: title,
+                children: vec![BUTTON],
+                ..Node::default()
+            };
+            let button = Node {
+                name,
+                actions,
+                ..Node::default()
+            };
+            let (mut app, _served, calls) = serve(&[(WINDOW, root), (BUTTON, button)]);
+            let window = app.window(title);
+            (calls.try_iter().collect::<Vec<_>>(), window)
+        };
+        // The second of its three actions' names fits alone, but not with the
+        // first.
+        let (calls, window) = read("", "", vec![half, half, "press"]);
+        assert_eq!(calls, [("GetName", 0), ("GetName", 1)]);
+        let window = window.unwrap();
+        assert_eq!((window.children, window.unread), (vec![], 1));
+        // Its own name doesn't fit, so none of its actions' names are read.
+        let (calls, window) = read(half, half, vec!["click"]);
+        assert_eq!(calls, []);
+        let window = window.unwrap();
+        assert_eq!((window.children, window.unread), (vec![], 1));
+        // An element with too many actions is an error all the same.
+        let (calls, window) = read(half, half, vec!["click"; MAX_ACTIONS + 1]);
+        assert_eq!(calls, []);
+        let error = window.unwrap_err();
+        assert!(error.to_string().contains("actions"), "{error}");
+    }
+
     #[test]
     fn a_tree_keeps_room_only_for_the_elements_still_to_read_that_fit() {
         let mut found = Found {
@@ -1104,10 +1162,10 @@ pub(crate) mod tests {
         let (mut app, _served, _) = serve(&[(WINDOW, root.clone())]);
         let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        let (mut app, _served, acted) = serve(&[(WINDOW, root)]);
+        let (mut app, _served, calls) = serve(&[(WINDOW, root)]);
         let error = app.act(WINDOW, "click").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        assert!(acted.try_recv().is_err());
+        assert!(calls.try_recv().is_err());
     }
 
     #[test]

@@ -514,13 +514,6 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-/// [`super::beneath`], which counts the paths that a unit test compares.
-#[cfg(test)]
-fn beneath(path: &[u8], dir: &[u8]) -> bool {
-    tests::COMPARED.set(tests::COMPARED.get() + 1);
-    super::beneath(path, dir)
-}
-
 /// What `map` holds beneath `path`, in order. Those paths are next to each
 /// other in the map, so it visits only them, and the one after them.
 fn under<'a, T>(
@@ -541,7 +534,7 @@ fn at<'a, T>(
 }
 
 /// Removes `path` and everything beneath it from `map`, and returns them.
-fn take<T>(map: &mut BTreeMap<Vec<u8>, T>, path: &[u8]) -> Vec<(Vec<u8>, T)> {
+pub(super) fn take<T>(map: &mut BTreeMap<Vec<u8>, T>, path: &[u8]) -> Vec<(Vec<u8>, T)> {
     let found: Vec<_> = at(map, path).map(|(key, _)| key.clone()).collect();
     (found.iter())
         .filter_map(|key| map.remove_entry(key))
@@ -3313,25 +3306,9 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{compared, outside};
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd};
-
-    thread_local! {
-        /// How many paths `beneath` has compared on this thread.
-        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    /// How many paths `run` compares.
-    fn compared(run: impl FnOnce()) -> usize {
-        let before = COMPARED.get();
-        run();
-        COMPARED.get() - before
-    }
-
-    /// 100,000 paths outside `a`, on both sides of it in order.
-    fn outside() -> impl Iterator<Item = Vec<u8>> {
-        (0..50_000).flat_map(|n| [format!("Z/{n}").into(), format!("b/{n}").into()])
-    }
 
     #[test]
     fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {

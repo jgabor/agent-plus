@@ -35,13 +35,13 @@
 //! [`Rules::refuse_placed`] says, and a node takes the path it moved to.
 //! Both need whole paths, so this keeps them whole there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use super::cow::{Cow, Layer};
+use super::cow::{Cow, Layer, take};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
@@ -127,6 +127,10 @@ pub(super) struct Rules {
     /// Each node's path beneath the root, its names joined by `/`, up to
     /// `depth` of them, and how many times the guest was given it.
     paths: BTreeMap<u64, (Vec<u8>, u64)>,
+    /// The nodes at each path, in a share that holds an overlay's upper
+    /// layer, so that a rename visits only those it moves. A path has more
+    /// than one while the guest holds a node whose file is gone.
+    nodes: BTreeMap<Vec<u8>, BTreeSet<u64>>,
     /// Directories at or beneath the share's root whose entries match
     /// case-insensitively (`""` for the root itself).
     casefold: Vec<Vec<u8>>,
@@ -348,6 +352,7 @@ impl Rules {
             rules,
             depth,
             paths: BTreeMap::from([(ROOT, (Vec::new(), 1))]),
+            nodes: BTreeMap::new(),
             casefold,
             root,
             work,
@@ -599,9 +604,15 @@ impl Rules {
                     true => join(parent, name.to_bytes()),
                     false => parent.to_vec(),
                 };
-                let known = self.paths.entry(given).or_insert((Vec::new(), 0));
-                known.0 = path;
-                known.1 = known.1.saturating_add(1);
+                let mut lookups = 0;
+                if let Some((old, held)) = self.paths.remove(&given) {
+                    self.leave(&old, given);
+                    lookups = held;
+                }
+                if self.work.is_some() {
+                    self.nodes.entry(path.clone()).or_default().insert(given);
+                }
+                self.paths.insert(given, (path, lookups.saturating_add(1)));
             }
             _ => {}
         }
@@ -610,13 +621,31 @@ impl Rules {
     /// Gives each node at `old`, and beneath it, the same place at `new`,
     /// and with `trade`, the other way too.
     fn moved(&mut self, old: &[u8], new: &[u8], trade: bool) {
-        for (path, _) in self.paths.values_mut() {
-            let (from, to) = match (covers(old, path), covers(new, path)) {
-                (true, _) => (old, new),
-                (false, true) if trade => (new, old),
-                _ => continue,
-            };
-            *path = [to, &path[from.len()..]].concat();
+        let there = take(&mut self.nodes, old);
+        let back = match trade {
+            true => take(&mut self.nodes, new),
+            false => Vec::new(),
+        };
+        for (taken, from, to) in [(there, old, new), (back, new, old)] {
+            for (path, nodes) in taken {
+                let path = [to, &path[from.len()..]].concat();
+                for node in &nodes {
+                    if let Some(known) = self.paths.get_mut(node) {
+                        known.0.clone_from(&path);
+                    }
+                }
+                self.nodes.entry(path).or_default().extend(nodes);
+            }
+        }
+    }
+
+    /// Takes `node` from those at `path`.
+    fn leave(&mut self, path: &[u8], node: u64) {
+        if let Some(nodes) = self.nodes.get_mut(path) {
+            nodes.remove(&node);
+            if nodes.is_empty() {
+                self.nodes.remove(path);
+            }
         }
     }
 
@@ -626,8 +655,10 @@ impl Rules {
         }
         if let Some((_, lookups)) = self.paths.get_mut(&node) {
             *lookups = lookups.saturating_sub(count);
-            if *lookups == 0 {
-                self.paths.remove(&node);
+            if *lookups == 0
+                && let Some((path, _)) = self.paths.remove(&node)
+            {
+                self.leave(&path, node);
             }
         }
     }
@@ -635,17 +666,23 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{compared, outside};
     use super::*;
     use std::fs::File;
 
     /// Rules for a share, each a [`Rule::argument`] and a path beneath its
     /// root.
     fn rules(rules: &[(&str, &str)]) -> Rules {
+        ruled(rules, None)
+    }
+
+    /// The same, for a share that overlayfs works in `work` of, if any.
+    fn ruled(rules: &[(&str, &str)], work: Option<&[u8]>) -> Rules {
         let rules = (rules.iter())
             .map(|(argument, path)| Rule::read(argument, CString::new(*path).unwrap()).unwrap())
             .collect();
         let root = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
-        Rules::new(rules, root.as_fd(), None, None)
+        Rules::new(rules, root.as_fd(), None, work.map(<[u8]>::to_vec))
             .unwrap()
             .unwrap()
     }
@@ -664,6 +701,80 @@ mod tests {
         rules.learn(&request, Some(&Ok(given.to_le_bytes().to_vec())));
     }
 
+    /// Learns that the share renamed `old` in the root to `new` there.
+    fn rename(rules: &mut Rules, old: &[u8], new: &[u8], flags: u32) {
+        let to = ROOT.to_le_bytes();
+        let flags = flags.to_le_bytes();
+        let body = [&to[..], &flags, &[0; 4], old, b"\0", new, b"\0"].concat();
+        let request = Request {
+            opcode: RENAME2,
+            unique: 1,
+            node: ROOT,
+            pid: 2,
+            body: &body,
+        };
+        rules.learn(&request, Some(&Ok(Vec::new())));
+    }
+
+    #[test]
+    fn a_rename_compares_only_the_paths_beneath_its_two() {
+        let mut rules = ruled(&[("-read:1", "c")], Some(b"work"));
+        let mut parents = BTreeMap::new();
+        for (name, node) in [(&b"Z"[..], 2), (b"a", 3), (b"b", 4), (b"c", 5)] {
+            mkdir(&mut rules, ROOT, name, node);
+            parents.insert(name[0], node);
+        }
+        for (path, node) in outside().zip(1 << 32..) {
+            mkdir(&mut rules, parents[&path[0]], &path[2..], node);
+        }
+        mkdir(&mut rules, 3, b"in-a", 6);
+        mkdir(&mut rules, 5, b"in-c", 7);
+        // The guest can hold a node whose file is gone, and the one that
+        // took its place.
+        mkdir(&mut rules, 3, b"in-a", 8);
+        // A node that the guest looks up at another path moves there.
+        mkdir(&mut rules, 3, b"left", 9);
+        mkdir(&mut rules, 5, b"found", 9);
+        let paths = |rules: &Rules| {
+            [3, 5, 6, 7, 8, 9].map(|node| match rules.path(node) {
+                Ok(path) => String::from_utf8(path.to_vec()).unwrap(),
+                Err(_) => "none".into(),
+            })
+        };
+
+        let trade = compared(|| rename(&mut rules, b"a", b"c", libc::RENAME_EXCHANGE));
+        assert_eq!(
+            paths(&rules),
+            ["c", "a", "c/in-a", "a/in-c", "c/in-a", "a/found"]
+        );
+        rules.forget(6, 1);
+        // What was at the new path keeps it until the guest forgets it.
+        let plain = compared(|| rename(&mut rules, b"a", b"c", 0));
+        assert_eq!(
+            paths(&rules),
+            ["c", "c", "none", "c/in-c", "c/in-a", "c/found"]
+        );
+        let again = compared(|| rename(&mut rules, b"c", b"d", 0));
+        assert_eq!(
+            paths(&rules),
+            ["d", "d", "none", "d/in-c", "d/in-a", "d/found"]
+        );
+        assert_eq!(rules.paths.len(), 100_008);
+        // The index holds what `paths` does, but for the root, and no more.
+        assert!(rules.nodes.values().all(|nodes| !nodes.is_empty()));
+        let indexed: BTreeSet<_> = (rules.nodes.iter())
+            .flat_map(|(path, nodes)| nodes.iter().map(move |node| (*node, path)))
+            .collect();
+        let held: BTreeSet<_> = (rules.paths.iter())
+            .filter(|(node, _)| **node != ROOT)
+            .map(|(node, (path, _))| (*node, path))
+            .collect();
+        assert!(indexed == held);
+        for (what, count) in [("exchange", trade), ("rename", plain), ("next", again)] {
+            assert!(count <= 36, "the {what} compared {count} paths");
+        }
+    }
+
     #[test]
     fn the_paths_of_nested_directories_take_memory_linear_in_their_number() {
         let mut rules = rules(&[("-read:3", ".env")]);
@@ -673,6 +784,7 @@ mod tests {
         assert_eq!(rules.paths.len(), 65);
         let held: usize = rules.paths.values().map(|(path, _)| path.capacity()).sum();
         assert!(held <= 64 * 300, "{held} bytes");
+        assert!(rules.nodes.is_empty());
     }
 
     #[test]

@@ -488,6 +488,8 @@ fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 /// Whether `path` is beneath `dir`, where both are paths beneath a share's
 /// root.
 fn beneath(path: &[u8], dir: &[u8]) -> bool {
+    #[cfg(test)]
+    tests::COMPARED.set(tests::COMPARED.get() + 1);
     match dir.is_empty() {
         true => !path.is_empty(),
         false => path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/',
@@ -1883,4 +1885,24 @@ fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
         INTERRUPT => return None,
         _ => Err(libc::ENOSYS),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    thread_local! {
+        /// How many paths `beneath` has compared on this thread.
+        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many paths `run` compares.
+    pub(super) fn compared(run: impl FnOnce()) -> usize {
+        let before = COMPARED.get();
+        run();
+        COMPARED.get() - before
+    }
+
+    /// 100,000 paths outside `a`, on both sides of it in order.
+    pub(super) fn outside() -> impl Iterator<Item = Vec<u8>> {
+        (0..50_000).flat_map(|n| [format!("Z/{n}").into(), format!("b/{n}").into()])
+    }
 }

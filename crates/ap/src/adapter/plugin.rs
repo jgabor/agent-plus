@@ -1918,7 +1918,7 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
             cwd,
         } => {
             let rest = (args.iter().chain(env.values()))
-                .chain(cwd.iter().filter(|_| antigravity))
+                .chain(cwd)
                 .map(|value| (value.as_str(), !codex_plugin));
             (std::iter::once((command.as_str(), !codex_plugin && !antigravity)))
                 .chain(rest)

@@ -761,8 +761,8 @@ mod tests {
 
     #[test]
     fn an_index_cut_short_while_it_is_open_is_refused() {
-        // This file stands in for the index.
-        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/src/pack.rs")).unwrap();
+        // The test's own program stands in for the index.
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
         let end = file.metadata().unwrap().len();
         let mut bytes = [0; 4];
         let idx = Path::new("a.idx");

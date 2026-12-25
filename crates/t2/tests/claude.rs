@@ -1548,27 +1548,20 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
 
-    // 3. A run that enters a worktree, which moves its session file to that
-    //    directory's folder. The project's hook makes it in place of git.
-    let hook = r#"{"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"mkdir /tmp/worktree && echo /tmp/worktree"}]}]}}"#;
-    let project = scratch.root.join("project");
-    fs::create_dir_all(project.join(".claude")).unwrap();
-    fs::write(project.join(".claude/settings.json"), hook).unwrap();
-    let project = project.to_str().unwrap();
-    let enters = r#"calls: [{"name": "EnterWorktree", "input": {}}]"#;
-    let run3 = run_headless(&["run", "--share", project, "claude", "-p", enters]);
+    // 3. A run that enters a git worktree, which moves its session file to that
+    //    directory's folder. Claude Code moves none for a hook's worktree.
+    let enters = r#"calls: [{"name": "Bash", "input": {"command": "git init -q && git -c user.name=a -c user.email=a commit -q --allow-empty -m a"}}, {"name": "EnterWorktree", "input": {}}]"#;
+    let run3 = run_headless(&["run", "claude", "-p", enters]);
 
     let turn3 = TracedTurn::read(&scratch, &run3);
     let json3 = &turn3.json;
-    let [
-        SessionUpdate::ToolCall(_),
-        SessionUpdate::ToolCallUpdate(entered),
-        said,
-        SessionUpdate::UsageUpdate(_),
-    ] = &turn3.updates[..]
-    else {
-        panic!("unexpected updates in run3:\n{json3}");
-    };
-    assert_eq!(entered.status, Some(ToolStatus::Completed), "{json3}");
-    assert_eq!((said, &turn3.answer), (&done, &turn1.answer), "{json3}");
+    let ended: Vec<_> = (turn3.updates.iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCallUpdate(ended) => Some(ended.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [Some(ToolStatus::Completed); 2], "{json3}");
+    assert!(turn3.updates.contains(&done), "{json3}");
+    assert_eq!(turn3.answer, turn1.answer, "{json3}");
 }

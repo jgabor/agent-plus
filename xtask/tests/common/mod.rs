@@ -142,9 +142,9 @@ pub fn fifo(path: &Path) {
     assert!(made.success(), "{}", path.display());
 }
 
-/// Opens both ends of a FIFO, which waits for nobody. While the file it returns
-/// is open, neither side waits for the other to come, and a byte that one
-/// writes stays until the other reads it.
+/// Opens both ends of a FIFO, without waiting for another side. While the file
+/// it returns is open, neither side waits for the other to come, and a byte
+/// that one writes stays until the other reads it.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn keep_open(path: &Path) -> File {
     OpenOptions::new()
@@ -466,6 +466,8 @@ pub fn lockfile(root: &Path) {
 /// fails if the other side doesn't open it within a minute, so that a run the
 /// test gave up on still ends. Once the other side has, a reader waits for its
 /// byte without a limit, and fails when that side closes the FIFO instead.
+/// Only macOS can lose that end, as `meet` above says, and leave a run that
+/// the test gave up on.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub const MEET: &str = r#"#![cfg(test)]
 

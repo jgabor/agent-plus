@@ -975,7 +975,7 @@ fn claude_code_waits_longer_with_a_server_from_mcp() {
 
 // The fake model calls `Bash` in the first turn. The second turn's prompt
 // names how the model's message stops, so the model calls nothing.
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 #[cfg(target_os = "linux")]
 #[test]

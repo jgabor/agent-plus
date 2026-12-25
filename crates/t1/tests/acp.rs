@@ -36,13 +36,12 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 
 // spec(ap acp): `ap acp <agent>` exposes an agent over the Agent Client Protocol.
 // spec(ap acp): It is the server of [`ap api`](#ap-api), on its standard input and output, with `<agent>` fixed, so an editor that speaks ACP starts it as it starts any ACP agent.
-// spec(ap acp): It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's transport on standard input and output says, and writes nothing else to standard output.
-// spec(ap acp): It writes its own messages, such as a warning, to standard error.
-// spec(ap acp): Each session that the editor opens is a new run of `<agent>`.
-// spec(ap acp): When its standard input closes, `ap acp` ends, and every run it started ends with it.
+// spec(Commands): `ap acp` and `ap mcp` read and write one JSON-RPC message per line, in UTF-8, as their protocol's transport on standard input and output says, and write nothing else to standard output.
+// spec(Commands): They write their own messages, such as a warning, to standard error.
+// spec(Messages): | `session/new` | the client | Starts a session, which is a new run of an agent |
+// spec(Sessions): A session that a connection started ends when that connection closes, when `ap api` ends, or when the standard input of `ap acp` closes, so a client that dies leaves no VM running.
 // spec(ap acp): A signal ends `ap acp` at once, as that signal would.
 // spec(ap acp): Each run it started then ends as `ap stop` would end it, even if the signal reached each process of its job, as a Ctrl-C at your terminal does.
-// spec(Sessions): A session that a connection started ends when that connection closes, when `ap api` ends, or when the standard input of `ap acp` closes, so a client that dies leaves no VM running.
 #[test]
 fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "acp-turns", os::put, TIMEOUT);

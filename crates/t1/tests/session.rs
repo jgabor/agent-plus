@@ -321,7 +321,7 @@ fn answering_listener() -> u16 {
 // spec(Sessions): Each turn's prompt is the one that its client sent, as `-p` replaces `PROMPT`.
 // spec(Sessions): A session's `cwd` is what `--share <cwd>` is to `ap run`: a copy-on-write share that becomes the harness's working directory, and needs no approval, because your client sent it for you, as your shell would (see [SHARE](#share)).
 // spec(Sessions): `ap/network` in the same `_meta` is an array of rules, each as `ap run --network` takes one, and does for the session what that option does for a run.
-// spec(ap ps): A session (see [ap api](#ap-api)) is listed as any run is.
+// spec(Sessions): `ap ps`, `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and `ap discard` take it as they take any run.
 // spec(ap logs): A session's log holds each turn's prompt, with each of its lines started by `> `, then the agent's text, and a line for each tool call, which reads `tool: <title> (<status>)` with the call's last status in ACP's words, such as `completed`.
 // spec(ap logs): `ap logs` writes it to standard output.
 // spec(What `ap` leaves out of ACP): An agent's files and commands stay in its VM.
@@ -409,7 +409,7 @@ fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
 // spec(Sessions): A `session/new` that `ap run` would refuse, such as one that names an agent that isn't in your store, or a `cwd` that isn't a directory, is an error, and starts nothing.
 // spec(Turns): When a session's run ends during a turn, for any other reason, `session/prompt` answers with an error that says the run ended.
 // spec(Turns): A later request with its session ID is an error.
-// spec(Sessions): A session also ends with `session/close`, with `ap stop`, and after the 24 hours of [Run](#run), as any run does.
+// spec(Sessions): `ap ps`, `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and `ap discard` take it as they take any run.
 #[test]
 fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() {
     let scratch = scratch("stopped");

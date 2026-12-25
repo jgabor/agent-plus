@@ -1708,6 +1708,8 @@ fn a_deleted_directory_shows_each_of_your_files_in_it() {
 }
 
 // spec(SHARE): It exits 0 whether or not anything changed.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[cfg(target_os = "linux")]
 #[test]
 fn diff_exits_0_when_nothing_changed() {

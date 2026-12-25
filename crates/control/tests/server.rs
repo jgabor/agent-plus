@@ -114,7 +114,6 @@ fn a_request_before_initialize_is_an_error() {
 }
 
 // spec(Messages): Any other request is answered with ACP's `Method not found` error, and any other notification is ignored, as ACP asks.
-// spec(What `ap` leaves out of ACP): `session/load`, `session/resume`, `session/set_mode`, `session/set_config_option`, and `authenticate` are answered with ACP's `Method not found` error.
 #[test]
 fn any_other_request_is_method_not_found_and_any_other_notification_is_ignored() {
     let fake = Fake::shared();
@@ -300,7 +299,7 @@ fn ap_api_requires_ap_agent_in_session_new() {
     assert_eq!(fake.started(), 0);
 }
 
-// spec(ap acp): Each session that the editor opens is a new run of `<agent>`.
+// spec(Messages): | `session/new` | the client | Starts a session, which is a new run of an agent |
 // spec(ap acp): A `session/new` whose `_meta` names another agent is an error.
 #[test]
 fn ap_acp_opens_each_session_as_a_new_run_of_its_agent_and_no_other() {

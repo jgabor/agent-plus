@@ -253,7 +253,8 @@ fn reset_deletes_the_state_and_finished_runs_and_keeps_the_agent() {
     scratch.ok(&["reset", "notes"]);
 }
 
-// spec(ap reset): If the store has no such agent, it says so on standard error and exits 1.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn reset_of_an_unknown_agent_fails_and_names_it() {
     let scratch = Scratch::new("unknown");

@@ -641,4 +641,17 @@ mod tests {
             "{error}"
         );
     }
+
+    /// The process reads both messages of the injection: its length, then
+    /// its bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_network_process_that_exits_after_the_secrets_fails_the_start() {
+        let script = "echo -----BEGIN CERTIFICATE-----; dd bs=16384 count=2 <&1 >/dev/null 2>&1";
+        let error = refusal("/bin/sh", &["-c", script], &Injection::default());
+        assert_eq!(
+            error.to_string(),
+            "the network process exited before it was ready"
+        );
+    }
 }

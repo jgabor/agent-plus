@@ -4,7 +4,7 @@ use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
     Replay, Servers, SessionFiles, SessionFormat, Share, Size, Start, ToCompositor, ToGuest,
-    ToHost, Window,
+    ToHost, Window, frames,
 };
 use std::io::{self, Cursor, Read};
 
@@ -441,6 +441,15 @@ fn every_message_survives_the_wire() {
         message.write(&mut wire).unwrap();
         assert_eq!(to_host(wire).unwrap(), Some(message));
     }
+}
+
+#[test]
+fn frames_are_each_message_s_in_order_without_one_that_has_none() {
+    let text = ToGuest::Text(b"hi".to_vec());
+    let too_long = ToGuest::Text(vec![0; MAX_BODY]);
+    let wire = frames(&[text, too_long, ToGuest::Done]);
+    assert_eq!(wire, [frame(&[TEXT, b'h', b'i']), frame(&[DONE])].concat());
+    assert!(frames(&[]).is_empty());
 }
 
 #[test]

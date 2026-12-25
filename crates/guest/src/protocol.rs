@@ -1354,6 +1354,17 @@ impl ToGuest {
     }
 }
 
+/// The frames of `messages`, in order. A message that [`ToGuest::write`]
+/// refuses, such as one too long for a frame, is left out, so a caller makes
+/// only messages that it writes.
+pub fn frames(messages: &[ToGuest]) -> Vec<u8> {
+    let mut frames = Vec::new();
+    for message in messages {
+        let _ = message.write(&mut frames);
+    }
+    frames
+}
+
 /// Arguments, each ending with a NUL. There is at least one.
 fn argv_payload(argv: &[Vec<u8>]) -> Result<Vec<u8>, ProtocolError> {
     if argv.is_empty() || argv.iter().any(|arg| arg.contains(&0)) {

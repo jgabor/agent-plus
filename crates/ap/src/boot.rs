@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use guest::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
-    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
+    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost, frames,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -2038,16 +2038,6 @@ fn read_frame(vsock: &mut Vsock, connection: Connection, frame: &mut Vec<u8>) ->
         frame.extend_from_slice(&buffer[..len]);
     }
     true
-}
-
-/// The frames of `messages`, in order.
-fn frames(messages: &[ToGuest]) -> Vec<u8> {
-    let mut frames = Vec::new();
-    for message in messages {
-        // No answer is larger than a frame can hold.
-        let _ = message.write(&mut frames);
-    }
-    frames
 }
 
 /// Sends the guest what it hasn't taken of the answer `frames` on

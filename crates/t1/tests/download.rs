@@ -54,11 +54,7 @@ fn release(directory: &Path, statuses: &'static [&str]) -> (String, Arc<Mutex<Ve
             } else {
                 let status = statuses[answered.min(statuses.len() - 1)];
                 answered += 1;
-                let body = if status.starts_with("200") {
-                    BODY
-                } else {
-                    ""
-                };
+                let body = if status.starts_with("200") { BODY } else { "" };
                 (status, "", body)
             };
             seen.lock().unwrap().push(path);

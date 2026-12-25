@@ -942,19 +942,18 @@ mod tests {
         let (home, other) = (above.0.join("a"), above.0.join("b"));
         let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
         above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
-        let mut got = sent(&mut follower);
-        for _ in 0..2 {
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        for time in 0..2 {
             fs::create_dir(&other).unwrap();
             fs::rename(home.join(SESSION), other.join(SESSION)).unwrap();
-            got.extend(sent(&mut follower));
-            // It comes after the guest looked, so only a watch tells of it.
+            assert_eq!(sent(&mut follower), [], "{time}");
+            // The guest has looked, so only a watch there tells of this.
             above.add(&format!("b/{SESSION}"), format!("{SAID}\n"));
-            got.extend(sent(&mut follower));
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{time}");
             fs::rename(other.join(SESSION), home.join(SESSION)).unwrap();
             fs::remove_dir(&other).unwrap();
-            got.extend(sent(&mut follower));
+            assert_eq!(sent(&mut follower), [], "{time}");
         }
-        assert_eq!(got, [acp(PROMPT), acp(SAID), acp(SAID)]);
     }
 
     #[test]

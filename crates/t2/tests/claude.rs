@@ -1422,10 +1422,20 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
+    // Its hook makes a repository of the home, which a worktree needs.
+    let plugin = scratch.root.join("claude/repository");
+    for folder in [".claude-plugin", "hooks"] {
+        fs::create_dir_all(plugin.join(folder)).unwrap();
+    }
+    let manifest = r#"{"name":"repository"}"#;
+    fs::write(plugin.join(".claude-plugin/plugin.json"), manifest).unwrap();
+    let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"git init -q && git -c user.name=a -c user.email=a commit -q --allow-empty -m made"}]}]}}"#;
+    fs::write(plugin.join("hooks/hooks.json"), hooks).unwrap();
     scratch.build(
         "claude",
         &format!(
             "AGENT claude:{}\nOS minimal\nMODE full\nPERSIST sessions\nAUTH key\n\
+             PLUGIN ./repository\n\
              ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
             pin.version
         ),
@@ -1550,28 +1560,8 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
 
     // 3. A run that enters a git worktree, which moves its session file to that
     //    directory's folder. Claude Code moves none for a hook's worktree.
-    let project = scratch.root.join("project");
-    fs::create_dir(&project).unwrap();
-    let made = Command::new("sh")
-        .args(["-c", "git init -q && git commit -q --allow-empty -m made"])
-        .current_dir(&project)
-        .envs([
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ])
-        .envs([
-            ("GIT_AUTHOR_NAME", "You"),
-            ("GIT_AUTHOR_EMAIL", "you@example.com"),
-        ])
-        .envs([
-            ("GIT_COMMITTER_NAME", "You"),
-            ("GIT_COMMITTER_EMAIL", "you@example.com"),
-        ])
-        .status();
-    assert!(made.unwrap().success());
     let enters = r#"calls: [{"name": "EnterWorktree", "input": {}}]"#;
-    let share = project.to_str().unwrap();
-    let run3 = run_headless(&["run", "--share", share, "claude", "-p", enters]);
+    let run3 = run_headless(&["run", "claude", "-p", enters]);
 
     let turn3 = TracedTurn::read(&scratch, &run3);
     let json3 = &turn3.json;

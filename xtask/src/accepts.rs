@@ -2005,6 +2005,21 @@ mod tests {
         ),
     ];
 
+    /// Runs git in `root` with no config of the machine's, and gives what it
+    /// prints.
+    fn git(root: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
     /// A repository in `target/unit/<name>`, with `MAIN` at `origin/main`,
     /// and a PR on it for each of `levels`, the files that it writes, each on
     /// the one before it. HEAD is the top. Gives the tree, and each PR's
@@ -2017,18 +2032,7 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         fs::create_dir_all(&root).unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-                .args(args)
-                .current_dir(&root)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_string()
-        };
+        let git = |args: &[&str]| git(&root, args);
         let commit = |files: &[(&str, &str)]| {
             for (path, content) in files {
                 let path = root.join(path);
@@ -2141,21 +2145,10 @@ mod tests {
     fn accepted_by_reverting(name: &str, path: &str) -> Vec<String> {
         let levels: [&[(&str, &str)]; 2] = [&[("harness/budgets.toml", "")], &[(path, "// bad\n")]];
         let (tree, commits) = stack_of(name, &levels);
-        let git = |args: &[&str]| base::git_text(&tree, args).unwrap().trim().to_string();
         let main = &commits[1];
-        git(&["update-ref", "refs/remotes/origin/main", main]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "revert",
-            "--no-edit",
-            main,
-        ]);
-        let gated = [git(&["rev-parse", "HEAD"])];
+        git(&tree, &["update-ref", "refs/remotes/origin/main", main]);
+        git(&tree, &["revert", "--no-edit", main]);
+        let gated = [git(&tree, &["rev-parse", "HEAD"])];
         let revert = base::is_exact_revert(&tree, main).unwrap();
         assert!(revert);
         assert!(!proves_with_its_own(&tree, main, Mode::Prepare).unwrap());

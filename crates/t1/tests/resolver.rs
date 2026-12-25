@@ -41,8 +41,13 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HAR
 
 /// What the guest tries: its resolver configuration, and each name looked
 /// up, as the name and the first address, or the name and `getent`'s
-/// status.
+/// status. `getent` stops at the first nameserver, which answers, and fails
+/// alike for a silent one and for a name that doesn't exist. So `ask` sends
+/// an `A` query to the address that the script is given, with the ID 0x1234,
+/// and prints the bytes that come back. The name is in labels, as `printf`
+/// escapes.
 const SCRIPT: &str = r#"
+resolver=$1
 grep -v '^#' /etc/resolv.conf
 look() {
   if out=$(timeout 30 getent "$1" "$2"); then
@@ -57,6 +62,13 @@ look ahostsv4 claude.ai
 look ahosts claude.ai
 look ahostsv4 example.com
 look ahostsv4 anthropic.com
+ask() {
+  exec 3<>"/dev/udp/$resolver/53"
+  printf "\x12\x34\1\0\0\1\0\0\0\0\0\0$2\0\0\1\0\1" >&3
+  echo "$1 $(timeout 30 dd bs=512 count=1 status=none <&3 | od -An -v -tx1 | tr -d ' \n')"
+}
+ask api.anthropic.com '\3api\11anthropic\3com'
+ask example.com '\7example\3com'
 "#;
 
 // spec(NETWORK): **DNS.** The guest's only resolver is inside `ap`.
@@ -135,7 +147,8 @@ fn inside(scratch: &Scratch) {
     let row = listed.lines().nth(1).expect("ap ps lists the run");
     let name = row.split_whitespace().next().unwrap().to_owned();
 
-    let tried = scratch.ap(&["exec", &name, "bash", "-c", SCRIPT]);
+    let second = net::IPV6_GATEWAY.to_string();
+    let tried = scratch.ap(&["exec", &name, "bash", "-c", SCRIPT, "bash", &second]);
     let stdout = String::from_utf8_lossy(&tried.stdout).into_owned();
     println!("{stdout}{}", String::from_utf8_lossy(&tried.stderr));
     assert_eq!(tried.status.code(), Some(0), "{tried:?}");
@@ -163,10 +176,33 @@ fn inside(scratch: &Scratch) {
     assert_eq!(address(5, "ahosts claude.ai"), claude);
     // Any other name doesn't exist, and `getent` says so with 2.
     assert_eq!(
-        lines[6..],
+        lines[6..8],
         ["ahostsv4 example.com 2", "ahostsv4 anthropic.com 2"],
         "{stdout}"
     );
+    // The second nameserver gives the same answers on its own. Each is a
+    // response to the query's ID, with its code and its count of records.
+    let answer = |at: usize, name: &str| {
+        let (seen, hex) = lines[at].split_once(' ').unwrap();
+        assert_eq!(seen, name, "{stdout}");
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|byte| u8::from_str_radix(&hex[byte..byte + 2], 16).unwrap())
+            .collect();
+        assert!(bytes.len() > 12, "{second} didn't answer {name}: {stdout}");
+        assert_eq!(bytes[..2], [0x12, 0x34], "{stdout}");
+        assert_eq!(bytes[2] & 0x80, 0x80, "{stdout}");
+        (bytes[3] & 0x0f, bytes[6..8].to_vec(), bytes)
+    };
+    let (code, records, bytes) = answer(8, "api.anthropic.com");
+    assert_eq!((code, records), (0, vec![0, 1]), "{stdout}");
+    // The one record ends with the length of its address, and the address.
+    let [a, b, c, d] = api.octets();
+    assert!(bytes.ends_with(&[0, 4, a, b, c, d]), "{stdout}");
+    // NXDOMAIN is 3.
+    let (code, records, _) = answer(9, "example.com");
+    assert_eq!((code, records), (3, vec![0, 0]), "{stdout}");
+    assert_eq!(lines.len(), 10, "{stdout}");
 
     // `ap run` looks names up on threads of its own, which `getent` doesn't
     // wait for, so the run ends before the check reads what they asked.

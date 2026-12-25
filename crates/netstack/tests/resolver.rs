@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Instant;
 
-use netstack::{Config, Pool, Resolver, Stack};
+use netstack::{Config, Flow, Pool, Resolver, Stack};
 use simple_dns::rdata::RData;
 use simple_dns::{Packet, PacketFlag, RCODE};
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
@@ -343,6 +343,18 @@ fn a_query_to_any_other_address_is_not_the_resolver_s() {
     assert!(net.send(elsewhere, &query(30, "kagi.com", A)).is_empty());
     let other_port = SocketAddr::new(IpAddr::V4(STACK_V4), 5353);
     assert!(net.send(other_port, &query(31, "kagi.com", A)).is_empty());
+    // No answer doesn't prove that the resolver left the query for the
+    // caller, because `serve` drops a query that isn't for it.
+    let takes = |destination| {
+        let source = SocketAddr::new(IpAddr::V4(GUEST_V4), 40000);
+        net.resolver.takes(&Flow::Udp {
+            source,
+            destination,
+        })
+    };
+    assert!(takes(SocketAddr::new(IpAddr::V4(STACK_V4), 53)));
+    assert!(!takes(elsewhere));
+    assert!(!takes(other_port));
 }
 
 // spec(NETWORK): If the pool runs out, a name that has no address yet gets a server failure, and every name keeps the address it has.

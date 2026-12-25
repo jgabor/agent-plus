@@ -16,8 +16,9 @@
 
 use std::env;
 use std::ffi::c_int;
+use std::fmt::Debug;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use guest::net;
 use t1::scratch::{Run, Scratch};
@@ -69,6 +70,8 @@ trait Runs {
     /// Runs `script` in the guest of the run `name`, and returns its lines.
     fn try_network(&self, name: &str, script: &str) -> Vec<String>;
 
+    /// Stops `run`, the run `name`, and returns once its network process has
+    /// ended, so that nothing of the run connects anywhere from then on.
     fn stop(&self, name: &str, run: Started);
 }
 
@@ -93,9 +96,20 @@ impl Runs for Scratch {
     }
 
     fn stop(&self, name: &str, mut run: Started) {
+        let network = network_processes(run.0.id());
+        assert!(!network.is_empty(), "the run has no network process");
         let stopped = self.ap(&["stop", name]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         let _ = run.0.wait();
+        let deadline = Instant::now() + SEEN_WITHIN;
+        while network.iter().any(|pid| running(*pid)) {
+            assert!(Instant::now() < deadline, "the network process goes on");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(LOOK_EVERY);
+        }
     }
 }
 
@@ -132,69 +146,147 @@ fn side_by_side(lines: &[String]) -> String {
     script + "wait\n} | sort -s -n -k1,1 | cut -d' ' -f2-\n"
 }
 
-/// What a listener saw: a line for each connection's or datagram's first
-/// line, and `closed` when a connection ended.
-type Seen = Arc<Mutex<Vec<String>>>;
+/// How long a check waits for what a listener should see, as a guard against
+/// a hang.
+const SEEN_WITHIN: Duration = Duration::from_secs(60);
+/// How long a listener's thread waits before it looks for more again.
+const LOOK_EVERY: Duration = Duration::from_millis(10);
 
-/// Answers each TCP connection's first line with `<tag>:<line>`, and notes
-/// when the guest closes it.
-fn tcp_echo(listener: TcpListener, tag: &'static str) -> Seen {
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let noted = Arc::clone(&noted);
-            thread::spawn(move || {
-                let mut line = String::new();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let _ = reader.read_line(&mut line);
-                noted
-                    .lock()
-                    .unwrap()
-                    .push(format!("tcp {}", line.trim_end()));
-                let _ = stream.write_all(format!("{tag}:{line}").as_bytes());
-                let mut rest = Vec::new();
-                let _ = reader.read_to_end(&mut rest);
-                noted.lock().unwrap().push("closed".to_owned());
-            });
-        }
-    });
-    seen
+/// What a listener saw, as the threads that serve it note it.
+struct Seen<T = String>(Arc<Mutex<Noted<T>>>);
+
+struct Noted<T> {
+    all: Vec<T>,
+    /// How many connections or datagrams are being served.
+    serving: usize,
+    /// How many times the listener found nothing more to take.
+    found_none: usize,
 }
 
-/// Answers each datagram with `<tag>:<datagram>`.
-fn udp_echo(socket: UdpSocket, tag: &'static str) -> Seen {
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        let mut buffer = [0; 512];
-        while let Ok((len, from)) = socket.recv_from(&mut buffer) {
-            let text = String::from_utf8_lossy(&buffer[..len]).into_owned();
-            noted
-                .lock()
-                .unwrap()
-                .push(format!("udp {}", text.trim_end()));
-            let _ = socket.send_to(format!("{tag}:{text}").as_bytes(), from);
-        }
-    });
-    seen
-}
-
-/// What a listener saw, once it has noted `want` things or a few seconds
-/// have passed.
-fn settled(seen: &Seen, want: usize) -> Vec<String> {
-    for _ in 0..100 {
-        if seen.lock().unwrap().len() >= want {
-            break;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(50));
+impl<T: Clone + Debug + Send + 'static> Seen<T> {
+    /// Serves each connection or datagram that `take` gives on a thread of
+    /// its own with `serve`, which notes what it saw. `take` fails with
+    /// `WouldBlock` while there is none.
+    fn start<I: Send + 'static>(
+        take: impl Fn() -> io::Result<I> + Send + 'static,
+        serve: impl Fn(I, &dyn Fn(T)) + Send + Sync + 'static,
+    ) -> Seen<T> {
+        let noted = Arc::new(Mutex::new(Noted {
+            all: Vec::new(),
+            serving: 0,
+            found_none: 0,
+        }));
+        let seen = Seen(Arc::clone(&noted));
+        let serve = Arc::new(serve);
+        thread::spawn(move || {
+            loop {
+                match take() {
+                    Ok(taken) => {
+                        noted.lock().unwrap().serving += 1;
+                        let (noted, serve) = (Arc::clone(&noted), Arc::clone(&serve));
+                        thread::spawn(move || {
+                            serve(taken, &|saw| noted.lock().unwrap().all.push(saw));
+                            noted.lock().unwrap().serving -= 1;
+                        });
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        noted.lock().unwrap().found_none += 1;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+        seen
     }
-    seen.lock().unwrap().clone()
+
+    /// Serves each connection to `listener` as [`Seen::start`] does.
+    fn listen(
+        listener: TcpListener,
+        serve: impl Fn(TcpStream, &dyn Fn(T)) + Send + Sync + 'static,
+    ) -> Seen<T> {
+        listener.set_nonblocking(true).unwrap();
+        let take = move || {
+            let taken = listener.accept();
+            if matches!(&taken, Err(error) if error.kind() == ErrorKind::WouldBlock) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "polls for the condition it waits for"
+                )]
+                thread::sleep(LOOK_EVERY);
+            }
+            taken.map(|(stream, _)| stream)
+        };
+        Seen::start(take, serve)
+    }
+
+    /// What it saw, once that is at least `want` things.
+    #[track_caller]
+    fn settled(&self, want: usize) -> Vec<T> {
+        self.once(|noted| noted.all.len() >= want)
+    }
+
+    /// All it saw, for a check that nothing else came. What could connect to
+    /// it must have ended, as [`Runs::stop`] makes sure, so whatever it sent
+    /// waits here already.
+    #[track_caller]
+    fn all(&self) -> Vec<T> {
+        // The next time it finds none may be from a look before this.
+        let looks = self.0.lock().unwrap().found_none + 2;
+        self.once(|noted| noted.found_none >= looks && noted.serving == 0)
+    }
+
+    #[track_caller]
+    fn once(&self, done: impl Fn(&Noted<T>) -> bool) -> Vec<T> {
+        let deadline = Instant::now() + SEEN_WITHIN;
+        loop {
+            let noted = self.0.lock().unwrap();
+            if done(&noted) {
+                return noted.all.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "it saw only {:?}, and still serves {}",
+                noted.all,
+                noted.serving
+            );
+            drop(noted);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(LOOK_EVERY);
+        }
+    }
+}
+
+/// Answers each TCP connection's first line with `<tag>:<line>`. Notes the
+/// line, and `closed` when the guest closes the connection.
+fn tcp_echo(listener: TcpListener, tag: &'static str) -> Seen {
+    Seen::listen(listener, move |mut stream, note| {
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let _ = reader.read_line(&mut line);
+        note(format!("tcp {}", line.trim_end()));
+        let _ = stream.write_all(format!("{tag}:{line}").as_bytes());
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        note("closed".to_owned());
+    })
+}
+
+/// Answers each datagram with `<tag>:<datagram>`, and notes it.
+fn udp_echo(socket: UdpSocket, tag: &'static str) -> Seen {
+    socket.set_read_timeout(Some(LOOK_EVERY)).unwrap();
+    let answering = socket.try_clone().unwrap();
+    let take = move || {
+        let mut buffer = [0; 512];
+        let (len, from) = socket.recv_from(&mut buffer)?;
+        Ok((String::from_utf8_lossy(&buffer[..len]).into_owned(), from))
+    };
+    Seen::start(take, move |(text, from), note| {
+        note(format!("udp {}", text.trim_end()));
+        let _ = answering.send_to(format!("{tag}:{text}").as_bytes(), from);
+    })
 }
 
 // spec(NETWORK): **Your host.** Services on your host's loopback interface are reachable only as `host.ap.internal`, and only when a `+` rule names it.
@@ -223,8 +315,8 @@ fn a_rule_for_your_host_reaches_its_loopback_over_tcp_and_udp() {
     assert_eq!(lines, ["tcp host:ping", "udp host:ping"]);
     // The guest's end closed when its shell did, and the close reached the
     // listener.
-    assert_eq!(settled(&tcp_seen, 2), ["tcp ping", "closed"]);
-    assert_eq!(settled(&udp_seen, 1), ["udp ping"]);
+    assert_eq!(tcp_seen.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(udp_seen.settled(1), ["udp ping"]);
     scratch.stop(&name, run);
 }
 
@@ -242,18 +334,13 @@ fn a_rule_from_the_command_line_reaches_your_host_for_that_run_only() {
     let (run, name) = scratch.run_with("closed", &["--network=+host.ap.internal"]);
     assert_eq!(scratch.try_network(&name, &attempt), ["tcp host:ping"]);
     scratch.stop(&name, run);
-    assert_eq!(settled(&seen, 2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
 
     // The next run of the same image has only the Agentfile's rules.
     let (run, name) = scratch.run("closed");
     assert_eq!(scratch.try_network(&name, &attempt), ["tcp failed"]);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2280 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(seen.lock().unwrap().len(), 2, "{seen:?}");
     scratch.stop(&name, run);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
 }
 
 /// Runs an agent with `network`, which mustn't reach this host's loopback,
@@ -293,16 +380,11 @@ fn unreachable(test: &str, network: &str) {
             "udp-v4 failed",
         ]
     );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2280 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(500));
+    scratch.stop(&name, run);
     for seen in &seen {
-        let seen = seen.lock().unwrap();
+        let seen = seen.all();
         assert!(seen.is_empty(), "the host's loopback saw {seen:?}");
     }
-    scratch.stop(&name, run);
 }
 
 #[test]
@@ -329,85 +411,48 @@ fn an_ip_rule_can_t_reach_your_host_s_loopback() {
     );
 }
 
-/// What a listener received on each connection, once the connection ended.
-type Received = Arc<Mutex<Vec<Vec<u8>>>>;
-
 /// Reads each TCP connection to its end, and notes what came. It leaves out
 /// a connection that carried nothing, because the proxy connects one that
 /// a name decided once the guest has been silent a while, and only then
 /// checks the guest's first bytes.
-fn receiver(listener: TcpListener) -> Received {
-    let received = Received::default();
-    let noted = Arc::clone(&received);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let noted = Arc::clone(&noted);
-            thread::spawn(move || {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(30)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let _ = stream.read_to_end(&mut bytes);
-                if !bytes.is_empty() {
-                    noted.lock().unwrap().push(bytes);
-                }
-            });
+fn receiver(listener: TcpListener) -> Seen<Vec<u8>> {
+    Seen::listen(listener, |stream, note| {
+        let bytes = read_to_end(stream);
+        if !bytes.is_empty() {
+            note(bytes);
         }
-    });
-    received
+    })
 }
 
 /// Sends each TCP connection a greeting first, as an SMTP server does,
 /// then reads it to its end, and notes what came.
-fn greeter(listener: TcpListener) -> Received {
-    let received = Received::default();
-    let noted = Arc::clone(&received);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let noted = Arc::clone(&noted);
-            thread::spawn(move || {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(30)))
-                    .unwrap();
-                let _ = stream.write_all(b"greeting\n");
-                let mut bytes = Vec::new();
-                let _ = stream.read_to_end(&mut bytes);
-                noted.lock().unwrap().push(bytes);
-            });
-        }
-    });
-    received
+fn greeter(listener: TcpListener) -> Seen<Vec<u8>> {
+    Seen::listen(listener, |mut stream, note| {
+        let _ = stream.write_all(b"greeting\n");
+        note(read_to_end(stream));
+    })
 }
 
-/// What a receiver received, once it noted `want` connections or a few
-/// seconds passed, by the label of each of `known`, in order.
-fn received(received: &Received, want: usize, known: &[(&str, &[u8])]) -> Vec<String> {
-    for _ in 0..200 {
-        if received.lock().unwrap().len() >= want {
-            break;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(50));
-    }
-    // Long enough for one more to show up, if one would.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2280 replaces it"
-    )]
-    thread::sleep(Duration::from_millis(500));
-    let mut all: Vec<String> = (received.lock().unwrap().iter())
+/// What `stream` brings until it ends, or is silent for 30 seconds.
+fn read_to_end(mut stream: TcpStream) -> Vec<u8> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let _ = stream.read_to_end(&mut bytes);
+    bytes
+}
+
+/// What each connection brought, by the label of each of `known`, in order.
+fn labels(brought: &[Vec<u8>], known: &[(&str, &[u8])]) -> Vec<String> {
+    let mut labels: Vec<String> = (brought.iter())
         .map(|bytes| match known.iter().find(|(_, sent)| sent == bytes) {
             Some((label, _)) => label.to_string(),
             None => bytes.escape_ascii().to_string(),
         })
         .collect();
-    all.sort();
-    all
+    labels.sort();
+    labels
 }
 
 /// The TLS client hello that rustls' client sends to `server`.
@@ -479,8 +524,6 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
         ),
     );
     assert_eq!(lines, ["greeting"]);
-    let known: [(&str, &[u8]); 1] = [("ehlo", b"EHLO x\r\n")];
-    assert_eq!(received(&greeted, 1, &known), ["ehlo"]);
     let script = [
         send(host, port, &[&other]),
         send(host, port, &[DISAGREES]),
@@ -492,11 +535,16 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
         send(host, port, &[AGREES]),
     ];
     scratch.try_network(&name, &side_by_side(&script));
+    // The proxy passes on what the guest sent before the run stops.
+    greeted.settled(1);
+    seen.settled(3);
+    scratch.stop(&name, run);
+    let known: [(&str, &[u8]); 1] = [("ehlo", b"EHLO x\r\n")];
+    assert_eq!(labels(&greeted.all(), &known), ["ehlo"]);
     // The hello for another name, and the request for one, never reached
     // the listener. The second request on a connection didn't either.
     let known: [(&str, &[u8]); 2] = [("agrees", AGREES), ("hello", &mine)];
-    assert_eq!(received(&seen, 3, &known), ["agrees", "agrees", "hello"]);
-    scratch.stop(&name, run);
+    assert_eq!(labels(&seen.all(), &known), ["agrees", "agrees", "hello"]);
 }
 
 // spec(NETWORK): A connection that no name rule decides skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
@@ -516,9 +564,10 @@ fn a_connection_no_name_rule_decides_skips_the_name_check() {
         send(&address.to_string(), port, &[DISAGREES]),
     ];
     scratch.try_network(&name, &side_by_side(&script));
-    let known: [(&str, &[u8]); 2] = [("disagrees", DISAGREES), ("hello", &other)];
-    assert_eq!(received(&seen, 2, &known), ["disagrees", "hello"]);
+    seen.settled(2);
     scratch.stop(&name, run);
+    let known: [(&str, &[u8]); 2] = [("disagrees", DISAGREES), ("hello", &other)];
+    assert_eq!(labels(&seen.all(), &known), ["disagrees", "hello"]);
 }
 
 /// The processes `pid` started, and theirs, as `/proc` lists them.
@@ -539,14 +588,14 @@ fn descendants(pid: u32) -> Vec<u32> {
     found
 }
 
-/// Whether a process under `root` that started as the network process
-/// still runs.
-fn network_process_runs(root: u32) -> bool {
-    descendants(root).into_iter().any(|pid| {
-        let started = fs::read(format!("/proc/{pid}/cmdline"))
-            .is_ok_and(|cmdline| cmdline.starts_with(b"ap-network\0"));
-        started && running(pid)
-    })
+/// The processes under `root` that started as the network process.
+fn network_processes(root: u32) -> Vec<u32> {
+    (descendants(root).into_iter())
+        .filter(|pid| {
+            fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|cmdline| cmdline.starts_with(b"ap-network\0"))
+        })
+        .collect()
 }
 
 #[test]
@@ -570,7 +619,11 @@ fn a_network_that_reaches_nothing_still_answers_the_guest() {
     // getent's status for a name that doesn't exist, which the resolver
     // said at once, and not the timeout's.
     assert_eq!(lines, ["lookup 2", "tcp failed"]);
-    assert!(network_process_runs(run.0.id()), "the network process died");
+    let network = network_processes(run.0.id());
+    assert!(
+        network.iter().any(|pid| running(*pid)),
+        "the network process died"
+    );
     scratch.stop(&name, run);
 }
 
@@ -737,7 +790,7 @@ fn a_run_that_ends_lists_the_hosts_it_blocked() {
         assert_eq!(stdout, "", "{stdout}");
         assert_eq!(unchanged(agent), before, "the run of {agent} changed it");
     }
-    assert_eq!(settled(&seen, 2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
 
     // A run that blocks nothing lists nothing.
     let quiet = format!("tcp allowed host.ap.internal {port}\n");
@@ -765,7 +818,7 @@ fn ap_logs_shows_the_run_s_network_decisions() {
     );
     let (lines, _, _, name) = run_to_end(&scratch, "logged", &script);
     assert_eq!(lines, ["allowed host:ping", "denied failed"]);
-    assert_eq!(settled(&seen, 2), ["tcp ping", "closed"]);
+    assert_eq!(seen.all(), ["tcp ping", "closed"]);
     let logs = scratch.ap(&["logs", &name]);
     assert_eq!(logs.status.code(), Some(0), "{logs:?}");
     let stdout = String::from_utf8(logs.stdout).unwrap();
@@ -813,40 +866,32 @@ fn https_listener(listener: TcpListener) -> (String, Seen) {
     use rustls::{ServerConnection, StreamOwned};
 
     let (config, authority) = upstream::tls_config("host.ap.internal");
-    let seen = Seen::default();
-    let noted = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let (config, noted) = (Arc::clone(&config), Arc::clone(&noted));
-            thread::spawn(move || {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(30)))
-                    .unwrap();
-                let server = ServerConnection::new(config).unwrap();
-                let mut stream = BufReader::new(StreamOwned::new(server, stream));
-                loop {
-                    let mut line = String::new();
-                    if stream.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let mut noting = line.split(' ').nth(1).unwrap_or_default().to_owned();
-                    let mut header = String::new();
-                    while stream.read_line(&mut header).unwrap_or(0) > 0 && header != "\r\n" {
-                        let authorization = (header.split_once(':'))
-                            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"));
-                        if let Some((_, value)) = authorization {
-                            noting = format!("{noting} {}", value.trim());
-                        }
-                        header.clear();
-                    }
-                    noted.lock().unwrap().push(noting);
-                    let answer = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-                    if stream.get_mut().write_all(answer).is_err() {
-                        return;
-                    }
+    let seen = Seen::listen(listener, move |stream, note| {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let server = ServerConnection::new(Arc::clone(&config)).unwrap();
+        let mut stream = BufReader::new(StreamOwned::new(server, stream));
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            let mut noting = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            let mut header = String::new();
+            while stream.read_line(&mut header).unwrap_or(0) > 0 && header != "\r\n" {
+                let authorization = (header.split_once(':'))
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+                if let Some((_, value)) = authorization {
+                    noting = format!("{noting} {}", value.trim());
                 }
-            });
+                header.clear();
+            }
+            note(noting);
+            let answer = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            if stream.get_mut().write_all(answer).is_err() {
+                return;
+            }
         }
     });
     (authority, seen)
@@ -878,7 +923,7 @@ fn a_url_rule_decides_each_https_request_to_your_host() {
     // it.
     let (lines, _, _, _) = run_to_end(&scratch, "url", &script);
     assert!(lines[0].contains("unable to access"), "{lines:?}");
-    assert_eq!(settled(&seen, 1), Vec::<String>::new());
+    assert_eq!(seen.all(), Vec::<String>::new());
 
     scratch.trust(&pem);
     let (lines, _, errors, name) = run_to_end(&scratch, "url", &script);
@@ -896,7 +941,7 @@ fn a_url_rule_decides_each_https_request_to_your_host() {
     );
     assert_eq!(lines[2], "not-http failed", "{lines:?}");
     assert_eq!(
-        settled(&seen, 1),
+        seen.all(),
         ["/allowed/repo/info/refs?service=git-upload-pack"]
     );
     let logs = scratch.ap(&["logs", &name]);
@@ -954,12 +999,7 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
 
     // Neither the network process's arguments nor its environment hold the
     // value, which reached it another way.
-    let network: Vec<u32> = (descendants(run.0.id()).into_iter())
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| cmdline.starts_with(b"ap-network\0"))
-        })
-        .collect();
+    let network = network_processes(run.0.id());
     assert_eq!(network.len(), 1, "{network:?}");
     for file in ["cmdline", "environ"] {
         let bytes = fs::read(format!("/proc/{}/{file}", network[0])).unwrap();
@@ -985,7 +1025,7 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
     assert_eq!(lines[0], "held 32", "{lines:?}");
     scratch.stop(&name, run);
     assert_eq!(
-        settled(&seen, 1),
+        seen.all(),
         [format!(
             "/repo/info/refs?service=git-upload-pack Bearer {SECRET_VALUE}"
         )]
@@ -1142,17 +1182,17 @@ fn inside(scratch: &Scratch) {
     let lines = scratch.try_network(&name, &format!("tcp svc svc.test {PORT}\n"));
     assert_eq!(lines, ["svc second:ping"]);
 
-    assert_eq!(settled(&first, 2), ["tcp ping", "closed"]);
-    assert_eq!(settled(&second, 2), ["tcp ping", "closed"]);
-    assert_eq!(settled(&first_udp, 1), ["udp ping"]);
-    let mut public = settled(&public, 4);
+    assert_eq!(first.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(second.settled(2), ["tcp ping", "closed"]);
+    assert_eq!(first_udp.settled(1), ["udp ping"]);
+    let mut public = public.settled(4);
     public.sort();
     assert_eq!(public, ["closed", "closed", "tcp ping", "tcp ping"]);
+    scratch.stop(&name, run);
     for seen in [&denied, &looped, &resolver, &own] {
-        let seen = seen.lock().unwrap();
+        let seen = seen.all();
         assert!(seen.is_empty(), "a refused destination saw {seen:?}");
     }
-    scratch.stop(&name, run);
     let logs = scratch.ap(&["logs", &name]);
     let stderr = String::from_utf8_lossy(&logs.stderr);
     for refused in [

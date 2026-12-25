@@ -13,10 +13,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
-
-const FLUSH: Duration = Duration::from_secs(1);
 
 /// `nobody`, which can make the namespaces only if the kernel lets anyone.
 const NOBODY: u32 = 65534;
@@ -122,13 +118,8 @@ fn main() {
         .open("/dev/kmsg")
         .and_then(|mut log| log.write_all(report.as_bytes()))
         .expect("the init should log");
-    // The kernel's log is polled out to the serial port by a worker of its
-    // own, which power off can cut short.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2280 replaces it"
-    )]
-    thread::sleep(FLUSH);
+    // The kernel prints what is left of its log to the serial port before it
+    // powers off, so there is nothing to wait for here.
     system.power_off().expect("the init should power off");
 }
 

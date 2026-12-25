@@ -6,11 +6,8 @@ use guest::{MOUNTS, Mount, System};
 use std::ffi::c_ulong;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::thread;
-use std::time::Duration;
 
 const MS_RDONLY: c_ulong = 1;
-const FLUSH: Duration = Duration::from_secs(1);
 const LAYER: Mount = Mount {
     source: c"/dev/vda",
     target: c"/layer",
@@ -59,12 +56,7 @@ fn main() {
         .open("/dev/kmsg")
         .and_then(|mut log| log.write_all(line.as_bytes()))
         .expect("the init should log");
-    // The kernel's log is polled out to the serial port by a worker of its
-    // own, which power off can cut short.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "waits for a set time, until #2280 replaces it"
-    )]
-    thread::sleep(FLUSH);
+    // The kernel prints what is left of its log to the serial port before it
+    // powers off, so there is nothing to wait for here.
     system.power_off().expect("the init should power off");
 }

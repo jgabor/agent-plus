@@ -36,8 +36,9 @@
 //! - `/after` holds raw bytes to send next.
 //! - `/scan`, if present, sends everything the guest can see of its world, so
 //!   that the host can search it. The guest never learns what is searched for.
-//! - `/stop-early`, if present, powers off without waiting for the host, for
-//!   a frame the host is still waiting to see the end of.
+//! - `/stop-early`, if present, powers off once the host has taken what was
+//!   sent, without waiting for it to hang up, for a frame the host is still
+//!   waiting to see the end of.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -51,6 +52,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
@@ -58,7 +60,6 @@ use std::time::Duration;
 use t1::devices::{Devices, draw, draw_with_hints};
 
 const O_NONBLOCK: i32 = 0o4000;
-const FLUSH: Duration = Duration::from_secs(1);
 /// What the walk of the root skips, because `/proc` is read on purpose and
 /// the rest is the kernel's own.
 const NOT_WALKED: [&str; 3] = ["/proc", "/sys", "/dev"];
@@ -104,12 +105,7 @@ impl Channel for Probe {
             let _ = send_scan(&mut host);
         }
         if Path::new("/stop-early").exists() {
-            // The kernel sends what was written from a worker of its own.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "waits for a set time, until #2280 replaces it"
-            )]
-            thread::sleep(FLUSH);
+            wait_until_taken(&host);
         } else {
             drain(&mut host);
         }
@@ -235,6 +231,27 @@ fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Resul
 fn drain(host: &mut File) {
     let mut buffer = [0; 4096];
     while matches!(host.read(&mut buffer), Ok(len) if len > 0) {}
+}
+
+/// Waits until the host's device has taken every byte written to `host`. The
+/// kernel sends them from a worker of its own, which a power-off can cut
+/// short, and counts them until the device has.
+fn wait_until_taken(host: &File) {
+    loop {
+        let mut unsent: libc::c_int = 0;
+        // SAFETY: the request, which sockets call `SIOCOUTQ`, writes one
+        // `int` through this pointer, which is valid for the call.
+        let asked = unsafe { libc::ioctl(host.as_raw_fd(), libc::TIOCOUTQ as _, &raw mut unsent) };
+        assert_eq!(asked, 0, "{}", io::Error::last_os_error());
+        if unsent == 0 {
+            return;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn send_scan(host: &mut File) -> io::Result<()> {

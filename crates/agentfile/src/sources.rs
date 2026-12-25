@@ -1,7 +1,8 @@
 //! Checks the arguments of `ADD`, `REPO`, `PLUGIN`, `SKILL`, and `MCP`, and
 //! reads them and their sources into typed [`Sources`]. Nothing is fetched.
 
-use crate::{Error, Instruction};
+use crate::network::escaped;
+use crate::{Error, Instruction, unescape};
 use std::collections::HashMap;
 
 /// A source, in one of the forms in SPEC.md's Sources section.
@@ -547,21 +548,11 @@ fn decode(text: &str, part: &str) -> Result<String, String> {
 /// decoded to the byte they name. `None` when a `%` starts no such escape,
 /// or the bytes aren't UTF-8.
 pub fn percent_decoded(part: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    while let [first, after @ ..] = rest {
-        if *first == b'%' {
-            let hex = after
-                .get(..2)
-                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
-            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
-            rest = &after[2..];
-        } else {
-            bytes.push(*first);
-            rest = after;
-        }
+    let mut after = part.split('%').skip(1);
+    if !after.all(|rest| escaped(rest).is_some()) {
+        return None;
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(unescape(part)).ok()
 }
 
 fn not_github(text: &str) -> String {

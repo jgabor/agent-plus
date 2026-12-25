@@ -147,29 +147,14 @@ fn a_typed_rule_wins_a_tie_against_an_agentfile_rule() {
             "{lines:?} {typed}"
         );
     }
-    // A `-` rule matches each way to escape its path, so a typed `+` rule
-    // ties with it however either one writes the path.
+    // One that escapes the path another way is no tie, so each rule decides
+    // the requests that write the path as it does.
     for (agentfile, typed) in [("/@private", "/%40private"), ("/%40private", "/@private")] {
-        let lines = format!("NETWORK -\nNETWORK -https://example.com{agentfile}\n");
-        let typed_rule = format!("+https://example.com{typed}");
-        assert_eq!(
-            request_sign(&lines, &[&typed_rule], &format!("{typed}/x")),
-            Sign::Allow,
-            "{lines:?} {typed}"
-        );
-    }
-    // Two `+` rules that write a path differently match different requests,
-    // so the typed one takes nothing away.
-    for target in ["/@public/x", "/%40public/x"] {
-        assert_eq!(
-            request_sign(
-                "NETWORK -\nNETWORK +https://example.com/@public\n",
-                &["+https://example.com/%40public"],
-                target
-            ),
-            Sign::Allow,
-            "{target}"
-        );
+        let lines = format!("NETWORK +example.com\nNETWORK -https://example.com{agentfile}\n");
+        let rule = format!("+https://example.com{typed}");
+        let sign = |path| request_sign(&lines, &[&rule], &format!("{path}/x"));
+        assert_eq!(sign(typed), Sign::Allow, "{lines:?} {rule}");
+        assert_eq!(sign(agentfile), Sign::Deny, "{lines:?} {rule}");
     }
     // A URL rule with its port written is more specific, so no tie.
     assert_eq!(
@@ -189,6 +174,19 @@ fn a_typed_rule_wins_a_tie_against_an_agentfile_rule() {
         ),
         Sign::Deny
     );
+}
+
+// spec(NETWORK): An Agentfile rule that loses a tie this way decides nothing in that run.
+#[test]
+fn an_agentfile_rule_that_loses_a_tie_decides_nothing() {
+    let lines = "NETWORK +example.com\nNETWORK -https://example.com/@private\n";
+    let typed = ["+https://example.com/@private"];
+    // The typed rule doesn't match the escaped path, but the rule it replaces
+    // would.
+    for target in ["/@private/x", "/%40private/x"] {
+        assert_eq!(request_sign(lines, &[], target), Sign::Deny, "{target}");
+        assert_eq!(request_sign(lines, &typed, target), Sign::Allow, "{target}");
+    }
 }
 
 // spec(NETWORK): The checks that `ap build` runs on `NETWORK` and `SECRET` rules run again on the merged rules, and a failure fails the run.

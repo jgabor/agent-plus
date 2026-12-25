@@ -407,7 +407,7 @@ fn request_paths_are_normalized_before_matching() {
     assert_eq!((decision.sign, decision.by), (DENY, By::Default));
 }
 
-// spec(NETWORK): A `-` URL rule also matches when the paths are the same once every escape is decoded, because many servers decode them all.
+// spec(NETWORK): A `-` URL rule compares the paths with every escape decoded, because many servers decode them all.
 // spec(NETWORK): So `-https://example.com/@private` denies `/%40private/x`.
 #[test]
 fn an_escape_never_slips_past_a_deny_rule() {
@@ -454,20 +454,44 @@ fn an_escape_never_widens_an_allow_rule() {
     }
 }
 
-// spec(NETWORK): An escape counts as one byte of a path's length, so a `+` URL rule can't beat a `-` URL rule by escaping the same path.
+// spec(NETWORK): An escape counts as one byte of a path's length, so escaping a path never makes a rule longer.
 #[test]
-fn an_escape_never_makes_a_rule_more_specific() {
-    let deny = "-https://example.com/@private";
-    let rules = format!("NETWORK {deny}\nNETWORK +https://example.com/%40private\n");
-    for target in ["/%40private/x", "/@private/x"] {
+fn an_escape_never_makes_a_rule_longer() {
+    // Each second rule is the longer one, though the first has as many
+    // characters or more.
+    for (short, long, target) in [
+        (
+            "+https://example.com/%40a",
+            "-https://example.com/@a/",
+            "/%40a/x",
+        ),
+        (
+            "-https://example.com/%40a",
+            "+https://example.com/@a/",
+            "/@a/x",
+        ),
+    ] {
+        let rules = format!("NETWORK {short}\nNETWORK {long}\n");
         let url = format!("https://example.com{target}");
-        decides(&rules, request(&url), DENY, deny);
+        let sign = if long.starts_with('+') { ALLOW } else { DENY };
+        decides(&rules, request(&url), sign, long);
     }
-    // A path that is longer once decoded still wins.
-    let allow = "+https://example.com/@private/ok";
-    let rules = format!("NETWORK -https://example.com/%40private\nNETWORK {allow}\n");
-    let url = "https://example.com/@private/ok/x";
-    decides(&rules, request(url), ALLOW, allow);
+}
+
+// spec(NETWORK): When a `-` and a `+` URL rule escape the same path in different ways, the `+` rule wins for a request that writes the path as it does.
+#[test]
+fn an_allow_rule_wins_for_the_escapes_it_names() {
+    for (denied, allowed) in [("/@a", "/%40a"), ("/%40a", "/@a")] {
+        // A port makes neither rule win over how the path is written.
+        for port in ["", ":443"] {
+            let deny = format!("-https://example.com{port}{denied}");
+            let allow = format!("+https://example.com{allowed}");
+            let rules = format!("NETWORK +example.com\nNETWORK {deny}\nNETWORK {allow}\n");
+            let url = |path: &str| format!("https://example.com{path}/x");
+            decides(&rules, request(&url(allowed)), ALLOW, &allow);
+            decides(&rules, request(&url(denied)), DENY, &deny);
+        }
+    }
 }
 
 // spec(NETWORK): | Encoded slashes (`%2F`) | Denied | Refused |

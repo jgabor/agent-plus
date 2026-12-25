@@ -4399,6 +4399,9 @@ writing a new copy and moving it over the old one, and writes others in place.
 - Under Claude Code and Codex, the latest session for `ap run --resume` is the
   one whose session file changed last, because each harness appends to that
   file as the session goes on.
+- Under Claude Code and Codex, when the working directory goes through a
+  symlink in a share, `ap run --resume` looks for a session in the directory
+  that the symlink leads to when the run starts.
 
 ### Agents calling agents across harnesses
 

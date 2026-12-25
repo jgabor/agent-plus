@@ -191,7 +191,7 @@ pub fn followed(
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("watched")).unwrap();
-    fs::create_dir(dir.join("thread-writer-locks")).unwrap();
+    fs::create_dir(dir.join(guest::codex_trace::LOCKS)).unwrap();
     let (running, received) = follow(&dir.join("watched"), format);
     (dir, running, received)
 }

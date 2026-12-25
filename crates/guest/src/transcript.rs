@@ -184,8 +184,8 @@ struct Starts {
     home: fs::File,
     /// The number of the watch on the directory of the locks.
     locks: i32,
-    /// The number of the last watch on `home`, which ends once it told of a
-    /// change.
+    /// The number of the watch on `home`, until it told of a change, which
+    /// ends it.
     woken: Option<i32>,
     /// The ID of each session, and whether its file is found.
     found: BTreeMap<Vec<u8>, bool>,
@@ -193,13 +193,13 @@ struct Starts {
 
 impl Starts {
     /// Watches where the Codex that keeps its sessions in `sessions` makes its
-    /// locks.
+    /// locks, also through a symlink, as Codex goes there.
     fn new(sessions: &Path, watch: &Watch) -> io::Result<Starts> {
         let home = sessions.parent().unwrap_or(sessions);
         let locks = home.join(codex_trace::LOCKS);
         make(&locks)?;
         Ok(Starts {
-            home: fs::File::open(home)?,
+            home: fs::File::open(home.join("."))?,
             locks: watch.add(&locks, MADE)?,
             woken: None,
             found: BTreeMap::new(),
@@ -432,10 +432,10 @@ impl Follower {
         }
         // The lock of a session comes before its file, so this knows whose
         // each file is that the changes lead to.
-        let mut told = false;
+        let mut told = lost;
         if let Some(starts) = &mut self.starts {
             for (number, name) in &names {
-                told |= starts.woken == Some(*number);
+                told |= starts.woken.take_if(|woken| woken == number).is_some();
                 if *number == starts.locks
                     && let Some(id) = codex_trace::locked(name)
                 {
@@ -709,7 +709,7 @@ mod tests {
             let home = Sessions::new(name);
             let sessions = Sessions(home.0.join("sessions"));
             fs::create_dir(&sessions.0).unwrap();
-            fs::create_dir(home.0.join("thread-writer-locks")).unwrap();
+            fs::create_dir(home.0.join(codex_trace::LOCKS)).unwrap();
             (sessions, home)
         }
 
@@ -968,19 +968,15 @@ mod tests {
     const OTHER: &str =
         "rollout-2026-12-22T11-42-47-01a29d8f-a657-7a42-bf1e-b1ed5ff646c6.acp.jsonl";
 
-    /// Starts a run of Codex's, whose `sessions` another run shares. Once this
-    /// run is there, the other one makes the day's directory, and has a
-    /// session in it. The kernel tells of nothing that another machine does on
-    /// a share, so what it told of that is dropped.
-    fn shared_with_another_run(sessions: &Sessions) -> Follower {
-        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+    /// Has another run, which shares the `sessions` of the run that `follower`
+    /// is for, make the day's directory, with a session in it. The kernel
+    /// tells of nothing that another machine does on a share, so what it told
+    /// of that is dropped.
+    fn another_run_starts(sessions: &Sessions, follower: &mut Follower) {
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
-        sessions.add(
-            &format!("2026/12/22/{OTHER}"),
-            format!("{PROMPT}\n{SAID}\n"),
-        );
+        let session = format!("2026/12/22/{OTHER}");
+        sessions.add(&session, format!("{PROMPT}\n{SAID}\n"));
         follower.watch.changes().unwrap();
-        follower
     }
 
     // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
@@ -988,21 +984,30 @@ mod tests {
     // spec(ap trace under Codex): The other run's sessions aren't.
     #[test]
     fn a_session_in_a_directory_that_another_run_made_is_followed() {
-        // Codex writes its session file once it is prompted, which can be long
-        // after it made the lock.
-        for looked_before in [false, true] {
+        // Codex writes a session's file once it is prompted, which can be long
+        // after it made the lock. The other run makes the directory before the
+        // lock, or between the two. In the last case, the guest looks only
+        // once all of it is there.
+        for (before_lock, looks) in [(true, true), (false, true), (true, false)] {
+            let case = format!("before the lock: {before_lock}, looks: {looks}");
             let (sessions, home) = Sessions::of_codex("shared-day");
-            let mut follower = shared_with_another_run(&sessions);
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+            if before_lock {
+                another_run_starts(&sessions, &mut follower);
+            }
             home.add(LOCK, "");
-            if looked_before {
-                assert_eq!(sent(&mut follower), []);
+            if looks {
+                assert_eq!(sent(&mut follower), [], "{case}");
+            }
+            if !before_lock {
+                another_run_starts(&sessions, &mut follower);
             }
             let session = format!("2026/12/22/{ROLLOUT}");
             sessions.add(&session, format!("{PROMPT}\n"));
             home.add("state_5.sqlite-wal", "x");
-            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{looked_before}");
+            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
             sessions.add(&session, format!("{ANSWER}\n"));
-            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{looked_before}");
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{case}");
         }
     }
 
@@ -1040,19 +1045,32 @@ mod tests {
     #[test]
     fn what_codex_writes_beside_a_session_that_is_followed_wakes_nothing() {
         let (sessions, home) = Sessions::of_codex("idle");
-        let mut follower = shared_with_another_run(&sessions);
-        let mut told_of = |follower: &mut Follower| {
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        another_run_starts(&sessions, &mut follower);
+        // Whether the guest wakes for a write to a file beside the sessions.
+        let wakes = |follower: &mut Follower| {
             home.add("state_5.sqlite-wal", "x");
-            !follower.watch.changes().unwrap().names.is_empty()
+            let changes = follower.watch.changes().unwrap();
+            let woken = !changes.names.is_empty();
+            let send = |message| panic!("{message:?}");
+            assert!(
+                follower
+                    .read(changes, &mut Taker { send, said: false })
+                    .is_ok()
+            );
+            woken
         };
-        assert!(!told_of(&mut follower), "before a session starts");
+        assert!(!wakes(&mut follower), "before a session starts");
         home.add(LOCK, "");
-        sent(&mut follower);
-        assert!(told_of(&mut follower), "while its file isn't found");
-        assert!(!told_of(&mut follower), "before the guest looks again");
+        assert_eq!(sent(&mut follower), []);
+        for _ in 0..2 {
+            assert!(wakes(&mut follower), "while its file isn't found");
+        }
         sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
         assert_eq!(sent(&mut follower), [acp(PROMPT)]);
-        assert!(!told_of(&mut follower), "once it is");
+        // The watch from before ends with one more change.
+        wakes(&mut follower);
+        assert!(!wakes(&mut follower), "once it is found");
     }
 
     /// A Codex that is older than its locks keeps its sessions in a format
@@ -1060,7 +1078,8 @@ mod tests {
     #[test]
     fn a_session_that_codex_made_no_lock_for_is_left_out() {
         let (sessions, _home) = Sessions::of_codex("no-lock");
-        let follower = shared_with_another_run(&sessions);
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        another_run_starts(&sessions, &mut follower);
         let (ended, running) = io::pipe().unwrap();
         let (send, received) = channel();
         follower.follow(ended, move |message| send.send(message).is_ok());

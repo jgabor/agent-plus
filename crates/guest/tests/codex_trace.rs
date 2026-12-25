@@ -166,6 +166,7 @@ const ENDED: &str = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#
 #[cfg(target_os = "linux")]
 mod live {
     use super::*;
+    use guest::codex_trace::{LOCKS, session_id};
     use guest::protocol::{SessionFormat, ToHost};
     use std::fs;
     use std::io::Write;
@@ -184,10 +185,10 @@ mod live {
     /// Adds `lines` to `file`, as Codex does: it makes the session's lock and
     /// the day's directory first, if there is none, and writes each line whole.
     fn add(file: &Path, lines: &[&str]) {
-        let id =
-            &file.file_stem().unwrap().to_str().unwrap()["rollout-2026-12-22T11-42-46-".len()..];
+        let id = session_id(file.file_name().unwrap()).unwrap();
+        let id = str::from_utf8(id).unwrap();
         let home = file.ancestors().nth(5).unwrap();
-        fs::write(home.join(format!("thread-writer-locks/{id}.lock")), "").unwrap();
+        fs::write(home.join(format!("{LOCKS}/{id}.lock")), "").unwrap();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let mut file = (fs::File::options().append(true).create(true))
             .open(file)

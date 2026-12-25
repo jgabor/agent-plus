@@ -1155,35 +1155,38 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
     sys::unlinkat(directory, name, libc::AT_REMOVEDIR)
 }
 
-/// Removes what the tree of a share of kept state holds beneath `path` with
-/// no record, or after its `DELETE`: what a server that stopped between
-/// changing the tree and recording it left there. It leaves what `ours`
-/// refuses alone.
+/// Removes what the tree of a share of kept state holds with no record, or
+/// after its `DELETE`: what a server that stopped between changing the tree
+/// and recording it left there. It leaves what `ours` refuses alone. It holds
+/// one directory open at a time, because the agent decides how deep they go.
 fn prune(
     tree: BorrowedFd,
-    path: &[u8],
     entries: &BTreeMap<Vec<u8>, Entry>,
     ours: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
-    let dir = sys::open_beneath(tree, &c(path), libc::O_PATH | libc::O_DIRECTORY)?;
-    for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
-        let at = join(path, &name);
-        if !ours(&at) {
-            continue;
-        }
-        match entries.get(&at) {
+    let mut left = vec![Vec::new()];
+    while let Some(path) = left.pop() {
+        let dir = match sys::open_beneath(tree, &c(&path), libc::O_PATH | libc::O_DIRECTORY) {
+            Ok(dir) => dir,
             // A filesystem may not say what kind a name is.
-            Some(Entry::Dir { .. }) => match prune(tree, &at, entries, ours) {
-                Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {}
-                pruned => pruned?,
-            },
-            Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
-                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                    remove_tree(dir.as_fd(), &c(&name))?;
-                }
-                removed => removed?,
-            },
-            Some(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => continue,
+            Err(error) => return Err(error),
+        };
+        for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
+            let at = join(&path, &name);
+            if !ours(&at) {
+                continue;
+            }
+            match entries.get(&at) {
+                Some(Entry::Dir { .. }) => left.push(at),
+                Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
+                    Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
+                        remove_tree(dir.as_fd(), &c(&name))?;
+                    }
+                    removed => removed?,
+                },
+                Some(_) => {}
+            }
         }
     }
     Ok(())
@@ -1391,7 +1394,7 @@ impl Cow {
         let read = kept
             .read(records.as_fd(), tree.as_fd(), &ours)
             .and_then(|deleted| {
-                prune(tree.as_fd(), b"", &kept.entries, &ours)?;
+                prune(tree.as_fd(), &kept.entries, &ours)?;
                 make_whiteouts(tree.as_fd(), &kept.entries)?;
                 Ok(deleted)
             });

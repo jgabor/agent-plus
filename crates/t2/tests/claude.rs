@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acp::{AgentInfo, Answer, Content, Error, RunInfo, SessionUpdate, StopReason, ToolStatus};
 use agentfile::Mode;
@@ -30,9 +30,10 @@ use t1::remote::Remote;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    TracedTurn, UPSTREAM_LINES, extensions, listed, native_hook, next_run, padded_system, pin,
-    plugin, reaching, rendered, requests, run_with_upstream, start_proxy_upstream, start_upstream,
+    Interactive, LATE, LATER, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED,
+    NEVER, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
+    next_run, offered, padded_system, pin, plugin, reaching, rendered, requests, run_with_upstream,
+    start_proxy_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -832,30 +833,33 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
     assert!(!String::from_utf8_lossy(&held.stdout).contains(value));
 }
 
-/// Starts a session of Claude Code with `MODE ask`, whose model is the fake
-/// upstream's. Returns the upstream's directory, the upstream, the client, and
-/// the session's ID.
-#[cfg(target_os = "linux")]
-fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, String) {
+/// Builds a Claude Code agent with `AUTH key` and `lines`, whose model is the
+/// fake upstream's. Returns the upstream's directory, and the upstream.
+fn build_with_key(scratch: &Scratch, lines: &str) -> (PathBuf, t1::started::Started) {
     let upstream = scratch.root.join("upstream");
-    let (started_upstream, port) = start_upstream(&upstream);
+    let (started, port) = start_upstream(&upstream);
     let pin = pin("claude");
     scratch.build(
         "claude",
         &format!(
-            "AGENT claude:{}\nOS minimal\nMODE ask\nAUTH key\n\
-             ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
+            "AGENT claude:{}\nOS minimal\nAUTH key\n\
+             ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}{lines}",
             pin.version
         ),
         &pin.lock,
     );
+    (upstream, started)
+}
+
+/// Starts a session of the agent that [`build_with_key`] built. Returns the
+/// client, and the session's ID.
+#[cfg(target_os = "linux")]
+fn open_session(scratch: &Scratch, upstream: &Path) -> (Client, String) {
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
-    let mut command = scratch.command(&guest_binary::ap());
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("ANTHROPIC_API_KEY", FAKE_KEY);
+    let command = scratch.command(&guest_binary::ap());
+    let mut command = reaching(command, upstream);
+    command.env("ANTHROPIC_API_KEY", FAKE_KEY);
     let mut client = Client::start(command);
     let params = format!(
         r#"{{"cwd":{},"mcpServers":[],"_meta":{{"ap/agent":"claude"}}}}"#,
@@ -864,7 +868,99 @@ fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, S
     let id = client.request("session/new", &params);
     let started = client.answer(id).1;
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
-    (upstream, started_upstream, client, session)
+    (client, session)
+}
+
+/// Starts a session of Claude Code with `MODE ask`, whose model is the fake
+/// upstream's. Returns the upstream's directory, the upstream, the client, and
+/// the session's ID.
+#[cfg(target_os = "linux")]
+fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, String) {
+    let (upstream, started) = build_with_key(scratch, "MODE ask\n");
+    let (client, session) = open_session(scratch, &upstream);
+    (upstream, started, client, session)
+}
+
+/// Builds a Claude Code agent whose plugin has the servers `notes`, which
+/// starts [`LATE`], and `stuck`, which never does. No server is in the file
+/// that `--mcp-config` names. Returns what [`build_with_key`] does.
+fn build_late(scratch: &Scratch) -> (PathBuf, t1::started::Started) {
+    let line = plugin(scratch, "claude", "claude");
+    late_servers(
+        &scratch.root.join("claude/plugin"),
+        "${CLAUDE_PLUGIN_ROOT}/server.sh",
+        &[("notes", LATE), ("stuck", NEVER)],
+    );
+    build_with_key(scratch, line)
+}
+
+/// Runs the agent that [`build_with_key`] built without a terminal, on a
+/// prompt whose turn calls no tool.
+fn headless(scratch: &Scratch, upstream: &Path) {
+    let run = scratch.ap_command(&["run", "claude", "-p", "stop: end_turn"]);
+    let ran = (reaching(run, upstream).env("ANTHROPIC_API_KEY", FAKE_KEY))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+}
+
+/// Checks that the first prompt, which had its answer `waited` after a time
+/// before Claude Code started, saw the late server of [`build_late`], and not
+/// the one that held it for the whole limit.
+fn saw_late_server(upstream: &Path, waited: Duration) {
+    let tools = offered(upstream);
+    let has = |name: &str| tools.iter().any(|tool| tool == name);
+    assert!(has("mcp__plugin_tools_notes__note"), "{tools:?}");
+    assert!(!has("mcp__plugin_tools_stuck__note"), "{tools:?}");
+    assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Claude Code): When the file that `--mcp-config` names has no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+#[test]
+fn a_headless_claude_code_run_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("claude-mcp-late");
+    let (upstream, _started) = build_late(&scratch);
+    let started = Instant::now();
+    headless(&scratch, &upstream);
+    saw_late_server(&upstream, started.elapsed());
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Claude Code): When the file that `--mcp-config` names has no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_claude_code_session_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("claude-session-late");
+    let (upstream, _started) = build_late(&scratch);
+    let opened = Instant::now();
+    let (mut client, session) = open_session(&scratch, &upstream);
+    let (events, reason, answer) = client.turn(&session, "stop: end_turn");
+    assert_eq!(reason, "end_turn", "{events:?}\nanswer={answer:?}");
+    saw_late_server(&upstream, opened.elapsed());
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP under Claude Code): With a server in that file, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
+#[test]
+fn claude_code_waits_for_the_servers_that_mcp_registers() {
+    let scratch = Scratch::new("claude-registered-late");
+    let line = extensions(&scratch, "claude");
+    late_servers(
+        &scratch.root.join("claude/mcp"),
+        "/usr/local/lib/ap/mcp/1/server.sh",
+        &[("notes", LATER)],
+    );
+    let (upstream, _started) = build_with_key(&scratch, line);
+    headless(&scratch, &upstream);
+    let tools = offered(&upstream);
+    assert!(
+        tools.iter().any(|tool| tool == "mcp__notes__note"),
+        "{tools:?}"
+    );
 }
 
 // The fake model calls `Bash` in the first turn. The second turn's prompt

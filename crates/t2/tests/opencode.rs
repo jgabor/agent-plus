@@ -21,10 +21,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MAX_VMS, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds, extensions,
-    forget_requests, listed, next_run, padded_system, peak_kib, pin, plain_text, plugin,
-    proc_stat_in_group, prompt_end_turn, prompt_params, reaching, rendered, requests,
-    start_recording_session, start_upstream, wait_for_exit,
+    Interactive, LATE, MAX_VMS, NEVER, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds,
+    extensions, forget_requests, late, late_servers, listed, next_run, offered, padded_system,
+    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
+    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -3207,59 +3207,21 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
     client.hang_up();
 }
 
-/// The names of the tools in the one request to the fake model in `upstream`
-/// that offers any, which is a turn's, and not a session's title's.
-fn offered(upstream: &Path) -> Vec<String> {
-    let requests = requests(upstream);
-    let mut offers = requests.iter().filter_map(|request| {
-        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
-        let tools = body.get("tools")?.as_array()?;
-        (!tools.is_empty()).then(|| tools.iter().map(|tool| field(tool, "name")).collect())
-    });
-    let (Some(tools), None) = (offers.next(), offers.next()) else {
-        panic!("not one request with tools: {requests:?}");
-    };
-    tools
-}
-
-/// What a shell runs to start the server of [`extensions`] `delay` seconds
-/// late.
-fn late(delay: u32) -> String {
-    format!("sleep {delay}; exec /usr/local/lib/ap/mcp/1/server.sh")
-}
-
-/// How late a server starts that OpenCode 2.5.1's own wait, of 2 seconds from
-/// when it starts a server, misses. No order can be forced here, because
-/// nothing outside the guest sees OpenCode hold the prompt.
-const LATE: u32 = 5;
-
-/// How late a server starts that never does in a check.
-const NEVER: u32 = 100_000;
-
-/// Gives the lines of [`extensions`] a server for each name in `servers`, in
-/// place of theirs, which starts as many seconds late.
-fn late_servers(scratch: &Scratch, servers: &[(&str, u32)]) {
-    let servers = servers.iter().map(|&(name, delay)| {
-        format!(
-            r#""{name}":{{"command":"/bin/sh","args":["-c","{}"]}}"#,
-            late(delay)
-        )
-    });
-    let servers = Vec::from_iter(servers).join(",");
-    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
-    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), manifest).unwrap();
-}
-
 /// Builds the agent `opencode`, with `lines`, and the servers `notes`, which
 /// starts [`LATE`], and `stuck`, which never does. Puts in `project` an
 /// `opencode.json` whose server `project` starts as late as `notes`.
 fn build_late(scratch: &Scratch, port: u16, project: &Path, lines: &str) {
     let installed = extensions(scratch, "opencode");
-    late_servers(scratch, &[("notes", LATE), ("stuck", NEVER)]);
+    let server = "/usr/local/lib/ap/mcp/1/server.sh";
+    late_servers(
+        &scratch.root.join("opencode/mcp"),
+        server,
+        &[("notes", LATE), ("stuck", NEVER)],
+    );
     fs::create_dir_all(project).unwrap();
     let own = format!(
         r#"{{"mcp":{{"servers":{{"project":{{"type":"local","command":["/bin/sh","-c","{}"],"codemode":false}}}}}}}}"#,
-        late(LATE)
+        late(server, LATE)
     );
     fs::write(project.join("opencode.json"), own).unwrap();
     build_with_provider(

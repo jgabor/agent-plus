@@ -147,12 +147,14 @@ harness's API key, or for OpenCode, its provider's, is a placeholder in the
 same way. With `AUTH token`, the agent reads the real token.
 
 The adapter sets more variables for its harness, such as Claude Code's
-`CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`. For
-OpenCode, it sets `OPENCODE_DISABLE_AUTOUPDATE`, and
+`CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`. In a
+headless run or a session with no server from `MCP`, it also sets
+`CLAUDE_CODE_MCP_STARTUP_WAIT_MS` (see [`MCP`](agentfile/mcp.md)), unless an
+`ENV` line does. For OpenCode, it sets `OPENCODE_DISABLE_AUTOUPDATE`, and
 `OPENCODE_DISABLE_FREE_MODELS` with a `MODEL` of any provider but `opencode`
 and `opencode-go`.
-An `ENV`, `SECRET`, or `SEAL` line can't set a variable that `ap` or the
-adapter sets. The
+An `ENV`, `SECRET`, or `SEAL` line can't set any other variable that `ap` or
+the adapter sets. The
 [Agentfile reference](agentfile/_index.md) entries for `ENV`, `SECRET`,
 `SEAL`, and `AUTH` have the rules in full.
 

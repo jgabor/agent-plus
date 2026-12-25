@@ -530,6 +530,40 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
     "PLUGIN ./plugin\n"
 }
 
+/// How many seconds late a server starts that the harness's own wait misses:
+/// 1 second for Codex 0.171.0, and 2 for Claude Code 2.1.323 and OpenCode
+/// 2.5.1. No order can be forced here, because nothing outside the guest sees
+/// what holds the prompt.
+pub const LATE: u32 = 5;
+
+/// How many seconds late a server starts that only a wait of more than
+/// [`guest::session::SERVERS_WITHIN`] sees.
+pub const LATER: u32 = 17;
+
+/// How many seconds late a server starts that never does in a check.
+pub const NEVER: u32 = 100_000;
+
+/// What a shell runs to start the server at `path` in the guest `delay`
+/// seconds late.
+pub fn late(path: &str, delay: u32) -> String {
+    format!("sleep {delay}; exec {path}")
+}
+
+/// Has the `.mcp.json` in `directory` declare a server for each name in
+/// `servers`, in place of its own. Each is the one at `path` in the guest, and
+/// starts as many seconds late.
+pub fn late_servers(directory: &Path, path: &str, servers: &[(&str, u32)]) {
+    let servers = servers.iter().map(|&(name, delay)| {
+        format!(
+            r#""{name}":{{"command":"/bin/sh","args":["-c","{}"]}}"#,
+            late(path, delay)
+        )
+    });
+    let servers = Vec::from_iter(servers).join(",");
+    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
+    fs::write(directory.join(".mcp.json"), manifest).unwrap();
+}
+
 /// Puts beside the Agentfile of the agent `name` an Antigravity plugin,
 /// `native`, at `./native`, with a `SessionStart` hook whose command names its
 /// script and its data directory as Antigravity's hooks guide does, and has
@@ -779,6 +813,22 @@ pub fn forget_requests(upstream: &Path) {
     for request in fs::read_dir(upstream.join("requests")).unwrap() {
         fs::remove_file(request.unwrap().path()).unwrap();
     }
+}
+
+/// The names of the tools in the one request to the fake model in `upstream`
+/// that offers any, which is a turn's, and not a session's title's.
+pub fn offered(upstream: &Path) -> Vec<String> {
+    let requests = requests(upstream);
+    let mut offers = requests.iter().filter_map(|request| {
+        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
+        let tools = body.get("tools")?.as_array()?;
+        let names = tools.iter().filter_map(|tool| at(tool, &["name"]));
+        (!tools.is_empty()).then(|| names.collect())
+    });
+    let (Some(tools), None) = (offers.next(), offers.next()) else {
+        panic!("not one request with tools: {requests:?}");
+    };
+    tools
 }
 
 /// Strips ANSI escape sequences from `screen`, replacing control sequences

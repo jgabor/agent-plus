@@ -142,6 +142,18 @@ pub fn fifo(path: &Path) {
     assert!(made.success(), "{}", path.display());
 }
 
+/// Opens both ends of a FIFO, without waiting for another side. While the file
+/// it returns is open, neither side waits for the other to come, and a byte
+/// that one writes stays until the other reads it.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn keep_open(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
+}
+
 /// Opens a FIFO, which waits for the other side to open it too, so neither
 /// side needs a sleep. A writer writes a newline, which a shell's `read`
 /// also takes, and a reader reads that one byte. It doesn't wait for the
@@ -451,7 +463,11 @@ pub fn lockfile(root: &Path) {
 
 /// The start of a crate from `crates`, with a `meet` for its tests. It meets
 /// the test at the FIFO `name` in the workspace, as `meet` above does, but
-/// fails after a minute, so that a run the test gave up on still ends.
+/// fails if the other side doesn't open it within a minute, so that a run the
+/// test gave up on still ends. Once the other side has, a reader waits for its
+/// byte without a limit, and fails when that side closes the FIFO instead.
+/// Only macOS can lose that end, as `meet` above says, and leave a run that
+/// the test gave up on.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub const MEET: &str = r#"#![cfg(test)]
 
@@ -461,18 +477,16 @@ fn meet(name: &str, write: bool) {
         .join(name);
     let (met, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if write {
-            std::fs::write(&path, "\n").unwrap();
-        } else {
-            use std::io::Read;
-            let mut byte = [0];
-            let mut file = std::fs::File::open(&path).unwrap();
-            file.read_exact(&mut byte).unwrap();
-        }
-        let _ = met.send(());
+        let mut options = std::fs::OpenOptions::new();
+        let _ = met.send(options.read(!write).write(write).open(&path).unwrap());
     });
     let limit = std::time::Duration::from_secs(60);
-    assert!(done.recv_timeout(limit).is_ok(), "nothing came");
+    let mut file = done.recv_timeout(limit).expect("nothing came");
+    if write {
+        std::io::Write::write_all(&mut file, b"\n").unwrap();
+    } else {
+        std::io::Read::read_exact(&mut file, &mut [0]).unwrap();
+    }
 }
 "#;
 

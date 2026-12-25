@@ -1076,8 +1076,8 @@ pub fn accessible_chromium(root: &Path) -> io::Result<()> {
 /// `offered`, which launches each program as `context` says, as a command
 /// beside the harness.
 fn serve_mcp(offered: mcp::Offered, context: Arc<Context>) -> Result<(), String> {
-    mcp::start(offered, move |tool| {
-        mcp::carry_out(tool, &|command| launch(command, &context))
+    mcp::start(offered, move |tool, client| {
+        mcp::carry_out(tool, client, &|command| launch(command, &context))
     })
     .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }

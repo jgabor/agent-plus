@@ -266,7 +266,7 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
     scratch.build("boss", &agentfile("POLICY +helper\n"));
     scratch.build(
         "helper",
-        &agentfile("POLICY +boss\nPOLICY +helper\nPOLICY +deep\n"),
+        &agentfile("POLICY +boss\nPOLICY +helper\nPOLICY +deep\nENV FAKE_HARNESS_WAIT 300\n"),
     );
     scratch.build("deep", &agentfile("POLICY +helper\nPOLICY +last\n"));
     scratch.build("last", &agentfile("POLICY +extra\n"));
@@ -324,6 +324,9 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
         let busy = await_another_run(&scratch, "helper", std::slice::from_ref(&helper));
         let why = await_known(&scratch, &boss, &busy);
         assert_eq!(why, format!("the turn of run {busy} goes on"));
+        give_up_on_waits(&scratch, &boss, &busy);
+        // They were given up on, and didn't end with the turn.
+        assert_eq!(await_known(&scratch, &boss, &busy), why);
         let touched = scratch.ap(&["exec", &busy, "touch", "/tmp/go"]);
         assert_eq!(touched.status.code(), Some(0), "{touched:?}");
         (busy, waiting.join().unwrap())
@@ -367,6 +370,42 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
 
     client.hang_up();
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
+/// Calls `wait_agent` from inside the run `from`, for the turn of the run
+/// `run`, which goes on, on more connections than the server holds at once,
+/// a half of them at a time, and closes each half once all of it is open.
+/// Then it waits until the server answers another call, which it does only
+/// if the calls given up on hold none of its connections.
+fn give_up_on_waits(scratch: &Scratch, from: &str, run: &str) {
+    const SCRIPT: &str = r#"
+answers() {
+  [[ "$(exec 3<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&3 && head -n 1 <&3)" == *" 200 "* ]]
+}
+for _ in 1 2; do
+  open=()
+  for _ in {1..12}; do
+    exec {fd}<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&"$fd" && open+=("$fd")
+  done
+  until answers "$2"; do :; done
+  for fd in "${open[@]}"; do exec {fd}>&-; done
+done
+until answers "$2"; do :; done
+echo answered
+"#;
+    let wait = format!(
+        concat!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"wait_agent","#,
+            r#""arguments":{},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+        ),
+        naming(run, None)
+    );
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let (wait, list) = (server::post("", &wait), server::post("", list));
+    let tried = scratch.ap(&["exec", from, "bash", "-c", SCRIPT, "bash", &wait, &list]);
+    let stdout = String::from_utf8_lossy(&tried.stdout);
+    assert_eq!(stdout, "answered\n", "{tried:?}");
 }
 
 /// Why `message_agent` from the run `from` to the run `run` is an error,

@@ -9,7 +9,7 @@
 
 #![forbid(unsafe_code)]
 
-use guest::mcp::{Carried, Offered, Tool};
+use guest::mcp::{Calls, Carried, Client, Offered, Tool};
 use guest::protocol::{
     Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
     PassThroughConfig, ProtocolError, Servers, ToCompositor, ToGuest, ToHost,
@@ -6098,9 +6098,8 @@ fn same_windows(windows: &[guest::protocol::Window]) {
         computer: true,
         agents: false,
     };
-    guest::mcp::serve(&mut connection, offered, &|_| {
-        Ok(Carried::Windows(windows.to_vec()))
-    });
+    let host = |_: &Tool, _: Client| Ok(Carried::Windows(windows.to_vec()));
+    guest::mcp::serve(&mut connection, None, &Calls::default(), offered, &host);
     let answered = String::from_utf8(connection.answered).unwrap();
     let (_, body) = answered.split_once("\r\n\r\n").unwrap();
     let message: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -6158,7 +6157,7 @@ fn server_input(input: &str) -> bool {
         computer: true,
         agents: true,
     };
-    guest::mcp::serve(&mut connection, offered, &|tool: &Tool| {
+    let host = |tool: &Tool, _: Client| {
         asked.borrow_mut().push(tool.clone());
         match tool {
             Tool::Host(Computer::Screenshot) | Tool::Compositor(ToCompositor::Capture(_)) => {
@@ -6182,7 +6181,8 @@ fn server_input(input: &str) -> bool {
                 text: "\"\u{0}é".to_owned(),
             }),
         }
-    });
+    };
+    guest::mcp::serve(&mut connection, None, &Calls::default(), offered, &host);
     for tool in asked.into_inner() {
         let written = match &tool {
             Tool::Host(request) => ToHost::Computer(request.clone()).write(&mut Vec::new()),

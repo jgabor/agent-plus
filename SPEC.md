@@ -4101,6 +4101,16 @@ server doesn't speak is refused with HTTP status 400. In each version, the
 server advertises MCP's `tools` capability, and no other capability or
 extension.
 
+A tool call stops once its client gives up on it. In version `2026-07-28`, a
+client gives up on a call by closing the connection that it came on. In the
+other two versions, a closed connection stops nothing. There, a client gives
+up on a call by sending `notifications/cancelled` with the call's ID, and with
+the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
+A call that this stops is answered with an error. Once a client has given up
+on a call, no later step of its `batch` is carried out, and the server no
+longer waits for a called agent's turn. A computer-use tool that has begun
+finishes.
+
 | Tool | Arguments | What it does |
 |---|---|---|
 | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |

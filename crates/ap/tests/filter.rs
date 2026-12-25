@@ -317,7 +317,7 @@ fn a_string_already_ended_is_not_closed_again() {
 fn a_clipboard_code_padded_with_zeros_is_removed() {
     // Some terminals read a fixed number of digits, and take the rest as data.
     assert_filters(b"a\x1b]000520c;?\x07b", b"ab");
-    assert_filters(b"a\x1b]050;monospace\x07b", b"ab");
+    assert_filters(b"a\x1b]050;?\x07b", b"ab");
 }
 
 #[test]
@@ -636,6 +636,9 @@ fn a_font_that_could_hide_a_question_is_removed() {
     assert_filters(b"a\x1b]50\x07b", b"ab");
     assert_filters(b"a\x1b]50;\x07b", b"ab");
     assert_filters(b"a\x1b]50;?1\x07b", b"ab");
+    assert_filters(b"a\x1b]50;;?\x07b", b"ab");
+    assert_filters(b"a\x1b]50\n;?\x07b", b"ab");
+    assert_filters(b"a\x1b]50;?\x9cb", b"a\x9cb");
     assert_filters(b"a\x1b]5\n0;cursor\x07b", b"ab");
     // iTerm2 reads OSC 50 as an alias for OSC 1337.
     assert_filters(b"a\x1b]50;Copy=:aGk=\x07b", b"ab");

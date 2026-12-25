@@ -1,8 +1,12 @@
 //! Reads objects from a pack and its version 2 index, as git's `packfile.c`
 //! does, resolving both kinds of delta.
 
+use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::io::ErrorKind;
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,20 +29,75 @@ const PACK_HEADER: u64 = 12;
 /// The shortest delta git applies, as `DELTA_SIZE_MIN`.
 const MIN_DELTA: usize = 4;
 
-/// A pack, with its index read into memory. Its own file is open only while
-/// an object is read from it, so a repository can have more packs than a
-/// process can have files open.
+/// How much of a table in an index is read at a time.
+const PIECE: usize = 4 << 10;
+
+/// A pack, with the counts that start its index. Its own file and its index
+/// are open only while an object is looked for or read, so a repository can
+/// have more packs than a process can have files open.
 pub(crate) struct Pack {
-    pub(crate) index: Vec<u8>,
-    count: usize,
+    /// How many ids start with each byte, or with a lower one.
+    counts: Vec<u32>,
+    /// The length of the index, and the pack's checksum that it names, by
+    /// which it is known again.
+    pub(crate) len: u64,
+    checksum: [u8; 20],
     pub(crate) path: PathBuf,
-    name: String,
+    idx: PathBuf,
     reader: Arc<dyn Reader>,
 }
 
-/// A pack with its file open.
+/// A pack's index with its file open.
+pub(crate) struct Index<'a> {
+    pack: &'a Pack,
+    file: File,
+    ids: Table<20>,
+    offsets: Table<4>,
+    /// The 64-bit offsets.
+    large: Table<8>,
+}
+
+/// A table in an index, of entries that take `N` bytes each.
+struct Table<const N: usize> {
+    /// Where it starts in the index, and how many entries it has.
+    start: u64,
+    count: usize,
+    /// The entries read last, and which of them is the first.
+    piece: Vec<u8>,
+    first: usize,
+}
+
+impl<const N: usize> Table<N> {
+    fn new(start: usize, count: usize) -> Table<N> {
+        Table {
+            start: start as u64,
+            count,
+            piece: Vec::new(),
+            first: 0,
+        }
+    }
+
+    /// The `n`th entry, which the table must have, from the index in `file`,
+    /// which `pack` has.
+    fn get(&mut self, pack: &Pack, file: &File, n: usize) -> Result<[u8; N], Error> {
+        let each = PIECE / N;
+        let first = n - n % each;
+        if self.piece.is_empty() || self.first != first {
+            let mut piece = std::mem::take(&mut self.piece);
+            piece.resize((self.count - first).min(each) * N, 0);
+            let at = self.start + (first * N) as u64;
+            read_index(file, &pack.idx, &mut piece, at)?;
+            (self.piece, self.first) = (piece, first);
+        }
+        let entry = &self.piece[(n - first) * N..][..N];
+        Ok(entry.try_into().expect("N bytes"))
+    }
+}
+
+/// A pack with its file and its index open.
 pub(crate) struct Opened<'a> {
     pack: &'a Pack,
+    index: RefCell<Index<'a>>,
     file: File,
     /// Where the pack's checksum starts, after its last entry.
     end: u64,
@@ -131,52 +190,101 @@ impl Held {
 }
 
 impl Pack {
-    /// The pack beside the index at `idx`, or `None` if there is no pack.
+    /// The pack beside the index at `idx`, or `None` if there is no pack. An
+    /// index longer than `limit` is refused. Only its ends are read.
     pub(crate) fn open(
         idx: &Path,
         limit: usize,
         reader: &Arc<dyn Reader>,
     ) -> Result<Option<Pack>, Error> {
-        let name = idx.display().to_string();
-        let Some(index) = crate::read(&**reader, idx, limit)? else {
+        let Some((file, len)) = crate::open(&**reader, idx)? else {
             return Ok(None);
         };
-        let bad = |why: &str| corrupt(format!("{name} {why}"));
-        if index.len() < IDS + TRAILER || !index.starts_with(INDEX_MAGIC) {
+        if len > limit as u64 {
+            return Err(crate::larger(idx));
+        }
+        let bad = |why: &str| corrupt(format!("{} {why}", idx.display()));
+        let mut head = [0; IDS];
+        if len >= (IDS + TRAILER) as u64 {
+            read_index(&file, idx, &mut head, 0)?;
+        }
+        if !head.starts_with(INDEX_MAGIC) {
             return Err(bad("isn't a version 2 pack index"));
         }
-        let mut below = 0;
-        for n in 0..256 {
-            let count = be32(&index, 8 + n * 4) as usize;
-            if count < below {
-                return Err(bad("has counts that go down"));
-            }
-            below = count;
+        let counts: Vec<u32> = (0..256).map(|n| be32(&head, 8 + n * 4)).collect();
+        if !counts.is_sorted() {
+            return Err(bad("has counts that go down"));
         }
-        let count = below;
         // Each object has an id, a checksum, and an offset, and as in git's
         // `check_packed_git_idx`, all but one may have a 64-bit offset too.
-        let least = count
-            .checked_mul(28)
-            .and_then(|tables| tables.checked_add(IDS + TRAILER))
-            .ok_or_else(|| bad("is too large"))?;
+        let count = u64::from(counts[255]);
+        let least = count * 28 + (IDS + TRAILER) as u64;
         let most = least + count.saturating_sub(1) * 8;
-        if index.len() < least || index.len() > most || (index.len() - least) % 8 != 0 {
+        if len < least || len > most || !(len - least).is_multiple_of(8) {
             return Err(bad("has the wrong length"));
         }
         let pack = Pack {
-            index,
-            count,
+            counts,
+            len,
+            checksum: named_checksum(&file, idx, len)?,
             path: idx.with_extension("pack"),
-            name,
+            idx: idx.to_path_buf(),
             reader: reader.clone(),
         };
-        Ok(pack.opened()?.is_some().then_some(pack))
+        Ok(pack.file()?.is_some().then_some(pack))
     }
 
-    /// The pack with its file open, or `None` if it is gone. The file must
-    /// be the one the index is of, each time it is opened.
+    /// How many objects its index names.
+    fn count(&self) -> usize {
+        self.counts[255] as usize
+    }
+
+    /// Where the ids that start as `id` does are in the index.
+    fn starting(&self, id: &Id) -> Range<usize> {
+        let first = usize::from(id.0[0]);
+        let start = first.checked_sub(1).map_or(0, |n| self.counts[n]);
+        start as usize..self.counts[first] as usize
+    }
+
+    /// Whether its index has an id that starts as `id` does.
+    pub(crate) fn may_hold(&self, id: &Id) -> bool {
+        !self.starting(id).is_empty()
+    }
+
+    /// The index with its file open, or `None` if it is gone. It must be the
+    /// one that was there when the pack was found.
+    pub(crate) fn index(&self) -> Result<Option<Index<'_>>, Error> {
+        let Some((file, len)) = crate::open(&*self.reader, &self.idx)? else {
+            return Ok(None);
+        };
+        if len != self.len || named_checksum(&file, &self.idx, len)? != self.checksum {
+            return Err(changed(&self.idx));
+        }
+        let count = self.count();
+        let large = IDS + count * 28;
+        Ok(Some(Index {
+            pack: self,
+            file,
+            ids: Table::new(IDS, count),
+            // The checksums come between them.
+            offsets: Table::new(IDS + count * 24, count),
+            large: Table::new(large, (len as usize - TRAILER - large) / 8),
+        }))
+    }
+
+    /// The pack with its file and its index open, or `None` if either is
+    /// gone.
     pub(crate) fn opened(&self) -> Result<Option<Opened<'_>>, Error> {
+        match self.index()? {
+            Some(index) => index.opened(),
+            None => Ok(None),
+        }
+    }
+
+    /// The pack's own file, and where its checksum starts, or `None` if it is
+    /// gone. The file must be the one the index is of, each time it is
+    /// opened.
+    fn file(&self) -> Result<Option<(File, u64)>, Error> {
         let Some((file, len)) = crate::open(&*self.reader, &self.path)? else {
             return Ok(None);
         };
@@ -190,67 +298,90 @@ impl Pack {
         if &header[..4] != b"PACK" || !(version == 2 || version == 3) {
             return Err(bad("isn't a pack"));
         }
-        if be32(&header, 8) as usize != self.count {
+        if be32(&header, 8) as usize != self.count() {
             return Err(bad("holds a different number of objects than its index"));
         }
         // As git does, the pack's checksum must be the one its index names.
         // Neither is computed.
         let mut checksum = [0; 20];
         file.read_exact_at(&mut checksum, len - 20)?;
-        if checksum[..] != self.index[self.index.len() - TRAILER..][..20] {
+        if checksum != self.checksum {
             return Err(bad("doesn't match its index"));
         }
-        Ok(Some(Opened {
-            pack: self,
-            file,
-            end: len - 20,
-        }))
+        Ok(Some((file, len - 20)))
     }
 
     fn bad(&self, why: impl std::fmt::Display) -> Error {
-        corrupt(format!("{} {why}", self.name))
+        corrupt(format!("{} {why}", self.idx.display()))
+    }
+}
+
+/// The checksum of its pack that the index at `idx`, open in `file` and `len`
+/// bytes long, names.
+fn named_checksum(file: &File, idx: &Path, len: u64) -> Result<[u8; 20], Error> {
+    let mut checksum = [0; 20];
+    read_index(file, idx, &mut checksum, len - TRAILER as u64)?;
+    Ok(checksum)
+}
+
+/// Fills `bytes` from `at` in the index at `idx`, open in `file`. It was long
+/// enough when it was opened, so one that ends sooner was cut short since.
+fn read_index(file: &File, idx: &Path, bytes: &mut [u8], at: u64) -> Result<(), Error> {
+    (file.read_exact_at(bytes, at)).map_err(|error| match error.kind() {
+        ErrorKind::UnexpectedEof => changed(idx),
+        _ => error.into(),
+    })
+}
+
+fn changed(idx: &Path) -> Error {
+    corrupt(format!("{} changed while it was read", idx.display()))
+}
+
+impl<'a> Index<'a> {
+    /// The pack with its own file open too, or `None` if that is gone.
+    pub(crate) fn opened(self) -> Result<Option<Opened<'a>>, Error> {
+        let file = self.pack.file()?;
+        Ok(file.map(|(file, end)| Opened {
+            pack: self.pack,
+            index: RefCell::new(self),
+            file,
+            end,
+        }))
     }
 
     /// The offset of the object named `id`, or `None` if it isn't here.
-    pub(crate) fn find(&self, id: &Id) -> Result<Option<u64>, Error> {
-        let first = usize::from(id.0[0]);
-        let start = match first {
-            0 => 0,
-            _ => be32(&self.index, 8 + (first - 1) * 4) as usize,
-        };
-        let stop = be32(&self.index, 8 + first * 4) as usize;
-        let ids = &self.index[IDS..IDS + self.count * 20];
-        let (mut low, mut high) = (start, stop);
+    pub(crate) fn find(&mut self, id: &Id) -> Result<Option<u64>, Error> {
+        let Range {
+            start: mut low,
+            end: mut high,
+        } = self.pack.starting(id);
         while low < high {
             let mid = low + (high - low) / 2;
-            match ids[mid * 20..mid * 20 + 20].cmp(&id.0) {
-                std::cmp::Ordering::Less => low = mid + 1,
-                std::cmp::Ordering::Greater => high = mid,
-                std::cmp::Ordering::Equal => return self.offset(mid).map(Some),
+            match self.id(mid)?.cmp(id) {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return self.offset(mid).map(Some),
             }
         }
         Ok(None)
     }
 
     /// The name of the `n`th object in the index.
-    fn id(&self, n: usize) -> Id {
-        let id = &self.index[IDS + n * 20..][..20];
-        Id(id.try_into().expect("20 bytes"))
+    fn id(&mut self, n: usize) -> Result<Id, Error> {
+        self.ids.get(self.pack, &self.file, n).map(Id)
     }
 
     /// The offset of the `n`th object in the index.
-    fn offset(&self, n: usize) -> Result<u64, Error> {
-        let small = be32(&self.index, IDS + self.count * 24 + n * 4);
+    fn offset(&mut self, n: usize) -> Result<u64, Error> {
+        let small = u32::from_be_bytes(self.offsets.get(self.pack, &self.file, n)?);
         if small & 0x8000_0000 == 0 {
             return Ok(u64::from(small));
         }
-        let at = (small & 0x7fff_ffff) as usize * 8 + IDS + self.count * 28;
-        let large = self.index.len() - TRAILER;
-        if at + 8 > large {
-            return Err(self.bad("has a 64-bit offset past its table"));
+        let n = (small & 0x7fff_ffff) as usize;
+        if n >= self.large.count {
+            return Err(self.pack.bad("has a 64-bit offset past its table"));
         }
-        let high = u64::from(be32(&self.index, at));
-        Ok(high << 32 | u64::from(be32(&self.index, at + 4)))
+        (self.large.get(self.pack, &self.file, n)).map(u64::from_be_bytes)
     }
 }
 
@@ -319,7 +450,7 @@ impl Opened<'_> {
         let (mut object, mut end) = loop {
             // An offset delta's base comes before it, but a delta by id can
             // name any entry, so a longer chain than there are entries loops.
-            if deltas.len() > self.pack.count {
+            if deltas.len() > self.pack.count() {
                 return Err(self.bad("has a delta chain that loops"));
             }
             if !deltas.is_empty()
@@ -361,7 +492,7 @@ impl Opened<'_> {
     /// The type of the object whose entry starts at `offset`: its own, or
     /// that of the base its chain of deltas ends in. It inflates nothing.
     pub(crate) fn kind(&self, mut offset: u64) -> Result<Kind, Error> {
-        for _ in 0..=self.pack.count {
+        for _ in 0..=self.pack.count() {
             match self.entry(offset)?.0 {
                 Entry::Whole(kind) => return Ok(kind),
                 Entry::Delta { base } => offset = base,
@@ -377,14 +508,14 @@ impl Opened<'_> {
     pub(crate) fn commits(&self) -> Result<Vec<Id>, Error> {
         let mut commits = Vec::new();
         let mut kinds: HashMap<u64, Kind> = HashMap::new();
-        for n in 0..self.pack.count {
-            let mut offset = self.pack.offset(n)?;
+        for n in 0..self.pack.count() {
+            let mut offset = self.index.borrow_mut().offset(n)?;
             let mut chain = Vec::new();
             let kind = loop {
                 if let Some(&kind) = kinds.get(&offset) {
                     break kind;
                 }
-                if kinds.len() + chain.len() >= self.pack.count {
+                if kinds.len() + chain.len() >= self.pack.count() {
                     let why = "has a delta chain that loops, or leaves its index";
                     return Err(self.bad(why));
                 }
@@ -396,7 +527,7 @@ impl Opened<'_> {
             };
             kinds.extend(chain.into_iter().map(|offset| (offset, kind)));
             if kind == Kind::Commit {
-                commits.push(self.pack.id(n));
+                commits.push(self.index.borrow_mut().id(n)?);
             }
         }
         Ok(commits)
@@ -450,7 +581,8 @@ impl Opened<'_> {
                     *byte = bytes.next().ok_or_else(short)?;
                 }
                 // As git does, the base must be in the same pack.
-                let base = self.pack.find(&Id(id))?.ok_or_else(|| {
+                let base = self.index.borrow_mut().find(&Id(id))?;
+                let base = base.ok_or_else(|| {
                     self.bad(format!("has a delta whose base {} isn't in it", Id(id)))
                 })?;
                 Entry::Delta { base }
@@ -626,6 +758,20 @@ pub(crate) fn be32(bytes: &[u8], at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_cut_short_while_it_is_open_is_refused() {
+        // The test's own program stands in for the index.
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
+        let end = file.metadata().unwrap().len();
+        let mut bytes = [0; 4];
+        let idx = Path::new("a.idx");
+        read_index(&file, idx, &mut bytes, end - 4).unwrap();
+        match read_index(&file, idx, &mut bytes, end - 3) {
+            Err(Error::Corrupt(why)) => assert_eq!(why, "a.idx changed while it was read"),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn a_delta_size_of_many_empty_groups_is_zero() {

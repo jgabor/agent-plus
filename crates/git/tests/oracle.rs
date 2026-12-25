@@ -11,14 +11,16 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use git::{Content, Error, Id, Kind, Object, Refs, Repository, Target, TreeEntry};
+use git::{ByPath, Content, Error, Id, Kind, Object, Reader, Refs, Repository, Target, TreeEntry};
 
 mod plant;
 
@@ -1164,6 +1166,126 @@ fn an_object_git_packs_again_since_the_packs_were_found_still_reads() {
     assert!(!second.exists());
     let why = format!("{} is gone", second.display());
     assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+}
+
+/// Git removes a pack's index first, so an object that isn't in the indexes
+/// that are left can be in a new pack. One that is in none is missing, and
+/// isn't refused because an index is gone.
+#[test]
+fn an_object_is_looked_for_again_once_an_index_is_gone() {
+    let root = init("index-gone");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let absent = id(&"a".repeat(40));
+    let found = || {
+        let repo = Repository::at(root.join(".git"));
+        assert!(!repo.contains(&absent).unwrap());
+        repo
+    };
+    let repos = [found(), found(), found()];
+    let (first, _) = only_pack(&root);
+    commit(&root, "a", b"two\n");
+    run(&root, &["repack", "-adf"]);
+    assert!(!first.exists());
+    for id in &ids {
+        assert!(repos[0].contains(id).unwrap());
+        assert!(repos[1].pack(&BTreeSet::from([*id]), u64::MAX).is_ok());
+    }
+    // Each name starts as one in the index that is gone does.
+    for id in &ids {
+        let mut absent = *id;
+        absent.0[19] ^= 1;
+        assert!(!repos[2].contains(&absent).unwrap());
+        assert!(repos[2].packed_object(&absent).unwrap().is_none());
+        assert!(repos[2].kind(&absent).unwrap().is_none());
+    }
+}
+
+/// Reads by path, and has git pack everything again, in a pack of another
+/// name, right after each of the first `races` lists of the packs.
+struct Racing {
+    root: PathBuf,
+    races: usize,
+    lists: AtomicUsize,
+}
+
+impl Reader for Racing {
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        ByPath.open(path)
+    }
+
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        let names = ByPath.names(path);
+        if self.lists.fetch_add(1, Ordering::Relaxed) < self.races {
+            // There are more objects each time, so the contents are new.
+            let objects = listed_ids(&self.root).len();
+            commit(&self.root, "a", objects.to_string().as_bytes());
+            run(&self.root, &["repack", "-adf"]);
+        }
+        names
+    }
+
+    fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        ByPath.link(path)
+    }
+}
+
+/// A pack can be gone between the list of the packs and the read of its
+/// index. What it held is looked for once more, and never called missing.
+#[test]
+fn an_object_whose_pack_is_gone_once_it_is_listed_is_not_missing() {
+    for (n, races) in [1, usize::MAX].into_iter().enumerate() {
+        let root = init(&format!("listed-gone-{n}"));
+        commit(&root, "a", b"one\n");
+        run(&root, &["repack", "-adf"]);
+        let packed = listed_ids(&root)[0];
+        let absent = id(&"a".repeat(40));
+        let repo = || {
+            Repository::at(root.join(".git")).read_by(Arc::new(Racing {
+                root: root.clone(),
+                races,
+                lists: AtomicUsize::new(0),
+            }))
+        };
+        assert!(matches!(repo().commits(), Err(Error::Corrupt(_))));
+        for id in [packed, absent] {
+            let read = repo().contains(&id);
+            match races {
+                1 => assert_eq!(read.unwrap(), id == packed),
+                _ => match read {
+                    Err(Error::Corrupt(why)) => assert!(why.ends_with(".idx is gone"), "{why}"),
+                    other => panic!("{other:?}"),
+                },
+            }
+        }
+    }
+}
+
+/// An index is open only while it is searched, so another can take its place.
+/// It is read only while it is the one that was checked when it was found.
+#[test]
+fn an_index_that_changed_since_it_was_found_is_refused() {
+    let root = init("index-changed");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let (idx, _) = only_pack(&root);
+    let whole = fs::read(&idx).unwrap();
+    let longer = [&whole[..], &[0; 8]].concat();
+    let mut other = whole.clone();
+    // The first byte of the pack's checksum.
+    other[whole.len() - 40] ^= 1;
+    for changed in [&whole[..whole.len() - 1], &longer, &other] {
+        fs::write(&idx, &whole).unwrap();
+        let repo = Repository::at(root.join(".git"));
+        repo.packed_object(&ids[0]).unwrap().unwrap();
+        fs::write(&idx, changed).unwrap();
+        let why = format!("{} changed while it was read", idx.display());
+        assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+        // Nothing to look for in it, so it isn't opened.
+        assert!(repo.pack(&BTreeSet::new(), u64::MAX).unwrap().is_some());
+    }
 }
 
 /// A pack that is gone, with no other that holds its objects, or cut short

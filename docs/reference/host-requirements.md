@@ -8,7 +8,7 @@ params:
 
 The host is the machine that you run `ap` on. This page lists what it
 needs to build and run agents. [Install ap](../get-started/install.md)
-walks through the same checks as you set up.
+has the KVM and x86_64 CPU checks, and links here for the others.
 
 ## Hosts
 

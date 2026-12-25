@@ -808,7 +808,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
 
     let agents = ::store::Agents::new(root);
     let layers = ::store::Layers::new(root);
-    if let Some(old) = agents.get(&name).map_err(|error| format!("ap: {error}"))?
+    let old = agents.get(&name).map_err(|error| format!("ap: {error}"))?;
+    if let Some(old) = &old
         && old.directory != directory
         && !args.replace
     {
@@ -868,7 +869,13 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     }
 
     let agent_line = agent_line(&instructions);
-    let agent = Settings::read(&instructions).map_err(report)?.agent;
+    let settings = Settings::read(&instructions).map_err(report)?;
+    // The layers of the agent's last build, if that was at the same level.
+    let settled = match old {
+        Some(old) if recorded_level(&old) == Some(settings.compression.level()) => old.layers,
+        _ => Vec::new(),
+    };
+    let agent = settings.agent;
     let cache = places.cache()?;
     let lock_path = context.join("Agentfile.lock");
     let settle = |elsewhere: &[RemoteLine], whole, lock: &Lock, approving: &mut Approving| {
@@ -896,7 +903,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         &lock::ORIGINS,
         cache,
         |locked| {
-            stored(&agents, &layers, &harness_key(locked), BASE_LEVEL)
+            stored(&agents, &layers, &harness_key(locked), BASE_LEVEL, &[])
                 .is_ok_and(|found| found.is_some())
         },
     )
@@ -989,7 +996,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             &agents,
             &layers,
             current,
-            use_cache,
+            use_cache.then_some(settled.as_slice()),
             &mut approving,
             &report,
         )?;
@@ -1172,17 +1179,17 @@ enum Made {
     Fetch(lock::Image, i8),
 }
 
-/// Writes each layer, unless an agent already recorded its key and the store
-/// keeps it at the layer's level, and returns each one's key and label, with
-/// what putting it in the store takes. [`keep_layers`] downloads and keeps
-/// them, so a layer that can't be made leaves the store as it was, and its
-/// error names its line. A `REPO` fetched to make its image asks `approving`
-/// for your git credentials if it needs them.
+/// Writes each layer, unless [`stored`] finds it, and returns each one's key
+/// and label, with what putting it in the store takes. With no `settled`, it
+/// writes every layer. [`keep_layers`] downloads and keeps them, so a layer
+/// that can't be made leaves the store as it was, and its error names its
+/// line. A `REPO` fetched to make its image asks `approving` for your git
+/// credentials if it needs them.
 fn make_layers(
     agents: &::store::Agents,
     layers: &::store::Layers,
     planned: Vec<Planned>,
-    use_cache: bool,
+    settled: Option<&[::store::Layer]>,
     approving: &mut Approving,
     report: &dyn Fn(Vec<Error>) -> String,
 ) -> Result<Vec<(String, String, Made)>, String> {
@@ -1198,7 +1205,9 @@ fn make_layers(
             }
             content => content,
         };
-        if use_cache && let Some(digest) = stored(agents, layers, &key, level).map_err(io)? {
+        if let Some(settled) = settled
+            && let Some(digest) = stored(agents, layers, &key, level, settled).map_err(io)?
+        {
             made.push((key, label, Made::Hit(digest)));
             continue;
         }
@@ -1294,19 +1303,33 @@ fn keep_layers(
     Ok((built, lines))
 }
 
+/// The `COMPRESSION` level that `old` was built at, or `None` if this `ap`
+/// can't read its settings.
+fn recorded_level(old: &::store::Agent) -> Option<i8> {
+    let settings = Settings::read(&ap::store::declared(old).ok()?).ok()?;
+    Some(settings.compression.level())
+}
+
 /// The digest of the layer an agent recorded with `key`, if the store keeps
-/// it at `level`. Agents at other levels can share a layer, and the last to
-/// put it set its level.
+/// it at `level`, or at any level if it is one of the `settled` layers, which
+/// this agent's last build recorded at `level`. Agents at other levels can
+/// share a layer, and the last to put it set its level. Later builds leave it
+/// there, or they would undo each other forever.
 fn stored(
     agents: &::store::Agents,
     layers: &::store::Layers,
     key: &str,
     level: i8,
+    settled: &[::store::Layer],
 ) -> io::Result<Option<String>> {
-    match agents.layer(key)? {
-        Some(digest) if layers.level(&digest)? == Some(level) => Ok(Some(digest)),
-        _ => Ok(None),
-    }
+    let Some(digest) = agents.layer(key)? else {
+        return Ok(None);
+    };
+    let settled = settled.iter().any(|layer| layer.key == key);
+    let kept = layers.level(&digest)?;
+    Ok(kept
+        .is_some_and(|kept| kept == level || settled)
+        .then_some(digest))
 }
 
 /// Each host path a build resolved, by its text, so that approval and every

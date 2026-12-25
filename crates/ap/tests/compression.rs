@@ -200,6 +200,45 @@ fn changing_back_to_a_level_another_agent_recorded_recompresses_the_layer() {
     assert!(file.starts_with(&store::compress(data, 3)));
 }
 
+// spec(COMPRESSION): A layer that agents at different levels share is kept at the level of the last of them to build it, and a later build leaves it there if its agent's last build had the layer and was at the same level.
+#[test]
+fn agents_at_different_levels_leave_a_layer_they_share_as_it_is() {
+    let scratch = Scratch::new("alternate");
+    let dir = scratch.project("");
+    let build = |name: &str, level: i8, more: &str| {
+        let source = format!("AGENT claude\nOS minimal\nCOMPRESSION {level}\nADD ./data\n{more}");
+        fs::write(dir.join("Agentfile"), source).unwrap();
+        scratch.build_as(&dir, &["-t", name])
+    };
+    let assert_kept_at = |level: i8| {
+        let (_, data, file) = &scratch.layers_of("coder")[0];
+        assert!(file.starts_with(&store::compress(data, level)));
+    };
+    for (name, level) in [("coder", 3), ("review", 19)] {
+        let out = build(name, level, "");
+        assert!(out.contains("built ADD ./data\n"), "{out}");
+    }
+
+    for (name, level) in [("coder", 3), ("review", 19)] {
+        let out = build(name, level, "");
+        assert!(!out.contains("built"), "{name}: {out}");
+    }
+    assert_kept_at(19);
+
+    // Another line that changes leaves the layer as it is too.
+    let out = build("coder", 3, "ADD ./data /work/copy\n");
+    assert!(out.contains("hit ADD ./data\n"), "{out}");
+    assert!(out.contains("built ADD ./data /work/copy\n"), "{out}");
+    assert_kept_at(19);
+
+    // `coder` keeps its level, but the layer that `review` made is new to it.
+    fs::write(dir.join("data"), [data(), data()].concat()).unwrap();
+    build("review", 19, "");
+    let out = build("coder", 3, "");
+    assert!(out.contains("built ADD ./data\n"), "{out}");
+    assert_kept_at(3);
+}
+
 // spec(COMPRESSION): Base layers (the OS and the harness) keep the level their publisher chose.
 #[test]
 fn compression_leaves_the_os_layer_as_it_is() {

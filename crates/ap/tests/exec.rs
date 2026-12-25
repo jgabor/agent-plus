@@ -90,10 +90,10 @@ fn ap_exec_passes_its_input_and_output_through_and_exits_with_the_command_s_stat
     );
 }
 
-/// Runs `ap exec` with a terminal of this size as its standard input, and
-/// its standard output a terminal as well only if `both`. Returns the
-/// command the fake run got.
-fn exec_in_terminal(name: &str, size: Size, both: bool) -> Exec {
+/// Runs `ap exec` with a terminal of this size as its standard input, its
+/// standard output, or both, and nothing as the other. Returns the command
+/// the fake run got.
+fn exec_in_terminal(name: &str, size: Size, input: bool, output: bool) -> Exec {
     let scratch = Scratch::new(name);
     let (run_name, _record, listener) = scratch.run();
     let run = fake_run(listener, |mut stream| {
@@ -103,23 +103,26 @@ fn exec_in_terminal(name: &str, size: Size, both: bool) -> Exec {
     });
     let (controller, terminal) = open_terminal(size).unwrap();
     let mut ap = scratch.command(&["exec", &run_name, "sh"]);
-    ap.stdin(terminal.try_clone().unwrap())
-        .stderr(Stdio::null())
-        .stdout(match both {
-            true => Stdio::from(terminal),
-            false => Stdio::null(),
-        });
-    // SAFETY: `take_terminal` only makes system calls.
-    unsafe { ap.pre_exec(take_terminal) };
+    let end = |is_terminal| match is_terminal {
+        true => Stdio::from(terminal.try_clone().unwrap()),
+        false => Stdio::null(),
+    };
+    ap.stdin(end(input))
+        .stdout(end(output))
+        .stderr(Stdio::null());
+    if input {
+        // SAFETY: `take_terminal` only makes system calls.
+        unsafe { ap.pre_exec(take_terminal) };
+    }
     let mut child = ap.spawn().unwrap();
-    drop(ap);
+    drop((ap, terminal));
     // The terminal must be read, or a write to it could block.
     thread::spawn(move || {
         let mut controller = controller;
         let mut buffer = [0; 4096];
         while let Ok(1..) = controller.read(&mut buffer) {}
     });
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(child.wait().unwrap().code(), Some(0), "{name}");
     run.join().unwrap()
 }
 
@@ -131,14 +134,14 @@ fn the_command_gets_a_terminal_of_your_terminal_s_size_only_when_both_ends_are_t
         rows: 33,
         columns: 101,
     };
-    assert_eq!(
-        exec_in_terminal("terminal", size, true).terminal,
-        Some(size)
-    );
-    assert_eq!(
-        exec_in_terminal("half-terminal", size, false).terminal,
-        None
-    );
+    for (name, input, output, terminal) in [
+        ("terminal", true, true, Some(size)),
+        ("input-terminal", true, false, None),
+        ("output-terminal", false, true, None),
+    ] {
+        let exec = exec_in_terminal(name, size, input, output);
+        assert_eq!(exec.terminal, terminal, "{name}");
+    }
 }
 
 // spec(ap ps): `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever `XDG_RUNTIME_DIR` it started with.

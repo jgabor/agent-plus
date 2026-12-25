@@ -3808,7 +3808,9 @@ adapter's allowlist that a request carries must hold the key's placeholder.
 There, an `Authorization` header holds only the placeholder, alone or after
 `Bearer` in any case, and any other header on the allowlist holds only the
 placeholder. So the proxy refuses `Basic` credentials there, because they can
-hold a second key. The proxy also refuses a chunked request with trailers there,
+hold a second key. The proxy also refuses a request there with an
+`x-goog-api-key` header that isn't on the allowlist, because `opencode.ai` reads
+a key from it. The proxy also refuses a chunked request with trailers there,
 because they can hold a key of their own. The server can get what came before
 the last chunk of such a request, but never that chunk or the trailers. Under
 Antigravity, the proxy also refuses a request to the key's host whose query has

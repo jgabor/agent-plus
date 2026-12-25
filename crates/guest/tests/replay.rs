@@ -19,7 +19,6 @@ mod theirs;
 use acp::{
     Answer, Content, MAX_MESSAGE, Message, Method, Notification, Request, SessionUpdate, StopReason,
 };
-use guest::linux;
 use guest::replay::{self, Options, Outcome, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
@@ -1168,6 +1167,8 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
     // marker and only then triggers stop, proving replay aborts at the stage.
     let stop_mark = dir.join("stall-stop.mark");
     let stop_mark_str = stop_mark.to_str().unwrap();
+    let pid_file = dir.join("children.pid");
+    let pid_file_str = pid_file.to_str().unwrap();
     let stop_flag = Arc::new(AtomicBool::new(false));
     let watcher_flag = Arc::clone(&stop_flag);
     let watcher_mark = stop_mark.clone();
@@ -1190,6 +1191,7 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
             &[
                 ("FAKE_HARNESS_REPLAY_STALL", "after_chunk"),
                 ("FAKE_HARNESS_STALL_MARK", stop_mark_str),
+                ("FAKE_HARNESS_ACP_SPAWN_CHILD", pid_file_str),
             ],
         ),
         &options,
@@ -1200,6 +1202,7 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
     watcher.join().unwrap();
     assert!(stop_mark.exists());
     assert!(!stopped.completed && stopped.left_out, "{stopped:?}");
+    assert_children_ended(&pid_file);
 
     // 3. Early exits at every stage (including authenticate) finish cleanly with left_out: true.
     for point in ["initialize", "authenticate", "list", "load", "after_chunk"] {
@@ -1223,8 +1226,6 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
     }
 
     // 4. Surviving child processes spawned by the ACP server are killed even after a clean exit.
-    let pid_file = dir.join("child.pid");
-    let pid_file_str = pid_file.to_str().unwrap();
     let with_child = replay::run(
         acp_command(
             &harness,
@@ -1236,23 +1237,32 @@ fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_
         HANG_GUARD,
     );
     assert!(with_child.completed, "{with_child:?}");
-    let child_pid: u32 = fs::read_to_string(&pid_file)
-        .expect("server recorded spawned child PID")
-        .trim()
-        .parse()
-        .unwrap();
+    assert_children_ended(&pid_file);
+}
+
+/// Waits until both children whose PIDs the fake harness wrote to `pid_file`
+/// have ended, and removes the file. One of them has a process group of its
+/// own.
+fn assert_children_ended(pid_file: &Path) {
+    let pids = fs::read_to_string(pid_file).expect("server recorded its children's PIDs");
+    fs::remove_file(pid_file).unwrap();
+    let pids: Vec<u32> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 2, "{pids:?}");
     let reap_limit = Instant::now() + HANG_GUARD;
-    while linux::terminate(child_pid).is_ok() && Instant::now() < reap_limit {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for the SIGKILLed child process to vanish from the process table"
-        )]
-        thread::sleep(Duration::from_millis(5));
+    for pid in pids {
+        assert_ne!(pid, 0, "the server started no child");
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            assert!(
+                Instant::now() < reap_limit,
+                "child {pid} outlived the ACP server"
+            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for the SIGKILLed child process to vanish from the process table"
+            )]
+            thread::sleep(Duration::from_millis(5));
+        }
     }
-    assert!(
-        linux::terminate(child_pid).is_err(),
-        "spawned child {child_pid} outlived the ACP server"
-    );
 }
 
 /// `cat` of what the harness's ACP server sent in the golden file `name`, such

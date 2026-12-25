@@ -1157,8 +1157,9 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 
 /// Removes what the tree of a share of kept state holds with no record, or
 /// after its `DELETE`: what a server that stopped between changing the tree
-/// and recording it left there. It leaves what `ours` refuses alone. It holds
-/// one directory open at a time, because the agent decides how deep they go.
+/// and recording it left there. It leaves what `ours` refuses alone. Of the
+/// directories with a record, it holds one open at a time, because the agent
+/// decides how deep they go.
 fn prune(
     tree: BorrowedFd,
     entries: &BTreeMap<Vec<u8>, Entry>,

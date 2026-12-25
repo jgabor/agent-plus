@@ -50,7 +50,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::ops::Deref;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use std::os::unix::ffi::OsStringExt;
@@ -691,34 +691,73 @@ fn port(text: &str) -> Option<u16> {
     text.parse().ok().filter(|port| *port != 0)
 }
 
+/// `EMFILE`, which has the same number on Linux and macOS. Its
+/// [`io::ErrorKind`] isn't stable.
+const TOO_MANY_OPEN_FILES: i32 = 24;
+
 /// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
-/// does, following no symlink. A directory you can't write to is made
-/// writable first, because a run's copy of your `.git` keeps your modes.
+/// does, following no symlink. That can't empty a directory you can't write
+/// to, and a run's copy of your `.git` keeps your modes. It also holds a
+/// directory open for each level, and an agent's can go deeper than the
+/// limit on open files. If either stops it, this makes the directories
+/// writable, puts them side by side, and tries again.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
     let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            make_writable(dir)?;
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
+        {
+            flatten(dir)?;
             fs::remove_dir_all(dir)
         }
         removed => removed,
     }
 }
 
-/// Lets you read, write, and search `dir` and each directory beneath it,
-/// following no symlink.
-fn make_writable(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(dir)?;
-    if !metadata.is_dir() {
+/// Moves each directory beneath `dir` into `dir` itself, under a name of its
+/// own, and lets you read, write, and search it. It follows no symlink, and
+/// holds one directory open at a time. No path it uses has more than two
+/// names after `dir`, because the longest path in a deep tree is longer than
+/// any the kernel takes.
+fn flatten(dir: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
         return Ok(());
     }
-    let mode = metadata.permissions().mode();
-    fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700))?;
-    for entry in fs::read_dir(dir)? {
-        make_writable(&entry?.path())?;
+    make_writable(dir)?;
+    let mut left = directories(dir)?;
+    let mut names = 0_u64..;
+    while let Some(parent) = left.pop() {
+        for directory in directories(&parent)? {
+            let to = (names.by_ref())
+                .map(|number| dir.join(format!(".flat-{number}")))
+                .find(|to| fs::symlink_metadata(to).is_err())
+                .unwrap_or_default();
+            fs::rename(directory, &to)?;
+            left.push(to);
+        }
     }
     Ok(())
+}
+
+/// The directories in `dir`, once you can read, write, and search each one.
+/// You can't move a directory that you can't write to.
+fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            make_writable(&entry.path())?;
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Lets you read, write, and search the directory `dir`.
+fn make_writable(dir: &Path) -> io::Result<()> {
+    let mode = fs::symlink_metadata(dir)?.permissions().mode();
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700))
 }
 
 #[cfg(test)]

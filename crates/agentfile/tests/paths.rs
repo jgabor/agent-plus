@@ -137,7 +137,6 @@ fn normalizing_comes_before_the_collision_check() {
 }
 
 // spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
-// spec(Paths): | `./fixtures/db.sqlite` | `~/fixtures/db.sqlite` |
 #[test]
 fn a_relative_directory_mirrors_under_home() {
     assert_eq!(path_of("ADD ./data"), "/home/agent/data");

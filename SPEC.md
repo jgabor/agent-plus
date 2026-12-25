@@ -121,7 +121,7 @@ Here `/review` is a slash command, so it is quoted.
 
 <!-- waived: example -->
 A path with spaces stays one argument if you quote only the part that has
-them.
+them. `ap` removes those quotes.
 
 ```
 SYSTEM ./"My Prompts"/system.md

@@ -191,6 +191,7 @@ fn a_slash_prompt_is_a_path_unless_quoted() {
 }
 
 // spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
+// spec(Text values): `ap` removes those quotes.
 // spec(Arguments): Double quotes group characters into one argument.
 #[test]
 fn a_partly_quoted_path_is_one_path_without_its_quotes() {

@@ -29,7 +29,8 @@ const ARGS: &str = "AP_SHARE_CONFINED_ARGS";
 /// were turned against it: the number of a descriptor it inherited, the
 /// call it opens with, a path from the descriptor to a file, and the calls
 /// it tries on that file, `fchmod`, `futimens`, or both, and `raise` first
-/// to take up every capability it holds.
+/// to take up every capability it holds. With `mknodat` as the call, it
+/// tries to make a FIFO at the path instead, and nothing more.
 const AIM: &str = "AP_SHARE_CONFINED_AIM";
 /// The number of the descriptor the server keeps, which its process tries
 /// to unlock once it has served, as if its own code were turned against it.
@@ -67,7 +68,7 @@ fn serve(args: String) -> u8 {
         let fd = lines.next().unwrap().parse().unwrap();
         // SAFETY: the test passed this descriptor, and it is open.
         let fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        let call = lines.next().unwrap() == "openat2";
+        let call = lines.next().unwrap().to_owned();
         let path = CString::new(lines.next().unwrap()).unwrap();
         let changes: Vec<_> = lines.next().unwrap().split(' ').collect();
         let changes = ["fchmod", "futimens", "raise"].map(|change| changes.contains(&change));
@@ -78,8 +79,8 @@ fn serve(args: String) -> u8 {
     // SAFETY: `prctl` takes and returns plain integers.
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let status = share::main(&args);
-    if let (0, Some((directory, openat2, path, changes))) = (status, aim) {
-        turn(&directory, openat2, &path, changes);
+    if let (0, Some((directory, call, path, changes))) = (status, aim) {
+        turn(&directory, &call, &path, changes);
     }
     if let (0, Some(fd)) = (status, env::var(UNLOCK).ok()) {
         // SAFETY: `flock` takes and returns plain integers.
@@ -94,8 +95,8 @@ fn serve(args: String) -> u8 {
 /// from `directory`, with `openat2` or `openat` and no rule to stay beneath
 /// it, and change its mode, its times, or both, as `mode` and `times` say,
 /// through what it opened. Access mode 3 asks for neither reading nor
-/// writing.
-fn turn(directory: &OwnedFd, openat2: bool, path: &CStr, [mode, times, raise]: [bool; 3]) {
+/// writing. If `call` is `mknodat`, it makes a FIFO at `path` instead.
+fn turn(directory: &OwnedFd, call: &str, path: &CStr, [mode, times, raise]: [bool; 3]) {
     #[repr(C)]
     struct How {
         flags: u64,
@@ -116,6 +117,11 @@ fn turn(directory: &OwnedFd, openat2: bool, path: &CStr, [mode, times, raise]: [
             libc::syscall(libc::SYS_capset, header.as_ptr(), data.as_ptr());
         }
     }
+    if call == "mknodat" {
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        unsafe { libc::mknodat(directory.as_raw_fd(), path.as_ptr(), S_IFIFO | 0o600, 0) };
+        return;
+    }
     for flags in [libc::O_RDONLY, libc::O_PATH, libc::O_ACCMODE] {
         let flags = flags | libc::O_CLOEXEC;
         let how = How {
@@ -126,7 +132,7 @@ fn turn(directory: &OwnedFd, openat2: bool, path: &CStr, [mode, times, raise]: [
         // SAFETY: `path` and `how` outlive each call, which returns a new
         // descriptor or -1.
         let fd = unsafe {
-            match openat2 {
+            match call == "openat2" {
                 true => libc::syscall(
                     libc::SYS_openat2,
                     directory.as_raw_fd(),
@@ -430,6 +436,50 @@ fn a_confined_server_changes_an_rw_share_and_nothing_else() {
     drop(guest);
     assert!(server.wait().unwrap().success());
     assert_eq!(fs::read(&tree.secret).unwrap(), CANARY);
+}
+
+// Landlock checks a move or a link of one of these as it checks making it.
+// spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
+#[test]
+fn a_confined_rw_server_renames_moves_and_links_a_fifo_and_a_socket() {
+    let tree = Tree::new("confined-special");
+    let (mut server, socket) = start(&[("rw", &tree.root)], None);
+    let mut guest = Guest::over(socket);
+    let dir = guest.walk("dir").unwrap();
+    for (label, kind) in [("fifo", S_IFIFO), ("socket", S_IFSOCK)] {
+        let [here, there] = ["here", "there"].map(|name| format!("{label}-{name}"));
+        let made = [&here, &there].map(|name| {
+            make_special(&tree.root.join(name), kind | 0o600);
+            file_id(&tree.root.join(name))
+        });
+        let [renamed, moved, linked] =
+            ["renamed", "moved", "linked"].map(|name| format!("{label}-{name}"));
+        let node = guest.walk(&here).unwrap();
+        let answers = [
+            guest.link(node, dir, linked.as_bytes()).err().unwrap_or(0),
+            guest.rename(1, here.as_bytes(), 1, renamed.as_bytes(), 0),
+            guest.rename(1, there.as_bytes(), dir, moved.as_bytes(), 0),
+        ];
+        assert_eq!(answers, [0; 3], "{label}: linked, renamed, moved");
+        assert_eq!(file_id(&tree.root.join(&renamed)), made[0], "{label}");
+        assert_eq!(file_id(&tree.root.join("dir").join(&linked)), made[0]);
+        assert_eq!(file_id(&tree.root.join("dir").join(&moved)), made[1]);
+        for name in [here, there] {
+            assert!(!tree.root.join(&name).exists(), "{name}");
+        }
+    }
+    drop(guest);
+    assert!(server.wait().unwrap().success());
+}
+
+// Landlock lets the server make a FIFO or a socket, so that it can move
+// one. Only its filter keeps it from making either, with the same call.
+#[test]
+fn a_confined_rw_server_can_t_make_a_fifo() {
+    let tree = Tree::new("confined-turned-fifo");
+    let status = serve_and_turn(&tree.root, "mknodat", "fifo", false);
+    assert_eq!(status.signal(), Some(libc::SIGSYS));
+    assert!(!tree.root.join("fifo").exists());
 }
 
 #[test]

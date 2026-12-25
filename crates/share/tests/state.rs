@@ -150,9 +150,7 @@ fn a_file_the_host_replaced_with_another_kind_is_one_the_guest_cant_open() {
     fs::create_dir(tree.join("dir")).unwrap();
     fs::write(tree.join("dir/inside"), "").unwrap();
     std::os::unix::fs::symlink("dir/inside", tree.join("link")).unwrap();
-    let pipe = CString::new(tree.join("pipe").as_os_str().as_bytes()).unwrap();
-    // SAFETY: `pipe` is NUL-terminated and outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    make_special(&tree.join("pipe"), S_IFIFO | 0o600);
 
     let mut guest = serve(&dir);
     for name in ["dir", "link", "pipe"] {
@@ -184,11 +182,8 @@ fn a_file_the_host_replaced_with_another_kind_is_renamed() {
     }
     fs::create_dir(tree.join("dir")).unwrap();
     std::os::unix::fs::symlink("gone", tree.join("link")).unwrap();
-    for (name, kind) in [("pipe", libc::S_IFIFO), ("socket", libc::S_IFSOCK)] {
-        let path = CString::new(tree.join(name).as_os_str().as_bytes()).unwrap();
-        // SAFETY: `path` is NUL-terminated and outlives the call.
-        assert_eq!(unsafe { libc::mknod(path.as_ptr(), kind | 0o600, 0) }, 0);
-    }
+    make_special(&tree.join("pipe"), S_IFIFO | 0o600);
+    make_special(&tree.join("socket"), S_IFSOCK | 0o600);
 
     for name in names {
         let moved = format!("{name}-moved");

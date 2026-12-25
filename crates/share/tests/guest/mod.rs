@@ -6,10 +6,11 @@
 use share::{Mode, Root, Server};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -223,7 +224,7 @@ impl Guest {
     /// A guest of the file share of `name` in `directory`.
     pub fn file(directory: &Path, name: &str, mode: Mode) -> Self {
         let directory = OwnedFd::from(File::open(directory).unwrap());
-        let name = std::ffi::CString::new(name).unwrap();
+        let name = CString::new(name).unwrap();
         Self::serving(Root::file(directory, name, mode))
     }
 
@@ -779,6 +780,14 @@ impl Synced {
     pub fn take(&self) -> BTreeSet<(u64, u64)> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
+}
+
+/// Makes the special file at `path` that `mode` says, by its kind and
+/// permission bits.
+pub fn make_special(path: &Path, mode: u32) {
+    let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mknod(path.as_ptr(), mode, 0) }, 0);
 }
 
 /// The device and inode of the file at `path`.

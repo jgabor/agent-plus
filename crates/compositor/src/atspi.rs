@@ -974,12 +974,17 @@ pub(crate) mod tests {
     #[test]
     fn an_element_is_asked_for_an_action_by_that_actions_index() {
         let (mut app, _served, calls) = serve(&window());
+        let taken = || {
+            let taken = calls.try_iter().filter(|(call, _)| *call == "DoAction");
+            taken.map(|(_, index)| index).collect::<Vec<_>>()
+        };
         app.act(BUTTON, "press").unwrap();
-        assert_eq!(calls.try_iter().last(), Some(("DoAction", 1)));
+        assert_eq!(taken(), [1]);
         let error = app.act(BUTTON, "toss").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+        assert_eq!(taken(), []);
         app.act(BUTTON, "click").unwrap();
-        assert_eq!(calls.try_iter().last(), Some(("DoAction", 0)));
+        assert_eq!(taken(), [0]);
     }
 
     // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
@@ -1080,13 +1085,12 @@ pub(crate) mod tests {
     // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
     #[test]
     fn an_elements_actions_are_read_up_to_the_first_name_that_does_not_fit() {
-        // The window's element holds half of the text. Returns the calls that
-        // the button under it gets about its actions, and what the read
-        // returns.
+        // Returns the calls that the button under the window's element, which
+        // is named `title`, gets about its actions, and what the read returns.
         let half: &str = "x".repeat(MAX_TEXT / 2).leak();
-        let read = |name, actions| {
+        let read = |title, name, actions| {
             let root = Node {
-                name: half,
+                name: title,
                 children: vec![BUTTON],
                 ..Node::default()
             };
@@ -1096,21 +1100,22 @@ pub(crate) mod tests {
                 ..Node::default()
             };
             let (mut app, _served, calls) = serve(&[(WINDOW, root), (BUTTON, button)]);
-            let window = app.window(half);
+            let window = app.window(title);
             (calls.try_iter().collect::<Vec<_>>(), window)
         };
-        // The second of its three names doesn't fit.
-        let (calls, window) = read("", vec!["click", half, "press"]);
+        // The second of its three actions' names fits alone, but not with the
+        // first.
+        let (calls, window) = read("", "", vec![half, half, "press"]);
         assert_eq!(calls, [("GetName", 0), ("GetName", 1)]);
         let window = window.unwrap();
         assert_eq!((window.children, window.unread), (vec![], 1));
-        // Nor does its own name, so none of its actions' names are read.
-        let (calls, window) = read(half, vec!["click"]);
+        // Its own name doesn't fit, so none of its actions' names are read.
+        let (calls, window) = read(half, half, vec!["click"]);
         assert_eq!(calls, []);
         let window = window.unwrap();
         assert_eq!((window.children, window.unread), (vec![], 1));
         // An element with too many actions is an error all the same.
-        let (calls, window) = read(half, vec!["click"; MAX_ACTIONS + 1]);
+        let (calls, window) = read(half, half, vec!["click"; MAX_ACTIONS + 1]);
         assert_eq!(calls, []);
         let error = window.unwrap_err();
         assert!(error.to_string().contains("actions"), "{error}");

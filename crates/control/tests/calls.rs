@@ -552,6 +552,30 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
     chain.end();
 }
 
+// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+#[test]
+fn a_called_run_that_isn_t_signed_in_ends_and_leaves_room_for_one_more() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    for n in 0..7 {
+        started(&mut chain, &fake, n, "helper", n as usize);
+    }
+    // The last run that the chain has room for.
+    chain.call(7, start("helper", "go"));
+    let (_, helper) = fake.run(7);
+    let (prompt, _) = prompted(&helper, 0);
+    // ACP's error for a harness that isn't signed in.
+    let failed = json!({"code": -32000, "message": "Not logged in"});
+    helper.guest(json!({"jsonrpc": "2.0", "id": prompt, "error": failed}));
+    helper.wait_stopped();
+    // The call is answered once the run has ended, with what the harness
+    // said, so its caller can start another at once.
+    let why = "the turn of run helper8 failed: Not logged in";
+    assert_eq!(chain.answer(7), refused(why));
+    started(&mut chain, &fake, 8, "helper", 8);
+    chain.end();
+}
+
 // spec(Agents calling agents): `text` holds the last 64 KiB of what the agent wrote, cut where a character starts.
 #[test]
 fn a_turn_s_text_is_its_last_64_kib_cut_where_a_character_starts() {

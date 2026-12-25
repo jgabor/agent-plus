@@ -5423,6 +5423,38 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[test]
+    fn a_working_directory_resolves_through_the_symlinks_in_shares() {
+        let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("repos/app")).unwrap();
+        for (target, link) in [
+            ("repos/app", "current"),
+            ("/home/agent/work/current", "again"),
+            ("/srv", "outside"),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+        }
+        let work = File::open(&root).unwrap();
+        let mounts = [Mount {
+            host: Some(&work),
+            ..mount("/home/agent/work", true)
+        }];
+        for (directory, real) in [
+            ("/home/agent", "/home/agent"),
+            ("/home/agent/work/repos/app", "/home/agent/work/repos/app"),
+            ("/home/agent/work/current", "/home/agent/work/repos/app"),
+            (
+                "/home/agent/work/again/src",
+                "/home/agent/work/repos/app/src",
+            ),
+            ("/home/agent/work/outside/www", "/srv/www"),
+        ] {
+            assert_eq!(resolves_to(directory, &mounts), real);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     // spec(PERMISSIONS): A `-write` rule also covers what each symlink in a share beneath its path leads to, in the same way, and so on beneath that.
     // spec(PERMISSIONS): So if `docs/api` is a symlink to `../generated/api`, `-write:docs` covers `generated/api` too.
     // spec(PERMISSIONS): There, the rule is only as specific as its own path, or as what that path leads to, so a `+write` rule for a longer path wins.

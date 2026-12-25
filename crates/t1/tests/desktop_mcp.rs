@@ -121,6 +121,22 @@ fn boot(
     (status, stdout, stderr)
 }
 
+/// Boots a desktop as `boot` does, with the compositor and each guest
+/// program in `clients` as its files, and runs nothing beside the harness.
+fn boot_compositor(argument: &str, clients: &[&str]) -> (Option<u8>, Vec<u8>, String) {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let clients: Vec<(&str, Vec<u8>)> = (clients.iter())
+        .map(|name| (*name, fs::read(guest_binary::build(name)).unwrap()))
+        .collect();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.extend(clients.iter().map(|(path, contents)| Entry::File {
+        path,
+        mode: 0o755,
+        contents,
+    }));
+    boot(true, argument, &files, None)
+}
+
 /// What follows each header named `name` in `stdout`, as `mcp-probe` frames
 /// it, and what is left after them.
 fn frames<'a>(mut stdout: &'a [u8], name: &str) -> (Vec<&'a [u8]>, &'a [u8]) {
@@ -146,6 +162,13 @@ fn answer(bytes: &[u8]) -> (u16, Value) {
         false => Value::Null,
     };
     (status, body)
+}
+
+/// The `result` of an HTTP answer, whose status is 200.
+fn result(bytes: &[u8]) -> Value {
+    let (status, body) = answer(bytes);
+    assert_eq!(status, 200, "{body:?}");
+    at(&body, &["result"]).clone()
 }
 
 fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
@@ -398,13 +421,7 @@ fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which()
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
     let said = |result: &Value| text(result, &["content", "0", "text"]).to_owned();
     let times = String::from_utf8(times[0].to_vec()).unwrap();
     let timed = |name: &str| -> Vec<Duration> {
@@ -481,9 +498,7 @@ fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
 fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    let (status, stdout, stderr) = boot(true, "screenshot", &files, None);
+    let (status, stdout, stderr) = boot_compositor("screenshot", &[]);
     let (before, rest) = frames(&stdout, "compositors");
     let (answers, rest) = frames(rest, "answer");
     let (after, rest) = frames(rest, "compositors");
@@ -496,12 +511,10 @@ fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
     // Nothing ran the compositor until the screenshot, which is the whole
     // screen, and it runs once the screenshot returns.
     assert_eq!(before, [&b"0"[..]], "{stderr}");
-    let (status, body) = answer(answers[0]);
-    assert_eq!(status, 200, "{body:?}");
-    let result = at(&body, &["result"]);
+    let result = result(answers[0]);
     assert_eq!(result.get("isError"), None, "{result:?}");
     let png = STANDARD
-        .decode(text(result, &["content", "0", "data"]))
+        .decode(text(&result, &["content", "0", "data"]))
         .unwrap();
     let (_, width, height) = decoded(&png);
     assert_eq!((width, height), (WIDTH, HEIGHT));
@@ -516,15 +529,7 @@ fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
 fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_in_server() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "windows", &files, None);
+    let (status, stdout, stderr) = boot_compositor("windows", &["window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
@@ -532,13 +537,7 @@ fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
     // The first call started the compositor, which had no window yet. Each
     // answer is only what is there, with no word of the screen settling.
     assert_eq!(listed(&results[0]), Vec::<String>::new());
@@ -615,15 +614,7 @@ fn listed(result: &Value) -> Vec<String> {
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
 fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "launch", &files, None);
+    let (status, stdout, stderr) = boot_compositor("launch", &["window-client"]);
     let (first, rest) = frames(&stdout, "answer");
     let (launched, rest) = frames(rest, "launched");
     let (answers, rest) = frames(rest, "answer");
@@ -641,13 +632,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (first.into_iter().chain(answers))
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = first.into_iter().chain(answers).map(result).collect();
     let said = |result: &Value| -> (String, bool) {
         let failed = result.get("isError") == Some(&Value::Bool(true));
         (text(result, &["content", "0", "text"]).to_owned(), failed)
@@ -736,15 +721,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("x11-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "x11-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "x11", &files, None);
+    let (status, stdout, stderr) = boot_compositor("x11", &["x11-client"]);
     let printed = String::from_utf8_lossy(&stdout);
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
@@ -752,13 +729,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
         (Some(0), 3, &b""[..]),
         "{printed}\n{stderr}"
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
 
     // The client's own connection started the desktop, and its window
     // opens as a Wayland window does, and the tools see it, with its class
@@ -791,18 +762,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
-    let wayland = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    for (path, contents) in [("x11-client", &x11), ("window-client", &wayland)] {
-        files.push(Entry::File {
-            path,
-            mode: 0o755,
-            contents,
-        });
-    }
-    let (status, stdout, stderr) = boot(true, "x11-keys", &files, None);
+    let (status, stdout, stderr) = boot_compositor("x11-keys", &["x11-client", "window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");
     let (wayland, rest) = frames(rest, "wayland");
@@ -812,13 +772,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
     let lines = |printed: &[u8]| -> Vec<String> {
         (String::from_utf8_lossy(printed).lines())
             .map(str::to_owned)
@@ -923,15 +877,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_what_focus_raised() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("x11-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "x11-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "x11-menu", &files, None);
+    let (status, stdout, stderr) = boot_compositor("x11-menu", &["x11-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");
     assert_eq!(
@@ -940,13 +886,7 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_w
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
 
     // The image is `width` by `height`, and shows the rectangles in
     // `expected`, bottom first, each as far as it lies in the image.
@@ -1037,15 +977,7 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_w
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 #[test]
 fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "batch", &files, None);
+    let (status, stdout, stderr) = boot_compositor("batch", &["window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (client, rest) = frames(rest, "client");
     assert_eq!(
@@ -1054,13 +986,7 @@ fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
-    let results: Vec<Value> = (answers.into_iter())
-        .map(|bytes| {
-            let (status, body) = answer(bytes);
-            assert_eq!(status, 200, "{body:?}");
-            at(&body, &["result"]).clone()
-        })
-        .collect();
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
     let said = |result: &Value| -> Vec<String> {
         (at(result, &["content"]).as_array().unwrap().iter())
             .map(|item| text(item, &["text"]).to_owned())

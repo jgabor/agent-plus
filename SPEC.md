@@ -3651,6 +3651,10 @@ PERMISSIONS -read:.env
   symlinks in what such a `+write` rule covers, because the agent could have
   made them. The run fails if `ap` can't list a directory that it looks for
   symlinks in, unless your user can't go through that directory either.
+- A `-` rule follows the symlinks in persisted state in the same way, both
+  those that an earlier run left and those that come from the image. So when
+  an earlier run left `~/notes` as a symlink to `~/private` in a persisted
+  home, `-read:~/notes/key` covers `~/private/key` too.
 - In persisted state, a `-read` rule doesn't hide a file that comes from the
   image until the agent changes it. No rule covers the files the adapter
   manages there, which come from the image on every run (see

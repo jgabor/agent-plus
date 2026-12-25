@@ -813,6 +813,77 @@ fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
     stop(&scratch, run, &name);
 }
 
+// spec(PERMISSIONS): A `-` rule follows the symlinks in persisted state in the same way, both those that an earlier run left and those that come from the image.
+// spec(PERMISSIONS): So when an earlier run left `~/notes` as a symlink to `~/private` in a persisted home, `-read:~/notes/key` covers `~/private/key` too.
+#[test]
+fn a_run_s_permissions_rules_follow_the_symlinks_in_its_persisted_state() {
+    let scratch = scratch("permissions-links");
+    let seed = scratch.root.join("links/seed");
+    for dir in ["real", "kept"] {
+        fs::create_dir_all(seed.join(dir)).unwrap();
+        fs::write(seed.join(dir).join("file"), "image\n").unwrap();
+    }
+    std::os::unix::fs::symlink("real", seed.join("alias")).unwrap();
+    std::os::unix::fs::symlink("kept", seed.join("gone")).unwrap();
+    for (persist, dir) in [("sessions", "~/.claude/projects"), ("home", "~")] {
+        let home = persist == "home";
+        let lines = format!(
+            "ENV FAKE_HARNESS_SLEEP 300\nADD ./seed /home/agent/seed\nPERSIST {persist}\n"
+        );
+        // The rules would refuse the symlinks, so the first run has none.
+        scratch.build("links", &agentfile(&lines));
+        let (run, _, name) = scratch.start("links");
+        printed(
+            &scratch.sh(
+                &name,
+                &format!(
+                    "cd {dir} && mkdir private docs generated && echo key > private/key && \
+                     ln -s private notes && ln -s ../generated docs/api && cat notes/key"
+                ),
+            ),
+            "key\n",
+        );
+        if home {
+            printed(&scratch.sh(&name, "cd ~/seed && rm gone && mkdir gone"), "");
+        }
+        stop(&scratch, run, &name);
+
+        let mut rules =
+            format!("PERMISSIONS -read:{dir}/notes/key\nPERMISSIONS -write:{dir}/docs\n");
+        if home {
+            rules.push_str("PERMISSIONS -write:~/seed/alias\nPERMISSIONS -write:~/seed/gone\n");
+        }
+        scratch.build("links", &agentfile(&format!("{lines}{rules}")));
+        let (run, _, name) = scratch.start("links");
+        for script in [
+            "cat notes/key",
+            "cat private/key",
+            "touch docs/api/new",
+            "touch generated/new",
+        ] {
+            denied(&scratch, &name, &[&format!("cd {dir} && {script}")]);
+        }
+        printed(
+            &scratch.sh(&name, &format!("cd {dir} && echo b > private/b && cat notes/b")),
+            "b\n",
+        );
+        if home {
+            denied(
+                &scratch,
+                &name,
+                &["touch ~/seed/alias/new", "echo agent > ~/seed/real/file"],
+            );
+            // The first run left no symlink here, so the rule covers a
+            // directory alone.
+            printed(
+                &scratch.sh(&name, "cd ~/seed && echo agent > kept/file && cat kept/file"),
+                "agent\n",
+            );
+        }
+        stop(&scratch, run, &name);
+    }
+}
+
 // spec(PERMISSIONS): In persisted state, the rules don't bind how `ap` sets the run up before the harness starts, so a rule that stops the harness from writing its own state doesn't stop the run from starting.
 #[test]
 fn a_run_starts_with_permissions_rules_that_deny_all_its_persisted_state() {

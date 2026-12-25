@@ -41,7 +41,9 @@ fn path(value: &str) -> Text {
     Text::Path(value.to_string())
 }
 
-// spec(Text values): `SYSTEM` and `PROMPT` take text in one of three forms.
+// spec(Text values): Otherwise, the value is the rest of the line, verbatim, quotes included.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
+// spec(Text values): **Fenced block.** For multi-line text, use a CommonMark-style code fence.
 #[test]
 fn system_and_prompt_take_all_three_forms() {
     for name in ["SYSTEM", "PROMPT", "system", "Prompt"] {
@@ -106,7 +108,8 @@ fn whitespace_at_either_end_of_the_line_is_not_part_of_the_value() {
     }
 }
 
-// spec(Text values): The values are `You are a careful reviewer.`, `Be concise.`, and `Say "hello" first.` In the third line, the rest of the line is not one quoted string, so the quotes are kept.
+// spec(Text values): **Single-line text.** If the rest of the line is exactly one quoted string, the value is that string's content.
+// spec(Text values): Otherwise, the value is the rest of the line, verbatim, quotes included.
 #[test]
 fn the_single_line_examples_have_their_values() {
     let source = "SYSTEM You are a careful reviewer.\n\
@@ -126,7 +129,7 @@ fn the_single_line_examples_have_their_values() {
     );
 }
 
-// spec(Text values): **Bare path.** A value that is one argument and starts with an unquoted `./`, `../`, `/`, or `~/` is a path.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 #[test]
 fn one_argument_that_starts_like_a_path_is_a_path() {
     for value in [
@@ -169,7 +172,8 @@ fn a_path_is_kept_as_a_path_and_not_read() {
     assert_eq!(text_of(&format!("SYSTEM {missing}\n")), path(missing));
 }
 
-// spec(Text values): Quote the whole value to use it as text.
+// spec(Text values): **Single-line text.** If the rest of the line is exactly one quoted string, the value is that string's content.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 #[test]
 fn a_quoted_path_is_text() {
     assert_eq!(text_of("SYSTEM \"./a.md\"\n"), literal("./a.md"));
@@ -179,15 +183,16 @@ fn a_quoted_path_is_text() {
     );
 }
 
-// spec(Text values): **Bare path.** A value that is one argument and starts with an unquoted `./`, `../`, `/`, or `~/` is a path.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 #[test]
 fn a_slash_prompt_is_a_path_unless_quoted() {
     assert_eq!(text_of("PROMPT \"/review\"\n"), literal("/review"));
     assert_eq!(text_of("PROMPT /review\n"), path("/review"));
 }
 
-// spec(Text values): A path with spaces stays one argument if you quote only the part that has them.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 // spec(Text values): `ap` removes those quotes.
+// spec(Arguments): Double quotes group characters into one argument.
 #[test]
 fn a_partly_quoted_path_is_one_path_without_its_quotes() {
     assert_eq!(
@@ -198,7 +203,7 @@ fn a_partly_quoted_path_is_one_path_without_its_quotes() {
 }
 
 // spec(Text values): **Fenced block.** For multi-line text, use a CommonMark-style code fence.
-// spec(Format): Text values may continue in a fenced block (see [Text values](#text-values)).
+// spec(Format): Each instruction occupies one line, unless its text is in a fenced block (see [Text values](#text-values)).
 #[test]
 fn system_takes_a_fenced_block() {
     let source = "SYSTEM\n```\nYou are a careful reviewer.\n\n# Rules\nPrefer small diffs.\n```\n";
@@ -242,7 +247,7 @@ fn a_bare_instruction_needs_a_fence_on_the_next_line() {
     assert!(error.message.contains("fence"), "{}", error.message);
 }
 
-// spec(Text values): A blank line or an indented fence in between is an error.
+// spec(Text values): After a bare `SYSTEM` or `PROMPT`, the very next line must be the opening fence, starting in the first column.
 #[test]
 fn a_blank_line_or_an_indented_fence_is_an_error() {
     // The block is still read, so its lines aren't reported as instructions.
@@ -264,7 +269,8 @@ fn a_misplaced_block_still_reports_its_own_errors() {
     assert_eq!(lines, [2, 3], "{errors:?}");
 }
 
-// spec(Text values): Text followed by backticks on the instruction line is single-line text, not a fence.
+// spec(Text values): Otherwise, the value is the rest of the line, verbatim, quotes included.
+// spec(Text values): The opening fence is either the line directly after the instruction, or the instruction's entire argument (`SYSTEM ``` `).
 #[test]
 fn text_then_backticks_is_single_line_text() {
     assert_eq!(text_of("SYSTEM Use ```\n"), literal("Use ```"));
@@ -315,7 +321,7 @@ fn the_first_closing_fence_ends_the_block() {
     assert_eq!(lines, [6], "{errors:?}");
 }
 
-// spec(Text values): To put a code block inside the text, open with four backticks.
+// spec(Text values): The block ends at the first line that starts in the first column and holds only backticks, at least as many as the opening fence, optionally followed by whitespace.
 #[test]
 fn four_backticks_hold_a_code_block() {
     let source =
@@ -326,7 +332,7 @@ fn four_backticks_hold_a_code_block() {
     );
 }
 
-// spec(Text values): Content lines are kept verbatim, including indentation.
+// spec(Text values): The value is the lines between the fences, verbatim, joined with newlines and ending with a newline.
 #[test]
 fn content_lines_are_kept_verbatim() {
     assert_eq!(
@@ -336,7 +342,9 @@ fn content_lines_are_kept_verbatim() {
     assert_eq!(text_of("SYSTEM\r\n```\r\na\r\n```\r\n"), literal("a\n"));
 }
 
-// spec(Text values): Lines starting with `#` are content, not comments, and `$` is never expanded.
+// spec(Text values): The value is the lines between the fences, verbatim, joined with newlines and ending with a newline.
+// spec(Format): Outside fenced blocks, a `#` starts a comment only as the first non-whitespace character of a line, because prompts, URLs, and paths contain `#`.
+// spec(Variables): `$NAME` and `${NAME}` expand only in `ENV` values.
 // spec(Format): Blank lines are ignored outside fenced blocks.
 #[test]
 fn hash_lines_blank_lines_and_dollars_are_content() {
@@ -348,7 +356,7 @@ fn hash_lines_blank_lines_and_dollars_are_content() {
     assert_eq!(instructions_of(source)[1].line, 8);
 }
 
-// spec(Text values): The value is the lines between the fences, joined with newlines and ending with a newline.
+// spec(Text values): The value is the lines between the fences, verbatim, joined with newlines and ending with a newline.
 #[test]
 fn the_value_joins_the_lines_and_ends_with_a_newline() {
     assert_eq!(text_of("SYSTEM\n```\na\n\nb\n```"), literal("a\n\nb\n"));

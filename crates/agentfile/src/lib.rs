@@ -50,7 +50,7 @@ pub enum Phase {
     Run,
 }
 
-/// One row of the Overview table in SPEC.md.
+/// An instruction, as the Overview table in SPEC.md places it.
 #[derive(Clone, Copy, Debug)]
 pub struct Definition {
     pub name: &'static str,
@@ -73,7 +73,7 @@ const fn define(
     }
 }
 
-/// Every instruction, in the order of SPEC.md's Overview table.
+/// Every instruction, in the order of SPEC.md's Instructions section.
 pub const INSTRUCTIONS: [Definition; 24] = {
     use Phase::{Build, Run};
     [

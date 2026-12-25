@@ -200,7 +200,6 @@ fn settled(seen: &Seen, want: usize) -> Vec<String> {
 // spec(NETWORK): **Your host.** Services on your host's loopback interface are reachable only as `host.ap.internal`, and only when a `+` rule names it.
 // spec(NETWORK): A connection is attributed to the name behind the address it connects to, which is how host rules apply to traffic without a server name, such as SSH.
 // spec(NETWORK): **UDP** follows the same rules, with names attributed through the resolver.
-// spec(Overview): | [`NETWORK`](#network) | run | yes | Allow or deny network destinations. |
 #[test]
 fn a_rule_for_your_host_reaches_its_loopback_over_tcp_and_udp() {
     let scratch = scratch("your-host");

@@ -555,7 +555,7 @@ fn policy_bare_rules_that_disagree_are_an_error() {
     assert!(errors[0].message.contains("line 2"), "{errors:?}");
 }
 
-// spec(Overview): | [`POLICY`](#policy) | run | yes | Choose which other agents this agent may call. |
+// spec(Overview): | Run | [`AUTH`](#auth), [`WORKDIR`](#workdir) | [`ENV`](#env), [`SECRET`](#secret), [`SHARE`](#share), [`PERSIST`](#persist), [`PERMISSIONS`](#permissions), [`PORT`](#port), [`NETWORK`](#network), [`POLICY`](#policy) |
 #[test]
 fn policy_is_a_run_instruction_that_can_repeat() {
     let definition = INSTRUCTIONS.iter().find(|d| d.name == "POLICY").unwrap();

@@ -76,7 +76,7 @@ fn a_tilde_path_resolves_under_home() {
     assert_eq!(contents(&host), "today");
 }
 
-// spec(Paths): Absolute paths are used as-is.
+// spec(Paths): Before any check, host paths are canonicalized: `.` and `..` are resolved and symlinks are followed, including a symlink you name directly.
 #[test]
 fn an_absolute_path_is_used_as_is() {
     let s = Scratch::new("absolute");

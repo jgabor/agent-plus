@@ -158,7 +158,6 @@ fn agent_is_first_and_appears_once() {
     assert_eq!(lines_of(&errors("OS minimal\n")), [1]);
 }
 
-// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
 // spec(OS): `OS` chooses one of three curated operating system images.
 #[test]
 fn os_chooses_one_of_three_tiers() {
@@ -187,7 +186,7 @@ fn the_default_os_is_desktop() {
     assert_eq!(settings("AGENT claude\n").os, Os::Desktop);
 }
 
-// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
+// spec(Overview): | Build | [`AGENT`](#agent), [`OS`](#os), [`PROMPT`](#prompt), [`MODEL`](#model), [`EFFORT`](#effort), [`MODE`](#mode), [`COMPRESSION`](#compression) | [`SYSTEM`](#system), [`ADD`](#add), [`REPO`](#repo), [`PLUGIN`](#plugin), [`SKILL`](#skill), [`MCP`](#mcp), [`SEAL`](#seal) |
 #[test]
 fn os_is_a_build_instruction_that_appears_once() {
     let definition = INSTRUCTIONS.iter().find(|d| d.name == "OS").unwrap();

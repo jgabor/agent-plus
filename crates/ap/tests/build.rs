@@ -335,12 +335,6 @@ fn build_reads_the_agentfile_in_path() {
 // spec(Agentfile reference): `ap build` turns an Agentfile into an image in the local store.
 // spec(Overview): **Build** instructions are resolved when you run `ap build`.
 // spec(Overview): Their content is captured into the image.
-// spec(Overview): | [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
-// spec(Overview): | [`ADD`](#add) | build | yes | Copy host files into the image. |
-// spec(Overview): | [`REPO`](#repo) | build | yes | Clone a git repository into the image. |
-// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
-// spec(Overview): | [`SKILL`](#skill) | build | yes | Install Agent Skills. |
-// spec(Overview): | [`MCP`](#mcp) | build | yes | Register MCP servers. |
 // spec(Example): The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the harness sends the placeholder, and the proxy swaps in the real token on connections to `api.githubcopilot.com`.
 #[test]
 fn the_example_builds_into_an_image_that_holds_what_it_names() {
@@ -1282,7 +1276,9 @@ fn agents_share_their_layers() {
     assert_eq!(scratch.layer_files().len(), 4);
 }
 
-// spec(Text values): The file is read at build time on the host and its content is captured into the image.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
+// spec(Overview): **Build** instructions are resolved when you run `ap build`.
+// spec(Overview): Their content is captured into the image.
 #[test]
 fn a_text_path_is_read_at_build_time() {
     let scratch = Scratch::new("text-path");
@@ -1471,7 +1467,7 @@ fn literal_text_is_captured_too() {
 }
 
 // spec(Text values): A missing file is an error, never silently treated as text.
-// spec(Text values): Unquoted, `ap build` would look for a file named `/review` and fail.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
 #[test]
 fn a_missing_text_file_is_an_error() {
     let scratch = Scratch::new("text-missing");
@@ -2089,7 +2085,6 @@ fn a_bad_lockfile_fails() {
 /// lockfile records each one. An Agentfile with no `OS` line gets the
 /// `desktop` tier's. A lock that records another tier's image gets the one
 /// `ap` pins for this tier.
-// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
 // spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
@@ -9264,7 +9259,6 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
 // spec(PLUGIN): `ap build --strict` makes that an error.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
-// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
 #[test]
 fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     let scratch = Scratch::new("plugin-to-codex");

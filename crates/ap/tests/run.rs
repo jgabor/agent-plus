@@ -2055,7 +2055,6 @@ fn an_agentfile_can_t_name_a_secret_s_command() {
 
 // spec(AUTH across harnesses): With `AUTH key`, on your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 // spec(AUTH): **`AUTH key`** uses the harness's API key.
-// spec(Overview): | [`AUTH`](#auth) | run | no | Choose how the harness signs in. |
 #[cfg(target_os = "linux")]
 #[test]
 fn auth_key_and_token_need_their_variable_before_the_vm_starts() {

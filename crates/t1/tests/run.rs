@@ -516,8 +516,6 @@ fn has_env(report: &str, name: &str) -> bool {
 // spec(Guest environment): | `HOME`, `USER`, and `LOGNAME` | Every run |
 // spec(Guest environment): | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 // spec(Agentfile reference): `ap run` starts that image in an isolated Linux microVM.
-// spec(Overview): | [`PROMPT`](#prompt) | build | no | Embed the prompt for repeated or scheduled runs. Makes runs headless. |
-// spec(Overview): | [`ENV`](#env) | run | yes | Set environment variables the agent can read. |
 // spec(ENV): `ENV` sets an environment variable inside the guest.
 // spec(Variables): `${NAME:-default}` uses `default` when `NAME` is unset or empty.
 // spec(PROMPT): `PROMPT` embeds your instructions in the agent, so the same task can run on a schedule or be repeated without retyping it.
@@ -602,11 +600,6 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
 // spec(AGENT): It prepares the harness's first-run state, so a new VM doesn't repeat the harness's setup.
 // spec(Run under Claude Code): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
 // spec(Guest environment under Claude Code): | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
-// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
-// spec(Overview): | [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
-// spec(Overview): | [`MODEL`](#model) | build | no | Set the model. |
-// spec(Overview): | [`EFFORT`](#effort) | build | no | Set the reasoning effort. |
-// spec(Overview): | [`MODE`](#mode) | build | no | Set how much the harness does without asking. |
 // spec(AGENT): `AGENT` sets the harness, the coding agent that runs inside the VM, and its version.
 // spec(Run): **Headless or interactive.** A run is headless when it has a non-empty prompt, either `PROMPT` or `-p`/`--prompt` on the command line.
 // spec(MODEL): `MODEL` sets the model the harness uses.
@@ -2195,7 +2188,6 @@ fn echoed(port: u16, line: &str) -> String {
 // spec(PORT): The guest side connects to the guest's loopback interface, so a server that binds only `localhost`, as Vite does by default, works.
 // spec(PORT): Without `<host port>`, `ap` uses the same number, or the next free port if it is taken, and prints the URL.
 // spec(ap ps): A run with forwarded ports also shows them.
-// spec(Overview): | [`PORT`](#port) | run | yes | Forward a guest port to the host. |
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = scratch("port");
@@ -4779,7 +4771,6 @@ fn kept(path: &str, text: &str) -> (String, String) {
 // spec(PERSIST): It survives rebuilds.
 // spec(PERSIST): A run whose working directory isn't a share uses one history for the agent.
 // spec(PERSIST): Persisted state is readable by everything in the guest.
-// spec(Overview): | [`PERSIST`](#persist) | run | yes | Name the state that survives between runs. |
 #[test]
 fn persist_sessions_keeps_the_harness_s_history_between_runs() {
     let scratch = scratch("persist-sessions");

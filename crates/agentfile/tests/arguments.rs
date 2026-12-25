@@ -71,7 +71,7 @@ fn one_dash_is_a_value() {
     assert_eq!(arguments_of("NETWORK -github.com\n"), ["-github.com"]);
 }
 
-// spec(Arguments): An Agentfile has no flags.
+// spec(Arguments): An unquoted argument that starts with `--` is an error, which keeps flags available to later versions.
 #[test]
 fn no_instruction_takes_a_flag() {
     for definition in agentfile::INSTRUCTIONS {
@@ -109,7 +109,7 @@ fn whitespace_separates_arguments() {
     }
 }
 
-// spec(Arguments): The values of `SYSTEM`, `PROMPT`, and `ENV` follow their own rule (see [Text values](#text-values)).
+// spec(Text values): Otherwise, the value is the rest of the line, verbatim, quotes included.
 #[test]
 fn text_instructions_keep_what_arguments_would_split() {
     // As arguments, the quotes would group a word, and go.

@@ -46,14 +46,14 @@ fn a_repeat_in_another_case_is_still_a_repeat() {
     assert_eq!(lines_of(&errors("AGENT claude\nMODEL a\nmodel b\n")), [3]);
 }
 
-// spec(Format): A line whose first non-whitespace character is `#` is a comment.
+// spec(Format): Outside fenced blocks, a `#` starts a comment only as the first non-whitespace character of a line, because prompts, URLs, and paths contain `#`.
 #[test]
 fn a_line_that_starts_with_a_hash_is_a_comment() {
     let source = "# top\nAGENT claude\n  # indented\n\t# tabbed\n#SHARE --force\n";
     assert_eq!(names(source), [(2, "AGENT".to_string())]);
 }
 
-// spec(Format): There are no trailing comments: a `#` anywhere else is part of the argument, because prompts, URLs, and paths contain `#`.
+// spec(Format): Outside fenced blocks, a `#` starts a comment only as the first non-whitespace character of a line, because prompts, URLs, and paths contain `#`.
 #[test]
 fn a_hash_after_the_start_is_part_of_the_argument() {
     let source = "AGENT claude\nSKILL ./a#b # not a comment\nPROMPT fix #12 # now\n";
@@ -78,8 +78,7 @@ fn blank_lines_are_ignored() {
     );
 }
 
-// spec(Format): Each instruction occupies one line.
-// spec(Format): There is no line continuation.
+// spec(Format): Each instruction occupies one line, unless its text is in a fenced block (see [Text values](#text-values)).
 #[test]
 fn a_trailing_backslash_does_not_continue_the_line() {
     let source = "AGENT claude\nSHARE ./out \\\nrw\n";
@@ -92,8 +91,7 @@ fn a_trailing_backslash_does_not_continue_the_line() {
     );
 }
 
-// spec(Format): `AGENT` must be the first instruction, and it appears exactly once.
-// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
+// spec(AGENT): It must be the first instruction, and it appears exactly once.
 #[test]
 fn agent_comes_first_and_appears_once() {
     assert_eq!(names("# setup\n\nAGENT claude\n")[0].1, "AGENT");
@@ -226,63 +224,44 @@ fn a_valid_file_returns_each_instruction_with_its_line() {
     );
 }
 
-/// The Overview table in SPEC.md, as (name, phase, repeatable) rows.
-fn overview_table() -> Vec<(String, String, String)> {
+/// The Overview table in SPEC.md, as each phase's names that can appear only
+/// once, and then those that can repeat.
+fn overview_table() -> Vec<(String, Vec<String>, Vec<String>)> {
     let spec = include_str!("../../../SPEC.md");
     let overview = spec.split("\n## Overview\n").nth(1).unwrap();
     let overview = overview.split("\n## ").next().unwrap();
+    let names = |cell: &str| -> Vec<String> {
+        cell.split(", ")
+            .map(|link| link.split('`').nth(1).unwrap().to_string())
+            .collect()
+    };
     overview
         .lines()
-        .filter(|line| line.starts_with("| [`"))
+        .filter(|line| line.starts_with('|'))
+        .skip(2)
         .map(|row| {
             let cells: Vec<&str> = row.split('|').map(str::trim).collect();
-            let name = cells[1].split('`').nth(1).unwrap().to_string();
-            (name, cells[2].to_string(), cells[3].to_string())
+            (cells[1].to_string(), names(cells[2]), names(cells[3]))
         })
         .collect()
 }
 
-// spec(Overview): | [`AGENT`](#agent) | build | no | Set the harness and its version. Required, and must come first. |
-// spec(Overview): | [`SYSTEM`](#system) | build | yes | Set the harness's global instructions. |
-// spec(Overview): | [`PROMPT`](#prompt) | build | no | Embed the prompt for repeated or scheduled runs. Makes runs headless. |
-// spec(Overview): | [`MODEL`](#model) | build | no | Set the model. |
-// spec(Overview): | [`EFFORT`](#effort) | build | no | Set the reasoning effort. |
-// spec(Overview): | [`MODE`](#mode) | build | no | Set how much the harness does without asking. |
-// spec(Overview): | [`ADD`](#add) | build | yes | Copy host files into the image. |
-// spec(Overview): | [`REPO`](#repo) | build | yes | Clone a git repository into the image. |
-// spec(Overview): | [`PLUGIN`](#plugin) | build | yes | Install a plugin, translated for the harness. |
-// spec(Overview): | [`SKILL`](#skill) | build | yes | Install Agent Skills. |
-// spec(Overview): | [`MCP`](#mcp) | build | yes | Register MCP servers. |
-// spec(Overview): | [`COMPRESSION`](#compression) | build | no | Set the zstd level for this Agentfile's layers. |
-// spec(Overview): | [`ENV`](#env) | run | yes | Set environment variables the agent can read. |
-// spec(Overview): | [`SECRET`](#secret) | run | yes | Provide a credential the agent can use without reading it. |
-// spec(Overview): | [`AUTH`](#auth) | run | no | Choose how the harness signs in. |
-// spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
-// spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
-// spec(Overview): | [`PERSIST`](#persist) | run | yes | Name the state that survives between runs. |
-// spec(Overview): | [`PERMISSIONS`](#permissions) | run | yes | Allow or deny reads and writes of guest files. |
-// spec(Overview): | [`PORT`](#port) | run | yes | Forward a guest port to the host. |
-// spec(Overview): | [`NETWORK`](#network) | run | yes | Allow or deny network destinations. |
+// spec(Overview): | Build | [`AGENT`](#agent), [`OS`](#os), [`PROMPT`](#prompt), [`MODEL`](#model), [`EFFORT`](#effort), [`MODE`](#mode), [`COMPRESSION`](#compression) | [`SYSTEM`](#system), [`ADD`](#add), [`REPO`](#repo), [`PLUGIN`](#plugin), [`SKILL`](#skill), [`MCP`](#mcp), [`SEAL`](#seal) |
+// spec(Overview): | Run | [`AUTH`](#auth), [`WORKDIR`](#workdir) | [`ENV`](#env), [`SECRET`](#secret), [`SHARE`](#share), [`PERSIST`](#persist), [`PERMISSIONS`](#permissions), [`PORT`](#port), [`NETWORK`](#network), [`POLICY`](#policy) |
 #[test]
 fn the_instruction_table_matches_the_spec_overview() {
-    let ours: Vec<(String, String, String)> = agentfile::INSTRUCTIONS
-        .iter()
-        .map(|definition| {
-            let phase = match definition.phase {
-                Phase::Build => "build",
-                Phase::Run => "run",
-            };
-            let repeatable = if definition.repeatable { "yes" } else { "no" };
-            (
-                definition.name.to_string(),
-                phase.to_string(),
-                repeatable.to_string(),
-            )
-        })
-        .collect();
-    let spec = overview_table();
-    assert_eq!(spec.len(), 24);
-    assert_eq!(ours, spec);
+    let ours = [("Build", Phase::Build), ("Run", Phase::Run)].map(|(heading, phase)| {
+        let names = |repeatable: bool| -> Vec<String> {
+            agentfile::INSTRUCTIONS
+                .iter()
+                .filter(|definition| definition.phase == phase)
+                .filter(|definition| definition.repeatable == repeatable)
+                .map(|definition| definition.name.to_string())
+                .collect()
+        };
+        (heading.to_string(), names(false), names(true))
+    });
+    assert_eq!(overview_table(), ours);
 
     // The parser takes a second line of what the table says is repeatable,
     // and of nothing else.
@@ -312,7 +291,9 @@ fn the_instruction_table_matches_the_spec_overview() {
         ("NETWORK", "-", "+one.example.com"),
         ("POLICY", "-", "+one"),
     ];
-    for ((name, _, repeatable), (sample, first, second)) in spec.iter().zip(samples) {
+    assert_eq!(samples.len(), agentfile::INSTRUCTIONS.len());
+    for (definition, (sample, first, second)) in agentfile::INSTRUCTIONS.iter().zip(samples) {
+        let name = definition.name;
         assert_eq!(name, sample);
         let agent = if name == "AGENT" {
             ""
@@ -322,13 +303,14 @@ fn the_instruction_table_matches_the_spec_overview() {
         let once = format!("{agent}{name} {first}\n");
         assert!(parse(&once).is_ok(), "{once}");
         let twice = parse(&format!("{once}{name} {second}\n"));
-        match repeatable.as_str() {
-            "yes" => assert!(twice.is_ok(), "{name}: {twice:?}"),
-            _ => assert!(
+        if definition.repeatable {
+            assert!(twice.is_ok(), "{name}: {twice:?}");
+        } else {
+            assert!(
                 (twice.unwrap_err()[0].message)
                     .starts_with(&format!("`{name}` can appear only once")),
                 "{name}"
-            ),
+            );
         }
     }
 }

@@ -63,7 +63,7 @@ fn owned(found: &[(usize, &str)]) -> Vec<(usize, String)> {
         .collect()
 }
 
-// spec(Paths): Guest paths appear as destinations.
+// spec(Paths): `~/` and relative guest paths resolve under `/home/agent`, the agent's home directory.
 #[test]
 fn add_share_and_repo_each_get_a_guest_path() {
     assert_eq!(
@@ -137,7 +137,6 @@ fn normalizing_comes_before_the_collision_check() {
 }
 
 // spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
-// spec(Paths): | `./data` | `~/data` |
 #[test]
 fn a_relative_directory_mirrors_under_home() {
     assert_eq!(path_of("ADD ./data"), "/home/agent/data");
@@ -244,7 +243,7 @@ fn a_collision_is_found_between_any_two_instructions() {
     }
 }
 
-// spec(Paths): For example, `ADD ./git` collides with `REPO`'s `~/git/<name>`.
+// spec(Paths): Two destinations where one equals or contains the other are an error, whichever instructions they come from.
 #[test]
 fn adding_git_collides_with_a_repository() {
     let found = errors("ADD ./git\nREPO torvalds/linux\n");
@@ -315,8 +314,7 @@ fn a_local_repository_without_a_name_needs_a_destination() {
     }
 }
 
-// spec(Paths): These guest paths are reserved.
-// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): A destination that equals, contains, or is inside one of these reserved guest paths is an error.
 // spec(Paths): System directories: `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`
 #[test]
 fn system_directories_are_reserved() {
@@ -356,8 +354,7 @@ fn paths_beside_system_directories_are_free() {
     }
 }
 
-// spec(Paths): These guest paths are reserved.
-// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): A destination that equals, contains, or is inside one of these reserved guest paths is an error.
 // spec(Paths): Harness configuration directories, such as `~/.claude` and `~/.codex`.
 #[test]
 fn harness_configuration_directories_are_reserved() {
@@ -384,9 +381,8 @@ fn harness_configuration_directories_are_reserved() {
     }
 }
 
-// spec(Paths): These guest paths are reserved.
-// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
-// spec(Paths): The directories of OpenCode's configuration and data: `~/.config/opencode` and `~/.local/share/opencode`
+// spec(Paths): A destination that equals, contains, or is inside one of these reserved guest paths is an error.
+// spec(Guest environment under OpenCode): `~/.config/opencode` and `~/.local/share/opencode`, the directories of OpenCode's configuration and data, are reserved under every harness (see [Paths](#paths)).
 #[test]
 fn opencode_directories_are_reserved() {
     assert_reserved(&[
@@ -427,9 +423,8 @@ fn opencode_directories_are_reserved() {
     }
 }
 
-// spec(Paths): These guest paths are reserved.
-// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
-// spec(Paths): The directory of Antigravity's sign-in scope: `~/.config/antigravity`
+// spec(Paths): A destination that equals, contains, or is inside one of these reserved guest paths is an error.
+// spec(Guest environment under Antigravity): `~/.config/antigravity`, the directory of Antigravity's sign-in scope, is reserved under every harness (see [Paths](#paths)).
 #[test]
 fn antigravity_sign_in_scope_directory_is_reserved() {
     assert_reserved(&[
@@ -449,8 +444,7 @@ fn antigravity_sign_in_scope_directory_is_reserved() {
     ]);
 }
 
-// spec(Paths): These guest paths are reserved.
-// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): A destination that equals, contains, or is inside one of these reserved guest paths is an error.
 // spec(Paths): The directory of the data that `MCP` and `PLUGIN` servers keep: `~/.local/share/ap`
 #[test]
 fn server_data_directory_is_reserved() {

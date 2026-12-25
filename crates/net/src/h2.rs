@@ -1385,7 +1385,7 @@ impl Connection {
             return false;
         }
         if let Frame::Data { data, padding, .. } = frame {
-            let length = flow_length(data, *padding);
+            let length = flow_length(data.len(), *padding);
             let window = self.window(stream);
             assert!(
                 length <= window,

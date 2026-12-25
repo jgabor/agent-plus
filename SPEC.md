@@ -5418,6 +5418,8 @@ The only channel for `antigravity` is `latest`.
   directory start only once Antigravity takes the first prompt, so that prompt
   may not see them. One with the same name as a server that `ap` lists doesn't
   start.
+- When `ap` replays an Antigravity run into its [transcript](#ap-trace), it
+  starts none of the agent's MCP servers.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
   server with either transport gets the build warning that [MCP](#mcp) gives
   for a transport the harness doesn't have, and isn't registered.

@@ -1069,6 +1069,19 @@ fn write_mcp_fixture(dir: &Path, manifest: &str) {
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Writes an Antigravity plugin `name` at `dir`, whose MCP server `jot` is the
+/// script `server` with `hold` as its `HOLD`.
+fn write_plugin_fixture(dir: &Path, name: &str, server: &str, hold: u32) {
+    fs::create_dir_all(dir.join(".antigravity-plugin")).unwrap();
+    let manifest = format!(r#"{{"name": "{name}", "version": "1.0.0"}}"#);
+    fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
+    let config = format!(
+        r#"{{"mcpServers": {{"jot": {{"command": "/bin/sh", "args": ["${{PLUGIN_ROOT}}/server.sh"], "env": {{"HOLD": "{hold}"}}}}}}}}"#
+    );
+    fs::write(dir.join("mcp_config.json"), config).unwrap();
+    fs::write(dir.join("server.sh"), server).unwrap();
+}
+
 /// What [`RECORDING_MCP_SERVER`] told the model in `requests`.
 fn noted_in(requests: &[String]) -> Option<String> {
     (requests.iter())
@@ -2035,18 +2048,7 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
     // As with the user's servers, in the check above, the order can't be
     // forced.
     let plugin = scratch.root.join("agy-plugged/plugin");
-    fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
-    fs::write(
-        plugin.join(".antigravity-plugin/plugin.json"),
-        r#"{"name": "my.tools", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin.join("mcp_config.json"),
-        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"], "env": {"HOLD": "5"}}}}"#,
-    )
-    .unwrap();
-    fs::write(plugin.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    write_plugin_fixture(&plugin, "my.tools", RECORDING_MCP_SERVER, 5);
     build_antigravity(
         &scratch,
         port,
@@ -2360,30 +2362,17 @@ fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
     let eager_server = eager_mcp_server();
     let dir = scratch.root.join("agy-names");
     let mcp = dir.join("mcp");
-    let plug = dir.join("plugin");
     fs::create_dir_all(&mcp).unwrap();
-    fs::create_dir_all(plug.join(".antigravity-plugin")).unwrap();
-    for server_dir in [&mcp, &plug] {
-        let script = server_dir.join("server.sh");
-        fs::write(&script, &eager_server).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let script = mcp.join("server.sh");
+    fs::write(&script, &eager_server).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         mcp.join("mcp.json"),
         r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
             "mcpServers": {"my-notes": {"type": "stdio", "command": "./server.sh"}}}"#,
     )
     .unwrap();
-    fs::write(
-        plug.join(".antigravity-plugin/plugin.json"),
-        r#"{"name": "my.tools", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        plug.join("mcp_config.json"),
-        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"]}}}"#,
-    )
-    .unwrap();
+    write_plugin_fixture(&dir.join("plugin"), "my.tools", &eager_server, 0);
     build_antigravity(
         &scratch,
         port,
@@ -2563,6 +2552,49 @@ fn antigravity_interactive_run_has_a_transcript_once_it_exits() {
         "tool: echo interactive-ok (completed)\n",
         |updates| one_call(updates, ToolKind::Execute),
     );
+}
+
+/// A line of `sh` for the start of a server's script, which notes in the
+/// shared directory `~/work` whether a run or its replay started the server.
+/// Only a replay has no network interface but its loopback.
+const NOTE_START: &str = "\
+if grep -v ' lo:' /proc/net/dev | grep -q :; then echo run; else echo replay; fi \
+>> /home/agent/work/starts\n";
+
+// spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
+#[test]
+fn antigravity_replays_start_no_mcp_server() {
+    let scratch = Scratch::new("antigravity-trace-mcp");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("agy");
+    let work = dir.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let server = RECORDING_MCP_SERVER.replacen('\n', &format!("\n{NOTE_START}"), 1);
+    write_mcp_fixture(&dir.join("mcp"), &held_manifest(0, false));
+    fs::write(dir.join("mcp/server.sh"), &server).unwrap();
+    write_plugin_fixture(&dir.join("plugin"), "kit", &server, 0);
+    build_antigravity(
+        &scratch,
+        port,
+        "agy",
+        "MODE full\nMCP ./mcp\nPLUGIN ./plugin\n\
+         SHARE ./work rw\nWORKDIR ~/work\nPERSIST sessions\n",
+    );
+
+    // The model calls a tool of each server, so the run has started both.
+    // With kept sessions, `agy acp` lists them before the run too.
+    let mut seen = Vec::new();
+    for server in ["notes", "kit_jot"] {
+        set_tool(&upstream, Some(&mcp_tool_call(server, "note")));
+        let args = ["run", "agy", "-p", "Take a note."];
+        let run = answered(&scratch, &upstream, "agy", &args, &mut seen);
+        let turn = TracedTurn::read(&scratch, &run);
+        assert!(turn.json.contains("noted-ok"), "{}", turn.json);
+    }
+    let starts = fs::read_to_string(work.join("starts")).unwrap();
+    assert!(starts.contains("run\n"), "{starts}");
+    assert!(!starts.contains("replay\n"), "{starts}");
 }
 
 // spec(ap trace): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |

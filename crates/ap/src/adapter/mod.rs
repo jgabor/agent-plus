@@ -1355,7 +1355,7 @@ pub fn replay(
     resumed_session: Option<String>,
     has_env: impl Fn(&str) -> bool,
 ) -> Option<guest::protocol::Replay> {
-    let (env, auth_method, read_model, preserve_files) = match harness {
+    let (arguments, env, auth_method, read_model, preserve_files) = match harness {
         Harness::Antigravity => {
             let key = (!has_env(antigravity::KEY)).then(|| {
                 let placeholder = b"ap-replay-offline".to_vec();
@@ -1366,18 +1366,22 @@ pub fn replay(
             // its remembered sign-in state intact.
             let state = b"/home/agent/.gemini/antigravity-cli/cache/acp-auth-state.json".to_vec();
             let method = antigravity::AUTH_KEY_METHOD.to_owned();
-            (key.into_iter().collect(), Some(method), false, vec![state])
+            let env = key.into_iter().collect();
+            let arguments = antigravity::REPLAY_ARGUMENTS;
+            (arguments, env, Some(method), false, vec![state])
         }
         // `opencode acp` loads no session while its catalog has no model, and
         // the run can end with no provider left in it but the free models.
         Harness::OpenCode => {
             let env = vec![(opencode::DISABLE_FREE_MODELS.into(), None)];
-            (env, None, true, Vec::new())
+            (&["acp"][..], env, None, true, Vec::new())
         }
         Harness::Claude | Harness::Codex => return None,
     };
+    let mut argv = vec![binary_path(harness)];
+    argv.extend(arguments.iter().map(|&argument| argument.to_owned()));
     Some(guest::protocol::Replay {
-        argv: vec![binary_path(harness).into_bytes(), b"acp".to_vec()],
+        argv: argv_bytes(argv),
         env,
         auth_method,
         read_model,
@@ -2452,6 +2456,30 @@ mod tests {
             assert!(antigravity.env.iter().all(|(_, value)| value.is_some()));
             assert!(antigravity.auth_method.is_some());
             assert!(!antigravity.read_model);
+        }
+    }
+
+    // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
+    #[test]
+    fn a_replay_of_antigravity_reads_its_sessions_and_not_its_configuration() {
+        let replay = super::replay(Harness::Antigravity, false, false, None, |_| false).unwrap();
+        let option = |name: &str| {
+            let value = (replay.argv.iter())
+                .find_map(|argument| std::str::from_utf8(argument).unwrap().strip_prefix(name));
+            value.unwrap_or_else(|| panic!("no {name} in {replay:?}"))
+        };
+        // Antigravity starts the servers that it finds in `config` there, and
+        // nothing can make a directory in `/proc`.
+        let gemini = option("--gemini-dir=");
+        assert_eq!(parts(gemini)[0], "proc");
+        // It takes the other directory from that one, and finds in it the
+        // sessions and the settings of the run.
+        let data = format!("{gemini}/{}", option("--app-data-dir="));
+        for (path, name) in [
+            (antigravity::SESSIONS, "conversations"),
+            (antigravity::SETTINGS, "settings.json"),
+        ] {
+            assert_eq!(parts(&format!("{data}/{name}")), parts(path));
         }
     }
 }

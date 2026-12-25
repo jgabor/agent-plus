@@ -409,7 +409,7 @@ fn a_refresh_that_can_not_prove_main_hands_no_pr_back() {
         stderr(&output)
     );
     let out = stdout(&output);
-    // Once per run, however many PRs fail.
+    // Once until `main` moves, however many PRs fail.
     assert_eq!(out.matches("refresh: proving `main`").count(), 1, "{out}");
     let said = stderr(&output);
     let why = "refresh: `main` can't be proven on this machine: Failed: format";

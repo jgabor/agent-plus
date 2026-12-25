@@ -7,18 +7,18 @@
 //! download cache, under `git/<commit>`, or `git/<commit>.history` for the
 //! whole history. A fetch with your credentials adds `.<digest>`, the
 //! SHA-256 of the URL, so that only a source you approved them for finds
-//! what they fetched. Each runs with the [`Credentials`] it is given. With them
-//! off, `git` has no configuration but its defaults, no credential helper, no
-//! `.netrc` or file that `NETRC` names, no Kerberos ticket, no NTLM login
-//! that a Mac has stored, no ssh key or agent, and no prompt, and a remote
-//! that asks for credentials fails it with an error that
+//! what they fetched. Each runs with the [`Credentials`] it is given. With
+//! them off, `git` has no configuration but its defaults, no credential
+//! helper, no `.netrc` or file that `NETRC` names, no Kerberos ticket, no
+//! NTLM login that a Mac has stored, no ssh key or agent, and no prompt, and
+//! a remote that asks for credentials fails it with an error that
 //! [`needs_credentials`] tells apart. With yours, it also has your home and
 //! your system and global configuration, so their credential helpers find
-//! what they keep, and your ssh-agent, and it follows no redirect, and downloads no pack from a URI that the remote names. Either
-//! way `git` may use only the `https` and `ssh` transports, asks no other
-//! remote for an object, checks every object it receives, checks nothing
-//! out, runs no hook, and holds no object larger than [`MAX_OBJECT`] in
-//! memory.
+//! what they keep, and your ssh-agent, and it follows no redirect, and
+//! downloads no pack from a URI that the remote names. Either way `git` may
+//! use only the `https` and `ssh` transports, asks no other remote for an
+//! object, checks every object it receives, checks nothing out, runs no
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -355,21 +355,19 @@ const STORED_LOGINS: &std::ffi::CStr = c"com.apple.GSSCred";
 const NO_STORED_LOGINS: &str =
     "(version 1)(allow default)(deny mach-lookup (global-name \"com.apple.GSSCred\"))";
 
-/// The program that [`Work::git`] starts. On macOS, a remote that asks for
-/// `Negotiate` gets any NTLM login that is stored there, whoever it is for,
-/// when a URL names a user, and a redirect can lead to one. No setting of
-/// `git` turns that off, and Apple's library reads none from the
-/// environment. So `git` without your credentials runs in a sandbox, unless
-/// `ap` is already in one that does the same, because macOS starts none
-/// inside another.
-fn program(credentials: Credentials) -> Command {
+/// `git`, which finds no login that macOS has stored. There, a remote that
+/// asks for `Negotiate` gets any NTLM one, whoever it is for, when a URL
+/// names a user, and a redirect can lead to one. No setting of `git` turns
+/// that off, and Apple's library reads none from the environment. So `git`
+/// runs in a sandbox, unless `ap` is already in one that does the same,
+/// because macOS starts none inside another.
+fn without_stored_logins() -> Command {
     #[cfg(target_os = "macos")]
-    if credentials == Credentials::Off && !is_kept_from(std::process::id(), STORED_LOGINS) {
+    if !is_kept_from(std::process::id(), STORED_LOGINS) {
         let mut command = Command::new("/usr/bin/sandbox-exec");
         command.args(["-p", NO_STORED_LOGINS, "git"]);
         return command;
     }
-    let _ = credentials;
     Command::new("git")
 }
 
@@ -384,7 +382,8 @@ fn is_kept_from(pid: u32, service: &std::ffi::CStr) -> bool {
     unsafe extern "C" {
         fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
     }
-    const GLOBAL_NAME: c_int = 2;
+    // A global name, with no report in the log when it is denied.
+    const GLOBAL_NAME: c_int = 2 | 0x4000_0000;
     let operation = c"mach-lookup".as_ptr();
     // SAFETY: both strings end in a NUL and outlive the call, and this
     // filter takes one string.
@@ -419,13 +418,18 @@ impl Work {
         }
     }
 
-    /// `git`, with `credentials`, as this module says. Of the environment
-    /// that names git, only `GIT_SSL_CAINFO`, the certificates you trust,
-    /// stays. It speaks English, so that [`ASKED`] and [`REDIRECTED`] read
-    /// what it says, and holds no more than an object of [`MAX_OBJECT`], its
-    /// base, and its delta at once, beside a cache of 96 MiB.
+    /// `git`, with `credentials`, for what asks no remote.
     fn git(&self, credentials: Credentials) -> Command {
-        let mut command = program(credentials);
+        self.with(Command::new("git"), credentials)
+    }
+
+    /// `command`, which starts `git`, with `credentials`, as this module
+    /// says. Of the environment that names git, only `GIT_SSL_CAINFO`, the
+    /// certificates you trust, stays. It speaks English, so that [`ASKED`]
+    /// and [`REDIRECTED`] read what it says, and holds no more than an
+    /// object of [`MAX_OBJECT`], its base, and its delta at once, beside a
+    /// cache of 96 MiB.
+    fn with(&self, mut command: Command, credentials: Credentials) -> Command {
         crate::unblock_signals(&mut command);
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_bytes();
@@ -528,15 +532,16 @@ impl Work {
         command
     }
 
-    /// `git`, as [`Work::git`] gives it, for the remote at `url`. With your
-    /// credentials it follows no redirect, which would ask your credential
-    /// helpers for another host. Your configuration can set that for the URL
-    /// that `git` asks, which it can also rewrite from `url`, and which is
-    /// more specific than a setting for every URL, so this sets both. The
-    /// one for every URL is an argument, as the rest are, so that a `git`
-    /// older than 2.31, which reads no configuration from the environment,
-    /// still has it. The one for that URL is in the environment, where an `=`
-    /// in it can't end the name.
+    /// `git`, with `credentials`, for the remote at `url`. Without yours, it
+    /// is [`without_stored_logins`]. With your credentials it follows no
+    /// redirect, which would ask your credential helpers for another host.
+    /// Your configuration can set that for the URL that `git` asks, which it
+    /// can also rewrite from `url`, and which is more specific than a
+    /// setting for every URL, so this sets both. The one for every URL is an
+    /// argument, as the rest are, so that a `git` older than 2.31, which
+    /// reads no configuration from the environment, still has it. The one
+    /// for that URL is in the environment, where an `=` in it can't end the
+    /// name.
     ///
     /// With your credentials it also downloads no pack from a URI that the
     /// remote names, even one that it didn't ask for. Git does that only in
@@ -545,10 +550,10 @@ impl Work {
     /// `PATH`. Git puts the directory of that program on `PATH` as it is, so
     /// a `:` in it would hide the program, and is an error.
     fn remote(&self, credentials: Credentials, url: &str) -> io::Result<Command> {
-        let mut command = self.git(credentials);
         if credentials == Credentials::Off {
-            return Ok(command);
+            return Ok(self.with(without_stored_logins(), credentials));
         }
+        let mut command = self.git(credentials);
         let line = |args: &[&str], what: &str| {
             let mut command = self.git(credentials);
             command.args(args);
@@ -611,7 +616,7 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
     };
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
-        // What starts `git` on macOS says this, where [`program`] uses it.
+        // [`without_stored_logins`] starts what says this on macOS.
         if said.starts_with("sandbox-exec: execvp() of 'git' failed: No such file") {
             return none();
         }
@@ -2211,7 +2216,7 @@ mod tests {
         assert_eq!(yours, [None, None, None, None, None]);
     }
 
-    /// Whether macOS stops `git`, as [`Work::git`] gives it, from asking
+    /// Whether macOS stops `git`, as [`Work::remote`] gives it, from asking
     /// `GSSCred` for your stored logins, or why that `git` didn't start.
     #[cfg(target_os = "macos")]
     fn is_kept_from_stored_logins(name: &str, credentials: Credentials) -> Result<bool, String> {
@@ -2220,7 +2225,7 @@ mod tests {
         let repository = bare(name);
         let cache = repository.with_extension("cache");
         let work = Work::new(&cache).unwrap();
-        let mut command = work.git(credentials);
+        let mut command = work.remote(credentials, "https://localhost/r").unwrap();
         command
             .arg("--git-dir")
             .arg(&repository)

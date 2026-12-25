@@ -438,13 +438,16 @@ pub fn address_rule(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option
 /// The most specific URL or host rule of `rules` that matches a connection
 /// to `host` on `port`, by the evaluation under NETWORK in SPEC.md. `host`
 /// is [`crate::normal_host`]. A URL rule needs the request's scheme and its path, with
-/// unreserved characters unescaped, and matches nothing without them.
+/// unreserved characters unescaped, and matches nothing without them. A `-`
+/// URL rule compares the paths with every escape decoded, as many servers
+/// read them.
 pub fn name_rule<'a>(
     rules: &'a [NetworkRule],
     host: &str,
     port: u16,
     request: Option<(Scheme, &str)>,
 ) -> Option<&'a NetworkRule> {
+    let request = request.map(|(scheme, path)| (scheme, path, unescape(path)));
     most_specific(rules.iter().filter_map(|rule| {
         let key = match &rule.destination {
             Destination::Host { name, port: only } => ((host == name || under(host, name))
@@ -456,22 +459,31 @@ pub fn name_rule<'a>(
                 port: only_port,
                 path: prefix,
             } => {
-                let (scheme, path) = request?;
-                if host != name || *only != scheme || only_port.unwrap_or(scheme.port()) != port {
+                let (scheme, path, decoded) = request.as_ref()?;
+                if host != name || only != scheme || only_port.unwrap_or(scheme.port()) != port {
                     return None;
                 }
-                // Only escapes, so a rule's dots never move it elsewhere.
-                let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
-                let below = path == prefix
-                    || path
-                        .strip_prefix(prefix.as_str())
-                        .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
-                below.then(|| (true, prefix.len(), only_port.is_some()))
+                let whole = unescape(prefix);
+                let matches = match rule.sign {
+                    Sign::Deny => below(decoded, &whole),
+                    // Only escapes, so a rule's dots never move it elsewhere.
+                    Sign::Allow => {
+                        let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
+                        below(path.as_bytes(), prefix.as_bytes())
+                    }
+                };
+                matches.then_some((true, whole.len(), only_port.is_some()))
             }
             Destination::Address { .. } => None,
         };
         key.map(|key| (key, rule))
     }))
+}
+
+/// Whether `path` is `prefix`, or under it at a segment boundary.
+fn below(path: &[u8], prefix: &[u8]) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || prefix.ends_with(b"/") || rest.starts_with(b"/"))
 }
 
 /// Whether the name `host` is a subdomain of `name`. Both are
@@ -629,10 +641,11 @@ fn mapped_v4(network: Ipv6Addr, prefix: u8) -> Option<(Ipv4Addr, u8)> {
 /// A typed bare rule replaces the Agentfile's, and a typed rule replaces an
 /// Agentfile rule it ties with: one for the same destination, which is the
 /// only rule that is as specific and matches the same connections. An IPv4
-/// block is the same destination as its IPv4-mapped form, and a URL is the
-/// same as one whose path decodes to the same. The typed
-/// rules come last, on lines past the Agentfile's. It returns the errors that
-/// `ap build`'s checks of `NETWORK` and `SECRET` find in the merged rules.
+/// block is the same destination as its IPv4-mapped form. A URL is the same
+/// as one that only escapes its path another way, if the proxy ignores that
+/// for the Agentfile rule's sign. The typed rules come last, on lines past
+/// the Agentfile's. It returns the errors that `ap build`'s checks of
+/// `NETWORK` and `SECRET` find in the merged rules.
 pub fn with_typed_network(
     instructions: &[Instruction],
     typed: &[String],
@@ -662,7 +675,7 @@ pub fn with_typed_network(
                 Some(_) => {}
                 None => bare = Some((shown, sign)),
             },
-            Ok(Line::Rule(rule)) => replaced.push(canonical(rule.destination)),
+            Ok(Line::Rule(rule)) => replaced.push(rule.destination),
         }
     }
     if !errors.is_empty() {
@@ -672,7 +685,10 @@ pub fn with_typed_network(
         instruction.name != "NETWORK"
             || match line(instruction, rule) {
                 Ok(Line::Bare(_)) => bare.is_none(),
-                Ok(Line::Rule(rule)) => !replaced.contains(&canonical(rule.destination)),
+                Ok(Line::Rule(NetworkRule { sign, destination })) => {
+                    let own = canonical(sign, destination);
+                    !(replaced.iter()).any(|typed| canonical(sign, typed.clone()) == own)
+                }
                 Err(_) => true,
             }
     });
@@ -683,10 +699,10 @@ pub fn with_typed_network(
 }
 
 /// `destination` with an IPv4 block in its IPv4-mapped form, and a URL path
-/// with its escapes decoded as the proxy matches it, so two destinations are
-/// equal exactly when the proxy gives them the same specificity and they
-/// match the same connections.
-fn canonical(destination: Destination) -> Destination {
+/// with its escapes decoded as the proxy matches it for a rule with `sign`,
+/// so two destinations are equal exactly when the proxy gives them the same
+/// specificity and rules with that sign match the same connections.
+fn canonical(sign: Sign, destination: Destination) -> Destination {
     match destination {
         Destination::Url {
             scheme,
@@ -697,7 +713,10 @@ fn canonical(destination: Destination) -> Destination {
             scheme,
             host,
             port,
-            path: unescape_unreserved(&path).unwrap_or(path),
+            path: match sign {
+                Sign::Allow => unescape_unreserved(&path).unwrap_or(path),
+                Sign::Deny => unescape(&path).escape_ascii().to_string(),
+            },
         },
         Destination::Address {
             network: IpAddr::V4(v4),
@@ -1074,28 +1093,52 @@ fn path_is_written_right(path: &str) -> bool {
 
 /// `path` with each escape of an unreserved character decoded, and every
 /// other escape in uppercase, by RFC 3986 section 6.2.2. The proxy matches
-/// request paths and URL rule paths in this form. `None` when a `%` doesn't
-/// start an escape of two hex digits.
+/// request paths and the paths of `+` URL rules in this form. `None` when a
+/// `%` doesn't start an escape of two hex digits.
 pub fn unescape_unreserved(path: &str) -> Option<String> {
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
     while let Some(at) = rest.find('%') {
         out.push_str(&rest[..at]);
-        let hex = rest.get(at + 1..at + 3)?;
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let byte = u8::from_str_radix(hex, 16).ok()?;
+        let byte = escaped(&rest[at + 1..])?;
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             out.push(char::from(byte));
         } else {
-            out.push('%');
-            out.push_str(&hex.to_ascii_uppercase());
+            out.push_str(&rest[at..at + 3].to_ascii_uppercase());
         }
         rest = &rest[at + 3..];
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// The bytes of `path` with every escape decoded once, as many servers read
+/// it. A `%` that doesn't start an escape of two hex digits stays.
+fn unescape(path: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find('%') {
+        out.extend_from_slice(&rest.as_bytes()[..at]);
+        let (byte, end) = match escaped(&rest[at + 1..]) {
+            Some(byte) => (byte, at + 3),
+            None => (b'%', at + 1),
+        };
+        out.push(byte);
+        rest = &rest[end..];
+    }
+    out.extend_from_slice(rest.as_bytes());
+    out
+}
+
+/// The byte that an escape stands for, where `rest` is what follows its `%`.
+/// `None` when `rest` doesn't start with two hex digits.
+fn escaped(rest: &str) -> Option<u8> {
+    let hex = rest.get(..2)?;
+    // `from_str_radix` would take a sign too.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u8::from_str_radix(hex, 16).ok()
 }
 
 /// Reads an agent name, by the rule under `ap build` in SPEC.md: 1 to 63

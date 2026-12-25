@@ -3743,7 +3743,13 @@ Matching follows boundaries:
   because `agent-plus.git` is a different path segment. Downloads that
   redirect to another host, such as GitHub release assets, need a rule for
   that host too.
-- Request paths are normalized (RFC 3986) before matching.
+- Request paths are normalized (RFC 3986) before matching. A `-` URL
+  rule also matches when the paths are the same once every escape is decoded,
+  because many servers decode them all. So `-https://example.com/@private`
+  denies `/%40private/x`. A `+` URL rule matches only the normalized path, so
+  `+https://example.com/@public` doesn't allow `/%40public`. An escape counts
+  as one byte of a path's length, so a `+` URL rule can't beat a `-` URL rule
+  by escaping the same path.
 
 What happens to a path with each of these shapes:
 

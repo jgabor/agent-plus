@@ -147,6 +147,30 @@ fn a_typed_rule_wins_a_tie_against_an_agentfile_rule() {
             "{lines:?} {typed}"
         );
     }
+    // A `-` rule matches each way to escape its path, so a typed `+` rule
+    // ties with it however either one writes the path.
+    for (agentfile, typed) in [("/@private", "/%40private"), ("/%40private", "/@private")] {
+        let lines = format!("NETWORK -\nNETWORK -https://example.com{agentfile}\n");
+        let typed_rule = format!("+https://example.com{typed}");
+        assert_eq!(
+            request_sign(&lines, &[&typed_rule], &format!("{typed}/x")),
+            Sign::Allow,
+            "{lines:?} {typed}"
+        );
+    }
+    // Two `+` rules that write a path differently match different requests,
+    // so the typed one takes nothing away.
+    for target in ["/@public/x", "/%40public/x"] {
+        assert_eq!(
+            request_sign(
+                "NETWORK -\nNETWORK +https://example.com/@public\n",
+                &["+https://example.com/%40public"],
+                target
+            ),
+            Sign::Allow,
+            "{target}"
+        );
+    }
     // A URL rule with its port written is more specific, so no tie.
     assert_eq!(
         request_sign(

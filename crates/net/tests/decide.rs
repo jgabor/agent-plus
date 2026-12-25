@@ -407,6 +407,69 @@ fn request_paths_are_normalized_before_matching() {
     assert_eq!((decision.sign, decision.by), (DENY, By::Default));
 }
 
+// spec(NETWORK): A `-` URL rule also matches when the paths are the same once every escape is decoded, because many servers decode them all.
+// spec(NETWORK): So `-https://example.com/@private` denies `/%40private/x`.
+#[test]
+fn an_escape_never_slips_past_a_deny_rule() {
+    let denied = |rule: &str, target: &str| {
+        let rule = format!("-https://example.com{rule}");
+        decides(
+            &format!("NETWORK +example.com\nNETWORK {rule}\n"),
+            request(&format!("https://example.com{target}")),
+            DENY,
+            &rule,
+        );
+    };
+    denied("/@private", "/%40private/x");
+    denied("/%40private", "/@private/x");
+    // Each reserved character that a rule's path may hold.
+    for reserved in "!$&'()*+,=:@".chars() {
+        let raw = format!("/a{reserved}b");
+        let escaped = format!("/a%{:02x}b", u32::from(reserved));
+        for (rule, target) in [(&raw, &escaped), (&escaped, &raw), (&raw, &raw)] {
+            denied(rule, target);
+            denied(rule, &format!("{target}/x"));
+        }
+    }
+    // A client may send these raw, though a rule can only escape them.
+    denied("/a%7Cb", "/a|b");
+    denied("/caf%C3%A9", "/caf\u{e9}");
+    // Each escape decodes once, and the segments still have to match.
+    let rules = "NETWORK +example.com\nNETWORK -https://example.com/@private\n";
+    for target in ["/%2540private", "/%40private-x", "/%40", "/x/%40private"] {
+        let url = format!("https://example.com{target}");
+        decides(rules, request(&url), ALLOW, "+example.com");
+    }
+}
+
+// spec(NETWORK): A `+` URL rule matches only the normalized path, so `+https://example.com/@public` doesn't allow `/%40public`.
+#[test]
+fn an_escape_never_widens_an_allow_rule() {
+    for (path, other) in [("/@public", "/%40public"), ("/%40public", "/@public")] {
+        let rule = format!("+https://example.com{path}");
+        let rules = format!("NETWORK -\nNETWORK {rule}\n");
+        let url = |path: &str| format!("https://example.com{path}/x");
+        decides(&rules, request(&url(path)), ALLOW, &rule);
+        decides(&rules, request(&url(other)), DENY, "default");
+    }
+}
+
+// spec(NETWORK): An escape counts as one byte of a path's length, so a `+` URL rule can't beat a `-` URL rule by escaping the same path.
+#[test]
+fn an_escape_never_makes_a_rule_more_specific() {
+    let deny = "-https://example.com/@private";
+    let rules = format!("NETWORK {deny}\nNETWORK +https://example.com/%40private\n");
+    for target in ["/%40private/x", "/@private/x"] {
+        let url = format!("https://example.com{target}");
+        decides(&rules, request(&url), DENY, deny);
+    }
+    // A path that is longer once decoded still wins.
+    let allow = "+https://example.com/@private/ok";
+    let rules = format!("NETWORK -https://example.com/%40private\nNETWORK {allow}\n");
+    let url = "https://example.com/@private/ok/x";
+    decides(&rules, request(url), ALLOW, allow);
+}
+
 // spec(NETWORK): | Encoded slashes (`%2F`) | Denied | Refused |
 // spec(NETWORK): | A `.` or `..` segment, even written with `%2e` | Denied | Refused, because a normalized request path never has one |
 // spec(NETWORK): | A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |

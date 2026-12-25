@@ -1370,37 +1370,40 @@ fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_ha
 }
 
 /// Set when this program runs again for one test alone, because the test
-/// lowers the limit on open files, which belongs to the whole process.
+/// lowers a limit that belongs to the whole process.
 const ALONE: &str = "COMPOSITOR_WINDOW_TEST_ALONE";
 const HANG: Duration = Duration::from_secs(60);
 
+/// Whether this program runs for one test alone. When it doesn't, it runs
+/// again for the test `name` alone, which must pass there.
+fn alone(name: &str) -> bool {
+    if env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let alone = (Command::new(env::current_exe().unwrap()))
+        .args(["--exact", name])
+        .env(ALONE, "")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&alone.stdout);
+    let errors = String::from_utf8_lossy(&alone.stderr);
+    assert!(
+        alone.status.success() && said.contains(" 1 passed"),
+        "{said}{errors}"
+    );
+    false
+}
+
 #[test]
 fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
-    if env::var_os(ALONE).is_none() {
-        let name = "the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest";
-        let alone = (Command::new(env::current_exe().unwrap()))
-            .args(["--exact", name])
-            .env(ALONE, "")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&alone.stdout);
-        let errors = String::from_utf8_lossy(&alone.stderr);
-        assert!(
-            alone.status.success() && said.contains(" 1 passed"),
-            "{said}{errors}"
-        );
+    if !alone("the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest") {
         return;
     }
     let compositor = Compositor::start("compositor-no-file");
     let directory = &compositor.directory.link;
     let mut first = Opened::new(&compositor, "first", None);
     first.show(&directory.join("first"), 4, 4, 0);
-    // Each title, once the compositor has handled what it already has.
-    let titles = || -> Vec<String> {
-        let windows = compositor.windows().into_iter();
-        windows.map(|window| window.title).collect()
-    };
-    assert_eq!(titles(), ["first"]);
+    assert_eq!(titles(&compositor), ["first"]);
     for socket in [SOCKET, guest::agent::ACCESSIBILITY_BUS] {
         let limit = one_more_file();
         let mut dropped = UnixStream::connect(directory.join(socket)).unwrap();
@@ -1412,14 +1415,52 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
         assert!(matches!(read, Ok(0)), "{socket}: {read:?}");
         // It has finished with the connection, and opened its spare file
         // again, so no file is free for the next one it can't accept.
-        assert_eq!(titles(), ["first"], "{socket}");
+        assert_eq!(titles(&compositor), ["first"], "{socket}");
         assert!(File::open("/dev/null").is_err(), "{socket}");
-        set_file_limit(limit);
+        set_limit(libc::RLIMIT_NOFILE, limit);
     }
     let mut second = Opened::new(&compositor, "second", None);
     second.show(&directory.join("second"), 4, 4, 0);
-    assert_eq!(titles(), ["first", "second"]);
+    assert_eq!(titles(&compositor), ["first", "second"]);
     compositor.stop();
+}
+
+#[test]
+fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() {
+    if !alone("the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest") {
+        return;
+    }
+    let compositor = Compositor::start("compositor-no-thread");
+    let directory = &compositor.directory.link;
+    let limit = limit_on(libc::RLIMIT_NPROC);
+    set_limit(
+        libc::RLIMIT_NPROC,
+        libc::rlimit {
+            rlim_cur: 0,
+            ..limit
+        },
+    );
+    // Root has no such limit, so this can't run as root.
+    let started = thread::Builder::new().spawn(|| {});
+    assert!(started.is_err(), "a thread started past the limit");
+    let bus = directory.join(guest::agent::ACCESSIBILITY_BUS);
+    let mut dropped = UnixStream::connect(bus).unwrap();
+    // A guard against a hang, far past the moment a drop takes.
+    dropped.set_read_timeout(Some(HANG)).unwrap();
+    let read = dropped.read(&mut [0]);
+    assert!(matches!(read, Ok(0)), "{read:?}");
+    set_limit(libc::RLIMIT_NPROC, limit);
+    let mut window = Opened::new(&compositor, "after", None);
+    window.show(&directory.join("after"), 4, 4, 0);
+    assert_eq!(titles(&compositor), ["after"]);
+    compositor.stop();
+}
+
+/// The title of each window, once the compositor has handled what it
+/// already has.
+fn titles(compositor: &Compositor) -> Vec<String> {
+    let windows = compositor.windows().into_iter();
+    windows.map(|window| window.title).collect()
 }
 
 /// Lowers this process's limit on open files, so that it can open one
@@ -1427,28 +1468,35 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
 /// spare files stay below the limit while no two files below them have
 /// closed since they opened.
 fn one_more_file() -> libc::rlimit {
+    let limit = limit_on(libc::RLIMIT_NOFILE);
+    let one_more = File::open("/dev/null").unwrap();
+    // A process opens a file at the lowest number that is free, and only
+    // below its limit.
+    let lowest = File::open("/dev/null").unwrap().as_raw_fd();
+    let lowered = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(lowest).unwrap(),
+        ..limit
+    };
+    set_limit(libc::RLIMIT_NOFILE, lowered);
+    drop(one_more);
+    limit
+}
+
+/// This process's limit on `resource`.
+fn limit_on(resource: libc::__rlimit_resource_t) -> libc::rlimit {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: it writes only to `limit`, which outlives the call.
-    let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    let got = unsafe { libc::getrlimit(resource, &raw mut limit) };
     assert_eq!(got, 0);
-    let one_more = File::open("/dev/null").unwrap();
-    // A process opens a file at the lowest number that is free, and only
-    // below its limit.
-    let lowest = File::open("/dev/null").unwrap().as_raw_fd();
-    set_file_limit(libc::rlimit {
-        rlim_cur: libc::rlim_t::try_from(lowest).unwrap(),
-        ..limit
-    });
-    drop(one_more);
     limit
 }
 
-fn set_file_limit(limit: libc::rlimit) {
+fn set_limit(resource: libc::__rlimit_resource_t, limit: libc::rlimit) {
     // SAFETY: it reads only `limit`, which outlives the call.
-    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+    let set = unsafe { libc::setrlimit(resource, &raw const limit) };
     assert_eq!(set, 0);
 }
 

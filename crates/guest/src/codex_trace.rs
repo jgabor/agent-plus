@@ -67,8 +67,7 @@ pub fn locked(name: &OsStr) -> Option<&[u8]> {
 /// says is one: the first of its IDs.
 pub fn session_id(name: &OsStr) -> Option<&[u8]> {
     let start = "rollout-2026-12-22T11-42-46-".len();
-    let id = name.as_bytes().get(start..start + 36)?;
-    is_uuid(id).then_some(id)
+    name.as_bytes().get(start..start + 36)
 }
 
 /// The types of the lines that hold no part of a turn that another line

@@ -12,15 +12,15 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-a
 sha256 = "64a77f9ff0856a5e81002f099b7787ce0becbca3b177c27de19cd585896f52e0"
 
 [standard]
-version = "13-ap.2"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.2/standard.erofs"
-sha256 = "2f49eb18701663a56d90dde51d38d2673a587ce1d249f142124dc25b206499a7"
+version = "13-ap.3"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.3/standard.erofs"
+sha256 = "9a1629d6db13fb05d467fa62e894ccd33857bab9d087c1b05e6ba11608215ca7"
 
 # `crates/vmm/src/us.xkb` is the US keymap of this layer's `xkb-data`, so write
 # it again when that changes.
 [desktop]
-version = "13-ap.4"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.4/desktop.erofs"
+version = "13-ap.5"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.5/desktop.erofs"
 sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 
 # The SHA-256 of the scripts that built each layer, which its release holds, as
@@ -29,9 +29,9 @@ sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 [scripts]
 minimal = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
 minimal_arm64 = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
-standard = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
-desktop = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
-compositor = "8014ddf08247de1967fdb1a20520cac4beb92fe2c895d62f7ad5d2642ff8a8ec"
+standard = "b623ec8addea7f90c470c63fde54fb12bd297df65c2e2f73b3a29cfd4beb4e94"
+desktop = "b623ec8addea7f90c470c63fde54fb12bd297df65c2e2f73b3a29cfd4beb4e94"
+compositor = "78e53b5937f3476e62f25d9a72d9c52666e1b484609496b1a3a99d16c7c403c7"
 
 [compositor]
 version = "13-ap.204"

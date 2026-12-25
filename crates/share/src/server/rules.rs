@@ -760,6 +760,16 @@ mod tests {
             ["d", "d", "none", "d/in-c", "d/in-a", "d/found"]
         );
         assert_eq!(rules.paths.len(), 100_008);
+        // The index holds what `paths` does, but for the root, and no more.
+        assert!(rules.nodes.values().all(|nodes| !nodes.is_empty()));
+        let indexed: BTreeSet<_> = (rules.nodes.iter())
+            .flat_map(|(path, nodes)| nodes.iter().map(move |node| (*node, path)))
+            .collect();
+        let held: BTreeSet<_> = (rules.paths.iter())
+            .filter(|(node, _)| **node != ROOT)
+            .map(|(node, (path, _))| (*node, path))
+            .collect();
+        assert!(indexed == held);
         for (what, count) in [("exchange", trade), ("rename", plain), ("next", again)] {
             assert!(count <= 36, "the {what} compared {count} paths");
         }
@@ -774,6 +784,7 @@ mod tests {
         assert_eq!(rules.paths.len(), 65);
         let held: usize = rules.paths.values().map(|(path, _)| path.capacity()).sum();
         assert!(held <= 64 * 300, "{held} bytes");
+        assert!(rules.nodes.is_empty());
     }
 
     #[test]

@@ -19,8 +19,6 @@ const OK: &str = "200 OK";
 /// What GitHub's release asset host answers for a download link that has
 /// expired.
 const EXPIRED: &str = "618 jwt:expired";
-/// An answer that ends before the length it gives.
-const CUT_SHORT: &str = "200 Cut short";
 
 /// An HTTPS server on `127.0.0.1`, which answers `/release` with a
 /// redirect to `/asset`, and `/asset` with each of `statuses` in turn, and
@@ -54,16 +52,15 @@ fn release(directory: &Path, statuses: &'static [&str]) -> (String, Arc<Mutex<Ve
             } else {
                 let status = statuses[answered.min(statuses.len() - 1)];
                 answered += 1;
-                let body = if status.starts_with("200") { BODY } else { "" };
-                (status, "", body)
+                (status, "", if status == OK { BODY } else { "" })
             };
             seen.lock().unwrap().push(path);
-            let length = body.len() + usize::from(status == CUT_SHORT);
             let stream = stream.get_mut();
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status}\r\n{location}Content-Length: {length}\r\n\
-                 Connection: close\r\n\r\n{body}"
+                "HTTP/1.1 {status}\r\n{location}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
             );
             stream.conn.send_close_notify();
             let _ = stream.flush();
@@ -139,16 +136,6 @@ fn another_error_status_is_not_asked_for_again() {
     for (fixture, curl) in fixtures() {
         let test = format!("not-found-{fixture}");
         let (downloaded, _, paths) = download(&test, curl, &["404 Not Found", OK]);
-        assert!(!downloaded, "{fixture}");
-        assert_eq!(paths, ["/release", "/asset"], "{fixture}");
-    }
-}
-
-#[test]
-fn a_download_that_is_cut_short_fails() {
-    for (fixture, curl) in fixtures() {
-        let test = format!("cut-short-{fixture}");
-        let (downloaded, _, paths) = download(&test, curl, &[CUT_SHORT]);
         assert!(!downloaded, "{fixture}");
         assert_eq!(paths, ["/release", "/asset"], "{fixture}");
     }

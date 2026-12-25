@@ -763,6 +763,7 @@ fn a_run_s_permissions_rules_hold_beside_its_persisted_sign_in() {
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
 // spec(PERMISSIONS): In persisted state, a `-read` rule doesn't hide a file that comes from the image until the agent changes it.
 // spec(PERMISSIONS): No rule covers the files the adapter manages there, which come from the image on every run (see [PERSIST](#persist)).
+// spec(PERSIST): Persisted state is readable by everything in the guest, except what a `-read` rule denies (see [PERMISSIONS](#permissions)).
 #[test]
 fn a_run_s_permissions_rules_hold_in_its_persisted_home() {
     let scratch = scratch("permissions-home");

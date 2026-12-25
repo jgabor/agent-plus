@@ -1711,10 +1711,9 @@ struct ReplayRun {
 /// Builds the ACP server command for `replay` as `agent` in `context`, with no
 /// network, because a harness reports to its maker as it starts.
 fn replay_command(replay: &Replay, context: &Context) -> Command {
-    let mut command = beside_harness(
-        replay.argv.iter().map(|arg| OsStr::from_bytes(arg)),
-        context,
-    );
+    let held = ["/bin/sh", "-c", "sleep 9; exec \"$@\"", "sh"].map(OsStr::new);
+    let argv = replay.argv.iter().map(|arg| OsStr::from_bytes(arg));
+    let mut command = beside_harness(held.into_iter().chain(argv), context);
     command.arg0(EXEC_OFFLINE);
     for (key, value) in &replay.env {
         let key = OsStr::from_bytes(key);

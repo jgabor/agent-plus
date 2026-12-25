@@ -2306,13 +2306,13 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
             }
             // The device may have room now for the rest of a request, which
             // has an end, and then for what waits.
-            self.pass_events();
             if matches!(self.computing, Some((_, Computing::Pressing(_)))) {
                 self.serve_requests();
                 if self.vsock.service(self.memory) {
                     self.interrupt.pulse();
                 }
             }
+            self.pass_events();
             return;
         }
         if slot != 0 {

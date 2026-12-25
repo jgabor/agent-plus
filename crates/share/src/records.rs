@@ -223,16 +223,24 @@ fn hold(state: &Path) -> io::Result<(File, u64)> {
 }
 
 /// What counts of the records of the share of kept state in the directory
-/// `state`, or nothing where no server has served it. It shares the records'
-/// `flock` meanwhile, because another run's server can change them, and take
-/// back what it wrote.
+/// `state`, or nothing where no server has served it.
 pub fn read(state: &Path) -> io::Result<Vec<u8>> {
+    match hold_shared(state)? {
+        Some(records) => read_held(&records, state),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Opens the records of the share of kept state in the directory `state`, if
+/// a server has served it, and shares their `flock`, because another run's
+/// server can change them, and take back what it wrote.
+fn hold_shared(state: &Path) -> io::Result<Option<File>> {
     let records = match File::open(state.join("records")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         records => records?,
     };
     records.lock_shared()?;
-    read_held(&records, state)
+    Ok(Some(records))
 }
 
 /// What counts of `records`, those of the share of kept state in the
@@ -286,33 +294,22 @@ fn sync_filesystem(file: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-    use std::thread;
+    use std::fs::TryLockError;
 
     use super::*;
 
     #[test]
-    fn records_are_read_only_once_the_server_that_changes_them_lets_them_go() {
+    fn no_server_changes_records_while_they_are_read() {
         let state = std::env::temp_dir().join(format!("ap-records-read-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         fs::create_dir_all(&state).unwrap();
+        assert!(hold_shared(&state).unwrap().is_none());
         let server = File::create(state.join("records")).unwrap();
-        server.lock().unwrap();
-        // What a server takes back when a removal fails.
-        server.write_all_at(b"DELETE \"a\"\n", 0).unwrap();
-        let (starts, started) = mpsc::channel();
-        let read = thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                starts.send(()).unwrap();
-                read(&state)
-            });
-            started.recv().unwrap();
-            server.set_len(0).unwrap();
-            server.write_all_at(b"FILE \"b\" 644\n", 0).unwrap();
-            server.unlock().unwrap();
-            reader.join().unwrap()
-        });
-        assert_eq!(read.unwrap(), b"FILE \"b\" 644\n");
+        let read = hold_shared(&state).unwrap();
+        assert!(matches!(server.try_lock(), Err(TryLockError::WouldBlock)));
+        // Another run can read them too.
+        server.try_lock_shared().unwrap();
+        drop((read, server));
         fs::remove_dir_all(&state).unwrap();
     }
 

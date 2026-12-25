@@ -1,26 +1,37 @@
 # The OS layers `ap` pins. The top-level keys pin the `OS minimal` layer, and
-# each table pins a layer above it, in the order the guest stacks them.
+# each table but `[scripts]` pins a layer above it, in the order the guest
+# stacks them.
 # `<layer>_arm64` pins that layer for an arm64 guest, at the same version.
-version = "13-ap.2"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.2/minimal.erofs"
+version = "13-ap.3"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.3/minimal.erofs"
 sha256 = "92bc91d0540c500b92d2054b9f315ed426c500ec068445b79e94978c8aa5efdc"
 
 [minimal_arm64]
-version = "13-ap.2"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-arm64-13-ap.2/minimal.erofs"
+version = "13-ap.3"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-arm64-13-ap.3/minimal.erofs"
 sha256 = "64a77f9ff0856a5e81002f099b7787ce0becbca3b177c27de19cd585896f52e0"
 
 [standard]
-version = "13-ap.1"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.1/standard.erofs"
+version = "13-ap.2"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.2/standard.erofs"
 sha256 = "2f49eb18701663a56d90dde51d38d2673a587ce1d249f142124dc25b206499a7"
 
 # `crates/vmm/src/us.xkb` is the US keymap of this layer's `xkb-data`, so write
 # it again when that changes.
 [desktop]
-version = "13-ap.3"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.3/desktop.erofs"
+version = "13-ap.4"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.4/desktop.erofs"
 sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
+
+# The SHA-256 of the scripts that built each layer, which its release holds, as
+# crates/erofs/tests/round_trip.rs reads them. A merge can replace all of the
+# compositor's table, so these are apart from it.
+[scripts]
+minimal = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
+minimal_arm64 = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
+standard = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
+desktop = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
+compositor = "8014ddf08247de1967fdb1a20520cac4beb92fe2c895d62f7ad5d2642ff8a8ec"
 
 [compositor]
 version = "13-ap.183"

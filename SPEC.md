@@ -3748,9 +3748,9 @@ Matching follows boundaries:
   them all. So `-https://example.com/@private` denies `/%40private/x`. A `+`
   URL rule matches only the normalized path, so `+https://example.com/@public`
   doesn't allow `/%40public`. An escape counts as one byte of a path's length,
-  so escaping a path never makes a rule longer. When a `-` and a `+` URL rule
-  escape the same path in different ways, the `+` rule wins for a request
-  that writes the path as it does.
+  so escaping a path never makes a rule longer. When the normalized paths of a
+  `-` and a `+` URL rule differ only in what they escape, the `+` rule wins
+  for each request that it matches.
 
 What happens to a path with each of these shapes:
 

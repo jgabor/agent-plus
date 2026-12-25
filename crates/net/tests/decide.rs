@@ -448,9 +448,11 @@ fn an_escape_never_widens_an_allow_rule() {
     for (path, other) in [("/@public", "/%40public"), ("/%40public", "/@public")] {
         let rule = format!("+https://example.com{path}");
         let rules = format!("NETWORK -\nNETWORK {rule}\n");
-        let url = |path: &str| format!("https://example.com{path}/x");
-        decides(&rules, request(&url(path)), ALLOW, &rule);
-        decides(&rules, request(&url(other)), DENY, "default");
+        for below in ["", "/x"] {
+            let url = |path: &str| format!("https://example.com{path}{below}");
+            decides(&rules, request(&url(path)), ALLOW, &rule);
+            decides(&rules, request(&url(other)), DENY, "default");
+        }
     }
 }
 
@@ -478,7 +480,7 @@ fn an_escape_never_makes_a_rule_longer() {
     }
 }
 
-// spec(NETWORK): When a `-` and a `+` URL rule escape the same path in different ways, the `+` rule wins for a request that writes the path as it does.
+// spec(NETWORK): When the normalized paths of a `-` and a `+` URL rule differ only in what they escape, the `+` rule wins for each request that it matches.
 #[test]
 fn an_allow_rule_wins_for_the_escapes_it_names() {
     for (denied, allowed) in [("/@a", "/%40a"), ("/%40a", "/@a")] {

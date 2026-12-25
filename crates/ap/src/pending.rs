@@ -1428,13 +1428,17 @@ impl Share<'_> {
     /// into place left beside yours, and syncs that, because nothing names
     /// it once the journal is gone. The journal names one for each file that
     /// landed too, where nothing is left. It looks at your files only if a
-    /// record names such a copy.
+    /// record names such a copy, and says so if it can't remove one.
     fn remove_temps(&self) -> io::Result<()> {
         let temps = self.landed()?.temps;
         if temps.is_empty() {
             return Ok(());
         }
-        let host = Host::new(self.directory()?.0)?;
+        let left = |error: io::Error| {
+            let why = format!("can't remove the copy a killed `ap apply` left: {error}");
+            io::Error::new(error.kind(), why)
+        };
+        let host = Host::new(self.directory()?.0).map_err(left)?;
         let remove = |temp: &[u8]| {
             if host.stat(temp)?.is_some() {
                 host.remove(temp)?;
@@ -1445,7 +1449,7 @@ impl Share<'_> {
         for temp in temps.values().flatten() {
             remove(temp).map_err(|error: io::Error| {
                 let copy = chosen(bytes_path(temp).display());
-                io::Error::new(error.kind(), format!("{copy}: {error}"))
+                left(io::Error::new(error.kind(), format!("{copy}: {error}")))
             })?;
         }
         Ok(())
@@ -1544,8 +1548,7 @@ pub fn discard(runs: &store::Runs, name: &str) -> io::Result<()> {
         .remove_temps()
         .map_err(|error| {
             let root = chosen(share.root.display());
-            let why = format!("{root}: can't remove the copy a killed `ap apply` left: {error}");
-            io::Error::new(error.kind(), why)
+            io::Error::new(error.kind(), format!("{root}: {error}"))
         })?;
     }
     runs.discard(name)

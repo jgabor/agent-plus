@@ -812,8 +812,9 @@ impl Share<'_> {
     /// Checks a branch import of this share, `ap/<agent_name>/<run>`, while
     /// the run isn't active, and writes its objects to quarantine, where
     /// `git fsck` checks them. The files the agent didn't commit come as
-    /// one last commit. Nothing of yours changes, and nothing stays pending
-    /// once it moves in.
+    /// one last commit. Nothing of yours changes but what an `ap apply`
+    /// killed before the share was a repository left, which goes before
+    /// anything looks at yours. Nothing stays pending once it moves in.
     pub fn import<'a>(&'a self, agent_name: &str, run: &str) -> io::Result<Import<'a>> {
         let branch = &format!("ap/{agent_name}/{run}");
         let root = self.root;
@@ -830,6 +831,7 @@ impl Share<'_> {
             )));
         }
         let records = self.read()?;
+        self.remove_temps().map_err(refused)?;
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);

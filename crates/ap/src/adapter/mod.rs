@@ -22,7 +22,7 @@ use agentfile::{Auth, Effort, Harness, Mode, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use extensions::plugin::{Kind, Plugin};
-use guest::agent::{BUNDLE_VARIABLES, DISPLAY_VARIABLES};
+use guest::agent::BUNDLE_VARIABLES;
 use guest::protocol::Driver;
 
 use crate::lock::Locked;
@@ -34,6 +34,10 @@ pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 /// The variables SPEC.md's `Guest environment` lists for every run, beside
 /// [`RUN`] and [`BUNDLE_VARIABLES`].
 const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
+
+/// The variables SPEC.md's `Guest environment` lists for runs in the
+/// `desktop` tier, which the guest sets after `ENV`.
+const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 
 /// The variables SPEC.md's `Guest environment` (including each harness's own
 /// section) lists for an agent with `settings`, `auth`, `persist`, and its
@@ -52,7 +56,7 @@ pub fn guest_env(
         .map(str::to_owned)
         .collect();
     if settings.os == Os::Desktop {
-        vars.extend(DISPLAY_VARIABLES.iter().map(|&name| name.to_owned()));
+        vars.extend(DESKTOP_ENV.iter().map(|&name| name.to_owned()));
     }
     let harness = settings.agent.harness;
     let numeric_version = version
@@ -134,7 +138,7 @@ pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
             .chain(set)
             .copied()
             .collect(),
-        desktop: &DISPLAY_VARIABLES,
+        desktop: &DESKTOP_ENV,
         sign_in,
         key,
         hosts,

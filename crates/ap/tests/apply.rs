@@ -1803,6 +1803,34 @@ fn the_agent_s_commits_land_as_a_branch_from_the_start_commit() {
     assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
 }
 
+/// From #1897: your session's language isn't English, so your git translates
+/// the line that names a loose commit of yours as missing. It does so only
+/// where `en_US.UTF-8` and git's German catalog are installed, and glibc
+/// ignores `LANGUAGE` in the C locale.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+#[test]
+fn the_agent_s_commits_land_whatever_language_your_git_prints_in() {
+    let repository = Repository::new("language", true, &[]);
+    repository.commit("README", "hello, world\n");
+    let history = repo::history(&repository.guest, "HEAD");
+    repository.land();
+
+    let output = (repository.scratch.command(&["apply", &repository.run]))
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("LANG", "en_US.UTF-8")
+        .env("LANGUAGE", "de")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        history
+    );
+}
+
 /// From #1898: your repository keeps its refs in reftable, and so does the
 /// agent's git, whose `HEAD` is on its first branch, on one it made, or on
 /// none. A run that made no commits makes no branch, so the commit your

@@ -63,8 +63,8 @@ pub fn locked(name: &OsStr) -> Option<&[u8]> {
     is_uuid(id).then_some(id)
 }
 
-/// The ID of the session in the file named `name`, as [`is_session_file`] has
-/// it: the first of its IDs.
+/// The ID of the session in the file named `name`, which [`is_session_file`]
+/// says is one: the first of its IDs.
 pub fn session_id(name: &OsStr) -> Option<&[u8]> {
     let start = "rollout-2026-12-22T11-42-46-".len();
     let id = name.as_bytes().get(start..start + 36)?;

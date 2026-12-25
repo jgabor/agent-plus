@@ -828,9 +828,13 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     let history = history_of(&scratch, "agent", &moved.join("project"));
     assert!(is_active(&history));
 
-    let diff = scratch.ap(&scratch.root, &["diff", &run]);
-    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
-    assert!(stdout(&diff).contains("-data\n"), "{}", stdout(&diff));
+    // `ap diff` doesn't run on macOS yet.
+    #[cfg(target_os = "linux")]
+    {
+        let diff = scratch.ap(&scratch.root, &["diff", &run]);
+        assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+        assert!(stdout(&diff).contains("-data\n"), "{}", stdout(&diff));
+    }
     let root = |run: &str| {
         let shares = Runs::new(scratch.store()).pending_shares(run).unwrap();
         shares[0].root.clone()

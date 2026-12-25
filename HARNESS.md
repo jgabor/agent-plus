@@ -209,7 +209,9 @@ with no record of its own, is in the difference.
 `cargo xtask journey` prints each step as `pass`, `fail`, or `skip`, then the
 count out of all steps. It exits 0 whenever it could run, because what fails a
 merge is a count lower than the base's. Each step gets a new `HOME` and working
-directory, and only `HOME` and `PATH` in its environment.
+directory, and only `HOME`, `PATH`, and `XDG_CACHE_HOME` in its environment.
+All the steps share the cache directory that `XDG_CACHE_HOME` names. A step
+that spends also gets its provider's key, as [Paid checks](#check-tiers) says.
 
 A step runs in a process group of its own, which is stopped when the step
 ends, and when `xtask` dies. A step that runs for 20 minutes is stopped, and

@@ -4463,9 +4463,11 @@ goes through a symlink.
 - A turn that fills the context window of Claude Code's model has stop reason
   `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has
   `end_turn`.
-- When a prompt to Claude Code holds more than text, or Claude Code moves its
-  session file to another directory's folder, `ap trace` says on standard error
-  that the transcript leaves something out.
+- When a prompt to Claude Code holds more than text, `ap trace` says on standard
+  error that the transcript leaves something out.
+- When Claude Code moves its session file to another directory's folder, as it
+  does when it enters or leaves a worktree and on `/cd`, the transcript goes on
+  with the turns that come after.
 
 #### ap acp under Claude Code
 

@@ -35,6 +35,7 @@ const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
 const IN_MODIFY: u32 = 0x2;
+const IN_MOVED_FROM: u32 = 0x40;
 const IN_MOVED_TO: u32 = 0x80;
 const IN_CREATE: u32 = 0x100;
 const IN_Q_OVERFLOW: u32 = 0x4000;
@@ -556,9 +557,9 @@ pub fn readable_within(fd: BorrowedFd, milliseconds: c_int) -> io::Result<bool> 
 /// The kernel tells of nothing that another machine does there.
 pub struct Watch(File);
 
-/// What a [`Watch`] tells of in a directory: what is written to or moved
-/// there, or what is made or moved there.
-pub const WRITTEN: u32 = IN_MODIFY | IN_MOVED_TO;
+/// What a [`Watch`] tells of in a directory: what is written to there, or
+/// moved there or away, or what is made or moved there.
+pub const WRITTEN: u32 = IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO;
 pub const MADE: u32 = IN_CREATE | IN_MOVED_TO;
 
 /// What a [`Watch`] saw since it was last read.
@@ -1229,7 +1230,7 @@ mod oracle {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
         POLLIN F_SETFD FIONREAD
-        IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR
+        IN_MODIFY IN_MOVED_FROM IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH
         TIOCSCTTY TIOCSWINSZ TIOCSPTLCK TIOCGPTPEER

@@ -14,6 +14,11 @@
 //! host names, so each of those is watched too, and one that the harness makes
 //! is watched as soon as it is there.
 //!
+//! Claude Code moves its file to another directory's folder, beside the one
+//! that the host names, when it goes on in that directory. The guest then
+//! finds the file there by its name, reads on from where it was, and watches
+//! that folder as it does the first.
+//!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
 //! the fake harness, which the tests run, writes one. The host trusts none
@@ -29,7 +34,7 @@ use acp::{
     TranscriptMeta, TurnUsage,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -155,7 +160,8 @@ pub(crate) fn answered(
 }
 
 /// The files in the directories that a harness keeps its sessions in, and how
-/// much of each is read. Each path is below the one directory held open.
+/// much of each is read. Each path is below the one directory held open, or
+/// leads from it to one beside it.
 pub struct Follower {
     /// Held open, so that its files are read there whatever its path leads to
     /// by then.
@@ -164,7 +170,8 @@ pub struct Follower {
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
     format: SessionFormat,
-    files: BTreeMap<PathBuf, Followed>,
+    /// The session files, by name, which no two sessions share.
+    files: BTreeMap<OsString, Followed>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
     /// How much more can be read.
@@ -173,6 +180,8 @@ pub struct Follower {
 
 /// A file of the run's.
 struct Followed {
+    /// Where it was when it was last read.
+    path: PathBuf,
     /// How many of its bytes are read.
     read: u64,
     /// The start of a line whose end hasn't come.
@@ -187,13 +196,14 @@ struct Followed {
 }
 
 impl Followed {
-    fn new(read: u64, reader: Option<Box<dyn Reader>>) -> Followed {
+    fn new(path: PathBuf, read: u64, format: SessionFormat) -> Followed {
         Followed {
             read,
             line: Vec::new(),
             too_long: false,
             written: false,
-            reader,
+            reader: reader(name_of(&path), format),
+            path,
         }
     }
 }
@@ -226,11 +236,18 @@ impl Follower {
             next_id: 0,
             left: MOST_READ,
         };
-        for (path, length) in follower.look(PathBuf::new())? {
-            let file = Followed::new(length, reader(name_of(&path), format));
-            follower.files.insert(path, file);
-        }
+        follower.go_on_in(PathBuf::new())?;
         Ok(follower)
+    }
+
+    /// Watches the directory at `path`, and follows each session file there
+    /// from where it ends now, unless it is followed already.
+    fn go_on_in(&mut self, path: PathBuf) -> io::Result<()> {
+        for (path, length) in self.look(path)? {
+            (self.files.entry(name_of(&path).to_owned()))
+                .or_insert_with(|| Followed::new(path, length, self.format));
+        }
+        Ok(())
     }
 
     /// Watches the directory at `path`, and each one below it that can hold a
@@ -262,7 +279,27 @@ impl Follower {
         Ok(found)
     }
 
-    /// Opens what is at `path` below the directory held open, through no
+    /// Finds the session file named `name`, which isn't where it was, in
+    /// another directory that is watched. Claude Code can have moved it to any
+    /// directory beside the one held open, and goes on there, so that one is
+    /// then watched too.
+    fn moved(&mut self, name: &OsStr) -> Option<PathBuf> {
+        let is_in = |directory: &PathBuf| self.open(&directory.join(name)).is_ok();
+        if let Some(directory) = self.watched.values().find(|directory| is_in(directory)) {
+            return Some(directory.join(name));
+        }
+        if self.format != SessionFormat::Claude {
+            return None;
+        }
+        let beside = fs::read_dir(path_of(&self.directory).join("..")).ok()?;
+        let directory = (beside.flatten())
+            .map(|entry| Path::new("..").join(entry.file_name()))
+            .find(is_in)?;
+        self.go_on_in(directory.clone()).ok()?;
+        Some(directory.join(name))
+    }
+
+    /// Opens what is at `path` from the directory held open, through no
     /// symlink.
     fn open(&self, path: &Path) -> io::Result<fs::File> {
         let mut opened = self.directory.try_clone()?;
@@ -275,7 +312,7 @@ impl Follower {
     /// Whether the file at `path` is one of the harness's session files.
     fn is_followed(&self, path: &Path) -> bool {
         let name = name_of(path);
-        path.components().count() == depth(self.format) + 1
+        path.components().count() > depth(self.format)
             && (name.as_bytes().ends_with(PASSED.as_bytes())
                 || match self.format {
                     SessionFormat::PassThrough => false,
@@ -312,8 +349,8 @@ impl Follower {
     /// with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
         let mut files = mem::take(&mut self.files);
-        for (path, file) in &mut files {
-            if file.written && self.open(path).is_err() {
+        for file in files.values_mut() {
+            if file.written && self.open(&file.path).is_err() {
                 taker.left_out()?;
             }
             if let Some(reader) = &mut file.reader {
@@ -343,7 +380,7 @@ impl Follower {
         let mut paths = BTreeSet::new();
         if lost {
             // A file that the harness made meanwhile isn't known.
-            paths.extend(self.files.keys().cloned());
+            paths.extend(self.files.values().map(|file| file.path.clone()));
             taker.left_out()?;
         }
         for (number, name) in names {
@@ -368,11 +405,23 @@ impl Follower {
             }
         }
         for path in paths {
-            let opened = self.open(&path);
-            let file = self.files.entry(path).or_insert_with_key(|path| {
+            let name = name_of(&path).to_owned();
+            let file = self.files.entry(name.clone()).or_insert_with(|| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::new(0, reader(name_of(path), self.format))
+                Followed::new(path, 0, self.format)
             });
+            let mut path = file.path.clone();
+            let mut opened = self.open(&path);
+            if (opened.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && let Some(moved) = self.moved(&name)
+            {
+                opened = self.open(&moved);
+                path = moved;
+            }
+            let Some(file) = self.files.get_mut(&name) else {
+                continue;
+            };
+            file.path = path;
             match opened {
                 Ok(opened) => file.read(opened, &mut self.left, &mut self.next_id, taker)?,
                 // A `PERMISSIONS` rule denies it to every process here.

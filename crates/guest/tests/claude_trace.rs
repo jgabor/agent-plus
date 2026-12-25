@@ -73,6 +73,7 @@ fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
 // spec(ap trace under Claude Code): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
 // spec(ap trace under Claude Code): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
 // spec(ap trace under Claude Code): A turn that fills the context window of Claude Code's model has stop reason `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has `end_turn`.
+// spec(ap trace under Claude Code): When a prompt to Claude Code holds more than text, `ap trace` says on standard error that the transcript leaves something out.
 // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
 #[test]
 fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
@@ -413,6 +414,10 @@ fn a_session_file_that_claude_code_moves_is_read_on_where_it_went() {
     assert_eq!(asked, ["Go.", "There.", "Cleared.", "Resumed.", "Back."]);
     let ended = answers(&messages);
     assert_eq!(ended.len(), asked.len());
-    assert!(ended.iter().all(|(stop, _)| *stop == Ok(StopReason::EndTurn)));
+    assert!(
+        ended
+            .iter()
+            .all(|(stop, _)| *stop == Ok(StopReason::EndTurn))
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

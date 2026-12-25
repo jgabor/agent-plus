@@ -86,10 +86,13 @@ The list shows the default and each rule. For the harness's hosts, it
 names the harness, and with OpenCode the provider, not the hosts.
 
 A later build asks again for any change to the network but removing a `+`
-rule or adding a `-` rule. Under `NETWORK -`, that includes a change of
-harness, and with OpenCode, of `MODEL`'s provider. The build then names the
-hosts that the new one adds, except ones that the rules you approved already
-allow on every connection. When those rules allow all of them, it doesn't ask.
+rule or adding a `-` rule. Removing a `+` rule asks too when it makes the
+proxy check less of what goes to a host that stays allowed: when it was the
+host's last URL rule, or when it had a narrower `-` rule under it. Under
+`NETWORK -`, a build also asks about a change of harness, and with OpenCode,
+of `MODEL`'s provider. The build then names the hosts that the new one adds,
+except ones that the rules you approved already allow on every connection.
+When those rules allow all of them, it doesn't ask.
 
 `ap build` also lists the hosts that plugins and MCP servers declare. For
 each one the policy would deny, it suggests a rule for that exact host,

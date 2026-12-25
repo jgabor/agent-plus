@@ -592,6 +592,179 @@ fn opening_the_network_default_widens() {
     assert_eq!(widened("NETWORK -\n", ""), []);
 }
 
+/// The lines that show what `now` widens, compared with `approved`.
+fn shown(approved: &str, now: &str) -> Vec<String> {
+    (widened(approved, now).iter())
+        .map(ToString::to_string)
+        .collect()
+}
+
+// spec(Grants): removing a host's last URL rule, when the host stays allowed
+#[test]
+fn removing_the_last_url_rule_of_a_host_that_stays_allowed_widens() {
+    let gone = "NETWORK +https://github.com/x is gone, so the proxy checks less of what goes to github.com";
+    let url = "NETWORK +https://github.com/x\n";
+    for (approved, now) in [
+        // A host rule for the name, or for a name above it, allows it.
+        ("NETWORK -\nNETWORK +github.com\n", ""),
+        ("NETWORK -\nNETWORK +github.com:22\n", ""),
+        // So does the default.
+        ("NETWORK +\n", ""),
+        // An IP rule or a `-` rule that leaves some of it allowed.
+        ("NETWORK +\nNETWORK -10.0.0.0/8\n", ""),
+        ("NETWORK +\nNETWORK -github.com:22\n", ""),
+        // A URL rule for another host, a subdomain among them, isn't one for
+        // this host.
+        (
+            "NETWORK +\nNETWORK +https://api.github.com/x\n",
+            "NETWORK -evil.com\n",
+        ),
+    ] {
+        let now = format!("{approved}{now}");
+        assert_eq!(shown(&format!("{approved}{url}"), &now), [gone], "{now}");
+    }
+    // Each `+` URL rule that went is one line.
+    assert_eq!(
+        shown(
+            &format!("NETWORK +\n{url}NETWORK +http://github.com/y\n"),
+            "NETWORK +\n"
+        ),
+        [
+            "NETWORK +http://github.com/y is gone, so the proxy checks less of what goes to github.com",
+            gone
+        ]
+    );
+}
+
+// spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
+#[test]
+fn removing_a_url_rule_narrows_when_its_host_keeps_another_or_is_denied() {
+    let url = "NETWORK +https://github.com/x\n";
+    for rest in [
+        "NETWORK +\nNETWORK +http://github.com/y\n",
+        "NETWORK +\nNETWORK -https://github.com/x/y\n",
+        // Nothing allows the host any more.
+        "NETWORK -\n",
+        "NETWORK -\nNETWORK +api.github.com\n",
+        "NETWORK +\nNETWORK -github.com\n",
+        "NETWORK -\nNETWORK +10.0.0.0/8\n",
+    ] {
+        assert_eq!(shown(&format!("{rest}{url}"), rest), [""; 0], "{rest}");
+    }
+}
+
+// spec(Grants): removing a `+` rule with a narrower `-` rule under it, when a connection that the `+` rule covered stays allowed, and the proxy no longer decrypts it for a rule
+#[test]
+fn removing_an_allow_rule_over_a_narrower_deny_rule_widens() {
+    let broad = "NETWORK +github.com\n";
+    let gone = "NETWORK +github.com is gone, so the proxy checks less of what goes to github.com or its subdomains";
+    for rest in [
+        // The default still allows them all, and never decrypts them.
+        "NETWORK +\nNETWORK -gist.github.com\n",
+        "NETWORK +\nNETWORK -gist.github.com:443\n",
+        // github.com keeps a URL rule, but its subdomains have none.
+        "NETWORK +\nNETWORK -https://github.com/x\n",
+        // A `+` rule for another port doesn't cover the connections to 443.
+        "NETWORK +\nNETWORK +github.com:22\nNETWORK -gist.github.com\n",
+        // A `+` rule below the one that went has no narrower `-` rule.
+        "NETWORK -\nNETWORK +api.github.com\nNETWORK -gist.github.com\n",
+        // A URL rule keeps its own host decrypted, but not the names under it.
+        "NETWORK -\nNETWORK +api.github.com\nNETWORK +https://api.github.com/x\nNETWORK -gist.github.com\n",
+    ] {
+        assert_eq!(shown(&format!("{rest}{broad}"), rest), [gone], "{rest}");
+    }
+    // The rule for port 22 keeps the name resolving, so the IP rule still
+    // allows connections to 443.
+    let by_address = "NETWORK -\nNETWORK +github.com:22\nNETWORK +140.82.112.0/20\nNETWORK -gist.github.com:443\n";
+    // New `-` rules for some ports leave the others allowed.
+    let rest = "NETWORK +\nNETWORK -gist.github.com\n";
+    let ports = "NETWORK -github.com:1\nNETWORK -github.com:80\nNETWORK -github.com:443\n";
+    assert_eq!(
+        [
+            shown(
+                &format!("{by_address}NETWORK +github.com:443\n"),
+                by_address
+            ),
+            shown(&format!("{rest}{broad}"), &format!("{rest}{ports}")),
+        ],
+        [
+            [
+                "NETWORK +github.com:443 is gone, so the proxy checks less of what goes to github.com or its subdomains"
+            ],
+            [gone],
+        ]
+    );
+    // Your host's name, which only a `+` rule allows, meets the IP rules for
+    // its loopback, so it can stay allowed where no other name does.
+    let yours = "NETWORK -\nNETWORK +ap.internal\nNETWORK -x.internal\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +127.0.0.1\n";
+    assert_eq!(
+        shown(&format!("{yours}NETWORK +internal\n"), yours),
+        [
+            "NETWORK +internal is gone, so the proxy checks less of what goes to internal or its subdomains"
+        ]
+    );
+}
+
+// spec(Grants): removing a host's last URL rule, when the host stays allowed
+// spec(Grants): removing a `+` rule with a narrower `-` rule under it, when a connection that the `+` rule covered stays allowed, and the proxy no longer decrypts it for a rule
+#[test]
+fn a_host_that_stays_allowed_as_the_new_harness_s_own_widens() {
+    let narrower = "NETWORK -x.codex.test\n";
+    for (gone, rest, to) in [
+        ("+https://sign-in.codex.test/x", "", "sign-in.codex.test"),
+        ("+codex.test", narrower, "codex.test or its subdomains"),
+    ] {
+        let approved = format!("NETWORK +\n{rest}NETWORK {gone}\n");
+        let now = |more: &str| {
+            let now = format!("NETWORK -\n{rest}{more}");
+            (widened_with(("claude", &approved), ("codex", &now)).iter())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let line = format!("NETWORK {gone} is gone, so the proxy checks less of what goes to {to}");
+        assert_eq!(now(""), [line]);
+        // A `-` rule denies a harness host too.
+        assert_eq!(now("NETWORK -sign-in.codex.test\n"), [""; 0], "{gone}");
+    }
+}
+
+// spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
+#[test]
+fn removing_an_allow_rule_narrows_without_a_connection_that_loses_decryption() {
+    let broad = "NETWORK +github.com\n";
+    for rest in [
+        // No `-` rule is narrower.
+        "NETWORK +\n",
+        "NETWORK +\nNETWORK -evil.com\n",
+        "NETWORK +\nNETWORK -10.0.0.0/8\n",
+        // Nothing that the rule allowed stays allowed.
+        "NETWORK -\nNETWORK -gist.github.com\n",
+        // A broader `+` rule has the same narrower `-` rule.
+        "NETWORK +\nNETWORK +com\nNETWORK -gist.github.com\n",
+        // The more specific `-` rule already denied what the rule covers.
+        "NETWORK +\nNETWORK -github.com\nNETWORK -gist.github.com\n",
+        // All that stays allowed is the URL rule's host, still decrypted,
+        // whether that rule allows it or an IP rule does.
+        "NETWORK -\nNETWORK +https://github.com/x\nNETWORK -gist.github.com\n",
+        "NETWORK -\nNETWORK +https://github.com/x\nNETWORK +140.82.112.0/20\nNETWORK -gist.github.com\n",
+    ] {
+        assert_eq!(shown(&format!("{rest}{broad}"), rest), [""; 0], "{rest}");
+    }
+    // The narrower `-` rule covers another port than the rule that went.
+    let ports = "NETWORK +\nNETWORK -gist.github.com:80\n";
+    assert_eq!(
+        shown(&format!("{ports}NETWORK +github.com:443\n"), ports),
+        [""; 0]
+    );
+    // The IP rules deny every address on the only port that was decrypted.
+    let denied =
+        "NETWORK +\nNETWORK -gist.github.com:443\nNETWORK -0.0.0.0/0:443\nNETWORK -[::]/0:443\n";
+    assert_eq!(
+        shown(&format!("{denied}NETWORK +github.com:443\n"), denied),
+        [""; 0]
+    );
+}
+
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
 fn removing_allow_rules_and_adding_deny_rules_narrows() {

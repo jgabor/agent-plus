@@ -126,12 +126,27 @@ impl Network {
     /// could have passes. A name is in any case, with or without a final
     /// dot.
     pub fn denies(&self, host: &str) -> bool {
+        !self.reaches(&[], host, None)
+    }
+
+    /// Whether these rules allow some request to `host`, on the port `only`
+    /// if there is one, as [`Network::denies`] reads them. A host of
+    /// `harness`, the harness's own hosts, is allowed wherever no rule
+    /// decides.
+    pub fn reaches(&self, harness: &[&str], host: &str, only: Option<u16>) -> bool {
         let host = normal(host);
-        let (ports, paths) = self.cases();
+        let default = match harness.iter().any(|own| own.eq_ignore_ascii_case(&host)) {
+            true => Sign::Allow,
+            false => self.default,
+        };
+        let (mut ports, paths) = self.cases();
+        ports.extend(only);
+        let asked = |port: u16| only.is_none_or(|only| only == port);
         if let Ok(address) = host.parse::<IpAddr>() {
-            return refused(address)
-                || ports.iter().all(|&port| {
-                    self.address_decision(address, port).unwrap_or(self.default) == Sign::Deny
+            return !refused(address)
+                && ports.iter().any(|&port| {
+                    asked(port)
+                        && self.address_decision(address, port).unwrap_or(default) == Sign::Allow
                 });
         }
         let mut names = Vec::new();
@@ -146,13 +161,14 @@ impl Network {
         let decide = |name: Option<Sign>, by_address: Option<Sign>| match (name, by_address) {
             (Some(one), Some(other)) if one != other => Sign::Deny,
             (Some(sign), _) | (None, Some(sign)) => sign,
-            (None, None) => self.default,
+            (None, None) => default,
         };
         // Your host is reachable only when a `+` rule names it, and IP rules
         // still check its real address, your host's loopback.
         if host == "host.ap.internal" {
-            return !names.iter().any(|&(port, name)| {
-                name == Some(Sign::Allow)
+            return names.iter().any(|&(port, name)| {
+                asked(port)
+                    && name == Some(Sign::Allow)
                     && ["127.0.0.1", "::1"].iter().any(|address| {
                         let by_address = self.address_decision(address.parse().unwrap(), port);
                         decide(name, by_address) == Sign::Allow
@@ -160,17 +176,17 @@ impl Network {
             });
         }
         // The resolver answers a name only when a name rule or the default
-        // could allow a connection to it.
+        // could allow a connection to it, on any port.
         if !names
             .iter()
-            .any(|(_, name)| name.unwrap_or(self.default) == Sign::Allow)
+            .any(|(_, name)| name.unwrap_or(default) == Sign::Allow)
         {
-            return true;
+            return false;
         }
         // The address decisions that some address gets, for each port an IP
         // rule names, and under `None` for every other port.
         let mut seen: Vec<(Option<u16>, Vec<Option<Sign>>)> = Vec::new();
-        for (port, name) in names {
+        for (port, name) in names.into_iter().filter(|&(port, _)| asked(port)) {
             let key = self
                 .rules
                 .iter()
@@ -190,10 +206,10 @@ impl Network {
                 .iter()
                 .any(|&by_address| decide(name, by_address) == Sign::Allow)
             {
-                return false;
+                return true;
             }
         }
-        true
+        false
     }
 
     /// Whether these rules allow every connection to the name `host`, by the
@@ -232,6 +248,64 @@ impl Network {
             name.unwrap_or(self.default) == Sign::Allow
                 && !self.address_decisions(port).contains(&Some(Sign::Deny))
         })
+    }
+
+    /// Whether a `+` host rule covers a connection to `host` on `port` with a
+    /// narrower `-` rule beneath it, by the decryption under NETWORK in
+    /// SPEC.md. A name rule must allow the connection, and
+    /// [`NetworkRule::narrows`] decides which rule is narrower. The default
+    /// is never the `+` rule. `host` is [`crate::normal_host`].
+    pub fn narrowed(&self, host: &str, port: u16) -> bool {
+        let allowed = name_rule(&self.rules, host, port, None);
+        allowed.is_some_and(|rule| rule.sign == Sign::Allow)
+            && (self.rules.iter()).any(|broad| {
+                matches!(&broad.destination, Destination::Host { name, .. }
+                    if host == name || under(host, name))
+                    && (self.rules.iter()).any(|narrow| narrow.narrows(broad, port))
+            })
+    }
+
+    /// Whether the proxy checks less of some traffic that these rules still
+    /// allow, because `gone`, a `+` rule of `before`, isn't one of them: it
+    /// was its host's last URL rule, or it had a narrower `-` rule under it
+    /// and no rule has the proxy decrypt the traffic now. `harness` is the
+    /// harness's hosts now.
+    pub(crate) fn unchecks(&self, before: &Network, gone: &NetworkRule, harness: &[&str]) -> bool {
+        let broad = match &gone.destination {
+            Destination::Url { host, .. } => {
+                return !url_rules(&self.rules, host) && self.reaches(harness, host, None);
+            }
+            Destination::Host { name, .. } => name,
+            Destination::Address { .. } => return false,
+        };
+        let both = Network {
+            default: self.default,
+            rules: [&before.rules[..], &self.rules].concat(),
+        };
+        let (mut ports, _) = both.cases();
+        ports.retain(|&port| before.rules.iter().any(|rule| rule.narrows(gone, port)));
+        // Host rules decide a name that none names as the nearest one above
+        // it, and a URL rule is for its own host alone. So each name here
+        // that `gone` covers, and one under it that no rule names, stand for
+        // them all, but for a harness host and your host, which are decided
+        // in their own way.
+        (both.rules.iter())
+            .filter_map(|rule| match &rule.destination {
+                Destination::Host { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .chain(harness.iter().map(|own| normal(own)))
+            .chain(["host.ap.internal".to_owned()])
+            .filter(|name| name == broad || under(name, broad))
+            .flat_map(|name| [format!("*.{name}"), name])
+            .filter(|name| !url_rules(&self.rules, name))
+            .any(|name| {
+                ports.iter().any(|&port| {
+                    before.narrowed(&name, port)
+                        && !self.narrowed(&name, port)
+                        && self.reaches(harness, &name, Some(port))
+                })
+            })
     }
 
     /// Each port and path a rule names, and one that none names, so that
@@ -402,7 +476,7 @@ pub fn name_rule<'a>(
 
 /// Whether the name `host` is a subdomain of `name`. Both are
 /// [`crate::normal_host`].
-pub fn under(host: &str, name: &str) -> bool {
+fn under(host: &str, name: &str) -> bool {
     host.strip_suffix(name)
         .is_some_and(|start| start.ends_with('.'))
 }

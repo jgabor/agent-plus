@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
     Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
-    name_under, normal_host, refused, unescape_unreserved,
+    normal_host, refused, unescape_unreserved,
 };
 
 /// A connection the agent makes.
@@ -437,24 +437,15 @@ pub fn url_rules(network: &Network, name: &str) -> bool {
 /// Whether a `+` host rule of `network` covers a connection to `name` on
 /// `port` with a narrower `-` rule beneath it, so that the proxy decrypts
 /// TLS to `name` and checks each request's host, because a client can reuse
-/// one connection for several names. A name rule must allow the connection,
-/// and [`NetworkRule::narrows`] decides which rule is narrower. The default
-/// is never the `+` rule, and a harness host, one of `harness`, is never
-/// decrypted for a rule. A name is in any case, with or without a final dot.
+/// one connection for several names, as [`Network::narrowed`] decides. A
+/// harness host, one of `harness`, is never decrypted for a rule. A name is
+/// in any case, with or without a final dot.
 pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> bool {
     let name = &normal_host(name);
     if harness.iter().any(|host| host.eq_ignore_ascii_case(name)) {
         return false;
     }
-    let allowed = name_rule(&network.rules, name, port, None);
-    if !allowed.is_some_and(|rule| rule.sign == Sign::Allow) {
-        return false;
-    }
-    (network.rules.iter()).any(|broad| {
-        matches!(&broad.destination, Destination::Host { name: broad_name, .. }
-            if name == broad_name || name_under(name, broad_name))
-            && (network.rules.iter()).any(|narrow| narrow.narrows(broad, port))
-    })
+    network.narrowed(name, port)
 }
 
 /// How the proxy decides whether it may open `connection`, to a host with
@@ -509,22 +500,12 @@ pub fn could_request<'a>(
 /// away. A name is in any case, with or without a final dot. An address, or
 /// an empty name, is never one to answer.
 pub fn could_allow(network: &Network, harness: &[&str], name: &str) -> bool {
-    // `denies` drops the final dot itself, so it gets `name` as it came.
+    // `reaches` drops the final dot itself, so it gets `name` as it came.
     let normal = normal_host(name);
     if normal.is_empty() || normal.parse::<IpAddr>().is_ok() {
         return false;
     }
-    let harness_host = harness
-        .iter()
-        .any(|host| host.eq_ignore_ascii_case(&normal));
-    if harness_host && network.default == Sign::Deny {
-        let opened = Network {
-            default: Sign::Allow,
-            rules: network.rules.clone(),
-        };
-        return !opened.denies(name);
-    }
-    !network.denies(name)
+    network.reaches(harness, name, None)
 }
 
 /// What decided that the resolver refuses `name`, which [`could_allow`]

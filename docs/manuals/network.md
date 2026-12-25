@@ -226,7 +226,9 @@ trust a host, add its rule to the Agentfile, and build again.
 The network policy is a grant, even when the Agentfile has no `NETWORK`
 line. The first build asks you to approve it. A later build asks again for
 any change but removing a `+` rule or adding a `-` rule, because every other
-change can widen what the agent reaches.
+change can widen what the agent reaches. Removing a `+` rule asks too when it
+makes the proxy check less of what goes to a host that stays allowed: when it
+was the host's last URL rule, or when it had a narrower `-` rule under it.
 
 ## Reaching a server in the guest
 

@@ -232,12 +232,15 @@ A `SECRET` whose bound host `NETWORK` denies is an error too (see
 
 ## Grant
 
-The network policy is a [grant](../../get-started/concepts.md#grants),
-and so is its default. A build asks again for any change but removing a
-`+` rule or adding a `-` rule. Under `NETWORK -`, that includes a new
-harness that adds hosts. The build names those hosts, and leaves out a
-host that your approved rules already allow on every connection, so with
-`+api.openai.com` approved, a change to `AGENT codex` names only
-`auth.openai.com` and `chatgpt.com`. When your approved rules allow every
-host the new harness adds, the build doesn't ask. With OpenCode, a `MODEL` of
-another provider asks again in the same way.
+The network policy is a [grant](../../get-started/concepts.md#grants), and
+so is its default. A build asks again for any change but removing a `+` rule
+or adding a `-` rule. Removing a `+` rule asks too when it makes the proxy
+check less of what goes to a host that stays allowed: when it was the host's
+last URL rule, or when it had a narrower `-` rule under it. Under
+`NETWORK -`, a build also asks about a new harness that adds hosts. The
+build names those hosts, and leaves out a host that your approved rules
+already allow on every connection, so with `+api.openai.com` approved, a
+change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`. When
+your approved rules allow every host the new harness adds, the build doesn't
+ask. With OpenCode, a `MODEL` of another provider asks again in the same
+way.

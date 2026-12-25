@@ -1547,4 +1547,24 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         "unexpected ap trace run2:\n{rendered2}"
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
+
+    // 3. A run that enters a worktree, which moves its session file to that
+    //    directory's folder. The hook makes the worktree in place of git.
+    let hook = r#"{"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"mkdir /tmp/worktree && echo /tmp/worktree"}]}]}}"#;
+    let enters = r#"calls: [{"name": "EnterWorktree", "input": {}}]"#;
+    let run3 = run_headless(&["run", "claude", "--settings", hook, "-p", enters]);
+
+    let turn3 = TracedTurn::read(&scratch, &run3);
+    let json3 = &turn3.json;
+    let [
+        SessionUpdate::ToolCall(_),
+        SessionUpdate::ToolCallUpdate(entered),
+        said,
+        SessionUpdate::UsageUpdate(_),
+    ] = &turn3.updates[..]
+    else {
+        panic!("unexpected updates in run3:\n{json3}");
+    };
+    assert_eq!(entered.status, Some(ToolStatus::Completed), "{json3}");
+    assert_eq!((said, &turn3.answer), (&done, &turn1.answer), "{json3}");
 }

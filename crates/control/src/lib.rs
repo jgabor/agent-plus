@@ -161,6 +161,7 @@ pub struct Started<R> {
 pub struct Share {
     /// An absolute path, with no `.` or `..` in it.
     pub guest: PathBuf,
+    /// Its real path, which goes through no symlink.
     pub host: PathBuf,
 }
 
@@ -203,7 +204,7 @@ pub fn serve<H: Host>(host: &H, agent: Option<&str>, input: impl Read, output: i
         while let Some(line) = read_line(&mut input) {
             let message = line.and_then(|line| acp::read(&line));
             let files = (message.as_ref())
-                .map(|sent| linked_files(sent, |path| path.read_link()))
+                .map(|sent| linked_files(sent, Path::read_link))
                 .unwrap_or_default();
             let effects = lock(&server.connection).from_client(message, &files);
             server.perform(scope, effects);
@@ -898,8 +899,8 @@ pub type ReadLink = fn(&Path) -> io::Result<PathBuf>;
 /// The files that the links in `message` name, when it is a prompt, each at
 /// the path that the symlinks on its way lead to, whether or not the file is
 /// there. A link has none when its URI gives no [`file_path`], when that path
-/// holds a `.`, a `..`, an empty name, or a NUL, or when it goes through too
-/// many symlinks. Your host's file system can be slow to `read_link`.
+/// holds a `.`, a `..`, an empty name, or a NUL, or when your host can't say
+/// where it leads. Your host's file system can be slow to `read_link`.
 pub fn linked_files(message: &Message, read_link: ReadLink) -> LinkedFiles {
     let Message::Request {
         request: Request::Prompt { prompt, .. },
@@ -924,9 +925,10 @@ pub fn linked_files(message: &Message, read_link: ReadLink) -> LinkedFiles {
     prompt.iter().filter_map(real).collect()
 }
 
-/// `path`, with each symlink in it followed, or `None` when it goes through
-/// more than [`MAX_SYMLINKS`]. The file needn't be there, because an agent can
-/// make one that your host doesn't have yet.
+/// `path`, with each symlink in it followed, or `None` when your host can't
+/// say where it leads, or it goes through more than [`MAX_SYMLINKS`]. The file
+/// needn't be there, because an agent can make one that your host doesn't have
+/// yet.
 fn real_path(path: &Path, read_link: ReadLink) -> Option<PathBuf> {
     let mut real = PathBuf::new();
     // The names still to follow, the next one last.
@@ -935,7 +937,13 @@ fn real_path(path: &Path, read_link: ReadLink) -> Option<PathBuf> {
     // Nothing is below a name that isn't there, so nothing below is read.
     let mut there = true;
     while let Some(name) = names.pop() {
+        if name == "." {
+            continue;
+        }
         if name == ".." {
+            if !there {
+                return None;
+            }
             real.pop();
             continue;
         }
@@ -954,8 +962,12 @@ fn real_path(path: &Path, read_link: ReadLink) -> Option<PathBuf> {
                 let target = target.components().rev();
                 names.extend(target.map(|name| name.as_os_str().to_owned()));
             }
-            // What is there and is no symlink is an invalid input.
-            Err(error) => there = error.kind() == ErrorKind::InvalidInput,
+            Err(error) => match error.kind() {
+                // It is there, and is no symlink.
+                ErrorKind::InvalidInput => {}
+                ErrorKind::NotFound | ErrorKind::NotADirectory => there = false,
+                _ => return None,
+            },
         }
     }
     Some(real)

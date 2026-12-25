@@ -1273,12 +1273,14 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
     symlink(me.join("my project"), me.join("opened")).unwrap();
     for (path, target) in [
         ("source", "opened/src"),
-        ("todo.txt", "./notes.txt"),
+        ("todo.txt", "notes.txt"),
         ("elsewhere", "other"),
         ("drafts", "opened/new"),
         ("my project/todo.txt", "../notes.txt"),
         ("my project/elsewhere", "../other"),
+        ("my project/src/current.rs", "./main.rs"),
         ("my project/latest", "new/b.rs"),
+        ("my project/lost", "missing/../elsewhere/b.rs"),
         ("my project/outside", "../other/new.rs"),
         ("my project/loop", "loop"),
     ] {
@@ -1308,6 +1310,8 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
         let uri = uri.replace("/home/me", &escaped);
         json!({"type": "resource_link", "uri": uri, "name": "a"})
     };
+    // No file system takes a name this long.
+    let too_long = format!("file:///home/me/my%20project/{}", "a".repeat(256));
     // Each link the client sends, and the link that reaches the run.
     let links = [
         (
@@ -1365,6 +1369,10 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "file:///home/me/source/main.rs",
             "/home/agent/my project/src/main.rs",
         ),
+        (
+            "file:///home/me/opened/src/current.rs",
+            "/home/agent/my project/src/main.rs",
+        ),
         ("file:///home/me/todo.txt", "/data/notes.txt"),
         ("file:///home/me/opened/todo.txt", "/data/notes.txt"),
         (
@@ -1388,6 +1396,12 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "file:///home/me/my%20project/outside",
             "file:///home/me/my%20project/outside",
         ),
+        // Where your host can't say what the path leads to.
+        (
+            "file:///home/me/my%20project/lost",
+            "file:///home/me/my%20project/lost",
+        ),
+        (&too_long, &too_long),
         (
             "file:///home/me/my%20project/loop/a.rs",
             "file:///home/me/my%20project/loop/a.rs",

@@ -244,7 +244,9 @@ fn send(socket: BorrowedFd, message: &[u8]) -> io::Result<()> {
     }
 }
 
-fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize> {
+/// Reads the next message on `socket` into `buffer`, and returns its length,
+/// or 0 once the other end has closed.
+pub(super) fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize> {
     loop {
         // SAFETY: `buffer` has room for the bytes the call writes.
         let read = unsafe {

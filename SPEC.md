@@ -3597,9 +3597,10 @@ PERSIST sessions
   history. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PERSIST under OpenCode](#persist-under-opencode) says.
 - Persisted state is readable by everything in the guest.
-- If a run is killed while the agent renames a file or directory, or deletes a
-  file or an empty directory, another run finds that change either made or not
-  made.
+- If a run is killed while the agent renames a file or directory, the next
+  run finds the rename either made or not made.
+- If a run is killed while the agent deletes a file or an empty directory,
+  another run finds the deletion either made or not made.
 - Concurrent runs of the same agent share the sign-in and its
   sessions. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PERSIST under OpenCode](#persist-under-opencode)

@@ -9867,9 +9867,10 @@ fn a_plugin_in_the_harness_s_own_format_gets_the_warnings_of_a_rendered_one() {
     );
     let subagent = "---\nname: self\ndescription: Works.\n---\n\nWork.\n";
     type Write = fn(&Path, &str);
+    type Files<'a> = &'a [(&'a str, &'a str)];
     // The harness, its own format, where it goes, the files that the harness
     // doesn't take as written, and why.
-    let cases: [(&str, Write, String, &[(&str, &str)], &[&str]); 3] = [
+    let cases: [(&str, Write, String, Files, &[&str]); 3] = [
         (
             "codex:0.171.0",
             agent_plugin,

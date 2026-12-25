@@ -774,7 +774,7 @@ it had written it all.
 
 `ap init [dir]` writes an Agentfile into `dir`. <!-- waived: pointer -->
 [AUTH](#auth), [NETWORK](#network), and [POLICY](#policy) say which lines it
-writes.
+writes. The first line is `AGENT claude:latest`.
 
 ### ap build
 

@@ -1073,6 +1073,8 @@ enum Yours {
         /// `None` for one larger than `MAX_OBJECT`, which is never read.
         data: Option<Vec<u8>>,
     },
+    /// A file you can't read, with this mode.
+    Unreadable(u32),
     Symlink(Vec<u8>),
     /// A FIFO, a socket, or a device.
     Special,
@@ -1278,7 +1280,13 @@ impl Share<'_> {
                 View::Agent(Entry::Symlink { target }) => Theirs::Symlink(target.clone()),
                 _ => Theirs::None,
             };
-            render(&mut shown.text, &path, host.yours(&path)?, theirs);
+            let yours = match host.yours(&path) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => host
+                    .stat(&path)?
+                    .map_or(Yours::None, |now| Yours::Unreadable(now.mode())),
+                yours => yours?,
+            };
+            render(&mut shown.text, &path, yours, theirs);
         }
         Ok(Ok(shown))
     }
@@ -2006,12 +2014,24 @@ fn leaves(
 }
 
 /// Prints one path's change: a unified diff for a text file, and one line
-/// for a binary file, a mode change, a symlink, or a special file of yours.
+/// for a binary file, a mode change, a symlink, or a file of yours that is
+/// special or that you can't read.
 fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
     let delete = |out: &mut Vec<u8>, what: &str| {
         out.extend(format!("delete {what} ").bytes());
         quote(out, b"", path);
         out.push(b'\n');
+    };
+    let mode_change = |out: &mut Vec<u8>, old: u32, new: u32| {
+        let (old, new) = (old & 0o7777, new & 0o7777);
+        if old != new {
+            // Git's bits for a regular file, which a Mac's `S_IFREG` has
+            // too, but in a narrower type.
+            let file = 0o100000;
+            out.extend(format!("mode change {:o} => {:o} ", file | old, file | new).bytes());
+            quote(out, b"", path);
+            out.push(b'\n');
+        }
     };
     let yours = match yours {
         Yours::Symlink(old) => {
@@ -2024,6 +2044,13 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
         }
         Yours::Special => {
             delete(out, "special file");
+            None
+        }
+        Yours::Unreadable(old) => {
+            delete(out, "unreadable file");
+            if let Theirs::File { mode, .. } = &theirs {
+                mode_change(out, old, *mode);
+            }
             None
         }
         Yours::File { mode, data } => Some((mode, data)),
@@ -2044,20 +2071,7 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
     let (old, new) = match (yours, theirs) {
         (None, None) => return,
         (Some((old_mode, old)), Some((new_mode, new))) => {
-            let (old_mode, new_mode) = (old_mode & 0o7777, new_mode & 0o7777);
-            if old_mode != new_mode {
-                // Git's bits for a regular file, which a Mac's `S_IFREG`
-                // has too, but in a narrower type.
-                let file = 0o100000;
-                let line = format!(
-                    "mode change {:o} => {:o} ",
-                    file | old_mode,
-                    file | new_mode
-                );
-                out.extend(line.bytes());
-                quote(out, b"", path);
-                out.push(b'\n');
-            }
+            mode_change(out, old_mode, new_mode);
             if old.as_ref() == Some(&new) {
                 return;
             }

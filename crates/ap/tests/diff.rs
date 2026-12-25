@@ -445,7 +445,7 @@ fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
     );
 }
 
-// spec(SHARE): A special file of yours that the agent removed or replaced gets one line, before what replaced it.
+// spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
@@ -500,6 +500,78 @@ fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
             "{name}"
         );
     }
+}
+
+/// The rest of the run's changes show too, and so does all that the agent
+/// put in place of a file you can't read.
+// spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
+// spec(SHARE): If you can read a file of yours larger than 512 MiB, `ap diff` shows it as a binary file.
+// spec(SHARE): A mode change line shows any change to a file's permission bits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_yours_you_can_t_read_gets_one_line() {
+    let scratch = Scratch::new("yours-unreadable");
+    let share = &scratch.share;
+    let names = [
+        "locked",
+        "to-dir",
+        "to-file",
+        "to-link",
+        "to-same-mode",
+        "too-large",
+    ];
+    for name in names {
+        yours(share, name, b"secret\n");
+        if name == "too-large" {
+            let file = fs::OpenOptions::new().write(true).open(share.join(name));
+            file.unwrap().set_len((512 << 20) + 1).unwrap();
+        }
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    for name in names {
+        record(&pending, &base(share, name));
+        record(&pending, &format!("DELETE \"{name}\""));
+    }
+    write(&pending, "other", 0o644, b"new\n");
+    fs::create_dir(pending.join("tree/to-dir")).unwrap();
+    record(&pending, "DIR \"to-dir\" 755 opaque");
+    write(&pending, "to-file", 0o644, b"new\n");
+    fs::write(pending.join("tree/to-link"), "").unwrap();
+    record(&pending, "SYMLINK \"to-link\" \"other\"");
+    write(&pending, "to-same-mode", 0o000, b"");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "delete unreadable file locked\n",
+            "diff --git a/other b/other\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/other\n",
+            "@@ -0,0 +1 @@\n",
+            "+new\n",
+            "delete unreadable file to-dir\n",
+            "delete unreadable file to-file\n",
+            "mode change 100000 => 100644 to-file\n",
+            "diff --git a/to-file b/to-file\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/to-file\n",
+            "@@ -0,0 +1 @@\n",
+            "+new\n",
+            "delete unreadable file to-link\n",
+            "symlink to-link -> other\n",
+            "delete unreadable file to-same-mode\n",
+            "diff --git a/to-same-mode b/to-same-mode\n",
+            "new file mode 100644\n",
+            "delete unreadable file too-large\n",
+        )
+    );
 }
 
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
@@ -1181,7 +1253,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 /// a sparse file and which the agent deleted, and `log`, a byte more than
 /// 512 MiB that starts as text, which the agent replaced. `ap diff` shows
 /// each within a fixed memory and time.
-// spec(SHARE): `ap diff` shows a file of yours larger than 512 MiB as a binary file.
+// spec(SHARE): If you can read a file of yours larger than 512 MiB, `ap diff` shows it as a binary file.
 // spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1721,6 +1793,7 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
     );
 }
 
+// spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repository_s_files_you_changed_too_are_still_shown() {
@@ -1737,6 +1810,22 @@ fn a_repository_s_files_you_changed_too_are_still_shown() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(
         stdout(&output).contains("-two\n+the agent's\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    // Yours is no longer one you can read.
+    fs::set_permissions(
+        scratch.share.join("file"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let lines = "delete unreadable file file\nmode change 100000 => 100644 file\n";
+    assert!(
+        stdout(&output).contains(lines) && stdout(&output).ends_with("\n+the agent's\n"),
         "{}",
         stdout(&output)
     );

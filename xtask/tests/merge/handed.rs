@@ -454,8 +454,8 @@ fn a_batch_whose_proof_is_stopped_blames_no_pr() {
     assert_eq!(repo.proofs(&output), 3, "{}", repo.calls());
 }
 
-/// PR 9's issue refuses to lose its label, so the PR still waits. A PR that
-/// comes later isn't taken before it, so that the run ends.
+/// PR 9's issue refuses to lose its label, so the PR still waits. A PR that is
+/// handed over later isn't taken before it, so that the run ends.
 #[test]
 fn a_run_whose_hand_back_failed_takes_no_later_pr() {
     let repo = Repo::new("handed-back-keeps");
@@ -471,6 +471,30 @@ fn a_run_whose_hand_back_failed_takes_no_later_pr() {
     assert_code(&output, 1);
     assert_eq!(repo.proofs(&output), 0);
     assert_keeps_its_place(&repo, ten);
+}
+
+/// PR 9 keeps its place, and then the owner arms PR 11. It takes the next turn,
+/// before PR 10, which the run knew. PR 12 is handed over at the same time, and
+/// waits for the next run, so it isn't in PR 10's batch either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_takes_a_pr_armed_after_another_kept_its_place() {
+    let repo = Repo::new("handed-armed-later");
+    let (ten, eleven) = (repo.passing(10, "8-y", 8), repo.passing(11, "6-w", 6));
+    let twelve = repo.passing(12, "5-v", 5);
+    repo.waits(&[NINE, ten], &[]);
+    repo.waits_in("-later", &[NINE, ten, twelve], &[eleven]);
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    fs::write(repo.bin.join("refuse-label-7"), "").unwrap();
+    let before = repo.main();
+    let output = repo.refreshed("labels/in-progress", &repo.lists("-later"));
+    assert_code(&output, 1);
+    assert_eq!(repo.squashed(&before), [11, 10]);
+    assert_eq!(repo.proofs(&output), 2, "{}", repo.calls());
+    assert_keeps_its_place(&repo, twelve);
 }
 
 /// PR 9 is handed over again while the run waits for the slot with it, so it
@@ -490,7 +514,7 @@ fn a_pr_handed_over_again_before_the_slot_is_free_gets_its_new_turn() {
 }
 
 /// The next run starts with a PR that keeps its place, so this one takes no
-/// PR that came after it, which would then go first.
+/// PR that was handed over after it, which would then go first.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_handed_over_pr_keeps_its_place_when_main_moves_during_its_proof() {

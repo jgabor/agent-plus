@@ -2225,9 +2225,10 @@ over a refresh in the queue.
 The refresh lists the PRs again after each one, so a PR that comes during a run
 waits only for those ahead of it, and a run goes on for as long as PRs come. If
 it can't list them, it goes on with the PRs it knows. Once a PR had its turn and
-still waits, as when it keeps its place by step 6, the run takes no PR that it
-hadn't listed by then, so that it ends, and the next run starts with the PR that
-waited longest. A run tries each PR once, unless the PR stopped waiting, and
+still waits, as when it keeps its place by step 6, the run takes no handed-over
+PR that it hadn't listed by then, so that it ends, and no such PR goes ahead of
+the one that waited longest. It still takes each approved PR that comes later,
+in its turn. A run tries each PR once, unless the PR stopped waiting, and
 then came to wait again.
 
 It merges the handed-over PRs in the order they were handed over:

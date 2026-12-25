@@ -1985,6 +1985,8 @@ fn lists_server(requests: &str, name: &str) -> bool {
 }
 
 // spec(MCP under Antigravity): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under Antigravity): A server that doesn't start holds the first prompt until those 15 seconds have passed.
 #[test]
 fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {

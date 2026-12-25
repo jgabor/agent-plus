@@ -3243,6 +3243,8 @@ fn saw_late_servers(upstream: &Path, waited: Duration) {
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
 }
 
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 // spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
 #[test]
@@ -3257,6 +3259,8 @@ fn a_headless_opencode_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     saw_late_servers(&upstream, started.elapsed());
 }
 
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 // spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
 #[test]

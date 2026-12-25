@@ -946,21 +946,31 @@ fn a_claude_code_session_s_first_prompt_waits_for_mcp_servers_to_start() {
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP under Claude Code): With a server in that file, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
 #[test]
-fn claude_code_waits_for_the_servers_that_mcp_registers() {
+fn claude_code_waits_longer_with_a_server_from_mcp() {
     let scratch = Scratch::new("claude-registered-late");
-    let line = extensions(&scratch, "claude");
+    let lines = [
+        extensions(&scratch, "claude"),
+        plugin(&scratch, "claude", "claude"),
+    ];
+    let directory = scratch.root.join("claude");
     late_servers(
-        &scratch.root.join("claude/mcp"),
+        &directory.join("mcp"),
         "/usr/local/lib/ap/mcp/1/server.sh",
         &[("notes", LATER)],
     );
-    let (upstream, _started) = build_with_key(&scratch, line);
+    // The plugin's starts last, so nothing but the harness's wait for it
+    // holds the prompt then.
+    late_servers(
+        &directory.join("plugin"),
+        "${CLAUDE_PLUGIN_ROOT}/server.sh",
+        &[("jot", LATER + 3)],
+    );
+    let (upstream, _started) = build_with_key(&scratch, &lines.concat());
     headless(&scratch, &upstream);
     let tools = offered(&upstream);
-    assert!(
-        tools.iter().any(|tool| tool == "mcp__notes__note"),
-        "{tools:?}"
-    );
+    for name in ["mcp__notes__note", "mcp__plugin_tools_jot__note"] {
+        assert!(tools.iter().any(|tool| tool == name), "{name}: {tools:?}");
+    }
 }
 
 // The fake model calls `Bash` in the first turn. The second turn's prompt

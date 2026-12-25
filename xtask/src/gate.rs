@@ -3254,6 +3254,7 @@ mod external;
         packages[1].programs.push(workspace::Part {
             selects: vec!["--test".to_string(), "data".to_string()],
             source: Some(source),
+            needs_feature: false,
         });
         let reads = package_reads(&root, &packages, &packages[1]).unwrap();
         let names: Vec<&str> = (reads.all.packages.iter())

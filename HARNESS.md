@@ -156,6 +156,19 @@ fn missing_src_fails() { /* ... */ }
   as [Check tiers](#check-tiers) says. A test in a package that depends on a
   `fake-*` crate earns no score. The fake harness running inside
   a T1 guest is allowed, because it isn't linked into the test.
+- A check that only macOS compiles counts as passing, because the count is
+  taken on Linux, which can't run it. A `cfg` on the test, its module, or its
+  file has to rule out every other system, and has to hold in `cargo test` on
+  Apple Silicon. A check that is ignored there, that depends on a feature or
+  another option `xtask` doesn't know, or that no test target reaches proves
+  nothing, and neither does one that Linux compiles too and that fails there.
+  The gate's `lint-macos` compiles these checks, and the [Mac
+  check](#mac-check) runs them each night. A failure there files an issue, and
+  will fail the journey's hosts step. No program sees a check that skips
+  itself there, so such a check quotes no sentence. A count taken on a Mac
+  needs these checks to pass there. When some promises have no other proof,
+  `cargo xtask score` says how many, as `only a Mac proves 2 of them`, or as
+  `only_mac` in its JSON.
 - Check function names are unique within a package, which is how a test result
   maps back to its check.
 - A sentence that claims no behavior has a waiver beside it, whose kind says

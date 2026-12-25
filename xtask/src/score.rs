@@ -60,6 +60,8 @@ impl Count {
 
 pub struct Score {
     pub proven: usize,
+    /// How many of the proven promises only a check for a Mac proves.
+    pub only_mac: usize,
     pub promises: HashSet<Sentence>,
     /// How many of the promises are general: not under `HARNESSES`.
     pub general: usize,
@@ -157,7 +159,7 @@ pub fn measure(root: &Path, hold: &mut Hold) -> Result<Measured, Problem> {
     let mut tests = tests_start.elapsed();
 
     let compute_start = Instant::now();
-    let (mut score, needs_t2) = tally(root, Some(&results))?;
+    let (mut score, needs_t2) = tally(root, Some(&results), ON_MAC)?;
     scoring += compute_start.elapsed();
 
     if needs_t2 && let Some(t2) = t2 {
@@ -189,6 +191,7 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     let score = measure(&root, &mut hold)?.score;
     report_findings(&score);
     let (proven, promises) = (score.proven, score.promises.len());
+    let only_mac = Some(score.only_mac).filter(|count| *count > 0);
     let record = ledger::at_head(&root)?;
     let journey = record.as_ref().map(|record| (record.passing, record.steps));
     let budgets = match &record {
@@ -198,15 +201,21 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
         _ => None,
     };
     if json {
+        let only_mac = only_mac.map_or(String::new(), |count| format!(",\"only_mac\":{count}"));
         let journey = journey.map_or(String::new(), |(passing, steps)| {
             format!(",\"journey\":{{\"passing\":{passing},\"steps\":{steps}}}")
         });
         let budgets = budgets.map_or(String::new(), |(met, targets)| {
             format!(",\"budgets\":{{\"met\":{met},\"targets\":{targets}}}")
         });
-        println!("{{\"spec\":{{\"proven\":{proven},\"promises\":{promises}}}{journey}{budgets}}}");
+        println!(
+            "{{\"spec\":{{\"proven\":{proven},\"promises\":{promises}{only_mac}}}{journey}{budgets}}}"
+        );
     } else {
         println!("spec {proven} of {promises}");
+        if let Some(count) = only_mac {
+            println!("only a Mac proves {count} of them");
+        }
         if let Some((passing, steps)) = journey {
             println!("journey {passing} of {steps}");
         }
@@ -232,16 +241,21 @@ pub fn report_findings(score: &Score) {
 }
 
 pub fn compute(root: &Path, results: &Results) -> Result<Score, Problem> {
-    Ok(tally(root, Some(results))?.0)
+    Ok(tally(root, Some(results), ON_MAC)?.0)
 }
 
 /// The score before any test has run, which proves nothing. Its findings are
 /// all of `compute`'s but the one that reads a test's result.
 pub fn before_tests(root: &Path) -> Result<Score, Problem> {
-    Ok(tally(root, None)?.0)
+    Ok(tally(root, None, ON_MAC)?.0)
 }
 
-fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Problem> {
+/// Whether the tests run on a Mac here.
+const ON_MAC: bool = cfg!(target_os = "macos");
+
+/// The score that `results` give, from tests that ran on a Mac or not, and
+/// whether a promise needs T2's tests to be proven.
+fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score, bool), Problem> {
     let text = fs::read_to_string(root.join("SPEC.md"))
         .map_err(|e| Problem(format!("couldn't read SPEC.md: {e}")))?;
     let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md: {e}")))?;
@@ -260,6 +274,7 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Proble
     let units: HashSet<Sentence> = ordered.iter().cloned().collect();
 
     let mut proven = HashSet::new();
+    let mut off_mac = HashSet::new();
     let mut quoted = HashMap::new();
     // The gate runs T2 only for an adapter change, so a promise that only a
     // T2 check proves would leave the score whenever T2 doesn't run. Before
@@ -300,6 +315,10 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Proble
                 }
             }
         }
+        let only_mac = match results {
+            Some(_) if !checks.is_empty() => only_mac_tests(&package)?,
+            _ => HashSet::new(),
+        };
         for (shown, line, quotes, function) in checks {
             if definitions.get(&function).copied().unwrap_or(0) > 1 {
                 findings.push(format!(
@@ -308,7 +327,12 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Proble
                 ));
                 continue;
             }
-            let passed = results.is_some_and(|results| results.passed(&package.name, &function));
+            // Linux can't run a check that only a Mac compiles, so it takes
+            // it as passing, and the Mac check says when it fails.
+            let needs_mac = only_mac.contains(&function);
+            let passed = results.is_some_and(|results| {
+                results.passed(&package.name, &function) || needs_mac && !on_mac
+            });
             for quote in quotes {
                 let key = (quote.heading, quote.text);
                 if promises.contains(&key) {
@@ -318,6 +342,11 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Proble
                             .or_insert_with(|| (shown.clone(), quote.line));
                     } else if !package.fake && (results.is_none() || passed) {
                         elsewhere.insert(key.clone());
+                    }
+                    // A Mac doesn't run each check that Linux does, so there
+                    // one without a pass may still prove its sentence.
+                    if !needs_mac && !package.fake && (passed || on_mac) {
+                        off_mac.insert(key.clone());
                     }
                     if passed && !package.fake {
                         proven.insert(key);
@@ -365,6 +394,7 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Proble
     Ok((
         Score {
             proven: proven.len(),
+            only_mac: proven.difference(&off_mac).count(),
             promises,
             general,
             quoted,
@@ -594,63 +624,113 @@ fn function_name(line: &str) -> Option<&str> {
     Some(rest[..end].trim())
 }
 
-/// A parsed Rust source file's spec-check presence and module declarations.
+/// What one build has of a Rust source file, or what the file has whatever
+/// the build: whether it quotes the spec, its tests, and its module
+/// declarations.
 struct ParsedFile {
     has_checks: bool,
+    tests: Vec<String>,
     items: Rc<[rust::ModItem]>,
 }
+
+/// The files that were read, each for one build, or for `None` whatever the
+/// build.
+type Parsed = HashMap<(PathBuf, Option<rust::Build>), Rc<ParsedFile>>;
 
 /// Returns whether the target rooted at `root_source` reaches at least one
 /// `// spec(` check through its root file, imported modules, inline modules,
 /// `#[path]` attributes, or literal `include!` directives.
-fn target_has_checks(
-    root_source: &Path,
-    cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
-) -> Result<bool, Problem> {
+fn target_has_checks(root_source: &Path, cache: &mut Parsed) -> Result<bool, Problem> {
     let mut visited = HashSet::new();
-    walk_file(root_source, true, cache, &mut visited)
+    let mut visit = |parsed: &ParsedFile| parsed.has_checks;
+    walk_file(root_source, true, None, cache, &mut visited, &mut visit)
+}
+
+/// The tests of `package` that `cargo test` compiles and runs on a Mac, and
+/// that no other system compiles. A program that needs a feature may be left
+/// out on a Mac, and may be built elsewhere.
+fn only_mac_tests(package: &Package) -> Result<HashSet<String>, Problem> {
+    let mut cache = Parsed::new();
+    let mut tests_of = |build| {
+        let mut tests = HashSet::new();
+        let programs = (package.programs.iter())
+            .filter(|it| build == rust::Build::NotMac || !it.needs_feature);
+        for source in programs.filter_map(|it| it.source.as_ref()) {
+            let mut visit = |parsed: &ParsedFile| {
+                tests.extend(parsed.tests.iter().cloned());
+                false
+            };
+            let mut visited = HashSet::new();
+            walk_file(
+                source,
+                true,
+                Some(build),
+                &mut cache,
+                &mut visited,
+                &mut visit,
+            )?;
+        }
+        Ok(tests)
+    };
+    let mut tests: HashSet<String> = tests_of(rust::Build::MacTests)?;
+    if !tests.is_empty() {
+        let elsewhere = tests_of(rust::Build::NotMac)?;
+        tests.retain(|test| !elsewhere.contains(test));
+    }
+    Ok(tests)
 }
 
 fn parsed_file(
     normalized: &Path,
-    cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
+    build: Option<rust::Build>,
+    cache: &mut Parsed,
 ) -> Result<Rc<ParsedFile>, Problem> {
-    if let Some(parsed) = cache.get(normalized) {
+    let key = (normalized.to_path_buf(), build);
+    if let Some(parsed) = cache.get(&key) {
         return Ok(Rc::clone(parsed));
     }
     let source = fs::read_to_string(normalized)
         .map_err(|e| Problem(format!("couldn't read {}: {e}", normalized.display())))?;
+    let mut tokens = rust::tokenize(&source);
+    if let Some(build) = build {
+        tokens = build.compiled(&tokens);
+    }
     let parsed = Rc::new(ParsedFile {
         has_checks: !quotes_in(&source).is_empty(),
-        items: Rc::from(rust::parse_mod_items(&rust::tokenize(&source))),
+        tests: rust::tests_in(&tokens),
+        items: Rc::from(rust::parse_mod_items(&tokens)),
     });
-    cache.insert(normalized.to_path_buf(), Rc::clone(&parsed));
+    cache.insert(key, Rc::clone(&parsed));
     Ok(parsed)
 }
 
+/// Gives `visit` each file that `build` reaches from the one at `path`, until
+/// it returns true, and says whether it did.
 fn walk_file(
     path: &Path,
     owns_dir: bool,
-    cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
+    build: Option<rust::Build>,
+    cache: &mut Parsed,
     visited: &mut HashSet<(PathBuf, rust::ModScope)>,
+    visit: &mut dyn FnMut(&ParsedFile) -> bool,
 ) -> Result<bool, Problem> {
     let normalized = rust::normalize_path(path);
     if !normalized.is_file() {
         return Ok(false);
     }
-    let parsed = parsed_file(&normalized, cache)?;
+    let parsed = parsed_file(&normalized, build, cache)?;
     let scope = rust::ModScope::for_file(&normalized, owns_dir, false, false);
     if !visited.insert((normalized.clone(), scope.clone())) {
         return Ok(false);
     }
-    if parsed.has_checks {
+    if visit(&parsed) {
         return Ok(true);
     }
     let flow = rust::resolve_mod_items(&normalized, &parsed.items, &scope, &mut |edge| match edge
         .kind
     {
         rust::ModEdgeKind::Module { owns_dir } => {
-            if walk_file(&edge.path, owns_dir, cache, visited)? {
+            if walk_file(&edge.path, owns_dir, build, cache, visited, visit)? {
                 Ok(rust::ResolveAction::Break(()))
             } else {
                 Ok(rust::ResolveAction::Continue)
@@ -660,8 +740,8 @@ fn walk_file(
             if !edge.path.is_file() {
                 return Ok(rust::ResolveAction::Continue);
             }
-            let inc_parsed = parsed_file(&edge.path, cache)?;
-            if inc_parsed.has_checks {
+            let inc_parsed = parsed_file(&edge.path, build, cache)?;
+            if visit(&inc_parsed) {
                 Ok(rust::ResolveAction::Break(()))
             } else {
                 Ok(rust::ResolveAction::Expand(Rc::clone(&inc_parsed.items)))
@@ -673,7 +753,8 @@ fn walk_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{earns_score, select_spec_targets, target_has_checks};
+    use super::{earns_score, select_spec_targets, tally, target_has_checks};
+    use crate::testrun::Results;
     use crate::workspace::{Package, Part};
     use std::collections::HashMap;
     use std::env;
@@ -706,6 +787,7 @@ mod tests {
         Part {
             selects: selects.iter().map(|s| (*s).to_string()).collect(),
             source,
+            needs_feature: false,
         }
     }
 
@@ -801,5 +883,162 @@ mod tests {
         assert!(select_spec_targets(fake_pkg).unwrap().is_none());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Which of `names` a check proves on a Mac or on Linux when no test has a
+    /// result, and the package `demo` has `files`. Each name is a sentence,
+    /// and the test that quotes it.
+    fn proven(on_mac: bool, name: &str, names: &[&str], files: &[(&str, &str)]) -> String {
+        let spec: String = names.iter().map(|name| format!("- {name}.\n")).collect();
+        let spec = format!("# A\n\n{spec}");
+        let mut all = vec![
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nedition = \"2024\"\n",
+            ),
+            ("SPEC.md", spec.as_str()),
+        ];
+        all.extend_from_slice(files);
+        let root = tree(name, &all);
+        let (score, _) = tally(&root, Some(&Results::none()), on_mac).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(score.findings, Vec::<String>::new());
+        let unproven: Vec<String> = score.unproven.into_iter().map(|(_, text)| text).collect();
+        let proven = names
+            .iter()
+            .filter(|it| !unproven.contains(&format!("{it}.")));
+        proven.copied().collect::<Vec<_>>().join(" ")
+    }
+
+    /// A check that quotes the sentence it is named after, below `attributes`.
+    fn check(name: &str, attributes: &str) -> String {
+        format!("// spec(A): {name}.\n{attributes}#[test]\nfn {name}() {{}}\n")
+    }
+
+    const MAC: &str = "#[cfg(target_os = \"macos\")]\n";
+
+    #[test]
+    fn a_check_that_only_a_mac_compiles_proves_its_sentence() {
+        let lib = [
+            check("itself", MAC),
+            check(
+                "narrower",
+                "#[cfg(all(target_os = \"macos\", target_arch = \"aarch64\", debug_assertions))]\n",
+            ),
+            check(
+                "twice",
+                "#[cfg(unix)]\n#[cfg(any(target_os = \"macos\"))]\n",
+            ),
+            check(
+                "vendor",
+                "#[cfg(all(target_os = \"macos\", target_vendor = \"apple\", target_pointer_width = \"64\"))]\n",
+            ),
+            check("comma", "#[cfg(target_os = \"macos\",)]\n"),
+            check(
+                "allows",
+                &format!("{MAC}#[cfg_attr(feature = \"extra\", allow(unused))]\n"),
+            ),
+            format!(
+                "#[cfg(all(test, target_os = \"macos\"))]\nmod tests {{\n{}}}\n",
+                check("module", "")
+            ),
+            format!(
+                "mod inner {{\n#![cfg(target_os = \"macos\")]\n{}}}\n",
+                check("inside", "")
+            ),
+            format!("{MAC}mod declared;\n"),
+            "#[cfg_attr(target_os = \"macos\", path = \"mac.rs\")]\nmod host;\n".to_string(),
+        ]
+        .concat();
+        let file = format!("#![cfg(target_os = \"macos\")]\n{}", check("file", ""));
+        let names = [
+            "itself", "narrower", "twice", "vendor", "comma", "allows", "module", "inside",
+            "declared", "path", "file",
+        ];
+        let files = [
+            ("src/lib.rs", lib.as_str()),
+            ("src/declared.rs", &check("declared", "")),
+            ("src/mac.rs", &check("path", "")),
+            ("src/host.rs", ""),
+            ("tests/file.rs", &file),
+        ];
+        assert_eq!(proven(false, "mac-only", &names, &files), names.join(" "));
+        // A Mac runs these checks, so there only a result proves anything.
+        assert_eq!(proven(true, "mac-only", &names, &files), "");
+    }
+
+    /// Nothing says that any of these passes.
+    #[test]
+    fn a_check_that_no_mac_runs_or_that_linux_compiles_too_proves_nothing_by_itself() {
+        let mac = |attribute: &str| format!("{MAC}{attribute}\n");
+        let lib = [
+            check("plain", ""),
+            check("ignored", &mac("#[ignore]")),
+            check("reasoned", &mac("#[ignore = \"slow\"]")),
+            check(
+                "ignored_there",
+                &mac("#[cfg_attr(target_os = \"macos\", ignore)]"),
+            ),
+            check(
+                "ignored_elsewhere",
+                "#[cfg_attr(not(target_os = \"macos\"), ignore)]\n",
+            ),
+            check(
+                "maybe_ignored",
+                &mac("#[cfg_attr(feature = \"extra\", ignore)]"),
+            ),
+            check("intel", &mac("#[cfg(target_arch = \"x86_64\")]")),
+            check("release", &mac("#[cfg(not(debug_assertions))]")),
+            check("feature", &mac("#[cfg(feature = \"extra\")]")),
+            check("never", &mac("#[cfg(any())]")),
+            check(
+                "both",
+                "#[cfg(any(target_os = \"macos\", target_os = \"linux\"))]\n",
+            ),
+            check("unix", "#[cfg(unix)]\n"),
+            check("arm", "#[cfg(target_arch = \"aarch64\")]\n"),
+            check("others", "#[cfg(not(target_os = \"macos\"))]\n"),
+            format!(
+                "macro_rules! unused {{\n() => {{\n{}}};\n}}\n",
+                check("expanded", MAC)
+            ),
+            format!("{MAC}#[path = \"shared.rs\"]\nmod shared;\n"),
+        ]
+        .concat();
+        let names = [
+            "plain",
+            "ignored",
+            "reasoned",
+            "ignored_there",
+            "ignored_elsewhere",
+            "maybe_ignored",
+            "intel",
+            "release",
+            "feature",
+            "never",
+            "both",
+            "unix",
+            "arm",
+            "others",
+            "expanded",
+            "shared",
+            "orphan",
+            "unbuilt",
+        ];
+        let files = [
+            ("src/lib.rs", lib.as_str()),
+            ("src/shared.rs", &check("shared", "")),
+            ("src/orphan.rs", &check("orphan", MAC)),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nedition = \"2024\"\n[features]\nextra = []\n[[test]]\nname = \"unbuilt\"\nrequired-features = [\"extra\"]\n",
+            ),
+            ("tests/unbuilt.rs", &check("unbuilt", MAC)),
+            (
+                "tests/shared.rs",
+                "#[path = \"../src/shared.rs\"]\nmod shared;\n",
+            ),
+        ];
+        assert_eq!(proven(false, "not-mac-only", &names, &files), "");
     }
 }

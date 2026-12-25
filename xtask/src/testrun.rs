@@ -2226,14 +2226,17 @@ mod tests {
                 Part {
                     selects: vec!["--lib".to_string()],
                     source: Some(PathBuf::from("/p/src/lib.rs")),
+                    needs_feature: false,
                 },
                 Part {
                     selects: vec!["--test".to_string(), "spec".to_string()],
                     source: Some(PathBuf::from("/p/tests/spec.rs")),
+                    needs_feature: false,
                 },
                 Part {
                     selects: vec!["--doc".to_string()],
                     source: None,
+                    needs_feature: false,
                 },
             ],
         };
@@ -2243,6 +2246,7 @@ mod tests {
             programs: vec![Part {
                 selects: vec!["--doc".to_string()],
                 source: None,
+                needs_feature: false,
             }],
             ..package
         };

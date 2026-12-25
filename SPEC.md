@@ -4107,8 +4107,8 @@ other two versions, a closed connection stops nothing. There, a client gives
 up on a call by sending `notifications/cancelled` with the call's ID, and with
 the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
 A call that this stops is answered with an error. Once a client has given up
-on a call, no later step of its `batch` is carried out, and the server no
-longer waits for a called agent's turn. A computer-use tool that has begun
+on a call, the server carries out no later step of its `batch`. It no longer
+waits for a called agent's turn either. A computer-use tool that has begun
 finishes.
 
 | Tool | Arguments | What it does |

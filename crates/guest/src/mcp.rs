@@ -187,11 +187,16 @@ type Shared = Arc<dyn Fn(&Tool, Client) -> Result<Carried, String> + Send + Sync
 pub struct Calls(Mutex<Vec<(String, mcp::Id, UnixStream)>>);
 
 impl Calls {
-    /// Adds the call `id` of `session`, and returns its [`Client`]'s socket.
-    fn begin(&self, session: &str, id: &mcp::Id) -> io::Result<UnixStream> {
-        let (ours, clients) = UnixStream::pair()?;
+    /// Adds the call `id` of `session`, until what this returns drops.
+    fn begin<'a>(&'a self, session: &'a str, id: &'a mcp::Id) -> io::Result<UnderWay<'a>> {
+        let (ours, socket) = UnixStream::pair()?;
         self.lock().push((session.to_owned(), id.clone(), ours));
-        Ok(clients)
+        Ok(UnderWay {
+            calls: self,
+            session,
+            id,
+            socket,
+        })
     }
 
     /// Ends the call `id` of `session`, if it is under way, because it was
@@ -204,6 +209,20 @@ impl Calls {
 
     fn lock(&self) -> MutexGuard<'_, Vec<(String, mcp::Id, UnixStream)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A call in [`Calls`], until it drops, with its [`Client`]'s socket.
+struct UnderWay<'a> {
+    calls: &'a Calls,
+    session: &'a str,
+    id: &'a mcp::Id,
+    socket: UnixStream,
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.calls.end(self.session, self.id);
     }
 }
 
@@ -597,12 +616,8 @@ fn respond(
             }
             // A call that can't be added goes on, and can't be given up on.
             let call = session.and_then(|session| calls.begin(session, &asked.id).ok());
-            let client = Client(call.as_ref().map(AsFd::as_fd));
-            let answer = answer(&asked, client, offered, host);
-            if let Some(session) = session {
-                calls.end(session, &asked.id);
-            }
-            answer
+            let client = Client(call.as_ref().map(|call| call.socket.as_fd()));
+            answer(&asked, client, offered, host)
         }
         mcp::Message::Cancelled(id) => {
             if let Some(session) = session {
@@ -2226,8 +2241,7 @@ mod tests {
 
         // spec(Agents calling agents): A tool call stops once its client gives up on it.
         // spec(Agents calling agents): In version `2026-07-28`, a client gives up on a call by closing the connection that it came on.
-        // spec(Agents calling agents): Once a client has given up on a call, no later step of its `batch` is carried out, and the server no longer waits for a called agent's turn.
-        // spec(Agents calling agents): A computer-use tool that has begun finishes.
+        // spec(Agents calling agents): Once a client has given up on a call, the server carries out no later step of its `batch`.
         #[test]
         fn a_2026_07_28_batch_ends_at_the_step_during_which_its_client_hangs_up() {
             let batch = modern_call("batch", STEPS);
@@ -2271,24 +2285,25 @@ mod tests {
         }
 
         /// The session that the server gives a client that starts with
-        /// `initialize`.
-        fn session(calls: &Calls) -> String {
-            let initialize = post(
-                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
-            );
-            let answer = answered(&initialize, calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
+        /// `initialize` in `version`.
+        fn session(version: &str) -> String {
+            let initialize = post(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
+            ));
+            let calls = Calls::default();
+            let answer = answered(&initialize, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
             let (_, after) = answer.split_once("Mcp-Session-Id: ").unwrap();
             after.split_once("\r\n").unwrap().0.to_owned()
         }
 
-        /// Calls a batch with the ID `id` in `session`. During its first step, a
-        /// `notifications/cancelled` with the params `cancelled` comes from the
-        /// session `of`, on a connection of its own. Returns the tools that the
-        /// host is asked for, and the batch's answer.
+        /// Calls the tool that `call` names, with the headers `ours`. During its
+        /// first step, a `notifications/cancelled` with the params `cancelled`
+        /// comes with the headers `theirs`, on a connection of its own. Returns
+        /// the tools that the host is asked for, and the call's answer.
         fn cancelled(
-            session: &str,
-            of: Option<&str>,
-            id: &str,
+            ours: &[(&str, &str)],
+            call: &str,
+            theirs: &[(&str, &str)],
             cancelled: &str,
         ) -> (Vec<Tool>, String) {
             let calls = Calls::default();
@@ -2296,53 +2311,63 @@ mod tests {
             let host = |tool: &Tool, _: Client| {
                 asked.borrow_mut().push(tool.clone());
                 if asked.borrow().len() == 1 {
-                    let headers: Vec<_> = of.map(|of| ("Mcp-Session-Id", of)).into_iter().collect();
-                    let cancel = post_with(
-                        &headers,
-                        &format!(
-                            r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
-                        ),
+                    let cancel = format!(
+                        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
                     );
+                    let cancel = post_with(theirs, &cancel);
                     let taken = answered(&cancel, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
                     assert_eq!(taken.as_bytes(), ACCEPTED);
                 }
                 Ok(Carried::Settled)
             };
-            let batch = post_with(
-                &[("Mcp-Session-Id", session)],
-                &format!(
-                    r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
-                ),
-            );
-            let answer = answered(&batch, &calls, DESKTOP, &host);
+            let call = format!(r#"{{"jsonrpc":"2.0","method":"tools/call",{call}}}"#);
+            let answer = answered(&post_with(ours, &call), &calls, DESKTOP, &host);
             assert!(calls.lock().is_empty(), "a call is kept after its answer");
             (asked.into_inner(), answer)
         }
 
         // spec(Agents calling agents): There, a client gives up on a call by sending `notifications/cancelled` with the call's ID, and with the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
         // spec(Agents calling agents): A call that this stops is answered with an error.
+        // spec(Agents calling agents): A computer-use tool that has begun finishes.
         #[test]
         fn an_older_version_s_batch_ends_when_its_client_cancels_it_and_no_other_client_can() {
-            let calls = Calls::default();
-            let (ours, theirs) = (session(&calls), session(&calls));
-            assert_ne!(ours, theirs);
-            for (id, request) in [("7", r#""requestId":7"#), (r#""a""#, r#""requestId":"a""#)] {
-                let (asked, answer) = cancelled(&ours, Some(&ours), id, request);
-                assert_eq!(asked, keys(&["a"]), "{id}");
-                assert!(answer.contains(r#""isError":true"#), "{answer}");
-                assert!(answer.contains(GAVE_UP), "{answer}");
-            }
-            for (of, request) in [
-                // Another client's call can have the same ID.
-                (Some(theirs.as_str()), r#""requestId":7"#),
-                (None, r#""requestId":7"#),
-                // Another call of the client's, and none.
-                (Some(ours.as_str()), r#""requestId":8"#),
-                (Some(ours.as_str()), r#""requestId":"7""#),
-                (Some(ours.as_str()), r#""reason":"no ID""#),
-            ] {
-                let (asked, answer) = cancelled(&ours, of, "7", request);
-                assert_eq!(asked, keys(&["a", "b", "c"]), "{of:?} {request}");
+            for version in ["2025-11-25", "2025-06-18"] {
+                let (ours, theirs) = (session(version), session(version));
+                assert_ne!(ours, theirs);
+                let version = ("MCP-Protocol-Version", version);
+                let ours = [version, ("Mcp-Session-Id", ours.as_str())];
+                let theirs = [version, ("Mcp-Session-Id", theirs.as_str())];
+                let batch = format!(r#""params":{{"name":"batch","arguments":{STEPS}}}"#);
+
+                for id in ["7", r#""a""#] {
+                    let batch = format!(r#""id":{id},{batch}"#);
+                    let cancel = format!(r#""requestId":{id}"#);
+                    let (asked, answer) = cancelled(&ours, &batch, &ours, &cancel);
+                    assert_eq!(asked, keys(&["a"]), "{id}");
+                    assert!(answer.contains(r#""isError":true"#), "{answer}");
+                    assert!(answer.contains(GAVE_UP), "{answer}");
+                }
+
+                let batch = format!(r#""id":7,{batch}"#);
+                for (from, cancel) in [
+                    // Another client's call can have the same ID.
+                    (&theirs[..], r#""requestId":7"#),
+                    (&[version], r#""requestId":7"#),
+                    // Another call of the client's, and none.
+                    (&ours, r#""requestId":8"#),
+                    (&ours, r#""requestId":"7""#),
+                    (&ours, r#""reason":"no ID""#),
+                ] {
+                    let (asked, answer) = cancelled(&ours, &batch, from, cancel);
+                    assert_eq!(asked, keys(&["a", "b", "c"]), "{from:?} {cancel}");
+                    assert!(!answer.contains("isError"), "{answer}");
+                }
+
+                // The one tool of this call has begun, so it finishes.
+                let key = r#""id":7,"params":{"name":"key","arguments":{"keys":"a"}}"#;
+                let (asked, answer) = cancelled(&ours, key, &ours, r#""requestId":7"#);
+                assert_eq!(asked, keys(&["a"]));
+                assert!(answer.contains("Done. The screen settled."), "{answer}");
                 assert!(!answer.contains("isError"), "{answer}");
             }
         }
@@ -2374,6 +2399,7 @@ mod tests {
             assert_eq!(host.read(&mut [0]).unwrap(), 0);
         }
 
+        // spec(Agents calling agents): It no longer waits for a called agent's turn either.
         #[test]
         fn a_2026_07_28_wait_agent_ends_when_its_client_hangs_up_and_frees_its_connection() {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -2419,8 +2445,8 @@ mod tests {
         fn a_call_of_an_agent_reads_the_host_s_answer_until_its_client_gives_up() {
             let calls = Calls::default();
             let id = mcp::Id::Number(1);
-            let socket = calls.begin("session", &id).unwrap();
-            let client = Client(Some(socket.as_fd()));
+            let under_way = calls.begin("session", &id).unwrap();
+            let client = Client(Some(under_way.socket.as_fd()));
             let call = Call::Wait {
                 run: "ab12cd34".to_owned(),
             };

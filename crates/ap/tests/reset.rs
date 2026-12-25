@@ -150,16 +150,16 @@ impl Scratch {
 
 /// Fills `dir` with 2,500 directories, each in the one before, whose paths
 /// grow longer than any that the kernel takes. The deepest one holds a file,
-/// and can't be written to. Each 500 are made on their own, and those made
-/// before then move into the last of them.
+/// and can't be written to. Each 250 are made on their own, so that macOS
+/// takes their paths, and those made before then move into the last of them.
 fn nest(dir: &Path) {
     let (all, more) = (dir.join("d"), dir.join("more"));
-    let deepest = more.join(vec!["d"; 499].join("/"));
+    let deepest = more.join(vec!["d"; 249].join("/"));
     fs::create_dir_all(&deepest).unwrap();
     fs::write(deepest.join("file"), "").unwrap();
     fs::set_permissions(&deepest, fs::Permissions::from_mode(0o500)).unwrap();
     fs::rename(&more, &all).unwrap();
-    for _ in 0..4 {
+    for _ in 0..9 {
         fs::create_dir_all(&deepest).unwrap();
         fs::rename(&all, deepest.join("d")).unwrap();
         fs::rename(&more, &all).unwrap();

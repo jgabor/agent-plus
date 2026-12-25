@@ -1,7 +1,6 @@
 //! A server holds a descriptor for each file the guest looked up, so it
 //! raises its limit on open files, whatever limit the process started with.
 //! What it reads as it starts can be nested deeper than that limit.
-//! The limit belongs to the whole process, so this is a program of its own.
 
 #![cfg(target_os = "linux")]
 
@@ -19,7 +18,8 @@ use std::process::{Child, Command, Stdio};
 
 /// The most files the server's process can raise its limit to, or nothing
 /// to leave that as it is, then the share's mode and each of its
-/// directories, one to a line, for the process that a test starts.
+/// directories, one to a line, for the process that a test starts. The
+/// limit belongs to the whole process, so no test changes its own.
 const ARGS: &str = "AP_SHARE_DESCRIPTORS_ARGS";
 /// The limit on open files that a server starts with.
 const LIMIT: libc::rlim_t = 256;
@@ -83,16 +83,17 @@ fn limited(most: Option<libc::rlim_t>, mode: &str, directories: &[&Path]) -> (Gu
 
 #[test]
 fn a_server_looks_up_more_files_than_its_starting_limit() {
-    limit(None);
     let tree = Tree::new("descriptors");
     for file in 0..MORE {
         fs::write(tree.root.join(format!("file{file}")), INSIDE).unwrap();
     }
-    let mut guest = Guest::new(&tree.root);
+    let (mut guest, mut server) = limited(None, "ro", &[&tree.root]);
     for file in 0..MORE {
         let name = format!("file{file}");
         assert!(guest.lookup(1, name.as_bytes()).is_ok(), "{name}");
     }
+    drop(guest);
+    assert!(server.wait().unwrap().success());
 }
 
 /// From #3431: the server held a directory open for each level it went down
@@ -108,13 +109,16 @@ fn a_server_starts_on_kept_state_nested_deeper_than_its_limit() {
     drop(guest);
     let deepest = vec!["d"; MORE].join("/");
     // What a server that stopped left with no record, which the next one
-    // removes however deep it is.
+    // removes wherever it is, and however deep it goes.
     let left = dir.join("tree").join(&deepest).join("left");
     fs::write(&left, INSIDE).unwrap();
+    let left_deep = dir.join("tree/left");
+    fs::create_dir_all(left_deep.join(&deepest)).unwrap();
+    fs::write(left_deep.join("d/file"), INSIDE).unwrap();
 
     let (mut guest, mut server) = limited(Some(LIMIT), "state", &[&dir]);
     let node = guest.walk(&deepest).unwrap();
-    assert!(!left.exists());
+    assert!(!left.exists() && !left_deep.exists());
     assert!(guest.mkdir(node, b"left").is_ok());
     drop(guest);
     assert!(server.wait().unwrap().success());

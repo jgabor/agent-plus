@@ -719,7 +719,8 @@ pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
 /// own, and lets you read, write, and search it. It follows no symlink, and
 /// holds one directory open at a time. No path it uses has more than two
 /// names after `dir`, because the longest path in a deep tree is longer than
-/// any the kernel takes.
+/// any the kernel takes. Another process can remove `dir` meanwhile, as when
+/// two runs clean up after the same one, so what is gone is left out.
 fn flatten(dir: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(dir)?.is_dir() {
         return Ok(());
@@ -730,28 +731,41 @@ fn flatten(dir: &Path) -> io::Result<()> {
     while let Some(parent) = left.pop() {
         for directory in directories(&parent)? {
             let to = (names.by_ref())
-                .map(|number| dir.join(format!(".flat-{number}")))
+                .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
                 .find(|to| fs::symlink_metadata(to).is_err())
                 .unwrap_or_default();
-            fs::rename(directory, &to)?;
-            left.push(to);
+            if !gone(fs::rename(directory, &to))? {
+                left.push(to);
+            }
         }
     }
     Ok(())
 }
 
-/// The directories in `dir`, once you can read, write, and search each one.
-/// You can't move a directory that you can't write to.
+/// The directories in `dir`, once you can read, write, and search each one,
+/// or none if `dir` is gone. You can't move a directory that you can't write
+/// to.
 fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for entry in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            make_writable(&entry.path())?;
+        if entry.file_type()?.is_dir() && !gone(make_writable(&entry.path()))? {
             found.push(entry.path());
         }
     }
     Ok(found)
+}
+
+/// Whether what `done` was done to was gone already.
+fn gone(done: io::Result<()>) -> io::Result<bool> {
+    match done {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        done => done.map(|()| false),
+    }
 }
 
 /// Lets you read, write, and search the directory `dir`.
@@ -791,6 +805,31 @@ mod tests {
         for bad in ["", "K3X9Q2MF", "k3x9-q2m", ".run.1.0"] {
             assert!(!valid_run_name(bad), "{bad}");
         }
+    }
+
+    /// Every directory ends up in the one that is flattened, with its files,
+    /// beside what was there, even under the name one would get.
+    #[test]
+    fn flatten_puts_each_directory_beside_the_others() {
+        let dir = std::env::temp_dir().join(format!("ap-flatten-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        fs::create_dir(dir.join("a/d")).unwrap();
+        fs::write(dir.join("a/b/c/file"), "deep").unwrap();
+        fs::set_permissions(dir.join("a/b"), fs::Permissions::from_mode(0o500)).unwrap();
+        let taken = dir.join(format!(".flat-{}-0", std::process::id()));
+        std::os::unix::fs::symlink("nowhere", &taken).unwrap();
+        flatten(&dir).unwrap();
+        assert_eq!(fs::read_link(&taken).unwrap(), Path::new("nowhere"));
+        let found = directories(&dir).unwrap();
+        // `a`, `b`, `c`, and `d`.
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|dir| directories(dir).unwrap().is_empty()));
+        let files = found
+            .iter()
+            .filter_map(|dir| fs::read(dir.join("file")).ok());
+        assert_eq!(files.collect::<Vec<_>>(), [b"deep"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

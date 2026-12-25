@@ -919,7 +919,8 @@ fn saw_late_server(upstream: &Path, waited: Duration) {
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
-// spec(MCP under Claude Code): When the file that `--mcp-config` names has no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+// spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_headless_claude_code_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     let scratch = Scratch::new("claude-mcp-late");
@@ -931,7 +932,7 @@ fn a_headless_claude_code_run_s_first_prompt_waits_for_mcp_servers_to_start() {
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
-// spec(MCP under Claude Code): When the file that `--mcp-config` names has no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+// spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_claude_code_session_s_first_prompt_waits_for_mcp_servers_to_start() {
@@ -945,7 +946,8 @@ fn a_claude_code_session_s_first_prompt_waits_for_mcp_servers_to_start() {
 }
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
-// spec(MCP under Claude Code): With a server in that file, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
+// spec(MCP under Claude Code): When it gives one, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
+#[cfg(target_os = "linux")]
 #[test]
 fn claude_code_waits_longer_with_a_server_from_mcp() {
     let scratch = Scratch::new("claude-registered-late");

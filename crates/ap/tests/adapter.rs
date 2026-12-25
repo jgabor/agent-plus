@@ -2973,10 +2973,10 @@ fn run_context<'a>(
     }
 }
 
-// spec(MCP under Claude Code): When the file that `--mcp-config` names has no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
-// spec(MCP under Claude Code): With a server in that file, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
+// spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+// spec(MCP under Claude Code): When it gives one, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
 // spec(MCP under Claude Code): Unlike the other variables that the adapter sets, `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value stands.
-// spec(Guest environment under Claude Code): | `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server in the file that `--mcp-config` names (see [MCP under Claude Code](#mcp-under-claude-code)) |
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server from `--mcp-config` (see [MCP under Claude Code](#mcp-under-claude-code)) |
 #[test]
 fn claude_code_waits_for_servers_by_a_variable_unless_it_waits_longer() {
     const WAIT: &str = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
@@ -3013,6 +3013,7 @@ fn claude_code_waits_for_servers_by_a_variable_unless_it_waits_longer() {
 }
 
 // spec(MCP under Codex): From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the adapter sets `mcp_optional_startup_grace_ms` to `15000` in `/etc/codex/config.toml` in a headless run and in a session.
+// spec(MCP under Codex): Codex reads that file first, so a value in a project's `.codex/config.toml` wins.
 #[test]
 fn codex_waits_for_servers_by_a_setting_above_the_images_tables() {
     let instructions = agentfile::parse("AGENT codex\n").unwrap();
@@ -3041,6 +3042,64 @@ fn codex_waits_for_servers_by_a_setting_above_the_images_tables() {
     }
     // An image that an earlier `ap` built can lack the file.
     assert_eq!(written("0.171.0", Taking::Headless, None), []);
+    // A `-c` override would win over a project's value. Real Codex takes the
+    // project's in T2.
+    for mode in MODES {
+        let headless = codex::arguments("0.171.0", None, None, mode, false);
+        let session = codex::session_arguments("0.171.0", None, None, mode, &["/work"]);
+        let given = [headless, session].concat().join(" ");
+        assert!(!given.contains("startup_grace"), "{given}");
+    }
+}
+
+// Each real harness holds a prompt for a late server in T2. This checks the
+// adapter's part: what has each one wait 15 seconds, and for a headless
+// Antigravity, which waits longer, that nothing shortens that. Its
+// `timeoutSeconds` would.
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Antigravity): A headless Antigravity run holds the first prompt for longer than those 15 seconds, because Antigravity does so by itself.
+#[test]
+fn each_adapter_has_a_first_prompt_wait_15_seconds_for_mcp_servers() {
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
+    use guest::protocol::Driver;
+    assert_eq!(guest::session::SERVERS_WITHIN.as_secs(), 15);
+    for (harness, line, version) in [
+        (Claude, "claude", "2.1.323"),
+        (Codex, "codex", "0.171.0"),
+        (Antigravity, "antigravity", "1.5.30"),
+        (OpenCode, "opencode", "2.5.1"),
+    ] {
+        let instructions = agentfile::parse(&format!("AGENT {line}\n")).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        // For Claude Code, which waits longer for a server in this file, it
+        // names none.
+        let (path, image) = match harness {
+            Claude => adapter::mcp_file(harness, &[]),
+            _ => adapter::mcp_file(harness, &mcp_servers()),
+        };
+        for taking in [Taking::Headless, Taking::Session] {
+            let context = adapter::RunContext {
+                configured: &|_| Ok(Some(image.clone())),
+                ..run_context(&settings, version, taking)
+            };
+            let prepared = adapter::prepare_run(&context, None).unwrap();
+            let file = |path: &str| {
+                let written = prepared.files.iter().find(|(at, _)| at == path);
+                String::from_utf8(written.unwrap().1.clone()).unwrap()
+            };
+            let holds = match (harness, adapter::driver(&settings, version, None)) {
+                (Claude, _) => prepared.env.iter().any(|(_, value)| value == "15000"),
+                (Codex, _) => file(path).contains("startup_grace_ms = 15000"),
+                (OpenCode, _) => file(opencode::PLUGIN).contains("within = 15000"),
+                (Antigravity, Driver::PassThrough(session)) if taking == Taking::Session => {
+                    session.servers.is_some()
+                }
+                (Antigravity, _) => !file(path).contains("timeoutSeconds"),
+            };
+            assert!(holds, "{harness:?} {taking:?}: {prepared:?}");
+        }
+    }
 }
 
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.

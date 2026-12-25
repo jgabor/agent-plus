@@ -4585,12 +4585,11 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 - Claude Code ignores a `cwd` in its configuration, so the adapter starts a
   stdio server with a `cwd` through `/bin/sh`, which changes to the directory
   first.
-- When the file that `--mcp-config` names has no server, the adapter sets
-  `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless Claude Code run
-  and in a session, so the first prompt waits for the servers that Claude Code
-  finds on its own, such as a plugin's. With a server in that file, Claude Code
-  waits longer than that for every server, so the adapter leaves the variable
-  out.
+- When `--mcp-config` gives Claude Code no server, the adapter sets
+  `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a
+  session, so the first prompt waits for the servers that Claude Code finds on
+  its own, such as a plugin's. When it gives one, Claude Code waits longer than
+  that for every server, so the adapter leaves the variable out.
 - Unlike the other variables that the adapter sets,
   `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value
   stands.
@@ -4651,7 +4650,7 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
 | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
 | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
-| `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server in the file that `--mcp-config` names (see [MCP under Claude Code](#mcp-under-claude-code)) |
+| `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server from `--mcp-config` (see [MCP under Claude Code](#mcp-under-claude-code)) |
 | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 

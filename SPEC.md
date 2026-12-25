@@ -2900,7 +2900,8 @@ the real value only under both of these conditions.
 The allowlist is `Authorization` and `x-api-key` for every adapter but
 Antigravity's, which adds `x-goog-api-key`. A value that holds a line break
 replaces the placeholder only in `Basic` credentials, where it is encoded,
-so the proxy never puts a line break in a header.
+so the proxy never puts a line break in a header. A value that holds a NUL
+byte is treated as one that holds a line break is.
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to (see [NETWORK](#network)), its TLS server name, and

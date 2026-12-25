@@ -39,19 +39,18 @@ Drafter targets, in order:
    ```sh
    mkdir -p target &&
    owner=$(gh repo view --json owner --jq .owner.login) &&
-   gh issue list --state open --limit 1000 \
-     --json number,title,body,labels,author,parent > target/open.json &&
+   gh api --paginate --slurp \
+     'repos/{owner}/{repo}/issues?state=open&per_page=100' > target/open.json &&
    jq -r --arg owner "$owner" '
-     if length < 1000 then .
-     else error("1000 open issues or more, so one could be missing") end
+     [.[][] | select(.pull_request == null)]
      | [.[] | ([.labels[].name] | if index("auto:pr") then "auto:pr"
        elif index("auto:merge") then "auto:merge" else empty end) as $label
        | (.body // "") | splits("\r?\n") | sub("^\\s+"; "")
        | select(startswith("Blocked by"))
        | scan("#([0-9]+)") | .[0] | tonumber | {blocker: ., label: $label}]
        as $refs
-     | .[] | select(.parent == null and .labels == [] and
-       .author.login == $owner)
+     | .[] | select(.parent_issue_url == null and .labels == [] and
+       .user.login == $owner)
      | .number as $n
      | [$refs[] | select(.blocker == $n) | .label] as $labels
      | select(($labels | length) > 0)
@@ -159,12 +158,22 @@ Drafter targets, in order:
    mkdir -p target &&
    cargo xtask workers > target/workers.json &&
    cargo xtask next > target/next.json &&
-   gh issue list --state open --label in-progress --limit 1000 \
-     --json number,labels,comments --jq 'map(select(all(.labels[];
-     .name != "host:macos") and all(.comments[];
+   gh api graphql --paginate --slurp -F owner='{owner}' -F name='{repo}' \
+     -f query='
+     query($owner: String!, $name: String!, $endCursor: String) {
+       repository(owner: $owner, name: $name) {
+         issues(states: OPEN, labels: ["in-progress"], first: 100,
+           after: $endCursor) {
+           pageInfo { hasNextPage endCursor }
+           nodes { number labels(first: 100) { nodes { name } }
+             comments(first: 100) { nodes { authorAssociation body } }
+           } } } }' \
+     > target/in-progress.json &&
+   jq '[.[].data.repository.issues.nodes[] | select(all(.labels.nodes[];
+     .name != "host:macos") and all(.comments.nodes[];
      .authorAssociation != "OWNER" or (.body | test(
      "^\\s*<!-- status -->\\s*\\*\\*State:\\*\\* handed over\\s") | not)))
-     | .number)' > target/held.json &&
+     | .number]' target/in-progress.json > target/held.json &&
    jq -s '{count: (.[0] + (.[1] | map(.issue)) | unique | length),
      slots: .[2].workers}' \
      target/held.json target/next.json target/workers.json
@@ -180,15 +189,16 @@ Drafter targets, in order:
    GitHub's search can miss a newly labeled or edited issue for minutes:
 
    ```sh
-   gh issue list --state open --limit 1000 --json number,labels,body --jq '
-     if length < 1000 then .
-     else error("1000 open issues or more, so one could be missing") end
+   mkdir -p target &&
+   gh api --paginate --slurp \
+     'repos/{owner}/{repo}/issues?state=open&per_page=100' > target/open.json &&
+   jq '[.[][] | select(.pull_request == null)]
      | map(select(
          any(.labels[].name; startswith("auto:")) and
          all(.labels[].name; . != "answer-needed") and
          any((.body // "") | splits("\r?\n") | gsub("^\\s+|\\s+$"; "");
            . == "Milestone: <name>.")
-       ) | .number) | min // empty'
+       ) | .number) | min // empty' target/open.json
    ```
 
    If it doesn't exit 0, report the error and stop. If it printed nothing, say
@@ -410,12 +420,17 @@ Drafter targets, in order:
     who acts next:
 
     ```sh
-    gh issue list --state open --limit 1000 --json number,title,labels,parent \
-      --jq '.[] | select(.parent == null) | select([.labels[].name] | any(
-      startswith("auto:") or . == "answer-needed" or . == "land-needed" or
-      . == "action-needed" or . == "in-progress") |
-      not) | "\(.number) \(.title)"'
+    mkdir -p target &&
+    gh api --paginate --slurp \
+      'repos/{owner}/{repo}/issues?state=open&per_page=100' \
+      > target/open.json &&
+    jq -r '.[][] | select(.pull_request == null and .parent_issue_url == null)
+      | select([.labels[].name] | any(startswith("auto:") or
+      . == "answer-needed" or . == "land-needed" or . == "action-needed" or
+      . == "in-progress") | not) | "\(.number) \(.title)"' target/open.json
     ```
+
+    If it doesn't exit 0, report the error and stop.
 
     Read each likely one. Adopt it, in place of filing, only if its goal is
     that gap, its `Definition of done` names checks, not a decision of the

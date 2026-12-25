@@ -167,7 +167,7 @@ const TARGETS: [Target; 53] = [
             concat!(
                 "AGENT claude\nAUTH token\nENV LOG_LEVEL debug\nENV EDITOR ${EDITOR:-vi}\n",
                 "ENV PRICE \"\\$5 for $USER\"\nSECRET GITHUB_TOKEN\n",
-                "SECRET STRIPE_API_KEY @api.stripe.com @192.0.2.1\n",
+                "SECRET STRIPE_API_KEY @api.stripe.com @files.stripe.com\n",
                 "SEAL DEPLOY_TOKEN @deploy.example.com. visible\nSEAL NPM_TOKEN visible\n",
                 "SHARE . rw\nSHARE ./data /data\nSHARE ~/notes ro\nWORKDIR ~/app\n",
                 "PERSIST sessions\nPERMISSIONS -write:.husky\nPERMISSIONS +read:.env.example\n",
@@ -180,7 +180,7 @@ const TARGETS: [Target; 53] = [
                 "NETWORK +https://codeberg.org/forgejo/forgejo\n",
                 "NETWORK +http://example.com:8080/a%20b/\nNETWORK +10.0.0.0/8\n",
                 "NETWORK -[2606:4700::]/32\nNETWORK +[::1]:8080\n",
-                "SECRET GH_TOKEN\nSECRET FORGE_TOKEN @codeberg.org @10.1.2.3\n",
+                "SECRET GH_TOKEN\nSECRET FORGE_TOKEN @codeberg.org\n",
                 "POLICY -\nPOLICY +reviewer\nPOLICY -tester\n",
             ),
         ],

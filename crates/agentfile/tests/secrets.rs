@@ -410,8 +410,12 @@ fn secret_reads_a_name_hosts_and_visible() {
 #[test]
 fn bound_hosts_come_from_the_host_list() {
     assert_eq!(
-        secrets_of("SECRET DEPLOY @deploy.example.com @10.0.0.1\n").secrets,
-        [secret("DEPLOY", &["deploy.example.com", "10.0.0.1"], false)]
+        secrets_of("SECRET DEPLOY @deploy.example.com @localhost\n").secrets,
+        [secret(
+            "DEPLOY",
+            &["deploy.example.com", "localhost"],
+            false
+        )]
     );
 }
 
@@ -507,7 +511,7 @@ fn a_host_must_be_a_host_name() {
 
 // spec(SECRET): A bound host is a name that a `NETWORK` host rule takes, with an optional final dot.
 #[test]
-fn a_bound_host_is_a_name_a_host_rule_takes_or_an_ipv4_address() {
+fn a_bound_host_is_a_name_a_host_rule_takes() {
     let label = "a".repeat(63);
     let long = format!("{label}.{label}.{label}.{}.com", "b".repeat(57));
     assert_eq!(long.len(), 253);
@@ -521,8 +525,6 @@ fn a_bound_host_is_a_name_a_host_rule_takes_or_an_ipv4_address() {
         "host.ap.internal",
         &format!("{label}.com"),
         &long,
-        "10.0.0.1",
-        "10.0.0.1.",
     ] {
         let closed = format!("SECRET KEY @{host}\nNETWORK -\n");
         assert_denied(&closed, "KEY", &[host]);
@@ -567,6 +569,23 @@ fn a_bound_host_no_host_rule_takes_is_an_error() {
     for host in ["2001:db8::1", "[2001:db8::1]"] {
         let error = error_of(&format!("SECRET KEY @{host}\n"));
         assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
+    }
+}
+
+// spec(SECRET): An IPv4 address is an error too, because a TLS server name can't hold one.
+#[test]
+fn a_bound_host_that_is_an_ipv4_address_is_an_error() {
+    for host in ["10.0.0.1", "10.0.0.1."] {
+        for line in [
+            format!("SECRET KEY @{host}\n"),
+            format!("SEAL KEY @{host}\n"),
+            format!("SECRET KEY @a.com @{host} visible\n"),
+        ] {
+            // A rule that allows the address doesn't make it a bound host.
+            let error = error_of(&format!("{line}NETWORK +10.0.0.1\n"));
+            assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
+            assert!(error.message.contains("TLS server name"), "{error:?}");
+        }
     }
 }
 
@@ -780,11 +799,6 @@ fn a_bound_host_that_a_deny_rule_denies_is_an_error() {
             &["a.com"],
         ),
         (
-            "SECRET T @10.0.0.1\nNETWORK +\nNETWORK -10.0.0.0/8\n",
-            "T",
-            &["10.0.0.1"],
-        ),
-        (
             "SECRET T @a.com\nNETWORK +\nNETWORK +a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n",
             "T",
             &["a.com"],
@@ -799,7 +813,6 @@ fn a_bound_host_that_a_deny_rule_denies_is_an_error() {
             "T",
             &["a.com"],
         ),
-        ("SECRET T @127.0.0.1\nNETWORK +\n", "T", &["127.0.0.1"]),
         (
             "SECRET T @host.ap.internal\nNETWORK +\n",
             "T",
@@ -810,7 +823,6 @@ fn a_bound_host_that_a_deny_rule_denies_is_an_error() {
             "T",
             &["host.ap.internal"],
         ),
-        ("SECRET T @0.0.0.0\nNETWORK +\n", "T", &["0.0.0.0"]),
         (
             "SECRET T @a.com\nNETWORK -\nNETWORK +10.0.0.0/8\nNETWORK -a.com\n",
             "T",
@@ -855,7 +867,6 @@ fn a_bound_host_that_the_closed_default_denies_is_an_error() {
             "T",
             &["a.com"],
         ),
-        ("SECRET T @10.0.0.1\nNETWORK -\n", "T", &["10.0.0.1"]),
         (
             "SECRET T @api.a.com\nNETWORK -\nNETWORK +10.0.0.0/8\n",
             "T",
@@ -896,8 +907,6 @@ fn a_bound_host_that_some_request_reaches_is_allowed() {
         "SECRET T @host.ap.internal\nNETWORK +\nNETWORK +host.ap.internal\n",
         "SECRET T @host.ap.internal\nNETWORK +\nNETWORK +host.ap.internal\nNETWORK -0.0.0.0/0\n",
         "SECRET T @HOST.ap.internal\nNETWORK -\nNETWORK +host.ap.internal:8080\n",
-        "SECRET T @10.0.0.1\nNETWORK -\nNETWORK +10.0.0.0/8\n",
-        "SECRET T @10.0.0.1\nNETWORK +\nNETWORK -10.0.0.0/8\nNETWORK +10.0.0.1\n",
         "SECRET GITHUB_TOKEN\nNETWORK -\nNETWORK +github.com\n",
         "SECRET T visible\nNETWORK -\n",
     ] {

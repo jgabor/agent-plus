@@ -3525,8 +3525,6 @@ fn the_guest_s_clock_agrees_with_the_host_s_when_a_run_starts() {
 }
 
 // spec(ap exec): If the command isn't found, `ap exec` exits with status 127, and if it can't be run, with status 126.
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 // spec(ap exec): If the run ends while the command runs, `ap exec` exits with status 125.
 // spec(Commands): If what reads the standard output or standard error of `ap attach` or `ap exec` goes away, the command exits with status 141 when the run, or the command that `ap exec` runs, next writes there.

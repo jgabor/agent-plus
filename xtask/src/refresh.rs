@@ -69,9 +69,6 @@ pub fn run() -> Result<Verdict, Problem> {
             }
         };
     }
-    if let Some(Err(why)) = &refresh.main_proof {
-        eprintln!("refresh: `main` can't be proven on this machine: {why}");
-    }
     // A timer starts a run every few minutes, and most find no PR.
     if !refresh.rows.is_empty() {
         print!("{}", summary(&refresh.rows));
@@ -168,9 +165,9 @@ struct Refresh<'a> {
     /// PR that is handed over later, so that it ends, and no such PR goes
     /// first. It still takes an armed one that comes later.
     kept: bool,
-    /// Found at the first PR that fails, and only then. A pass counts until
-    /// the next PR merges.
-    main_proof: Option<Result<(), String>>,
+    /// The `main` that this run proved last, and whether it passed. Only a PR
+    /// that fails needs it, and it says nothing about a newer `main`.
+    main_proof: Option<(String, bool)>,
 }
 
 /// How a proof left a PR.
@@ -276,10 +273,6 @@ impl Refresh<'_> {
             Waiting::HandedOver(handed, Some(_)) => self.take_handed_over(handed, &mut row),
             Waiting::HandedOver(handed, None) => self.take_closed(handed, &mut row),
         };
-        // `main` moved, and the machine can have failed since.
-        if row.verdict == MERGED && matches!(self.main_proof, Some(Ok(()))) {
-            self.main_proof = None;
-        }
         self.rows.insert(at, row);
         taken
     }
@@ -709,9 +702,7 @@ impl Refresh<'_> {
                 return self.keeps(number, place, because);
             }
             // A machine that can't prove `main` says nothing about the PR.
-            let root = self.root;
-            let main = self.main_proof.get_or_insert_with(|| prove_main(root));
-            if main.is_err() {
+            if !self.main_passes() {
                 println!(
                     "refresh: PR {number} keeps {place}, because `main` can't be proven on this machine either"
                 );
@@ -719,6 +710,29 @@ impl Refresh<'_> {
             }
         }
         Some(why)
+    }
+
+    /// Whether the newest `main` passes on this machine. It is proven once,
+    /// however many PRs fail before it moves.
+    fn main_passes(&mut self) -> bool {
+        let unproven = |why| eprintln!("refresh: `main` can't be proven on this machine: {why}");
+        let main = match merge::fetch_main(self.root) {
+            Ok(main) => main,
+            Err(Problem(why)) => {
+                unproven(why);
+                return false;
+            }
+        };
+        if let Some((proven, passed)) = &self.main_proof
+            && *proven == main
+        {
+            return *passed;
+        }
+        let failed = prove_main(self.root, &main).unwrap_or_else(|Problem(why)| Some(why));
+        let passed = failed.is_none();
+        failed.into_iter().for_each(unproven);
+        self.main_proof = Some((main, passed));
+        passed
     }
 
     fn keeps(&mut self, number: u64, place: &str, because: &str) -> Option<String> {
@@ -1027,21 +1041,13 @@ fn current_head(root: &Path, gh: &Gh, pr: &OpenPr) -> Option<String> {
     }
 }
 
-/// Runs the gate on the newest `main`, in a tree of its own, and says what
-/// failed if it didn't pass.
-fn prove_main(root: &Path) -> Result<(), String> {
+/// What failed in the gate of this commit of `main`, if anything did, in a tree
+/// of its own. The gate gets the merge timeout, as a PR's proof does, because
+/// one that hangs would otherwise hold the refresh, and every refresh after it,
+/// for good.
+fn prove_main(root: &Path, main: &str) -> Result<Option<String>, Problem> {
     println!("refresh: proving `main`, to tell a fault of this machine from the PR's");
-    gate_main(root)
-        .and_then(|why| why.map_or(Ok(()), |why| Err(Problem(why))))
-        .map_err(|Problem(why)| why)
-}
-
-/// What failed in the gate of `main`, if anything did. The gate gets the
-/// merge timeout, as a PR's proof does, because one that hangs would otherwise
-/// hold the refresh, and every refresh after it, for good.
-fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
-    let main = merge::fetch_main(root)?;
-    let tree = merge::Tree::of_main(root, &main)?;
+    let tree = merge::Tree::of_main(root, main)?;
     let seconds = merge::timeout_seconds();
     Ok(match gate_within(&tree.path, seconds)? {
         Gated::Passed => None,

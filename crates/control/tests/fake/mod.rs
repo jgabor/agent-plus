@@ -25,6 +25,9 @@ pub const PATIENCE: Duration = Duration::from_secs(60);
 /// The agent that the fake can't start.
 pub const MISSING: &str = "missing";
 
+/// The agent whose run the fake starts only once the test says.
+pub const SLOW: &str = "slow";
+
 /// A value that threads change, and that a test waits on.
 pub(crate) struct Watched<T> {
     value: Mutex<T>,
@@ -72,6 +75,9 @@ pub struct Fake {
     /// may call no agent.
     pub policies: BTreeMap<String, Policy>,
     pub(crate) started: Watched<Vec<(Start, FakeRun)>>,
+    /// Whether the server has asked for a run of [`SLOW`], and whether the
+    /// test has let it start.
+    pub(crate) slow: Watched<(bool, bool)>,
     pub(crate) warnings: Mutex<Vec<String>>,
 }
 
@@ -85,6 +91,7 @@ impl Fake {
             shares: Vec::new(),
             policies: BTreeMap::new(),
             started: Watched::new(Vec::new()),
+            slow: Watched::new((false, false)),
             warnings: Mutex::new(Vec::new()),
         }
     }
@@ -102,6 +109,16 @@ impl Fake {
     /// How many runs the fake has started.
     pub fn started(&self) -> usize {
         self.started.lock().len()
+    }
+
+    /// Waits until the server asks for a run of [`SLOW`].
+    pub fn wait_asked_for_slow(&self) {
+        self.slow.wait(|(asked, _)| asked.then_some(()));
+    }
+
+    /// Lets each run of [`SLOW`] start.
+    pub fn let_slow_start(&self) {
+        self.slow.change(|(_, let_start)| *let_start = true);
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -127,6 +144,10 @@ impl Host for Fake {
                 message: format!("your store has no agent {MISSING}"),
                 data: None,
             });
+        }
+        if start.agent == SLOW {
+            self.slow.change(|(asked, _)| *asked = true);
+            self.slow.wait(|(_, let_start)| let_start.then_some(()));
         }
         let mut run = None;
         self.started.change(|started| {
@@ -356,7 +377,17 @@ impl Client {
 
     /// Hangs up, and waits until `serve` returns.
     pub fn hang_up(&mut self) {
+        self.stop_sending();
+        self.wait_served();
+    }
+
+    /// Hangs up, and doesn't wait.
+    pub fn stop_sending(&mut self) {
         self.to_server.shutdown(Shutdown::Write).unwrap();
+    }
+
+    /// Waits until `serve` returns.
+    pub fn wait_served(&mut self) {
         self.served.recv_timeout(PATIENCE).unwrap();
     }
 }

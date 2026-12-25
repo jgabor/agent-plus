@@ -212,6 +212,9 @@ enum Turn {
         prompt: i64,
         text: String,
         waiting: Vec<u32>,
+        /// Why the turn fails once the run ends, when the chain stopped the
+        /// run because its agent isn't signed in.
+        signed_out: Option<String>,
     },
     /// The last turn ended, with its stop reason, or why it failed, and what
     /// the agent wrote in it.
@@ -443,6 +446,7 @@ impl<R: Run + 'static> Chain<R> {
             prompt: sent,
             text: String::new(),
             waiting: vec![id],
+            signed_out: None,
         };
         Ok((turn, line))
     }
@@ -481,9 +485,9 @@ impl<R: Run + 'static> Chain<R> {
     }
 
     /// What a message from the called run `name` does: the agent's text adds
-    /// to its turn's, the answer to the turn's prompt ends the turn, and a
-    /// question goes to whoever started the first run. Anything else is
-    /// dropped.
+    /// to its turn's, the answer to the turn's prompt ends the turn, or stops
+    /// the run if its agent isn't signed in, and a question goes to whoever
+    /// started the first run. Anything else is dropped.
     pub fn from_run(&mut self, name: &str, bytes: &[u8]) -> Vec<Effect<R>> {
         let Some(called) = self.runs.get_mut(name) else {
             return Vec::new();
@@ -515,10 +519,13 @@ impl<R: Run + 'static> Chain<R> {
                 id: Id::Number(answered),
                 result,
             }) => {
-                let Turn::Going { prompt, .. } = called.turn else {
+                let Turn::Going {
+                    prompt, signed_out, ..
+                } = &mut called.turn
+                else {
                     return Vec::new();
                 };
-                if prompt != answered {
+                if *prompt != answered {
                     return Vec::new();
                 }
                 let stop = match result {
@@ -529,7 +536,13 @@ impl<R: Run + 'static> Chain<R> {
                         )),
                     },
                     Err(failed) => {
-                        Err(format!("the turn of run {name} failed: {}", failed.message))
+                        let why = format!("the turn of run {name} failed: {}", failed.message);
+                        if failed.code == Error::AUTH_REQUIRED {
+                            // The turn ends once the run has.
+                            *signed_out = Some(why);
+                            return vec![Effect::Stop(run)];
+                        }
+                        Err(why)
                     }
                 };
                 let Turn::Going { text, waiting, .. } =
@@ -557,13 +570,18 @@ impl<R: Run + 'static> Chain<R> {
             return Vec::new();
         };
         called.run = None;
-        let waiting = match mem::replace(&mut called.turn, Turn::Stopped) {
-            Turn::Going { waiting, .. } => waiting,
-            Turn::Ended { .. } | Turn::Stopped => Vec::new(),
+        let (waiting, signed_out) = match mem::replace(&mut called.turn, Turn::Stopped) {
+            Turn::Going {
+                waiting,
+                signed_out,
+                ..
+            } => (waiting, signed_out),
+            Turn::Ended { .. } | Turn::Stopped => (Vec::new(), None),
         };
         let stopping = mem::take(&mut called.stopping);
         let caller = called.caller.clone();
-        let failed = refusal(&format!("run {name} ended: {why}"));
+        let failed = signed_out.unwrap_or_else(|| format!("run {name} ended: {why}"));
+        let failed = refusal(&failed);
         let mut effects = self.answer_each(&caller, waiting, &failed);
         effects.extend(self.answer_each(&caller, stopping, &frames(&[ToGuest::Done])));
         let below = Caller::Called(name.to_owned());

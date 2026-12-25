@@ -13,9 +13,9 @@
 //! as long as `ap attach` lasts, as `ap run` puts its own. The run's
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. However it ends, it
-//! turns off what the harness turned on in your terminal, because the harness
-//! goes on and won't. For a headless run, and a session, `ap attach` reads
-//! none of your input.
+//! turns off what the harness turned on in your terminal, and puts back how it
+//! draws, because the harness goes on and won't. For a headless run, and a
+//! session, `ap attach` reads none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
@@ -52,9 +52,16 @@ static LEFT: AtomicBool = AtomicBool::new(false);
 /// in one ignores it.
 const END_STRING: &[u8] = b"\x1b\\";
 
+/// Turns off the kitty keyboard protocol, by taking off its stack more than
+/// any harness puts there, and modifyOtherKeys. The normal and the alternate
+/// screen each have a stack, so this is written on the screen that the
+/// harness is on, and on the normal one.
+const KEYBOARD_OFF: &[u8] = b"\x1b[<9999u\x1b[>4m";
+
 /// Leaves the alternate screen. On the normal screen, it would move the
-/// cursor to wherever a program last left that screen.
-const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
+/// cursor to wherever a program last left that screen. Origin mode goes off
+/// first, because tmux would keep it.
+const LEAVE_ALTERNATE: &[u8] = b"\x1b[?6l\x1b[?1049l";
 
 /// Turns off the modes that a harness may have turned on: the application
 /// cursor keys (1) and keypad, mouse reports (9, 1000, 1002, and 1003) and
@@ -65,6 +72,21 @@ const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
 /// That one changes nothing on the normal screen.
 const MODES_OFF: &[u8] =
     b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
+
+/// Makes the whole screen the scroll region, and turns origin mode off. Each
+/// moves the cursor to the top, so this saves the cursor and restores it. If
+/// origin mode was on, that turns it on again.
+const REGION_OFF: &[u8] = b"\x1b7\x1b[?6l\x1b[r\x1b8";
+
+/// Turns origin mode off, and moves the cursor to the last row, because
+/// turning it off moves the cursor to the top, over what the harness drew.
+const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
+
+/// Puts back the default colors and text style, ASCII as both character sets
+/// (G0 and G1) with G0 in use, autowrap, and the cursor's shape. It comes
+/// after what restores a cursor, which restores some of these too, and after
+/// [`KEYBOARD_OFF`], whose end an old terminal may read as underlining.
+const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q";
 
 /// What an interactive run's harness has drawn on your terminal, or `None`
 /// once [`put_back`] has put your terminal back, and nothing more is drawn.
@@ -226,23 +248,40 @@ fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io:
     (Err(ap::not_on_macos()), None)
 }
 
-/// Leaves the alternate screen, if the harness is on it, and turns off the
-/// modes it may have turned on, once. Write errors are ignored, because a
-/// terminal that went away has nothing to put back, and neither has output
-/// that isn't a terminal, which has no `drawn`.
+/// Leaves the alternate screen, if the harness is on it, turns off the modes
+/// it may have turned on, and puts back how your terminal draws, once. Write
+/// errors are ignored, because a terminal that went away has nothing to put
+/// back, and neither has output that isn't a terminal, which has no `drawn`.
 fn put_back(drawn: Option<&Drawn>) {
     // Held until it is all written, so that no output comes after it.
     let mut drawn = drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
-    let Some(terminal) = drawn.as_mut().and_then(|drawn| drawn.take()) else {
+    let Some(mut terminal) = drawn.as_mut().and_then(|drawn| drawn.take()) else {
         return;
     };
-    let mut stdout = output::stdout();
-    let _ = stdout.write_all(END_STRING);
+    let mut back = [END_STRING, KEYBOARD_OFF].concat();
     if terminal.screen().alternate_screen() {
-        let _ = stdout.write_all(LEAVE_ALTERNATE);
+        back.extend(LEAVE_ALTERNATE);
     }
-    let _ = stdout.write_all(MODES_OFF);
+    terminal.process(&back);
+    back.extend([MODES_OFF, KEYBOARD_OFF, REGION_OFF].concat());
+    if has_origin_mode(terminal) {
+        back.extend(ORIGIN_OFF);
+    }
+    back.extend(DRAWING_OFF);
+    let mut stdout = output::stdout();
+    let _ = stdout.write_all(&back);
     let _ = stdout.flush();
+}
+
+/// Whether origin mode is on in `terminal`, which `vt100` follows and doesn't
+/// say. The top left is then the scroll region's, here the second row.
+/// `vt100` keeps the mode for each screen, and some terminals, such as tmux,
+/// for both at once, so this looks at the normal screen and then the other.
+fn has_origin_mode(mut terminal: vt100::Parser) -> bool {
+    ["", "\x1b[?47h"].iter().any(|enter| {
+        terminal.process(format!("{enter}\x1b[2r\x1b[H").as_bytes());
+        terminal.screen().cursor_position().0 == 1
+    })
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and

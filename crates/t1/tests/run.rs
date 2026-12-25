@@ -1378,11 +1378,38 @@ fn ap_attach_draws_later_output_in_the_harness_s_scroll_region() {
 const FULL_SCREEN: &str = "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1003h\
                            \x1b[?1006h\x1b[?1004h\x1b[?2004h";
 
+/// How a harness sets the keyboard and how later text is drawn: the kitty
+/// keyboard protocol, modifyOtherKeys, a scroll region, origin mode, both
+/// character sets, no autowrap, red reverse video, and a bar as the cursor.
+const KEYBOARD_AND_DRAWING: &str = "\x1b[>1u\x1b[>4;2m\x1b[5;10r\x1b[?6h\x1b(0\x1b)0\x0e\
+                                    \x1b[?7l\x1b[31;7m\x1b[5 q";
+
+/// Whether a terminal that has shown `shown`, by an `ap attach` that has
+/// ended, takes keys and draws as a new one does. `vt100` says so for the
+/// text's style, the scroll region, and origin mode. It ignores the others,
+/// so they must be in what `ap attach` added, which starts by ending a string.
+fn types_and_draws_as_new(shown: &str) -> bool {
+    let shell = "\x1b[2J\x1b[Htop\x1b[24;1Hprompt\r\nnext";
+    let Some((_, added)) = shown.rsplit_once("\x1b\\") else {
+        return false;
+    };
+    let resets = [
+        "\x1b[<9999u",
+        "\x1b[>4m",
+        "\x1b(B",
+        "\x1b)B",
+        "\x0f",
+        "\x1b[0 q",
+    ];
+    resets.iter().all(|reset| added.contains(reset))
+        && drawn(&format!("{shown}{shell}"), size(24, 80)) == drawn(shell, size(24, 80))
+}
+
 /// The private modes that are on in a terminal that has shown `shown`, and
-/// whether its keypad is the application's. A new terminal has only its
-/// cursor, 25.
+/// whether its keypad is the application's. A new terminal has only autowrap,
+/// 7, and its cursor, 25.
 fn modes(shown: &str) -> (BTreeSet<u16>, bool) {
-    let mut on = BTreeSet::from([25]);
+    let mut on = BTreeSet::from([7, 25]);
     for sequence in shown.split("\x1b[?").skip(1) {
         let end = sequence.find(|c: char| !c.is_ascii_digit() && c != ';');
         let (modes, rest) = sequence.split_at(end.unwrap_or(sequence.len()));
@@ -1400,6 +1427,8 @@ fn modes(shown: &str) -> (BTreeSet<u16>, bool) {
 }
 
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal leaves the alternate screen, shows its cursor, and turns off mouse and focus reports, bracketed paste, and the application cursor keys and keypad.
+// spec(ap attach): It also turns off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on autowrap, and resets the text's color and style, the character sets, the scroll region, and the cursor's shape.
+// spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 #[test]
 fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     let scratch = scratch("attach-modes");
@@ -1413,8 +1442,9 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     // The harness turns them on while one terminal is attached, and before
     // the other attaches.
     let mut left = Interactive::attach(&scratch, &name, screen);
-    run.type_line(FULL_SCREEN);
-    left.wait_for(FULL_SCREEN);
+    let set = format!("{FULL_SCREEN}{KEYBOARD_AND_DRAWING}");
+    run.type_line(&set);
+    left.wait_for(&set);
     let mut ended = Interactive::attach(&scratch, &name, screen);
     ended.wait_until("the harness's modes", |shown| {
         let (on, keypad) = modes(shown);
@@ -1423,11 +1453,12 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
 
     left.controller.write_all(b"\x1d").unwrap();
     assert_eq!(left.exit_status().code(), Some(0));
-    left.wait_until("a new terminal's modes", |shown| modes(shown) == new);
+    let put_back = |shown: &str| modes(shown) == new && types_and_draws_as_new(shown);
+    left.wait_until("a new terminal's state", put_back);
     signal("-TERM", ended.run.0.id());
     let status = ended.exit_status();
     assert_eq!(status.signal(), Some(15), "{status:?}");
-    ended.wait_until("a new terminal's modes", |shown| modes(shown) == new);
+    ended.wait_until("a new terminal's state", put_back);
     assert!(!ended.raw(), "{:?}", ended.screen());
 
     // The run goes on, and its own terminal keeps them.
@@ -1444,15 +1475,19 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     });
     // It leaves the screen of the older mode 1047 all the same, and ends a
     // title that the harness hasn't, which a terminal would add the rest to.
-    let unfinished = "\x1b[?1047h\x1b]0;half a title";
+    // Turning origin mode off there moves the cursor, so it goes to the last
+    // row, below what the harness drew.
+    let unfinished = "\x1b[?1047h\x1b[5;10r\x1b[?6h\x1b]0;half a title";
     run.type_line(unfinished);
     normal.wait_for(unfinished);
     normal.controller.write_all(b"\x1d").unwrap();
     assert_eq!(normal.exit_status().code(), Some(0));
-    normal.wait_until("a new terminal's modes", |shown| modes(shown) == new);
-    let shown = normal.screen();
-    assert!(!shown.contains("\x1b[?1049l"), "{shown:?}");
+    let shown = normal.wait_until("a new terminal's state", put_back);
+    let mut terminal = vt100::Parser::default();
+    terminal.process(shown.as_bytes());
+    assert_eq!(terminal.screen().cursor_position(), (23, 0), "{shown:?}");
     let (_, after) = shown.rsplit_once("half a title").unwrap();
+    assert!(!after.contains("\x1b[?1049l"), "{shown:?}");
     assert!(after.trim_start().starts_with("\x1b\\"), "{shown:?}");
 
     run.type_line("exit");

@@ -192,6 +192,7 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 
 /// All that `ap attach` adds to what a harness has drawn, when it leaves the
 /// run. `t1` checks it against a harness in a VM.
+// spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
@@ -200,13 +201,31 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         rows: 24,
         columns: 80,
     };
-    let title = "\x1b]0;half a title";
+    let title = "\x1b[5;3Htext\x1b]0;half a title";
     let alternate = format!("\x1b[?1049h{title}");
-    for (drawn, leaves) in [(title, ""), (&alternate, "\x1b[?1049l")] {
+    let region = "\x1b[5;10r\x1b[3;3Htext";
+    let origin = format!("\x1b[?6h{region}");
+    // tmux still has origin mode on once the harness has left this screen.
+    let left_origin = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{region}");
+    // What it adds to leave the alternate screen and origin mode, and where
+    // the cursor is then: where the harness left it on the normal screen,
+    // unless the harness turned on origin mode and is on that screen.
+    for (drawn, leaves, homes, cursor) in [
+        (title, "", "", (4, 6)),
+        (&alternate, "\x1b[?6l\x1b[?1049l", "", (0, 0)),
+        (region, "", "", (2, 6)),
+        (&origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
+        (&left_origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
+    ] {
         let back = format!(
-            "\x1b\\{leaves}\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\
-             \x1b>\x1b[?25h"
+            "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\
+             \x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h\
+             \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[r\x1b8{homes}\
+             \x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q"
         );
+        let mut model = vt100::Parser::default();
+        model.process(format!("{drawn}{back}").as_bytes());
+        assert_eq!(model.screen().cursor_position(), cursor, "{drawn:?}");
         for (in_terminal, added) in [(true, back.as_str()), (false, "")] {
             let (name, _record, listener) = scratch.run();
             let shown = FromRun::Stdout(drawn.as_bytes().to_vec());

@@ -473,11 +473,13 @@ mod tests {
         // A family that has no other, or leaves it enough, loses nothing.
         answered(&[(6, 1..=20)], &[(6, 1..=16)]);
         answered(&[(6, 1..=12), (4, 1..=4)], &[(6, 1..=12), (4, 1..=4)]);
-        // An address that the resolver gives twice counts once.
+        // The resolver's order stays, also where the families are mixed.
         answered(
-            &[(6, 1..=15), (6, 1..=15), (4, 1..=1)],
-            &[(6, 1..=15), (4, 1..=1)],
+            &[(6, 1..=2), (4, 1..=1), (6, 3..=16), (4, 2..=2)],
+            &[(6, 1..=2), (4, 1..=1), (6, 3..=14), (4, 2..=2)],
         );
+        // An address that the resolver gives twice counts once.
+        answered(&[(6, 1..=1), (6, 1..=16)], &[(6, 1..=16)]);
     }
 
     #[test]

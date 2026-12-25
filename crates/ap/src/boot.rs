@@ -2304,8 +2304,8 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
             if device.write(self.memory, offset, data) {
                 interrupt.pulse();
             }
-            // The device may have room now for what waits, and then for the
-            // rest of a request.
+            // The device may have room now for the rest of a request, which
+            // has an end, and then for what waits.
             self.pass_events();
             if matches!(self.computing, Some((_, Computing::Pressing(_)))) {
                 self.serve_requests();
@@ -4117,6 +4117,27 @@ mod tests {
         assert_eq!(waiting.0, []);
     }
 
+    // spec(Run): While the guest takes no input, what you do in the window waits for it, and once too much waits, `ap` leaves out places that your pointer passed, and then new presses and scrolling, but never a release or your pointer's last place.
+    #[test]
+    fn a_place_the_pointer_passed_makes_room_for_a_press_and_scrolling() {
+        let mut waiting = Waiting::default();
+        for step in 0..MAX_QUEUED as i32 {
+            waiting.push(Kind::Pointer, &moved(step, step));
+        }
+        waiting.push(Kind::Pointer, &[pressed(BTN_LEFT, 1)]);
+        waiting.push(Kind::Pointer, &[TURNED]);
+        let last = MAX_QUEUED as i32 - 1;
+        assert_eq!(
+            waiting.0.last_chunk(),
+            Some(&[
+                (Kind::Pointer, moved(last, last).to_vec()),
+                (Kind::Pointer, vec![pressed(BTN_LEFT, 1)]),
+                (Kind::Pointer, vec![TURNED]),
+            ])
+        );
+        assert!(waiting.room_taken() <= MAX_QUEUED);
+    }
+
     #[test]
     fn without_a_network_device_its_slot_is_empty() {
         let memory = memory();
@@ -4599,6 +4620,21 @@ mod tests {
         let screenshot = driver.received(MORE_COMPUTING);
         assert!(screenshot.ends_with(&frames(&[ToGuest::Done])));
         assert!(driver.shut_down(MORE_COMPUTING));
+    }
+
+    #[test]
+    fn a_tool_that_waits_for_room_goes_before_a_window_s_keys() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let text = "a".repeat(MAX_QUEUED / 4 + 1);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        assert_eq!(answer, (Vec::new(), false));
+        input.send_events(Kind::Keyboard, &[pressed(KEY_B, 1)]);
+        driver.woken();
+        let events = driver.take_events(KEYBOARD);
+        let end = [pressed(KEY_A, 0), REPORT, pressed(KEY_B, 1), REPORT];
+        assert_eq!(events.last_chunk(), Some(&end));
     }
 
     #[test]

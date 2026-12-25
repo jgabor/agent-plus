@@ -356,11 +356,11 @@ const NO_STORED_LOGINS: &str =
     "(version 1)(allow default)(deny mach-lookup (global-name \"com.apple.GSSCred\"))";
 
 /// `git`, which finds no login that macOS has stored. There, a remote that
-/// asks for `Negotiate` gets any NTLM one, whoever it is for, when a URL
-/// names a user, and a redirect can lead to one. No setting of `git` turns
-/// that off, and Apple's library reads none from the environment. So `git`
-/// runs in a sandbox, unless `ap` is already in one that does the same,
-/// because macOS starts none inside another.
+/// asks for `Negotiate` gets any NTLM one, whoever it is for, when the URL
+/// names a user. No setting of `git` turns that off, and Apple's library
+/// reads none from the environment. So `git` runs in a sandbox, unless `ap`
+/// is already in one that does the same, because macOS starts none inside
+/// another.
 fn without_stored_logins() -> Command {
     #[cfg(target_os = "macos")]
     if !is_kept_from(std::process::id(), STORED_LOGINS) {

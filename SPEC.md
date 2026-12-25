@@ -879,6 +879,8 @@ How it prints what it finds:
   line of the instruction that brought in what the finding is about.
 - A rule's message names what its finding is about: the `SYSTEM` text, a
   skill, or lines of a file, such as a `SYSTEM` file.
+- A message names a plugin's skill as the harness shows it, such as
+  `tools:deploy`.
 - A finding about two things has the line of the later one, and its message
   names the other.
 - Every finding of a rule is a warning, and its message starts with the

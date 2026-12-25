@@ -134,7 +134,7 @@ fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
         printed(&scratch.ap(&["lint"]), 0),
         [
             "Agentfile:3: warning: skill-size: skill report has 501 lines, over 500",
-            "Agentfile:4: warning: skill-size: skill deploy has 501 lines, over 500",
+            "Agentfile:4: warning: skill-size: skill tools:deploy has 501 lines, over 500",
         ]
     );
 }
@@ -499,8 +499,8 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
-            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
-            "Agentfile:2: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the \
+            "Agentfile:2: warning: skill-size: skill tools:report has 501 lines, over 500".to_string(),
+            "Agentfile:2: warning: skill-size: the SKILL.md of skill tools:huge is over 1 MiB, the \
              most that `ap lint` reads"
                 .to_string(),
             format!(
@@ -650,7 +650,7 @@ fn another_repository_that_a_marketplace_names_is_read_from_the_download_cache()
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
-            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
+            "Agentfile:2: warning: skill-size: skill tools:report has 501 lines, over 500".to_string(),
             format!(
                 "Agentfile:3: warning: not checked: {private_url} needs your git credentials, and \
                  the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
@@ -1055,7 +1055,7 @@ PLUGIN ./plugin-ok
                 "Agentfile:9: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
                 agent.join("plugin-big/.claude-plugin/plugin.json").display()
             ),
-            "Agentfile:10: warning: skill-size: skill deploy has 501 lines, over 500".to_string(),
+            "Agentfile:10: warning: skill-size: skill plugin-ok:deploy has 501 lines, over 500".to_string(),
         ]
     );
 
@@ -1214,6 +1214,48 @@ SKILL ./synced
     );
 }
 
+// spec(ap lint): A message names a plugin's skill as the harness shows it, such as `tools:deploy`.
+#[test]
+fn each_rule_reads_every_plugin_skill_of_one_bare_name() {
+    let scratch = Scratch::new("shared-name");
+    let shared = paragraph("word", 20);
+    let short = skill_md("review", &format!("{shared}\n\nUse tabs.\n"));
+    let long = format!("{shared}\n\nNever use tabs.\n{}", numbered("R", 494));
+    let long = skill_md("review", &long);
+    let synced = skill_md("synced", &numbered("S", 497));
+    let manifest = |name: &str| format!("{{\"name\": \"{name}\"}}\n");
+    scratch.write(&[
+        ("a/.claude-plugin/plugin.json", &manifest("a")),
+        ("a/skills/review/SKILL.md", &short),
+        ("b/.claude-plugin/plugin.json", &manifest("b")),
+        ("b/skills/review/SKILL.md", &long),
+        ("c/.claude-plugin/plugin.json", &manifest("c")),
+        ("c/skills/synced/SKILL.md", &synced),
+        ("one/review/SKILL.md", &short),
+        ("two/review/SKILL.md", &long),
+    ]);
+    for harness in ["claude", "codex", "antigravity"] {
+        let agentfile = format!("AGENT {harness}\nPLUGIN ./a\nPLUGIN ./b\nPLUGIN ./c\n");
+        scratch.write(&[("Agentfile", &agentfile)]);
+        assert_eq!(
+            printed(&scratch.ap(&["lint"]), 0),
+            [
+                "Agentfile:3: warning: duplicate-text: line 5 of skill b:review repeats line 5 of skill a:review",
+                "Agentfile:3: warning: rule-conflict: line 7 of skill b:review contradicts line 7 of skill a:review",
+                "Agentfile:3: warning: skill-size: skill b:review has 501 lines, over 500",
+                "Agentfile:3: warning: trigger-overlap: skills a:review and b:review share 3 of 3 words",
+                "Agentfile:4: warning: skill-size: skill c:synced has 501 lines, over 500",
+            ],
+            "{harness}"
+        );
+    }
+
+    // The harness shows two skills of `SKILL` by one name, which `ap build`
+    // reports, so no rule flags the later one.
+    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./one\nSKILL ./two\n")]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+}
+
 // spec(ap lint): | `rule-conflict` | Two lines contradict each other | No limit |
 // spec(ap lint): `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body of each skill that the harness takes, because those can be in one context together.
 // spec(ap lint): A line is negative when its first words are `never`, `do not`, `don't`, or `must not`.
@@ -1279,8 +1321,8 @@ PLUGIN ./tools
         "Agentfile:3: warning: rule-conflict: line 31 of skill style contradicts line 14 of ./system.md",
         "Agentfile:3: warning: rule-conflict: line 32 of skill style contradicts line 5 of skill review",
         "Agentfile:3: warning: rule-conflict: line 33 of skill style contradicts line 6 of skill review",
-        "Agentfile:5: warning: duplicate-text: line 7 of skill checks repeats line 5",
-        "Agentfile:5: warning: rule-conflict: line 9 of skill checks contradicts line 31 of skill style",
+        "Agentfile:5: warning: duplicate-text: line 7 of skill tools:checks repeats line 5",
+        "Agentfile:5: warning: rule-conflict: line 9 of skill tools:checks contradicts line 31 of skill style",
     ];
     let plain = scratch.ap(&["lint"]);
     assert_eq!(printed(&plain, 0), expected);
@@ -1396,7 +1438,7 @@ PLUGIN ./ops
     let expected = [
         "Agentfile:2: warning: trigger-overlap: skills pdf and pdf-forms share 14 of 17 words",
         "Agentfile:3: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the most that `ap lint` reads",
-        "Agentfile:6: warning: trigger-overlap: skills deploy-v1 and deploy-v2 share 4 of 6 words",
+        "Agentfile:6: warning: trigger-overlap: skills deploy-v1 and ops:deploy-v2 share 4 of 6 words",
     ];
     let plain = scratch.ap(&["lint"]);
     assert_eq!(printed(&plain, 0), expected);
@@ -1442,7 +1484,7 @@ fn lint_thousands_of_skills(name: &str, description: impl Fn(usize) -> String) -
 /// 1,000.
 #[cfg(target_os = "linux")]
 const LEFT_OUT: &str = "Agentfile:2: warning: trigger-overlap: compares only the first 1000 of \
-                        4096 skills, and none from s1000 on";
+                        4096 skills, and none from ops:s1000 on";
 
 // spec(ap lint): `trigger-overlap` flags a skill at most once, and names the first skill before it, by line and then by name, that it overlaps.
 // spec(ap lint): Past 1,000 skills, it compares only the first 1,000, by line and then by name, and one more finding names the first skill that it leaves out.
@@ -1452,7 +1494,7 @@ fn thousands_of_skills_with_one_description_get_a_finding_each_at_most() {
     let found = lint_thousands_of_skills("overlap-same", |_| "Deploy web services.".to_string());
     let overlaps = (1..1000).map(|index| {
         format!(
-            "Agentfile:2: warning: trigger-overlap: skills s0000 and s{index:04} share 3 of 3 words"
+            "Agentfile:2: warning: trigger-overlap: skills ops:s0000 and ops:s{index:04} share 3 of 3 words"
         )
     });
     let expected: Vec<String> = [LEFT_OUT.to_string()].into_iter().chain(overlaps).collect();

@@ -143,13 +143,28 @@ fn look_up(name: &str) -> Vec<IpAddr> {
 }
 
 /// The addresses of `found` that an answer holds, in its order, each once.
+/// Neither family takes the half of an answer that the other can fill, so
+/// one that doesn't answer can't hide the other.
 fn keep(found: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
     let mut kept: Vec<IpAddr> = Vec::new();
     for address in found {
-        if !kept.contains(&address) && kept.len() < MOST_ADDRESSES {
+        if !kept.contains(&address) {
             kept.push(address);
         }
     }
+    let ipv6 = kept.iter().filter(|address| address.is_ipv6()).count();
+    let ipv4 = kept.len() - ipv6;
+    let beside = |other: usize| MOST_ADDRESSES - other.min(MOST_ADDRESSES / 2);
+    let (mut ipv6_left, mut ipv4_left) = (beside(ipv4), beside(ipv6));
+    kept.retain(|address| {
+        let left = match address {
+            IpAddr::V6(_) => &mut ipv6_left,
+            IpAddr::V4(_) => &mut ipv4_left,
+        };
+        let fits = *left > 0;
+        *left = left.saturating_sub(1);
+        fits
+    });
     kept
 }
 

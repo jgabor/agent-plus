@@ -1022,13 +1022,14 @@ fn a_budget_with_no_band_can_not_fail() {
 }
 
 /// Git gives an exported file its commit's date, so a base committed before
-/// an earlier build looks unchanged to Cargo.
+/// an earlier build looks unchanged to Cargo. Only the new commit's `ap` counts
+/// its runs, so a base left from the earlier build would miss its half of them.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_base_older_than_the_last_build_is_built() {
-    let repo = Repo::new("old-base", BUDGETS);
+    let repo = Repo::with("old-base", &no_band(BOOT_BUDGETS), BOOTS, &[]);
     assert_passes(&repo.bench());
-    repo.write("crates/ap/src/main.rs", SLOW);
+    repo.write("crates/ap/src/main.rs", COUNTS_RUNS);
     repo.git(&["add", "-A"]);
     let output = repo
         .command("git")
@@ -1048,6 +1049,8 @@ fn a_new_base_older_than_the_last_build_is_built() {
     assert!(output.status.success(), "{}", stderr(&output));
     repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     assert_passes(&repo.bench());
+    let runs = fs::read_to_string(repo.root.join("target/bench/home/runs")).unwrap();
+    assert_eq!(runs.lines().count(), 2 * (1 + 15));
 }
 
 #[cfg(target_os = "linux")]

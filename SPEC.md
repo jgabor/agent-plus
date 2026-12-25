@@ -4654,6 +4654,9 @@ it there too.
 - Codex reports a call that starts a subagent as a tool call, and none of
   the subagent's own text, reasoning, or tool calls. A question that the
   subagent asks still goes to the client.
+- When Codex asks about a patch, and names a directory that it also asks to
+  write in for the rest of the session, the question's `rawInput` holds that
+  directory as `grantRoot`.
 - While a Codex command runs, its tool call shows at most the last 4 KiB of
   what the command has written so far, cut where a character starts.
 - A prompt that Codex gets during a turn waits for that turn to end, because

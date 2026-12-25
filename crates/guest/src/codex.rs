@@ -652,13 +652,20 @@ impl Codex {
             Question::Decision(always) => always.is_some(),
             Question::Permissions(_) => true,
         };
-        let call = match self.calls.get(id) {
+        let mut call = match self.calls.get(id) {
             Some(call) => asked_about(&call.started),
             None => asked_about(&ToolCall {
                 status: ToolStatus::Pending,
                 ..unstarted(id, method, params)
             }),
         };
+        // The directory that a patch's question also asks to write in, which
+        // the patch's item doesn't hold.
+        if let ("item/fileChange/requestApproval", Some(root)) =
+            (method, string(params, "grantRoot"))
+        {
+            call.raw_input = Some(object(vec![("grantRoot", text(root))]));
+        }
         self.sent += 1;
         let Some(sent) = ask(self.sent, call, options(always)) else {
             return respond(request, Ok(refusal(method))).into_iter().collect();

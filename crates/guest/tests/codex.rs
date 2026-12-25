@@ -9,7 +9,7 @@ mod driven;
 
 use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
-    StopReason, ToolContent, ToolStatus, Value,
+    StopReason, ToolContent, ToolKind, ToolStatus, Value,
 };
 use driven::{answers, path, text, updates};
 use guest::codex::SHOWN;
@@ -281,6 +281,7 @@ fn apply_patch_gives_a_diff_of_each_file_it_changes() {
 // spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else, unless the harness writes it as text in the turn.
 // spec(ap acp across harnesses): Questions that `ap acp` declines because they want an answer other than yes or no include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
 // spec(ap acp under Codex): A question that the subagent asks still goes to the client.
+// spec(ap acp under Codex): When Codex asks about a patch, and names a directory that it also asks to write in for the rest of the session, the question's `rawInput` holds that directory as `grantRoot`.
 #[test]
 fn each_answer_to_a_question_reaches_codex() {
     let sent = golden("questions");
@@ -309,9 +310,21 @@ fn each_answer_to_a_question_reaches_codex() {
             always(),
             once(),
             once(),
-            once()
+            once(),
+            always()
         ]
     );
+    let roots: Vec<Option<&str>> = (sent.iter())
+        .filter_map(|message| match message {
+            Message::Request {
+                request: Request::RequestPermission(asked),
+                ..
+            } if asked.tool_call.kind == Some(ToolKind::Edit) => Some(&asked.tool_call),
+            _ => None,
+        })
+        .map(|call| text(call.raw_input.as_ref()?.get("grantRoot")))
+        .collect();
+    assert_eq!(roots, [None, Some("/srv/data")]);
     let answers_to_codex: Vec<String> = (to_codex("questions").iter())
         .filter(|line| line.get("method").is_none())
         .map(|line| {
@@ -353,6 +366,7 @@ fn each_answer_to_a_question_reaches_codex() {
             "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
             "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
             "ap doesn't answer item/tool/call",
+            "acceptForSession",
         ]
     );
     // The turn goes on after the refusal, to its end.

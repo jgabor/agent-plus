@@ -68,8 +68,7 @@ fn init_writes_an_agentfile_into_dir() {
     let scratch = Scratch::new("into-dir");
     let dir = scratch.root.join("project");
     fs::create_dir(&dir).unwrap();
-    let agentfile = scratch.init(&["project"], &dir);
-    assert_eq!(instructions(&agentfile)[0], "AGENT claude:latest");
+    scratch.init(&["project"], &dir);
     let names: Vec<_> = fs::read_dir(&dir).unwrap().collect();
     assert_eq!(names.len(), 1);
 }
@@ -85,6 +84,14 @@ fn init_creates_a_missing_dir() {
 fn init_defaults_to_the_current_directory() {
     let scratch = Scratch::new("current");
     scratch.init(&[], &scratch.root);
+}
+
+// spec(ap init): The first line is `AGENT claude:latest`.
+#[test]
+fn init_writes_the_agent_line_first() {
+    let scratch = Scratch::new("agent");
+    let agentfile = scratch.init(&[], &scratch.root);
+    assert_eq!(agentfile.lines().next(), Some("AGENT claude:latest"));
 }
 
 // spec(AUTH): `ap init` writes `AUTH login` into new Agentfiles.

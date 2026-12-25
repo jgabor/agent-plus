@@ -399,6 +399,11 @@ fn an_object_is_held_apart_from_those_in_other_packs() {
         let id = entries[1].0;
         assert_eq!(repo.object(&id).unwrap().unwrap().id(), id);
     }
+    // A new pack has each object from the pack that holds it, and refuses one
+    // whose contents don't have its name.
+    let ids: BTreeSet<Id> = packs.iter().flatten().map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(repo.pack(&ids, u64::MAX).unwrap().is_some());
 }
 
 /// A pack that is written again while it is read can change a delta whose
@@ -549,7 +554,11 @@ fn a_sparse_pack_index_is_refused_before_it_is_read() {
     let planted = fs::read(&index).unwrap();
     sparse(&index, &planted);
     let (result, held) = peak(|| Repository::at(&git).with_limit(LIMIT).object(&id(1)));
-    assert_refused(result, held);
+    assert!(held < LIMIT, "held {held} bytes");
+    match result {
+        Err(Error::Corrupt(why)) => assert!(why.ends_with("is larger than the limit"), "{why}"),
+        other => panic!("{:?}", other.map(|object| object.is_some())),
+    }
 }
 
 /// From #1912: an index takes 28 bytes for each object, and git reads only the

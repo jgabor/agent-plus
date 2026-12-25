@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -76,14 +77,16 @@ impl<const N: usize> Table<N> {
         }
     }
 
-    /// The `n`th entry, which the table must have.
-    fn get(&mut self, file: &File, n: usize) -> Result<[u8; N], Error> {
+    /// The `n`th entry, which the table must have, from the index in `file`,
+    /// which `pack` has.
+    fn get(&mut self, pack: &Pack, file: &File, n: usize) -> Result<[u8; N], Error> {
         let each = PIECE / N;
         let first = n - n % each;
         if self.piece.is_empty() || self.first != first {
             let mut piece = std::mem::take(&mut self.piece);
             piece.resize((self.count - first).min(each) * N, 0);
-            file.read_exact_at(&mut piece, self.start + (first * N) as u64)?;
+            let at = self.start + (first * N) as u64;
+            read_index(file, &pack.idx, &mut piece, at)?;
             (self.piece, self.first) = (piece, first);
         }
         let entry = &self.piece[(n - first) * N..][..N];
@@ -203,7 +206,7 @@ impl Pack {
         let bad = |why: &str| corrupt(format!("{} {why}", idx.display()));
         let mut head = [0; IDS];
         if len >= (IDS + TRAILER) as u64 {
-            file.read_exact_at(&mut head, 0)?;
+            read_index(&file, idx, &mut head, 0)?;
         }
         if !head.starts_with(INDEX_MAGIC) {
             return Err(bad("isn't a version 2 pack index"));
@@ -223,7 +226,7 @@ impl Pack {
         let pack = Pack {
             counts,
             len,
-            checksum: named_checksum(&file, len)?,
+            checksum: named_checksum(&file, idx, len)?,
             path: idx.with_extension("pack"),
             idx: idx.to_path_buf(),
             reader: reader.clone(),
@@ -254,8 +257,8 @@ impl Pack {
         let Some((file, len)) = crate::open(&*self.reader, &self.idx)? else {
             return Ok(None);
         };
-        if len != self.len || named_checksum(&file, len)? != self.checksum {
-            return Err(self.bad("changed while it was read"));
+        if len != self.len || named_checksum(&file, &self.idx, len)? != self.checksum {
+            return Err(changed(&self.idx));
         }
         let count = self.count();
         let large = IDS + count * 28;
@@ -313,11 +316,25 @@ impl Pack {
     }
 }
 
-/// The checksum of its pack that the index in `file`, `len` bytes long, names.
-fn named_checksum(file: &File, len: u64) -> Result<[u8; 20], Error> {
+/// The checksum of its pack that the index at `idx`, open in `file` and `len`
+/// bytes long, names.
+fn named_checksum(file: &File, idx: &Path, len: u64) -> Result<[u8; 20], Error> {
     let mut checksum = [0; 20];
-    file.read_exact_at(&mut checksum, len - TRAILER as u64)?;
+    read_index(file, idx, &mut checksum, len - TRAILER as u64)?;
     Ok(checksum)
+}
+
+/// Fills `bytes` from `at` in the index at `idx`, open in `file`. It was long
+/// enough when it was opened, so one that ends sooner was cut short since.
+fn read_index(file: &File, idx: &Path, bytes: &mut [u8], at: u64) -> Result<(), Error> {
+    (file.read_exact_at(bytes, at)).map_err(|error| match error.kind() {
+        ErrorKind::UnexpectedEof => changed(idx),
+        _ => error.into(),
+    })
+}
+
+fn changed(idx: &Path) -> Error {
+    corrupt(format!("{} changed while it was read", idx.display()))
 }
 
 impl<'a> Index<'a> {
@@ -351,12 +368,12 @@ impl<'a> Index<'a> {
 
     /// The name of the `n`th object in the index.
     fn id(&mut self, n: usize) -> Result<Id, Error> {
-        self.ids.get(&self.file, n).map(Id)
+        self.ids.get(self.pack, &self.file, n).map(Id)
     }
 
     /// The offset of the `n`th object in the index.
     fn offset(&mut self, n: usize) -> Result<u64, Error> {
-        let small = u32::from_be_bytes(self.offsets.get(&self.file, n)?);
+        let small = u32::from_be_bytes(self.offsets.get(self.pack, &self.file, n)?);
         if small & 0x8000_0000 == 0 {
             return Ok(u64::from(small));
         }
@@ -364,7 +381,7 @@ impl<'a> Index<'a> {
         if n >= self.large.count {
             return Err(self.pack.bad("has a 64-bit offset past its table"));
         }
-        self.large.get(&self.file, n).map(u64::from_be_bytes)
+        (self.large.get(self.pack, &self.file, n)).map(u64::from_be_bytes)
     }
 }
 
@@ -741,6 +758,20 @@ pub(crate) fn be32(bytes: &[u8], at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_cut_short_while_it_is_open_is_refused() {
+        // This file stands in for the index.
+        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/src/pack.rs")).unwrap();
+        let end = file.metadata().unwrap().len();
+        let mut bytes = [0; 4];
+        let idx = Path::new("a.idx");
+        read_index(&file, idx, &mut bytes, end - 4).unwrap();
+        match read_index(&file, idx, &mut bytes, end - 3) {
+            Err(Error::Corrupt(why)) => assert_eq!(why, "a.idx changed while it was read"),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn a_delta_size_of_many_empty_groups_is_zero() {

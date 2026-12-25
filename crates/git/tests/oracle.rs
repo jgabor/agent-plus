@@ -11,14 +11,16 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use git::{Content, Error, Id, Kind, Object, Refs, Repository, Target, TreeEntry};
+use git::{ByPath, Content, Error, Id, Kind, Object, Reader, Refs, Repository, Target, TreeEntry};
 
 mod plant;
 
@@ -1197,6 +1199,66 @@ fn an_object_is_looked_for_again_once_an_index_is_gone() {
         assert!(!repos[2].contains(&absent).unwrap());
         assert!(repos[2].packed_object(&absent).unwrap().is_none());
         assert!(repos[2].kind(&absent).unwrap().is_none());
+    }
+}
+
+/// Reads by path, and has git pack everything again, in a pack of another
+/// name, right after each of the first `races` lists of the packs.
+struct Racing {
+    root: PathBuf,
+    races: usize,
+    lists: AtomicUsize,
+}
+
+impl Reader for Racing {
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        ByPath.open(path)
+    }
+
+    fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        let names = ByPath.names(path);
+        if self.lists.fetch_add(1, Ordering::Relaxed) < self.races {
+            // There are more objects each time, so the contents are new.
+            let objects = listed_ids(&self.root).len();
+            commit(&self.root, "a", objects.to_string().as_bytes());
+            run(&self.root, &["repack", "-adf"]);
+        }
+        names
+    }
+
+    fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        ByPath.link(path)
+    }
+}
+
+/// A pack can be gone between the list of the packs and the read of its
+/// index. What it held is looked for once more, and never called missing.
+#[test]
+fn an_object_whose_pack_is_gone_once_it_is_listed_is_not_missing() {
+    for (n, races) in [1, usize::MAX].into_iter().enumerate() {
+        let root = init(&format!("listed-gone-{n}"));
+        commit(&root, "a", b"one\n");
+        run(&root, &["repack", "-adf"]);
+        let packed = listed_ids(&root)[0];
+        let absent = id(&"a".repeat(40));
+        let repo = || {
+            Repository::at(root.join(".git")).read_by(Arc::new(Racing {
+                root: root.clone(),
+                races,
+                lists: AtomicUsize::new(0),
+            }))
+        };
+        assert!(matches!(repo().commits(), Err(Error::Corrupt(_))));
+        for id in [packed, absent] {
+            let read = repo().contains(&id);
+            match races {
+                1 => assert_eq!(read.unwrap(), id == packed),
+                _ => match read {
+                    Err(Error::Corrupt(why)) => assert!(why.ends_with(".idx is gone"), "{why}"),
+                    other => panic!("{other:?}"),
+                },
+            }
+        }
     }
 }
 

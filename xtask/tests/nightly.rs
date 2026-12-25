@@ -4105,7 +4105,7 @@ fn nightly_lets_a_waiting_bench_go_between_its_checks() {
     let (ready, go) = (bin.join("ready"), bin.join("go"));
     let journey = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"meets\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/meet.sh\"\n";
     let meets = format!(
-        "#!/bin/sh\necho > '{}'\nread _ < '{}'\n",
+        "#!/bin/sh\necho > '{}'\nread -r _ < '{}'\n",
         ready.display(),
         go.display()
     );

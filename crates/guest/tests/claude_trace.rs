@@ -73,6 +73,7 @@ fn claude_session_golden_turns_match_spec_and_pass_acp_schema_and_sdk() {
 // spec(ap trace under Claude Code): A turn that an API error ends in Claude Code has that error as its answer, with ACP's code for a missing sign-in when Claude Code couldn't sign in.
 // spec(ap trace under Claude Code): A turn that Claude Code stops at the limit that its `--max-turns` sets has stop reason `max_turn_requests`.
 // spec(ap trace under Claude Code): A turn that fills the context window of Claude Code's model has stop reason `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has `end_turn`.
+// spec(ap trace under Claude Code): When a prompt to Claude Code holds more than text, `ap trace` says on standard error that the transcript leaves something out.
 // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.
 #[test]
 fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
@@ -324,17 +325,106 @@ fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-// spec(ap trace under Claude Code): When a prompt to Claude Code holds more than text, or Claude Code moves its session file to another directory's folder, `ap trace` says on standard error that the transcript leaves something out.
+/// An entry that Claude Code writes in a session file that it has moved.
+#[cfg(target_os = "linux")]
+const RELOCATED: &str = "{\"type\":\"relocated\"}\n";
+
+/// A prompt, `text`, and its answer.
+#[cfg(target_os = "linux")]
+fn turn(text: &str) -> String {
+    ASKED.replace("Go.", text) + ANSWERED
+}
+
+/// How long a message can take before the run counts as hung.
+#[cfg(target_os = "linux")]
+const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The messages that the run sends, up to one that holds `text`, or to the
+/// last. It leaves nothing out.
+#[cfg(target_os = "linux")]
+fn until(
+    received: &std::sync::mpsc::Receiver<guest::protocol::ToHost>,
+    text: Option<&str>,
+) -> Vec<Vec<u8>> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut messages = Vec::new();
+    loop {
+        let line = match received.recv_timeout(HANG) {
+            Ok(guest::protocol::ToHost::Acp(line)) => line,
+            Err(RecvTimeoutError::Disconnected) if text.is_none() => break,
+            other => panic!("{other:?} came before {text:?}"),
+        };
+        let last = text.is_some_and(|text| std::str::from_utf8(&line).unwrap().contains(text));
+        messages.push(line);
+        if last {
+            break;
+        }
+    }
+    messages
+}
+
+// spec(ap trace under Claude Code): When Claude Code moves its session file to another directory's folder, as it does when it enters or leaves a worktree and on `/cd`, the transcript goes on with the turns that come after.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_session_file_that_claude_code_moves_away_is_left_out() {
-    use guest::protocol::ToHost;
+fn a_session_file_that_claude_code_moves_is_read_on_where_it_went() {
+    use acp::{Content, Message, Request};
+    use std::io::Write;
     let (dir, running, received) = followed("claude-moved", SessionFormat::Claude);
-    let path = dir.join("watched").join(FILE);
-    fs::write(&path, ASKED).unwrap();
-    assert!(matches!(received.recv().unwrap(), ToHost::Acp(_)));
-    fs::rename(&path, dir.join(FILE)).unwrap();
+    let (home, worktree) = (dir.join("watched"), dir.join("worktree"));
+    let add = |folder: &Path, name: &str, text: &str| {
+        (fs::File::options().append(true).create(true))
+            .open(folder.join(name))
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .unwrap();
+    };
+    // The folder of the other directory holds a session from before.
+    let (older, cleared) = (FILE.replace('6', "7"), FILE.replace('6', "8"));
+    fs::create_dir(&worktree).unwrap();
+    add(&worktree, &older, &turn("Before the run."));
+
+    // The turn that is open as the file moves ends in the other folder.
+    add(&home, FILE, ASKED);
+    let mut messages = until(&received, Some("Go."));
+    fs::rename(home.join(FILE), worktree.join(FILE)).unwrap();
+    add(&worktree, FILE, &format!("{RELOCATED}{ANSWERED}"));
+    messages.extend(until(&received, Some("All of it.")));
+    // Claude Code goes on there, in this session, a new one, and the older.
+    for (name, asked) in [
+        (FILE, "There."),
+        (&cleared, "Cleared."),
+        (&older, "Resumed."),
+    ] {
+        add(&worktree, name, &turn(asked));
+        messages.extend(until(&received, Some(asked)));
+        messages.extend(until(&received, Some("All of it.")));
+    }
+    // It leaves the worktree, which moves the file back.
+    fs::rename(worktree.join(FILE), home.join(FILE)).unwrap();
+    add(&home, FILE, &format!("{RELOCATED}{}", turn("Back.")));
     drop(running);
-    assert_eq!(received.iter().collect::<Vec<_>>(), [ToHost::LeftOut]);
+    messages.extend(until(&received, None));
+
+    assert_valid_acp_messages(&messages);
+    let asked: Vec<String> = (messages.iter())
+        .filter_map(|line| match acp::read(line).unwrap() {
+            Message::Request {
+                request: Request::Prompt { mut prompt, .. },
+                ..
+            } => prompt.pop(),
+            _ => None,
+        })
+        .map(|content| match content {
+            Content::Text(text) => text,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(asked, ["Go.", "There.", "Cleared.", "Resumed.", "Back."]);
+    let ended = answers(&messages);
+    assert_eq!(ended.len(), asked.len());
+    assert!(
+        ended
+            .iter()
+            .all(|(stop, _)| *stop == Ok(StopReason::EndTurn))
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

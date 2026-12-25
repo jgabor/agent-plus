@@ -14,6 +14,11 @@
 //! host names, so each of those is watched too, and one that the harness makes
 //! is watched as soon as it is there.
 //!
+//! Claude Code moves its file to another directory's folder, beside the one
+//! that the host names, when it goes on in that directory. The guest then
+//! finds the file there by its name, reads on from where it was, and watches
+//! that folder as it does the first.
+//!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
 //! the fake harness, which the tests run, writes one. The host trusts none
@@ -49,6 +54,10 @@ const PART: usize = 64 << 10;
 /// hold up the run's end or fill the guest's memory. A directory, which holds
 /// a name here and a watch in the kernel, isn't counted.
 const MOST_READ: u64 = 512 << 20;
+
+/// How much each directory counts as that is searched for a file that moved,
+/// which the harness's user can also make any number of.
+const SEARCHED: u64 = 4 << 10;
 
 /// One item that a [`Reader`] gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +164,8 @@ pub(crate) fn answered(
 }
 
 /// The files in the directories that a harness keeps its sessions in, and how
-/// much of each is read. Each path is below the one directory held open.
+/// much of each is read. Each path is below the one directory held open, or
+/// leads from it to one beside it.
 pub struct Follower {
     /// Held open, so that its files are read there whatever its path leads to
     /// by then.
@@ -164,6 +174,7 @@ pub struct Follower {
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
     format: SessionFormat,
+    /// The session files, by what [`Follower::key`] gives each.
     files: BTreeMap<PathBuf, Followed>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
@@ -173,6 +184,8 @@ pub struct Follower {
 
 /// A file of the run's.
 struct Followed {
+    /// Where it was when it was last read.
+    path: PathBuf,
     /// How many of its bytes are read.
     read: u64,
     /// The start of a line whose end hasn't come.
@@ -187,13 +200,14 @@ struct Followed {
 }
 
 impl Followed {
-    fn new(read: u64, reader: Option<Box<dyn Reader>>) -> Followed {
+    fn new(path: PathBuf, read: u64, format: SessionFormat) -> Followed {
         Followed {
             read,
             line: Vec::new(),
             too_long: false,
             written: false,
-            reader,
+            reader: reader(name_of(&path), format),
+            path,
         }
     }
 }
@@ -226,11 +240,18 @@ impl Follower {
             next_id: 0,
             left: MOST_READ,
         };
-        for (path, length) in follower.look(PathBuf::new())? {
-            let file = Followed::new(length, reader(name_of(&path), format));
-            follower.files.insert(path, file);
-        }
+        follower.go_on_in(PathBuf::new())?;
         Ok(follower)
+    }
+
+    /// Watches the directory at `path`, and follows each session file there
+    /// from where it ends now, unless it is followed already.
+    fn go_on_in(&mut self, path: PathBuf) -> io::Result<()> {
+        for (path, length) in self.look(path)? {
+            (self.files.entry(self.key(&path)))
+                .or_insert_with(|| Followed::new(path, length, self.format));
+        }
+        Ok(())
     }
 
     /// Watches the directory at `path`, and each one below it that can hold a
@@ -262,7 +283,50 @@ impl Follower {
         Ok(found)
     }
 
-    /// Opens what is at `path` below the directory held open, through no
+    /// What the session file at `path` is known by. Claude Code moves one, but
+    /// keeps its name, which no other session has.
+    fn key(&self, path: &Path) -> PathBuf {
+        match self.format {
+            SessionFormat::Claude => PathBuf::from(name_of(path)),
+            SessionFormat::PassThrough | SessionFormat::Codex => path.to_owned(),
+        }
+    }
+
+    /// Finds the session file named `name`, which Claude Code moved to a
+    /// directory beside the one held open. It goes on there, so that one is
+    /// then watched too.
+    fn moved(&mut self, name: &OsStr) -> Option<PathBuf> {
+        if self.format != SessionFormat::Claude {
+            return None;
+        }
+        let beside = fs::read_dir(path_of(&self.directory).join("..")).ok()?;
+        for entry in beside.flatten() {
+            self.left = self.left.saturating_sub(SEARCHED);
+            if self.left == 0 {
+                return None;
+            }
+            let directory = Path::new("..").join(entry.file_name());
+            let path = directory.join(name);
+            let found = self.open(&path).and_then(|file| file.metadata());
+            if !found.is_ok_and(|metadata| metadata.is_file()) {
+                continue;
+            }
+            // One made again since at the path of one that was watched has
+            // another number.
+            let opened = self.open(&directory).ok()?;
+            let number = self.watch.add(&path_of(&opened), WRITTEN).ok()?;
+            if !self.watched.contains_key(&number) {
+                let known = self.files.len();
+                self.go_on_in(directory).ok()?;
+                let more = (self.files.len() - known) as u64;
+                self.left = self.left.saturating_sub(more * PART as u64);
+            }
+            return Some(path);
+        }
+        None
+    }
+
+    /// Opens what is at `path` from the directory held open, through no
     /// symlink.
     fn open(&self, path: &Path) -> io::Result<fs::File> {
         let mut opened = self.directory.try_clone()?;
@@ -275,7 +339,7 @@ impl Follower {
     /// Whether the file at `path` is one of the harness's session files.
     fn is_followed(&self, path: &Path) -> bool {
         let name = name_of(path);
-        path.components().count() == depth(self.format) + 1
+        path.components().count() > depth(self.format)
             && (name.as_bytes().ends_with(PASSED.as_bytes())
                 || match self.format {
                     SessionFormat::PassThrough => false,
@@ -312,8 +376,8 @@ impl Follower {
     /// with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
         let mut files = mem::take(&mut self.files);
-        for (path, file) in &mut files {
-            if file.written && self.open(path).is_err() {
+        for file in files.values_mut() {
+            if file.written && self.open(&file.path).is_err() {
                 taker.left_out()?;
             }
             if let Some(reader) = &mut file.reader {
@@ -343,7 +407,7 @@ impl Follower {
         let mut paths = BTreeSet::new();
         if lost {
             // A file that the harness made meanwhile isn't known.
-            paths.extend(self.files.keys().cloned());
+            paths.extend(self.files.values().map(|file| file.path.clone()));
             taker.left_out()?;
         }
         for (number, name) in names {
@@ -368,11 +432,23 @@ impl Follower {
             }
         }
         for path in paths {
-            let opened = self.open(&path);
-            let file = self.files.entry(path).or_insert_with_key(|path| {
+            let key = self.key(&path);
+            let file = self.files.entry(key.clone()).or_insert_with(|| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::new(0, reader(name_of(path), self.format))
+                Followed::new(path, 0, self.format)
             });
+            let mut path = file.path.clone();
+            let mut opened = self.open(&path);
+            if (opened.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && let Some(moved) = self.moved(name_of(&path))
+            {
+                opened = self.open(&moved);
+                path = moved;
+            }
+            let Some(file) = self.files.get_mut(&key) else {
+                continue;
+            };
+            file.path = path;
             match opened {
                 Ok(opened) => file.read(opened, &mut self.left, &mut self.next_id, taker)?,
                 // A `PERMISSIONS` rule denies it to every process here.
@@ -824,6 +900,108 @@ mod tests {
         other.add(&format!("12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
         symlink(&other.0, sessions.0.join("2026")).unwrap();
         assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
+    }
+
+    /// A name that Claude Code gives a session file, but for its ending.
+    const SESSION: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+
+    #[test]
+    fn a_moved_session_is_read_on_whenever_the_guest_looks() {
+        // The guest looks once everything has moved, and then after each step.
+        for each in [false, true] {
+            let above = Sessions::new("moves");
+            for folder in ["a", "b", "c"] {
+                fs::create_dir(above.0.join(folder)).unwrap();
+            }
+            let home = above.0.join("a");
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            let mut got = Vec::new();
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            let mut at = "a";
+            for to in ["b", "c", "b", "a", "c"] {
+                if each {
+                    got.extend(sent(&mut follower));
+                }
+                let place = |folder| above.0.join(folder).join(SESSION);
+                fs::rename(place(at), place(to)).unwrap();
+                above.add(&format!("{to}/{SESSION}"), format!("{SAID}\n"));
+                at = to;
+            }
+            above.add(&format!("{at}/{SESSION}"), format!("{ANSWER}\n"));
+            got.extend(sent(&mut follower));
+            let said = [SAID; 5].map(acp);
+            assert_eq!(got[0], acp(PROMPT), "{each}");
+            assert_eq!(got[1..6], said, "{each}");
+            assert_eq!(got[6..], [acp(ANSWER)], "{each}");
+        }
+    }
+
+    #[test]
+    fn a_folder_made_again_is_watched_again() {
+        let above = Sessions::new("remade");
+        let (home, other) = (above.0.join("a"), above.0.join("b"));
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        for time in 0..2 {
+            fs::create_dir(&other).unwrap();
+            fs::rename(home.join(SESSION), other.join(SESSION)).unwrap();
+            assert_eq!(sent(&mut follower), [], "{time}");
+            // The guest has looked, so only a watch there tells of this.
+            above.add(&format!("b/{SESSION}"), format!("{SAID}\n"));
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{time}");
+            fs::rename(other.join(SESSION), home.join(SESSION)).unwrap();
+            fs::remove_dir(&other).unwrap();
+            assert_eq!(sent(&mut follower), [], "{time}");
+        }
+    }
+
+    #[test]
+    fn what_a_moved_session_makes_the_guest_look_at_counts_as_read() {
+        // Directories that hold nothing, and then one with other sessions.
+        for (directories, sessions) in [(100, 0), (0, 10)] {
+            let above = Sessions::new("flood");
+            let home = above.0.join("a");
+            for directory in 0..directories {
+                fs::create_dir(above.0.join(directory.to_string())).unwrap();
+            }
+            fs::create_dir(above.0.join("b")).unwrap();
+            for session in 0..sessions {
+                above.add(&format!("b/{session}.acp.jsonl"), "");
+            }
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            follower.left = 4 * PART as u64;
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+            // With no other session, it goes where no folder is.
+            let to = if sessions > 0 { "b" } else { "b/deeper" };
+            fs::create_dir_all(above.0.join(to)).unwrap();
+            fs::rename(home.join(SESSION), above.0.join(to).join(SESSION)).unwrap();
+            let mut got = Vec::new();
+            let send = |message| {
+                got.push(message);
+                true
+            };
+            let changes = follower.watch.changes().unwrap();
+            let read = follower.read(changes, &mut Taker { send, said: false });
+            assert!(read.is_err(), "{sessions}");
+            assert_eq!(got, [ToHost::LeftOut], "{sessions}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_went_where_no_folder_is_is_left_out() {
+        let above = Sessions::new("gone");
+        let home = above.0.join("a");
+        fs::create_dir_all(above.0.join("b/deeper")).unwrap();
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        fs::rename(home.join(SESSION), above.0.join("b/deeper").join(SESSION)).unwrap();
+        let (ended, running) = io::pipe().unwrap();
+        let (send, received) = channel();
+        follower.follow(ended, move |message| send.send(message).is_ok());
+        assert_eq!(end((running, received)), [ToHost::LeftOut]);
     }
 
     // spec(ap trace under Codex): Codex keeps a session in a directory for the day.

@@ -827,9 +827,8 @@ fn a_run_s_permissions_rules_follow_the_symlinks_in_its_persisted_state() {
     std::os::unix::fs::symlink("kept", seed.join("gone")).unwrap();
     for (persist, dir) in [("sessions", "~/.claude/projects"), ("home", "~")] {
         let home = persist == "home";
-        let lines = format!(
-            "ENV FAKE_HARNESS_SLEEP 300\nADD ./seed /home/agent/seed\nPERSIST {persist}\n"
-        );
+        let lines =
+            format!("ENV FAKE_HARNESS_SLEEP 300\nADD ./seed /home/agent/seed\nPERSIST {persist}\n");
         // The rules would refuse the symlinks, so the first run has none.
         scratch.build("links", &agentfile(&lines));
         let (run, _, name) = scratch.start("links");
@@ -864,7 +863,10 @@ fn a_run_s_permissions_rules_follow_the_symlinks_in_its_persisted_state() {
             denied(&scratch, &name, &[&format!("cd {dir} && {script}")]);
         }
         printed(
-            &scratch.sh(&name, &format!("cd {dir} && echo b > private/b && cat notes/b")),
+            &scratch.sh(
+                &name,
+                &format!("cd {dir} && echo b > private/b && cat notes/b"),
+            ),
             "b\n",
         );
         if home {
@@ -876,7 +878,10 @@ fn a_run_s_permissions_rules_follow_the_symlinks_in_its_persisted_state() {
             // The first run left no symlink here, so the rule covers a
             // directory alone.
             printed(
-                &scratch.sh(&name, "cd ~/seed && echo agent > kept/file && cat kept/file"),
+                &scratch.sh(
+                    &name,
+                    "cd ~/seed && echo agent > kept/file && cat kept/file",
+                ),
                 "agent\n",
             );
         }

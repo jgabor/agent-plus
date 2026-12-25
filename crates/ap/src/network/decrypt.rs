@@ -23,7 +23,8 @@
 //! must, anything else is refused: TLS that names another host or none,
 //! traffic that isn't TLS, a server that speaks first, and a request with
 //! more than the placeholder in a header that [`Injection`] allows, with no
-//! such header, with a query parameter that it refuses, or with trailers.
+//! such header, with `X-Goog-Api-Key` if it doesn't allow that, with a query
+//! parameter that it refuses, or with trailers.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -676,7 +677,7 @@ impl Decrypted {
         let name = &self.name;
         // Where `passed` ends at the first head that had to carry only the
         // placeholder in each header on the list, and didn't, or that has a
-        // parameter for another credential.
+        // header or a parameter for another credential.
         let required = injection.requires(name);
         let refused_at = Cell::new(None);
         let mut rewrite = |head: &[u8], out: &mut Vec<u8>| {

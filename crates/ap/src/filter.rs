@@ -11,7 +11,8 @@
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
 //! `ESC % G`, because some of them select another coding system, and every OSC
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
-//! take a locale from it.
+//! take a locale from it. It removes every OSC 50 but such a query too, because
+//! xterm takes a font from it, which could hide a question of `ap`'s.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -48,12 +49,12 @@ enum State {
     Coding,
     Csi,
     Osc,
-    /// In an OSC 1337 or its alias 50, reading the key that says what it does.
+    /// In an OSC 1337, reading the key that says what it does.
     OscKey,
-    /// In an OSC 701, until it is a whole query or anything else.
-    Locale,
-    /// Saw ESC after a query for the locale. Only `\` makes the query whole.
-    LocaleEscape,
+    /// In an OSC 50 or 701, until it is a whole query or anything else.
+    Query,
+    /// Saw ESC after a query. Only `\` makes the query whole.
+    QueryEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
     Palette,
     Dcs,
@@ -164,7 +165,7 @@ impl Filter {
             }
             self.begin(State::Escape, &[ESC]);
         }
-        if self.state == State::LocaleEscape {
+        if self.state == State::QueryEscape {
             if byte == b'\\' {
                 self.pass(out);
             } else {
@@ -175,8 +176,8 @@ impl Filter {
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
-            } else if self.state == State::Locale && self.held.ends_with(b"?") {
-                self.state = State::LocaleEscape;
+            } else if self.state == State::Query && self.held.ends_with(b"?") {
+                self.state = State::QueryEscape;
             } else {
                 self.discard();
                 self.begin(State::Escape, &[ESC]);
@@ -209,7 +210,7 @@ impl Filter {
             State::Csi => self.csi(byte, out),
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
-            State::Locale => self.locale(byte, out),
+            State::Query => self.query(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -217,7 +218,7 @@ impl Filter {
                     self.state = State::Ground;
                 }
             }
-            State::LocaleEscape | State::RemovingEscape => unreachable!("handled above"),
+            State::QueryEscape | State::RemovingEscape => unreachable!("handled above"),
         }
     }
 
@@ -296,10 +297,10 @@ impl Filter {
         }
         if is_clipboard(&self.held) {
             self.remove_from(byte, out);
-        } else if code(&self.held) == 701 {
-            self.state = State::Locale;
-            self.locale(byte, out);
-        } else if byte == b';' && matches!(code(&self.held), 1337 | 50) {
+        } else if matches!(code(&self.held), 50 | 701) {
+            self.state = State::Query;
+            self.query(byte, out);
+        } else if byte == b';' && code(&self.held) == 1337 {
             self.held.push(byte);
             self.state = State::OscKey;
         } else {
@@ -327,10 +328,10 @@ impl Filter {
     }
 
     /// Passes only a query, once BEL or `ESC \` ends it, because more after the
-    /// `?` would make it a locale. mintty reads on past an 8-bit ST.
-    fn locale(&mut self, byte: u8, out: &mut Vec<u8>) {
+    /// `?` could set what it asks for. mintty reads on past an 8-bit ST.
+    fn query(&mut self, byte: u8, out: &mut Vec<u8>) {
         match (self.held.last(), byte) {
-            (Some(b'1'), b';') | (Some(b';'), b'?') => self.held.push(byte),
+            (Some(b'0'..=b'9'), b';') | (Some(b';'), b'?') => self.held.push(byte),
             (Some(b'?'), BEL) => {
                 self.held.push(byte);
                 self.pass(out);
@@ -397,7 +398,7 @@ impl Filter {
         // so BEL, which ends some strings and not others, doesn't count.
         if matches!(
             self.state,
-            State::Osc | State::OscKey | State::Locale | State::Dcs
+            State::Osc | State::OscKey | State::Query | State::Dcs
         ) || matches!(self.held[..], [ESC, b'X' | b'^' | b'_'])
         {
             self.string_open = true;

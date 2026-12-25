@@ -93,9 +93,17 @@ fn download(
     (downloaded, body, paths)
 }
 
-/// Each fixture's name, and the `curl` command it downloads with.
-fn fixtures() -> [(&'static str, Command); 2] {
-    [("kernel", kernel::curl()), ("os", os::curl())]
+/// Each fixture's name, and the `curl` command it downloads with, and then
+/// a `curl` that exits 0 after a failure too, as the one in macOS 27.3.1
+/// does when it's given `--retry`.
+fn fixtures() -> [(&'static str, Command); 3] {
+    let mut exits_0 = Command::new("sh");
+    exits_0.args(["-c", "curl \"$@\"; exit 0", "curl"]);
+    [
+        ("kernel", kernel::curl()),
+        ("os", os::curl()),
+        ("exits-0", exits_0),
+    ]
 }
 
 #[test]

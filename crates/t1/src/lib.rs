@@ -316,6 +316,10 @@ pub fn sha256(path: &Path) -> String {
 /// answers `618 jwt:expired` for a download link that has expired, and curl
 /// doesn't count 618 as transient. So, as `ap` does, this asks for the
 /// download again from `url`, which gets a new link, at most 3 more times.
+///
+/// The `curl` of macOS 27.3.1 exits 0 after a failure when it's given
+/// `--retry`, so this also needs the HTTP status to be 200. With that curl,
+/// only the file's digest tells that a download was cut short.
 pub fn download(mut curl: Command, url: &str, output: &Path) -> bool {
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--write-out", "%{http_code}"])
@@ -326,7 +330,7 @@ pub fn download(mut curl: Command, url: &str, output: &Path) -> bool {
     for _ in 0..4 {
         let tried = curl.output().expect("curl should run");
         if tried.stdout != b"618" {
-            return tried.status.success();
+            return tried.status.success() && tried.stdout == b"200";
         }
     }
     false

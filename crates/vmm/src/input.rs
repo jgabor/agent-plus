@@ -98,7 +98,7 @@ impl Event {
     }
 }
 
-/// The device's queue has no room for a sequence, which it took none of.
+/// The device's queue has no room for a sequence, which is dropped whole.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Full;
 

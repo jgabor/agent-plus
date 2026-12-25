@@ -88,6 +88,5 @@ path:
     `MCP`, `AUTH`, and `PERSIST` to put things there.
   - `~/.local/share/opencode`, where OpenCode keeps its database
   - `~/.config/antigravity`, where Antigravity keeps its sign-in scope
-  - `~/.local/share/ap`, where the servers of `MCP` and `PLUGIN` keep their
-    data
+  - `~/.local/share/ap`, where `MCP` and `PLUGIN` servers keep their data
   - `~/.claude.json`, where Claude Code keeps its first-launch state

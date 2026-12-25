@@ -51,7 +51,7 @@ A destination can't be one of these paths, or be inside one, or hold one:
   `~/.local/share/opencode`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and
   `PERSIST` for them instead
 - `~/.config/antigravity`, Antigravity's sign-in scope
-- `~/.local/share/ap`, the data of the servers of `MCP` and `PLUGIN`
+- `~/.local/share/ap`, the data that `MCP` and `PLUGIN` servers keep
 - `~/.claude.json`, Claude Code's first-launch state
 
 The [Agentfile reference](agentfile/_index.md) has the rules for paths in

@@ -2824,9 +2824,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
   the right tool when no refresh will prove the PR, because its issue isn't
   `land-needed` or its refresh failed, or when a budget needs a new bench. It
   stops at a PR with a comment saying what merging accepts, so the owner reads
-  that and uses a merge button. A PR that adds a budget's measurer merges by
-  `cargo xtask prepare <pr>` from its own branch instead, as the
-  [merge sequence](#merge-sequence) says.
+  that and uses a merge button.
 - Turn the scheduled tasks on.
 - Turn the [refresh](#refresh) on, once, on the Linux machine whose repository
   the workers' worktrees come from. Replace `<repository>` with the path of

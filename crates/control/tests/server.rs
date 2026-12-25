@@ -1263,21 +1263,26 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
 fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
     // `/home/me` stands for this directory, which holds no symlink but these.
     let me = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("links-{}", process::id()));
+    let _ = fs::remove_dir_all(&me);
     fs::create_dir_all(me.join("my project/src")).unwrap();
     fs::create_dir_all(me.join("other")).unwrap();
     let me = me.canonicalize().unwrap();
     for file in ["my project/src/main.rs", "notes.txt", "other/b.rs"] {
         fs::write(me.join(file), "").unwrap();
     }
+    symlink(me.join("my project"), me.join("opened")).unwrap();
     for (path, target) in [
-        ("opened", "my project"),
         ("source", "opened/src"),
-        ("todo.txt", "notes.txt"),
+        ("todo.txt", "./notes.txt"),
         ("elsewhere", "other"),
-        ("my project/todo.txt", "notes.txt"),
-        ("my project/elsewhere", "other"),
+        ("drafts", "opened/new"),
+        ("my project/todo.txt", "../notes.txt"),
+        ("my project/elsewhere", "../other"),
+        ("my project/latest", "new/b.rs"),
+        ("my project/outside", "../other/new.rs"),
+        ("my project/loop", "loop"),
     ] {
-        symlink(me.join(target), me.join(path)).unwrap();
+        symlink(target, me.join(path)).unwrap();
     }
     let share = |guest: &str, host: &str| Share {
         guest: guest.into(),
@@ -1370,6 +1375,23 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "file:///home/me/my%20project/elsewhere/b.rs",
             "file:///home/me/my%20project/elsewhere/b.rs",
         ),
+        // Through a symlink to a file that isn't there.
+        (
+            "file:///home/me/drafts/a.rs",
+            "/home/agent/my project/new/a.rs",
+        ),
+        (
+            "file:///home/me/opened/latest",
+            "/home/agent/my project/new/b.rs",
+        ),
+        (
+            "file:///home/me/my%20project/outside",
+            "file:///home/me/my%20project/outside",
+        ),
+        (
+            "file:///home/me/my%20project/loop/a.rs",
+            "file:///home/me/my%20project/loop/a.rs",
+        ),
         (
             "file:///home/me/opened/../notes.txt",
             "file:///home/me/opened/../notes.txt",
@@ -1426,8 +1448,8 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
     let sent: Vec<Json> = links.iter().map(|(sent, _)| link(sent)).collect();
     let reached: Vec<Json> = links.iter().map(|(_, reached)| link(reached)).collect();
     // A file that the client put in the prompt keeps its URI.
-    let file =
-        json!({"type": "resource", "resource": {"uri": "file:///home/me/notes.txt", "text": "n"}});
+    let notes = format!("file://{escaped}/notes.txt");
+    let file = json!({"type": "resource", "resource": {"uri": notes, "text": "n"}});
     let mut prompt = vec![json!({"type": "text", "text": "read these"})];
     prompt.extend(sent);
     prompt.push(file.clone());

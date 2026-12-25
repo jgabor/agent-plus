@@ -42,7 +42,8 @@ use acp::{
 use agentfile::Policy;
 use guest::protocol::Call;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -55,6 +56,10 @@ pub const NOT_FOUND: i32 = -32002;
 /// A question past it is answered as cancelled, so a guest that asks without
 /// end holds a bounded amount of your host's memory.
 const MAX_QUESTIONS: usize = 16;
+
+/// The most symlinks that a link's path can go through, which is what Linux
+/// follows in one path. A symlink can lead back to itself.
+const MAX_SYMLINKS: usize = 40;
 
 /// What `ap` offers, in its answer to `initialize`.
 const CAPABILITIES: AgentCapabilities = AgentCapabilities {
@@ -197,7 +202,9 @@ pub fn serve<H: Host>(host: &H, agent: Option<&str>, input: impl Read, output: i
         let mut input = BufReader::new(input);
         while let Some(line) = read_line(&mut input) {
             let message = line.and_then(|line| acp::read(&line));
-            let files = message.as_ref().map(linked_files).unwrap_or_default();
+            let files = (message.as_ref())
+                .map(|sent| linked_files(sent, |path| path.read_link()))
+                .unwrap_or_default();
             let effects = lock(&server.connection).from_client(message, &files);
             server.perform(scope, effects);
         }
@@ -885,11 +892,15 @@ fn refused(refusal: Refusal) -> String {
 /// by the link's URI, as [`linked_files`] finds it.
 pub type LinkedFiles = BTreeMap<String, PathBuf>;
 
+/// Reads a symlink's target, as [`std::fs::read_link`] does.
+pub type ReadLink = fn(&Path) -> io::Result<PathBuf>;
+
 /// The files that the links in `message` name, when it is a prompt, each at
-/// the path that the symlinks on its way lead to. A link has none when it
-/// names no file, or when its path holds a `.`, a `..`, an empty name, or a
-/// NUL. This reads your host's file system, which can be slow.
-pub fn linked_files(message: &Message) -> LinkedFiles {
+/// the path that the symlinks on its way lead to, whether or not the file is
+/// there. A link has none when its URI gives no [`file_path`], when that path
+/// holds a `.`, a `..`, an empty name, or a NUL, or when it goes through too
+/// many symlinks. Your host's file system can be slow to `read_link`.
+pub fn linked_files(message: &Message, read_link: ReadLink) -> LinkedFiles {
     let Message::Request {
         request: Request::Prompt { prompt, .. },
         ..
@@ -902,7 +913,8 @@ pub fn linked_files(message: &Message) -> LinkedFiles {
             return None;
         };
         let path = file_path(uri)?;
-        let mut real = real_path(plain(path.strip_suffix('/').unwrap_or(&path))?);
+        let named = plain(path.strip_suffix('/').unwrap_or(&path))?;
+        let mut real = real_path(named, read_link)?;
         // The path of a directory that ends with `/` keeps it.
         if path.ends_with('/') {
             real.push("");
@@ -912,21 +924,41 @@ pub fn linked_files(message: &Message) -> LinkedFiles {
     prompt.iter().filter_map(real).collect()
 }
 
-/// `path`, with each symlink in it followed, as far as the path exists on
-/// your host. The rest of it stays as it is, because an agent can make a file
-/// that your host doesn't have yet.
-fn real_path(path: &Path) -> PathBuf {
+/// `path`, with each symlink in it followed, or `None` when it goes through
+/// more than [`MAX_SYMLINKS`]. The file needn't be there, because an agent can
+/// make one that your host doesn't have yet.
+fn real_path(path: &Path, read_link: ReadLink) -> Option<PathBuf> {
     let mut real = PathBuf::new();
-    let mut names = path.iter();
-    for name in names.by_ref() {
+    // The names still to follow, the next one last.
+    let mut names: Vec<OsString> = path.iter().rev().map(OsString::from).collect();
+    let mut symlinks = 0;
+    // Nothing is below a name that isn't there, so nothing below is read.
+    let mut there = true;
+    while let Some(name) = names.pop() {
+        if name == ".." {
+            real.pop();
+            continue;
+        }
+        // An absolute target starts again at `/`.
         real.push(name);
-        match real.canonicalize() {
-            Ok(followed) => real = followed,
-            Err(_) => break,
+        if !there {
+            continue;
+        }
+        match read_link(&real) {
+            Ok(target) => {
+                symlinks += 1;
+                if symlinks > MAX_SYMLINKS {
+                    return None;
+                }
+                real.pop();
+                let target = target.components().rev();
+                names.extend(target.map(|name| name.as_os_str().to_owned()));
+            }
+            // What is there and is no symlink is an invalid input.
+            Err(error) => there = error.kind() == ErrorKind::InvalidInput,
         }
     }
-    real.extend(names);
-    real
+    Some(real)
 }
 
 /// `prompt`, with each link to a file inside a share at the file's guest

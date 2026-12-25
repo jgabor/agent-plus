@@ -9854,6 +9854,8 @@ fn a_plugin_in_the_harness_s_own_format_gets_the_warnings_of_a_rendered_one() {
     let hook = r#"{"type": "command", "command": "./stop.sh"}"#;
     let codex_servers = r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
         "notes": {"type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/a"], "env": {"KEY": "${KEY}"}},
+        "below": {"type": "stdio", "command": "node", "cwd": "${PLUGIN_ROOT}/${KEY}"},
+        "root": {"type": "stdio", "command": "node", "cwd": "${PLUGIN_ROOT}"},
         "events": {"type": "sse", "url": "https://events.example.com/sse"}}}"#;
     let claude_hooks = format!(
         r#"{{"hooks": {{"Stop": [{{"hooks": [{hook}]}}],
@@ -9879,6 +9881,8 @@ fn a_plugin_in_the_harness_s_own_format_gets_the_warnings_of_a_rendered_one() {
             &[
                 "Codex expands no `${KEY}` in a plugin's MCP server, so the plugin `tools`'s MCP \
                  server `notes` gets it as it is",
+                "Codex expands no `${KEY}` in a plugin's MCP server, so the plugin `tools`'s MCP \
+                 server `below` gets it as it is",
                 "Codex has no `sse` transport, and `ap` keeps the plugin `tools`'s MCP server \
                  `events` as written",
             ],

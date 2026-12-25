@@ -826,6 +826,55 @@ mod tests {
         assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
     }
 
+    /// A name that Claude Code gives a session file, but for its ending.
+    const SESSION: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+
+    #[test]
+    fn a_moved_session_is_read_on_whenever_the_guest_looks() {
+        // The guest looks once everything has moved, and then after each step.
+        for each in [false, true] {
+            let above = Sessions::new("moves");
+            for folder in ["a", "b", "c"] {
+                fs::create_dir(above.0.join(folder)).unwrap();
+            }
+            let home = above.0.join("a");
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            let mut got = Vec::new();
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            let mut at = "a";
+            for to in ["b", "c", "b", "a", "c"] {
+                if each {
+                    got.extend(sent(&mut follower));
+                }
+                let place = |folder| above.0.join(folder).join(SESSION);
+                fs::rename(place(at), place(to)).unwrap();
+                above.add(&format!("{to}/{SESSION}"), format!("{SAID}\n"));
+                at = to;
+            }
+            above.add(&format!("{at}/{SESSION}"), format!("{ANSWER}\n"));
+            got.extend(sent(&mut follower));
+            let said = [SAID; 5].map(acp);
+            assert_eq!(got[0], acp(PROMPT), "{each}");
+            assert_eq!(got[1..6], said, "{each}");
+            assert_eq!(got[6..], [acp(ANSWER)], "{each}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_went_where_no_folder_is_is_left_out() {
+        let above = Sessions::new("gone");
+        let home = above.0.join("a");
+        fs::create_dir_all(above.0.join("b/deeper")).unwrap();
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        fs::rename(home.join(SESSION), above.0.join("b/deeper").join(SESSION)).unwrap();
+        let (ended, running) = io::pipe().unwrap();
+        let (send, received) = channel();
+        follower.follow(ended, move |message| send.send(message).is_ok());
+        assert_eq!(end((running, received)), [ToHost::LeftOut]);
+    }
+
     // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
     // spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, `ap` doesn't see the session.
     // spec(ap trace under Codex): If it saw no other of the run's, `ap trace` says on standard error that the transcript leaves something out.

@@ -1023,7 +1023,7 @@ fn symlinks_are_never_followed_and_special_files_never_applied() {
     fs::create_dir(share.join("docs")).unwrap();
     symlink(&outside, share.join("hop")).unwrap();
     let (run, pending) = scratch.run("notes", 1);
-    link(&pending, "inside", "a/../b");
+    link(&pending, "inside", "a/b");
     link(&pending, "escape", "../outside");
     link(&pending, "absolute", "/etc/passwd");
     link(&pending, "through", "hop/file");
@@ -1060,7 +1060,7 @@ fn symlinks_are_never_followed_and_special_files_never_applied() {
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     assert_eq!(
         fs::read_link(share.join("inside")).unwrap(),
-        Path::new("a/../b")
+        Path::new("a/b")
     );
     assert_eq!(scratch.names(""), ["docs", "hop", "inside"]);
     // The writes that failed stay pending, and nothing else does.
@@ -1089,6 +1089,7 @@ fn symlinks_are_never_followed_and_special_files_never_applied() {
 /// name, and then a symlink at that name, which would lead the first out of
 /// the share.
 // spec(SHARE): A symlink is applied only if its target stays inside the share.
+// spec(SHARE): `ap apply` skips a symlink whose target has `..` after a name, such as `a/../b`, and says why, because a later run could make `a` a symlink.
 #[test]
 fn a_later_run_can_t_lead_a_symlink_that_landed_out_of_the_share() {
     let scratch = Scratch::new("symlink-later");

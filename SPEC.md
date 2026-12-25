@@ -3386,7 +3386,9 @@ those can run commands.
     encoded, so what the agent made in `x` and in `X.` counts as in one
     directory.
   - Symlinks are never followed. A symlink is applied only if its target
-    stays inside the share. Special files are never applied.
+    stays inside the share. `ap apply` skips a symlink whose target has `..`
+    after a name, such as `a/../b`, and says why, because a later run could
+    make `a` a symlink. Special files are never applied.
   - Git-ignored files are neither shown nor applied. `ap diff` and
     `ap apply` report how many files they skipped, and why.
     Your `.gitignore` files in the share decide which files are

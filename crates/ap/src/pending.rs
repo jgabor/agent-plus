@@ -1977,6 +1977,11 @@ fn changed_beneath(
 /// applied, and a symlink on the way, yours or the agent's, could lead
 /// anywhere. One of yours counts even where the agent changed it, because
 /// that change may be skipped.
+///
+/// A target may climb only before its first name, through the real
+/// directories above `path`. A `..` after a name climbs from wherever that
+/// name leads, and a later run can put a symlink there. With none, no
+/// symlink of the agent's can lead another one out.
 fn leaves(
     records: &Records,
     host: &Host,
@@ -1985,6 +1990,7 @@ fn leaves(
 ) -> io::Result<Option<&'static str>> {
     const OUTSIDE: Option<&str> = Some("it is a symlink whose target leaves the share");
     const THROUGH: Option<&str> = Some("it is a symlink whose target goes through a symlink");
+    const BACK: Option<&str> = Some("it is a symlink whose target has `..` after a name");
     // A symlink on the way can't be ruled out.
     const UNSEEN: Option<&str> =
         Some("it is a symlink whose target goes through a directory you can't search");
@@ -1993,9 +1999,11 @@ fn leaves(
     }
     let mut at: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
     at.pop();
+    let mut named = false;
     for name in target.split(|&byte| byte == b'/') {
         match name {
             b"" | b"." => continue,
+            b".." if named => return Ok(BACK),
             b".." => {
                 if at.pop().is_none() {
                     return Ok(OUTSIDE);
@@ -2004,6 +2012,7 @@ fn leaves(
             }
             _ => at.push(name),
         }
+        named = true;
         let reached = at.join(&b'/');
         // Yours counts too, because the agent's change there may not land.
         let agent = matches!(records.view(&reached), View::Agent(Entry::Symlink { .. }));
@@ -2399,14 +2408,16 @@ mod tests {
             |path: &[u8], target: &[u8]| leaves(&records, &host, path, target).unwrap().is_none();
         assert!(inside(b"latest", b"build/out"));
         assert!(inside(b"a/b/link", b"../../c"));
-        assert!(inside(b"a/link", b"./x/../y"));
+        assert!(inside(b"a/link", b"./.././y"));
         assert!(!inside(b"a/b/link", b"../../../c"));
         assert!(!inside(b"link", b"/etc/passwd"));
         assert!(!inside(b"link", b".."));
         assert!(!inside(b"link", b""));
         // Through the agent's own symlink, which could lead anywhere.
         assert!(!inside(b"link", b"hop/etc"));
-        assert!(!inside(b"link", b"hop/../etc"));
+        // Back up from a name, where a later run can put a symlink.
+        assert!(!inside(b"a/link", b"./x/../y"));
+        assert!(!inside(b"link", b"x/.."));
     }
 
     #[test]

@@ -629,7 +629,8 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
 /// A name shares its start with the one before it, so a table of a few KiB
 /// can hold names far longer in all than the limit. The names count in
 /// full, whichever table holds them.
-// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
+// spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three |
+// spec(SHARE): Past any of these limits, or at a tree entry whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn names_in_reftable_larger_than_the_limit_in_all_are_refused() {
     let root = scratch("reftable-names");

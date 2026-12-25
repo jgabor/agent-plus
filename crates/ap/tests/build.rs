@@ -910,7 +910,8 @@ fn replace_moves_nothing_twice_into_a_directory_under_the_old_one() {
     assert_eq!(shares(&run_after)[0].root, nested);
 }
 
-// spec(SHARE): `ap build --replace` takes turns with them too, because it moves pending changes, and says so on standard error when it waits.
+// spec(SHARE): `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and `ap build --replace` take turns, even for different runs, because two runs can change the same file, and none may delete or move changes that an `ap apply` is landing.
+// spec(SHARE): One that waits for its turn says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]
 #[test]
 fn replace_waits_for_an_apply_that_is_landing_the_changes() {
@@ -1646,7 +1647,8 @@ fn a_build_takes_a_permissions_rule_in_persisted_state() {
     }
 }
 
-// spec(SHARE): The image stores the share as a request, never your files.
+// spec(Overview): **Run** instructions are stored in the image as declarations and bound each time the agent starts.
+// spec(Overview): A run instruction never bakes content from your disk or environment into the image.
 #[test]
 fn an_image_stores_a_share_as_a_request() {
     let scratch = Scratch::new("share-request");

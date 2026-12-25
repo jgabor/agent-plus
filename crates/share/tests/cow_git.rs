@@ -229,7 +229,8 @@ fn a_repository_with_its_refs_in_reftable_records_head() {
     assert_eq!(head(), "none\n");
 }
 
-// spec(SHARE): A nested repository's `.git` stays live.
+// spec(SHARE): The exception is the `.git` directory at the root of a copy-on-write share: everything in it except objects is captured when the run starts, so commits you make during the run don't move `HEAD` under the agent.
+// spec(SHARE): Files the agent has not written show your changes live.
 #[test]
 fn a_nested_repository_s_git_stays_live() {
     let tree = Tree::new("cow-git-nested");

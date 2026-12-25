@@ -980,11 +980,11 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
 }
 
 /// Stops a server of a share of kept state at each step of `moving` in
-/// turn, from the first, and checks that the next server shows what the
-/// share keeps of it, which `keeps` says, as it was before the move, or as
-/// it is after it. The last time, the move ends. `serve` gives a server of
-/// the share in its first directory, with the second as the run's own, a
-/// new directory for each server.
+/// turn, from the first, and checks that another server, active since before
+/// the move, and the next one show what the share keeps of it, which `keeps`
+/// says, as it was before the move, or as it is after it. The last time, the
+/// move ends. `serve` gives a server of the share in its first directory,
+/// with the second as the run's own, a new directory for each server.
 fn stop_at_each_step(
     moving: &Move,
     keeps: impl Fn(&str) -> bool,
@@ -999,22 +999,27 @@ fn stop_at_each_step(
     for step in 1..=64 {
         let label = format!("stop-{}-{step}", moving.label);
         let (dir, runs) = (state(&label), state(&format!("{label}-runs")));
-        let (first, next) = (runs.join("first"), runs.join("next"));
-        fs::create_dir(&first).unwrap();
-        fs::create_dir(&next).unwrap();
+        let [first, active, next] = ["first", "active", "next"].map(|run| runs.join(run));
+        for run in [&first, &active, &next] {
+            fs::create_dir(run).unwrap();
+        }
         let stop = Stop::default();
         let mut guest = serve(&dir, &first, stop.clone());
         make(&mut guest, moving.before);
+        let mut active = serve(&dir, &active, Stop::default());
+        assert_eq!(shown(&mut active), before, "{}", moving.label);
         stop.at(step);
         let answer = guest.rename_or_stop(1, old.as_bytes(), 1, new.as_bytes(), flags);
         drop(guest);
 
-        let shows = shown(&mut serve(&dir, &next, Stop::default()));
+        let shows = shown(&mut active);
         assert!(
             shows == before || shows == after,
             "{} stopped at step {step}: {shows:?}",
             moving.label
         );
+        let next = shown(&mut serve(&dir, &next, Stop::default()));
+        assert_eq!(next, shows, "{} stopped at step {step}", moving.label);
         if let Some(error) = answer {
             assert_eq!(error, 0, "{}", moving.label);
             assert_eq!(shows, after, "{}", moving.label);
@@ -1027,7 +1032,7 @@ fn stop_at_each_step(
 // A server that stops part way through a rename or an exchange, as a kill
 // stops `ap run`'s, leaves each file at its old name or its new one, for the
 // next server.
-// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, or deletes a file or an empty directory, another run finds that change either made or not made.
 #[test]
 fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
     let a = &[("a", Some("A"))][..];
@@ -1120,7 +1125,7 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
 // A run can be killed while it removes a file that another run of the agent
 // shares. The other run then sees the file or finds it gone, and can make
 // another in its place, or remove the directory it was in.
-// spec(PERSIST): If a run is killed while the agent deletes a file or an empty directory, another run finds the deletion either made or not made.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, or deletes a file or an empty directory, another run finds that change either made or not made.
 #[test]
 fn a_removal_one_server_stopped_inside_leaves_its_name_free_for_the_other() {
     let ended = (1..=64).any(|step| {
@@ -1182,7 +1187,7 @@ fn a_finished_rename_stays_when_its_copy_is_replaced() {
 // keep to one it keeps, so the run's own directory holds the new copy until
 // the rename moves it. A move the other way, or an exchange, crosses the
 // same two directories.
-// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, or deletes a file or an empty directory, another run finds that change either made or not made.
 #[test]
 fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new() {
     let names = [".credentials.json"];

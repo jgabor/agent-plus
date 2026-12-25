@@ -462,7 +462,7 @@ fn a_write_rule_denies_creating_changing_renaming_and_removing() {
     }
 }
 
-// spec(SHARE): [`PERMISSIONS`](#permissions) can protect specific files.
+// spec(PERMISSIONS): `write` covers creating, changing, renaming, and removing.
 #[test]
 fn a_write_rule_keeps_one_file_of_an_rw_share_as_it_was_and_the_file_beside_it_changes() {
     let tree = project("permissions-share");
@@ -550,7 +550,7 @@ fn a_rule_names_one_path_and_matches_no_pattern() {
     assert_eq!(guest.read_file("dir/nested.txt"), Ok(b"nested".to_vec()));
 }
 
-// spec(PERMISSIONS): Renaming or hard-linking a denied path fails too.
+// spec(PERMISSIONS): A rename or a hard link fails if it is from or to a path that a `read` or a `write` rule denies, or a path above one, and so does creating a symlink at such a path, because a file would otherwise leave its rule behind.
 #[test]
 fn renaming_or_hard_linking_a_denied_path_fails() {
     let tree = project("permissions-moved");
@@ -566,7 +566,7 @@ fn renaming_or_hard_linking_a_denied_path_fails() {
     }
 }
 
-// spec(PERMISSIONS): So does renaming a directory above it, or creating a symlink at it or above it, because the file would otherwise leave its rule behind.
+// spec(PERMISSIONS): A rename or a hard link fails if it is from or to a path that a `read` or a `write` rule denies, or a path above one, and so does creating a symlink at such a path, because a file would otherwise leave its rule behind.
 #[test]
 fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() {
     let rules = [
@@ -608,8 +608,7 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
     }
 }
 
-// spec(PERMISSIONS): Renaming or hard-linking a file to a denied path, or to a path above one, fails as well.
-// spec(PERMISSIONS): A path counts as denied here whether a `read` rule or a `write` rule denies it.
+// spec(PERMISSIONS): A rename or a hard link fails if it is from or to a path that a `read` or a `write` rule denies, or a path above one, and so does creating a symlink at such a path, because a file would otherwise leave its rule behind.
 #[test]
 fn renaming_or_hard_linking_a_file_to_a_denied_path_or_above_one_fails() {
     let rules = [

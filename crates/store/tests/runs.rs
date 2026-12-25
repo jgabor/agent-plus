@@ -139,7 +139,7 @@ fn a_run_keeps_its_status_and_log_until_it_is_removed() {
     assert!(runs.log("../agents").is_err());
 }
 
-// spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
+// spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 #[test]
 fn each_run_gets_a_pending_directory_of_its_own() {
     use std::os::unix::fs::PermissionsExt;

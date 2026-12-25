@@ -2456,8 +2456,8 @@ fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
     assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
 }
 
-// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
-// spec(PERSIST): `ap run` removes it when the run ends, and the next run of the agent removes what an ended run left, as on a host that crashed.
+// spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, as when `ap run` was killed or your host crashed.
 #[test]
 fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left() {
     let scratch = scratch("crashed-login");
@@ -4773,7 +4773,7 @@ fn kept(path: &str, text: &str) -> (String, String) {
     (path.to_owned(), text.to_owned())
 }
 
-// spec(PERSIST): Runs are ephemeral.
+// spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 // spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST): It survives rebuilds.
@@ -4997,9 +4997,7 @@ fn session_holding(report: &str, text: &str) -> String {
 }
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
-// spec(PERSIST): `PROMPT` isn't submitted again.
-// spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
-// spec(PERSIST): Without one, the run is interactive.
+// spec(PERSIST): A resumed run ignores `PROMPT`, and takes `-p` and `-i` as any other run does (see [Run](#run)).
 // spec(PERSIST): A session continues on the agent's current image, even after a rebuild.
 // spec(MODE across harnesses): Except under OpenCode, the adapter sets the mode on the harness's command line, with flags, Codex's `-c` overrides, or a settings file it writes, or with `session/set_mode` in an Antigravity session, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
 #[test]
@@ -6101,16 +6099,14 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 // spec(PERSIST across harnesses): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 // spec(PERSIST across harnesses): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
-// spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
+// spec(PERSIST): Only `AUTH login` persists a sign-in.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 // spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
-// spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
-// spec(PERSIST): What a persisted home keeps includes shell startup files such as `.bashrc`, programs in `~/.local/bin`, harness settings the adapter doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
+// spec(PERSIST): A persisted home keeps whatever a run leaves in it, such as `.bashrc`, a program in `~/.local/bin`, or harness settings that the adapter doesn't manage, and that can run code in every later run, with the same grants.
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
-// spec(PERSIST): Code that ran once can leave something behind for every later run.
 // spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
-// spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.
-// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
+// spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
+// spec(PERSIST): `ap run` removes the files that it doesn't keep when the run ends, and the next run of the agent removes what an ended run left, as when `ap run` was killed or your host crashed.
 #[test]
 fn persist_home_keeps_the_agent_s_home_between_runs() {
     let scratch = scratch("persist-home");
@@ -6209,8 +6205,7 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     wait_within(&mut run, Duration::from_secs(60));
 }
 
-// spec(PERSIST): With `PERSIST home`, only one run of the agent can be active at a time.
-// spec(PERSIST): A second run fails, and the error names the active one.
+// spec(PERSIST): With `PERSIST home`, a second run of the agent fails while one is active, and the error names the active one.
 // spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
 // spec(PERSIST): With `PERSIST home`, a run fails, and names the path, when the home has a symlink on the way to a share's destination or to a file the adapter manages, or a file above one.
 #[test]
@@ -6571,7 +6566,7 @@ fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
 }
 
 // spec(PERSIST across harnesses): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
-// spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
+// spec(PERSIST): Only `AUTH login` persists a sign-in.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 #[test]
 fn persist_home_for_antigravity_keeps_home_regenerates_managed_and_leaves_out_login() {

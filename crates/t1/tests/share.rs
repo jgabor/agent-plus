@@ -106,11 +106,11 @@ fn stop(scratch: &Scratch, run: Started, name: &str) {
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
-// spec(SHARE): Without `<dest>`, the [mirror rule](#paths) decides the guest path.
+// spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
 // spec(SHARE): In `rw` shares, the files your host acts on are read-only to the agent.
 // spec(SHARE): | `rw` | Allowed | Changed immediately |
 // spec(SHARE): | `ro` | Fail with a read-only error | Unchanged |
-// spec(SHARE): Edits still work through copy-on-write and `ap apply`.
+// spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
 // spec(Overview): | [`SHARE`](#share) | run | yes | Share a host file or directory with the agent. |
 // spec(Guest environment): | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
@@ -231,9 +231,8 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
 // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
 // spec(Overview): | [`WORKDIR`](#workdir) | run | no | Choose where the harness starts. |
 // spec(WORKDIR): `WORKDIR` sets where the harness starts.
-// spec(WORKDIR): You need `WORKDIR` only to start somewhere other than the default: an Agentfile with one directory `SHARE` or `REPO` starts in it, and any other starts in `/home/agent` (see [Run](#run)).
+// spec(Run): `/home/agent`
 // spec(WORKDIR): `<path>` is a guest path (see [Paths](#paths)).
-// spec(WORKDIR): It can be a subdirectory of a share or repository.
 #[test]
 fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     let scratch = scratch("workdir");
@@ -310,9 +309,9 @@ fn the_example_starts_in_its_repository_because_of_its_workdir() {
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
-// spec(SHARE): Without `<dest>`, the [mirror rule](#paths) decides the guest path.
-// spec(SHARE): A shared file is the agent's view of that one file.
-// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(Paths): When `ADD` or `SHARE` has no destination, the guest path follows one **mirror rule**.
+// spec(SHARE): The agent sees only what is under the share's root.
+// spec(SHARE): If a program on your host replaces a shared file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
 #[test]
 fn a_run_shows_a_shared_file_and_nothing_beside_it() {
@@ -370,8 +369,8 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
-// spec(SHARE): A shared file is the agent's view of that one file.
-// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): The agent sees only what is under the share's root.
+// spec(SHARE): If a program on your host replaces a shared file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
@@ -936,7 +935,6 @@ fn a_run_with_share_applies_a_relative_permissions_rule_in_both_places() {
 
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
-// spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
 // spec(Run): Four things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its transcript (see [`ap trace`](#ap-trace)).
 #[test]
 fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
@@ -1002,7 +1000,6 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.
 // spec(Run): Of these, only `-p`, `--share`, and `--network` change what the Agentfile says, and only for that run.
 // spec(Run): the share from `ap run --share`
-// spec(WORKDIR): `ap run --share` wins over `WORKDIR`.
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
 #[test]
 fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {

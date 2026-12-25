@@ -1897,8 +1897,7 @@ fn stop(scratch: &Scratch, name: &str) {
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
 // spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
-// spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
-// spec(PERSIST): Without one, the run is interactive.
+// spec(PERSIST): A resumed run ignores `PROMPT`, and takes `-p` and `-i` as any other run does (see [Run](#run)).
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |

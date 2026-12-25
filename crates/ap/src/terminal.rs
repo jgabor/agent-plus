@@ -94,6 +94,32 @@ impl Terminal {
         }
     }
 
+    /// The screens that [`Terminal::drawn`] draws, the one in use last.
+    pub fn screens(&self) -> Vec<vt100::Screen> {
+        let state = &self.state;
+        let active = state.active();
+        let behind = active == 1 || state.keeps_alternate();
+        let behind = behind.then(|| state.screen(1 - active));
+        behind.into_iter().chain([state.screen(active)]).collect()
+    }
+
+    /// What [`Terminal::drawn`] sets besides the screens. A cursor that was
+    /// never saved is at home, with no attributes.
+    pub fn rest(&self) -> impl PartialEq + std::fmt::Debug {
+        let state = &self.state;
+        let home = || Cursor {
+            attributes: "\x1b[m".to_owned(),
+            ..Cursor::default()
+        };
+        (
+            (state.active() == 1).then_some(state.entered),
+            (state.region, state.origin, state.sets),
+            state.saved.clone().map(|saved| saved.unwrap_or_else(home)),
+            (state.flags.clone(), state.other_keys, state.focus),
+            self.unfinished.begun().to_owned(),
+        )
+    }
+
     /// The sequences that bring a new terminal to this one's state. The
     /// screen that isn't in use is drawn first, so it shows again when the
     /// harness switches to it.
@@ -163,7 +189,7 @@ struct State {
 }
 
 /// Where a terminal draws next, and how.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Cursor {
     row: u16,
     /// As many as the screen has, if the next character wraps.
@@ -175,7 +201,7 @@ struct Cursor {
 }
 
 /// The character sets G0 and G1, each by the byte that names it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Sets {
     names: [u8; 2],
     /// Whether G1 is in use, and not G0.

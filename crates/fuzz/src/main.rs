@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use ap::terminal::Terminal;
 use guest::mcp::{Calls, Carried, Client, Offered, Tool};
 use guest::protocol::{
     Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU16;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic;
@@ -132,7 +134,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 53] = [
+const TARGETS: [Target; 54] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -3494,6 +3496,116 @@ const TARGETS: [Target; 53] = [
             "\0",
         ],
     },
+    Target {
+        name: "attach",
+        check: |input| {
+            attach_input(input);
+        },
+        corpus: &[
+            "",
+            // Text in colors, the modes that change what your keys send, and
+            // a cursor moved away from the text, 3 bytes at a time.
+            concat!(
+                "24 80 3\n\x1b[2J\x1b[3;5Hbefore \x1b[1;31mred\x1b[m\r\n",
+                "\x1b[?1h\x1b=\x1b[?2004h\x1b[?1002;1006h\x1b[4 q\x1b[?25l\x1b[12;40H",
+            ),
+            // The normal screen behind the alternate one.
+            "10 40 7\n\x1b[3;5Hnormal\x1b7\x1b[?1049h\x1b[5;5H\x1b[44malternate\x1b[K",
+            // Wide and combined characters at the edge of a line that wraps.
+            "4 6 1\nabcde中文字e\u{301}🦀🦀🦀\r\n\u{2764}\u{fe0f}abcde\u{2764}\u{fe0f}",
+            // Lines edited in a scroll region, then a smaller and a larger
+            // terminal.
+            concat!(
+                "8 20 64\none\r\ntwo\r\nthree\r\nfour\x1b[2;4r\x1b[?6h\x1b[2;2H\x1b[L\x1b[2M",
+                "\x1bM\x1b[3S\x1b[2T\x1b[4@\x1b[2P\x1b[3X\x1b[5b\0",
+                "2 7 64\nsmaller\0",
+                "12 30 64\nlarger\x1b[1;30H#\n\n",
+            ),
+            // What `vt100` drops: character sets, keyboard modes, a saved
+            // cursor, and a title that ends after an attach.
+            concat!(
+                "8 20 5\n\x1b(0lqk\x1b)A\x0e\x1b7\x1b[>1u\x1b[=3;2u\x1b[>4;2m\x1b[?1004h",
+                "\x1b[?1047h\x1b[4;4Hleft\x1b[s\x1b[?47l\x1b[!p\x1b]0;half a \0",
+                "8 20 5\ntitle\x07\x1b8\x1b[<u",
+            ),
+        ],
+        words: &[
+            "\0",
+            "1 1 1\n",
+            "2 2 1\n",
+            "50 200 4096\n",
+            "\n",
+            "\r\n",
+            "\x08",
+            "\t",
+            "\x1b[",
+            "\x1b[H",
+            "\x1b[999;999H",
+            "\x1b[999C",
+            "\x1b[2J",
+            "\x1b[J",
+            "\x1b[1J",
+            "\x1b[K",
+            "\x1b[1K",
+            "\x1b[2K",
+            "\x1b[L",
+            "\x1b[M",
+            "\x1b[P",
+            "\x1b[@",
+            "\x1b[X",
+            "\x1b[9b",
+            "\x1b[S",
+            "\x1b[T",
+            "\x1b[2;3r",
+            "\x1b[r",
+            "\x1b[?6h",
+            "\x1b[?47h",
+            "\x1b[?47l",
+            "\x1b[?1047h",
+            "\x1b[?1047l",
+            "\x1b[?1048h",
+            "\x1b[?1048l",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[?1000h",
+            "\x1b[?1005h",
+            "\x1b[?25l",
+            "\x1b[7m",
+            "\x1b[48;5;200m",
+            "\x1b[38;2;1;2;3m",
+            "\x1b[2;3;4m",
+            "\x1b[m",
+            "\x1b7",
+            "\x1b8",
+            "\x1bM",
+            "\x1bc",
+            "\x1b[s",
+            "\x1b[u",
+            "\x1b[!p",
+            "\x1b(0",
+            "\x1b)0",
+            "\x0e",
+            "\x0f",
+            "\x1b[>1u",
+            "\x1b[<u",
+            "\x1b[=5;2u",
+            "\x1b[>4;2m",
+            "\x1b[?1004h",
+            "\x1b]0;",
+            "\x1b_G",
+            "\x07",
+            "\x1b\\",
+            "\x18",
+            "中",
+            "\u{301}",
+            "\u{fe0f}",
+            "\u{2764}",
+            "\u{200d}",
+            "\u{9b}",
+            "x",
+            "        ",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -6818,6 +6930,86 @@ fn screens_input(input: &str) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn screens_input(_: &str) -> bool {
     false
+}
+
+/// Shows a run's output on the terminal that `ap run` models for an
+/// interactive run, and draws it again on a new one, as an `ap attach` gets
+/// it. The new one must show the same. A NUL starts each part of `input` but
+/// the first. A part's first line gives the size that the terminal takes, in
+/// rows and columns, and how many bytes of output it gets at a time. The rest
+/// is the output, where a character up to U+00FF is one byte. Returns how many
+/// parts left something on the screen.
+fn attach_input(input: &str) -> usize {
+    use ap::filter::Filter;
+    /// The largest screen. A cell costs the same wherever it is, so a larger
+    /// one only slows the search.
+    const MOST: (u16, u16) = (50, 200);
+    let mut filter = Filter::default();
+    let mut shown: Option<Terminal> = None;
+    let mut drew = 0;
+    for part in input.split('\0') {
+        let (header, output) = part.split_once('\n').unwrap_or((part, ""));
+        let mut words = header.split(' ').map(|word| word.parse().unwrap_or(0));
+        let [rows, columns, piece] = [MOST.0, MOST.1, u16::MAX].map(|most| {
+            let count = words.next().unwrap_or(0).min(most);
+            NonZeroU16::new(count).unwrap_or(NonZeroU16::MIN)
+        });
+        let shown = shown.get_or_insert_with(|| Terminal::new(rows, columns));
+        shown.set_size(rows, columns);
+        let mut bytes = Vec::new();
+        for c in output.chars() {
+            match u8::try_from(c) {
+                Ok(byte) => bytes.push(byte),
+                Err(_) => bytes.extend(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        for piece in bytes.chunks(piece.get().into()) {
+            shown.process(&filter.push(piece));
+        }
+        let mut again = Terminal::new(rows, columns);
+        again.process(&Filter::default().push(shown.drawn().as_bytes()));
+        assert_same_terminal(input, &again, shown);
+        let screens = shown.screens();
+        drew += usize::from(screens.iter().any(|screen| !screen.contents().is_empty()));
+    }
+    drew
+}
+
+/// Panics unless a terminal that drew another one again shows the same: each
+/// cell of each screen, where and how it draws next, and the modes.
+fn assert_same_terminal(input: &str, again: &Terminal, shown: &Terminal) {
+    let screens = [again, shown].map(Terminal::screens);
+    assert_eq!(screens[0].len(), screens[1].len(), "{input:?}");
+    for (again, shown) in screens[0].iter().zip(&screens[1]) {
+        assert_eq!(again.size(), shown.size(), "{input:?}");
+        let (rows, columns) = shown.size();
+        for row in 0..rows.get() {
+            for column in 0..columns.get() {
+                let [cell, expected] = [again, shown].map(|screen| {
+                    let cell = screen.cell(row, column).unwrap();
+                    // A cell that nothing was drawn in looks like a space.
+                    let text = cell.has_contents().then(|| cell.contents());
+                    (
+                        (text.unwrap_or(" "), cell.is_wide()),
+                        (cell.fgcolor(), cell.bgcolor(), cell.inverse()),
+                        (cell.bold(), cell.dim(), cell.italic(), cell.underline()),
+                    )
+                });
+                assert_eq!(cell, expected, "{input:?}: row {row}, column {column}");
+            }
+        }
+    }
+    // The screens share a cursor, so only the one in use has it.
+    let [state, expected] = screens.each_ref().map(|screens| {
+        let screen = screens.last().unwrap();
+        (
+            (screen.cursor_position(), screen.hide_cursor()),
+            (screen.attributes_formatted(), screen.cursor_style()),
+            (screen.input_mode_formatted(), screen.alternate_screen()),
+        )
+    });
+    assert_eq!(state, expected, "{input:?}");
+    assert_eq!(again.rest(), shown.rest(), "{input:?}");
 }
 
 /// Draws a buffer on a canvas, both as the compositor's blitter does and as
@@ -11618,6 +11810,43 @@ mod tests {
         };
         assert!(run_all(&[paused, next], 1, 1));
         assert_eq!(SECOND.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn the_attach_corpus_draws_on_each_size_of_the_terminal() {
+        let attach = TARGETS.iter().find(|t| t.name == "attach").unwrap();
+        let drew: Vec<usize> = attach.corpus.iter().map(|i| attach_input(i)).collect();
+        assert_eq!(drew, [0, 1, 1, 1, 3, 2]);
+    }
+
+    #[test]
+    fn a_terminal_drawn_again_with_a_difference_is_found() {
+        let terminal = |output: &str| {
+            let size = NonZeroU16::new(24).unwrap();
+            let mut terminal = Terminal::new(size, size);
+            terminal.process(output.as_bytes());
+            terminal
+        };
+        let shown = || terminal("shown");
+        assert_same_terminal("", &shown(), &shown());
+        // The text, how a cell is drawn, the cursor, how the terminal draws
+        // next, a mode, the screen behind, the scroll region, and a sequence
+        // that hasn't ended.
+        for other in [
+            "shows",
+            "show\x1b[1mn\x1b[m",
+            "shown\r",
+            "shown\x1b[7m",
+            "shown\x1b[?2004h",
+            "\x1b[?47hbehind\x1b[?47l\x1b[Hshown",
+            "\x1b[2;3rshown",
+            "shown\x1b]0;title",
+        ] {
+            let caught = panic::catch_unwind(|| {
+                assert_same_terminal("", &terminal(other), &shown());
+            });
+            assert!(caught.is_err(), "{other:?}");
+        }
     }
 
     #[test]

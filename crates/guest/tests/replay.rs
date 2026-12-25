@@ -1135,8 +1135,13 @@ fn only_a_test_that_asks_gets_a_longer_limit() {
     assert_eq!(replay::limit(&[]), replay::TIMEOUT);
     assert_eq!(limit("SECONDS", "600"), replay::TIMEOUT);
     assert_eq!(limit(replay::TEST_SECONDS, "soon"), replay::TIMEOUT);
-    let asked = Duration::from_secs(600);
-    assert_eq!(limit(replay::TEST_SECONDS, "600"), asked);
+    // Users run a release build, which gives no run a longer one.
+    let given = if cfg!(debug_assertions) {
+        Duration::from_secs(600)
+    } else {
+        replay::TIMEOUT
+    };
+    assert_eq!(limit(replay::TEST_SECONDS, "600"), given);
 }
 
 // spec(ap trace): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.

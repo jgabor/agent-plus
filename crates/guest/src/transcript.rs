@@ -1562,6 +1562,107 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_made_again_is_watched_again() {
+        let above = Sessions::new("remade");
+        let (home, other) = (above.0.join("a"), above.0.join("b"));
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        for time in 0..2 {
+            fs::create_dir(&other).unwrap();
+            fs::rename(home.join(SESSION), other.join(SESSION)).unwrap();
+            assert_eq!(sent(&mut follower), [], "{time}");
+            // The guest has looked, so only a watch there tells of this.
+            above.add(&format!("b/{SESSION}"), format!("{SAID}\n"));
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{time}");
+            fs::rename(other.join(SESSION), home.join(SESSION)).unwrap();
+            fs::remove_dir(&other).unwrap();
+            assert_eq!(sent(&mut follower), [], "{time}");
+        }
+    }
+
+    #[test]
+    fn what_a_moved_session_makes_the_guest_look_at_counts_as_read() {
+        // Directories that hold nothing, and then one with other sessions.
+        for (directories, sessions) in [(100, 0), (0, 10)] {
+            let above = Sessions::new("flood");
+            let home = above.0.join("a");
+            for directory in 0..directories {
+                fs::create_dir(above.0.join(directory.to_string())).unwrap();
+            }
+            fs::create_dir(above.0.join("b")).unwrap();
+            for session in 0..sessions {
+                above.add(&format!("b/{session}.acp.jsonl"), "");
+            }
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            follower.left = 4 * PART as u64;
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+            // With no other session, it goes where no folder is.
+            let to = if sessions > 0 { "b" } else { "b/deeper" };
+            fs::create_dir_all(above.0.join(to)).unwrap();
+            fs::rename(home.join(SESSION), above.0.join(to).join(SESSION)).unwrap();
+            let mut got = Vec::new();
+            let send = |message| {
+                got.push(message);
+                true
+            };
+            let changes = follower.watch.changes().unwrap();
+            let read = follower.read(changes, &mut Taker { send, said: false });
+            assert!(read.is_err(), "{sessions}");
+            assert_eq!(got, [ToHost::LeftOut], "{sessions}");
+        }
+    }
+
+    // The run resumes a session that another run adds to, and moves it before it
+    // writes there. The guest looks before the move, or only after.
+    #[test]
+    fn a_resumed_session_that_moves_gives_only_what_the_run_added() {
+        for looks in [true, false] {
+            let above = Sessions::new("moves-resumed");
+            let (home, other) = (Sessions(above.0.join("a")), above.0.join("b"));
+            for folder in [&home.0, &other] {
+                fs::create_dir(folder).unwrap();
+            }
+            home.add(SESSION, format!("{PROMPT}\n"));
+            let mut follower = Follower::before_run(&home.0, SessionFormat::Claude).unwrap();
+            if looks {
+                another_run_adds(&home, &mut follower, SESSION, SAID);
+                fs::read(home.0.join(SESSION)).unwrap();
+                let changes = closed(&mut follower, &[SESSION]);
+                assert_eq!(sent_of(&mut follower, changes), []);
+            }
+            fs::rename(home.0.join(SESSION), other.join(SESSION)).unwrap();
+            above.add(&format!("b/{SESSION}"), format!("{ANSWER}\n"));
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{looks}");
+            settles(&mut follower, &home, &[SESSION]);
+        }
+    }
+
+    // The entries have no time, as if each were newer than the run's start.
+    #[test]
+    fn a_fork_of_a_resumed_session_that_moved_gives_only_what_the_run_added() {
+        const NAME: &str = "ffffffff-0000-4000-8000-000000000000.jsonl";
+        const FORK: &str = "00000000-0000-4000-8000-000000000000.jsonl";
+        let above = Sessions::new("moves-forked");
+        let home = above.0.join("a");
+        for folder in ["a", "b"] {
+            fs::create_dir(above.0.join(folder)).unwrap();
+        }
+        above.add(&format!("a/{NAME}"), format!("{ASKED}\n{DONE}\n"));
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        fs::rename(home.join(NAME), above.0.join("b").join(NAME)).unwrap();
+        assert_eq!(sent(&mut follower), []);
+        let new = ASKED.replace("a0000000", "b0000000").replace("Go.", "On.");
+        above.add(&format!("b/{FORK}"), format!("{ASKED}\n{DONE}\n{new}\n"));
+        let got = sent(&mut follower);
+        let [ToHost::Acp(asked)] = &got[..] else {
+            panic!("{got:?}");
+        };
+        assert!(str::from_utf8(asked).unwrap().contains("On."), "{got:?}");
+    }
+
+    #[test]
     fn a_session_that_went_where_no_folder_is_is_left_out() {
         let above = Sessions::new("gone");
         let home = above.0.join("a");

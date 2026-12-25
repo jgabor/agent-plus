@@ -98,15 +98,16 @@ struct Guest {
     /// The run's certificate authority.
     authority: CertificateDer<'static>,
     port: u16,
-    proxy: Option<thread::JoinHandle<()>>,
+    /// It returns how many sockets its stack still had.
+    proxy: Option<thread::JoinHandle<usize>>,
 }
 
 impl Drop for Guest {
     fn drop(&mut self) {
         let _ = self.link.0.shutdown(Shutdown::Both);
         // A test that failed may have left the proxy's clock held.
-        if !thread::panicking() {
-            self.proxy.take().unwrap().join().unwrap();
+        if let (Some(proxy), false) = (self.proxy.take(), thread::panicking()) {
+            proxy.join().unwrap();
         }
     }
 }
@@ -217,6 +218,7 @@ impl Guest {
             let mut stack = ap::network::stack();
             // It ends once the guest's end closes.
             let _ = proxy.serve(&File::from(theirs), &mut stack, &mut resolver);
+            stack.sockets()
         });
         let (host, authority) = got.recv().unwrap();
         let socket = UnixDatagram::from(mine);
@@ -268,6 +270,14 @@ impl Guest {
             guest.sockets.get::<tcp::Socket>(asked).state() != tcp::State::SynSent
         });
         assert!(answered, "the proxy took no turn");
+    }
+
+    /// Ends the proxy after a [`Guest::turn`], and returns how many sockets
+    /// its stack still had, one of which is that turn's.
+    fn end(mut self) -> usize {
+        self.turn();
+        let _ = self.link.0.shutdown(Shutdown::Both);
+        self.proxy.take().unwrap().join().unwrap()
     }
 
     /// Sends nothing past the quarter second after which the server may
@@ -1038,9 +1048,7 @@ fn handshake(guest: &mut Guest, handle: SocketHandle, tls: &mut ClientConnection
     assert!(!tls.is_handshaking());
     // Its last flight goes alone, so the proxy's side finishes before any
     // request comes.
-    while tls.wants_write() {
-        tls.write_tls(&mut unsent).unwrap();
-    }
+    unsent.extend(flight(tls));
     send_raw(guest, handle, &unsent);
 }
 
@@ -1057,10 +1065,7 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
         // Its handshake, then its close, and no request.
         handshake(&mut guest, handle, &mut tls);
         tls.send_close_notify();
-        let mut out = Vec::new();
-        while tls.wants_write() {
-            tls.write_tls(&mut out).unwrap();
-        }
+        let out = flight(&mut tls);
         send_raw(&mut guest, handle, &out);
         guest.sockets.get_mut::<tcp::Socket>(handle).close();
         let deadline = Instant::now() + WAIT;
@@ -1099,10 +1104,7 @@ fn a_request_and_the_guest_s_close_together_reach_a_slow_destination() {
     // handshake waits for the destination.
     tls.writer().write_all(&get("/allowed/slow")).unwrap();
     tls.send_close_notify();
-    let mut out = Vec::new();
-    while tls.wants_write() {
-        tls.write_tls(&mut out).unwrap();
-    }
+    let out = flight(&mut tls);
     send_raw(&mut guest, handle, &out);
     until_noted(&mut guest, &seen, 1);
     drop(guest);
@@ -1139,6 +1141,15 @@ fn send_raw(guest: &mut Guest, handle: SocketHandle, bytes: &[u8]) {
         unsent.is_empty() && socket.send_queue() == 0 || socket.state() == tcp::State::Closed
     });
     assert!(taken, "the proxy never took the bytes");
+}
+
+/// The bytes that `tls` has to send.
+fn flight(tls: &mut ClientConnection) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while tls.wants_write() {
+        tls.write_tls(&mut bytes).unwrap();
+    }
+    bytes
 }
 
 /// TLS records after `close_notify`, which nothing reads: more than
@@ -1180,10 +1191,7 @@ fn bytes_after_either_side_ends_tls_hold_up_no_other_connection() {
     let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/a"));
     assert!(answer.is_ok(), "{answer:?}");
     tls.send_close_notify();
-    let mut bytes = Vec::new();
-    while tls.wants_write() {
-        tls.write_tls(&mut bytes).unwrap();
-    }
+    let mut bytes = flight(&mut tls);
     bytes.extend(after_close());
     send_raw(&mut guest, handle, &bytes);
 
@@ -1208,6 +1216,203 @@ fn bytes_after_either_side_ends_tls_hold_up_no_other_connection() {
             "GET /allowed/b HTTP/1.1 (http/1.1)"
         ]
     );
+}
+
+/// Closes the guest's end of `handle` once the destination's side has
+/// ended, and returns once the proxy's end has closed too.
+fn close_last(guest: &mut Guest, handle: SocketHandle) {
+    let mut reaches = |state| {
+        let reached = until(guest, |guest| {
+            guest.sockets.get::<tcp::Socket>(handle).state() == state
+        });
+        assert!(reached, "never reached {state}");
+        guest.sockets.get_mut::<tcp::Socket>(handle).close();
+    };
+    reaches(tcp::State::CloseWait);
+    reaches(tcp::State::Closed);
+}
+
+/// Resets `handle`, and returns once the proxy has seen it.
+fn reset(guest: &mut Guest, handle: SocketHandle) {
+    guest.sockets.get_mut::<tcp::Socket>(handle).abort();
+    guest.turn();
+}
+
+/// The body of [`upload`]. With its head and TLS's records, it fits the 64
+/// KiB that the proxy's stack holds of a connection, so the guest can send
+/// all of it and close while the destination takes none.
+const UPLOAD: usize = 60_000;
+
+/// The head and the body of a request that uploads [`UPLOAD`] bytes.
+fn upload() -> (Vec<u8>, Vec<u8>) {
+    let head =
+        format!("POST /allowed/up HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: {UPLOAD}\r\n\r\n");
+    (
+        head.into_bytes(),
+        (0..UPLOAD).map(|i| (i % 251) as u8).collect(),
+    )
+}
+
+/// Leaves each TCP stream of this test's namespace room for a few
+/// kilobytes, far less than [`UPLOAD`].
+fn shrink_streams() {
+    for buffer in ["tcp_rmem", "tcp_wmem"] {
+        std::fs::write(format!("/proc/sys/net/ipv4/{buffer}"), "4096 4096 4096").unwrap();
+    }
+}
+
+/// A fake destination, over TLS with `tls`, or plain, which reads nothing
+/// until the test drops the sender, and then notes whether it read
+/// [`upload`] whole, up to the end. If it `ends_first`, it ends its own side
+/// before that, once TLS's handshake is done.
+fn reading_late(tls: Option<Arc<ServerConfig>>, ends_first: bool) -> (u16, Seen, mpsc::Sender<()>) {
+    let (gate, gated) = mpsc::channel();
+    let gated = Mutex::new(gated);
+    let (port, seen) = serving(move |mut stream, noted| {
+        let mut tls = (tls.as_ref()).map(|tls| ServerConnection::new(Arc::clone(tls)).unwrap());
+        if ends_first {
+            if let Some(tls) = &mut tls {
+                // A connection that only takes a turn has no handshake.
+                if tls.complete_io(&mut stream).is_err() {
+                    return;
+                }
+                tls.send_close_notify();
+                tls.complete_io(&mut stream).unwrap();
+            }
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+        let _ = gated.lock().unwrap().recv();
+        let mut got = Vec::new();
+        let ended = match tls {
+            Some(tls) => rustls::StreamOwned::new(tls, stream).read_to_end(&mut got),
+            None => stream.read_to_end(&mut got),
+        };
+        // A connection that only takes a turn sends nothing.
+        if !got.is_empty() {
+            let (head, body) = upload();
+            let whole = got == [head, body].concat();
+            let ended = ended.map_err(|error| error.kind());
+            (noted.lock().unwrap()).push(format!("whole: {whole}, {ended:?}"));
+        }
+    });
+    (port, seen, gate)
+}
+
+/// What [`reading_late`]'s destination notes of a whole [`upload`].
+fn read_whole() -> String {
+    let (head, body) = upload();
+    format!("whole: true, Ok({})", head.len() + body.len())
+}
+
+#[test]
+fn a_request_reaches_whole_a_destination_that_ended_first_and_reads_late() {
+    if !inside("a_request_reaches_whole_a_destination_that_ended_first_and_reads_late") {
+        return;
+    }
+    shrink_streams();
+    let (root, config) = server();
+    for (scheme, config) in [("http", None), ("https", Some(config))] {
+        let (port, seen, gate) = reading_late(config.clone(), true);
+        let rules = format!("NETWORK -\nNETWORK +{scheme}://{NAME}:{port}/allowed\n");
+        let mut guest = Guest::new(&rules, vec![root.clone()], port);
+        let handle = guest.connect();
+        let mut tls = config.map(|_| Guest::http1(&guest.authority.clone()));
+        if let Some(tls) = &mut tls {
+            handshake(&mut guest, handle, tls);
+        }
+        let (head, body) = upload();
+        // The proxy reads the destination's end once it allowed a request.
+        for part in [head, body] {
+            let bytes = match &mut tls {
+                Some(tls) => {
+                    tls.writer().write_all(&part).unwrap();
+                    flight(tls)
+                }
+                None => part,
+            };
+            send_raw(&mut guest, handle, &bytes);
+        }
+        close_last(&mut guest, handle);
+        drop(gate);
+        until_noted(&mut guest, &seen, 1);
+        assert_eq!(*seen.noted.lock().unwrap(), [read_whole()], "{scheme}");
+        assert_eq!(guest.end(), 1, "{scheme}");
+    }
+}
+
+#[test]
+fn a_request_reaches_whole_a_destination_whose_handshake_ends_after_the_guest_s_reset() {
+    let (root, config) = server();
+    // Session tickets that come once the proxy has closed the stream would
+    // make the kernel drop what it hasn't sent.
+    let mut config = Arc::unwrap_or_clone(config);
+    config.send_tls13_tickets = 0;
+    let (port, seen, gate) = reading_late(Some(Arc::new(config)), false);
+    let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
+    let mut guest = Guest::new(&rules, vec![root], port);
+    let handle = guest.connect();
+    let mut tls = Guest::http1(&guest.authority.clone());
+    handshake(&mut guest, handle, &mut tls);
+    let (head, body) = upload();
+    tls.writer().write_all(&[head, body].concat()).unwrap();
+    send_raw(&mut guest, handle, &flight(&mut tls));
+    reset(&mut guest, handle);
+    drop(gate);
+    until_noted(&mut guest, &seen, 1);
+    assert_eq!(*seen.noted.lock().unwrap(), [read_whole()]);
+    // `reset` took a turn too.
+    assert_eq!(guest.end(), 2);
+}
+
+#[test]
+fn a_reset_guest_s_connection_ends_though_the_destination_replies_first() {
+    if !inside("a_reset_guest_s_connection_ends_though_the_destination_replies_first") {
+        return;
+    }
+    shrink_streams();
+    let (gate, gated) = mpsc::channel::<()>();
+    let gated = Mutex::new(gated);
+    // Its reply is more than the streams and the proxy hold.
+    let (port, seen) = serving(move |mut stream, noted| {
+        let _ = gated.lock().unwrap().recv();
+        let replied = stream.write_all(&[0; 2 * UPLOAD]).is_ok();
+        noted.lock().unwrap().push(format!("replied: {replied}"));
+        let _ = stream.read_to_end(&mut Vec::new());
+        noted.lock().unwrap().push("ended".to_owned());
+    });
+    let rules = format!("NETWORK -\nNETWORK +http://{NAME}:{port}/allowed\n");
+    let mut guest = Guest::new(&rules, Vec::new(), port);
+    let handle = guest.connect();
+    let (head, body) = upload();
+    send_raw(&mut guest, handle, &[head, body].concat());
+    reset(&mut guest, handle);
+    drop(gate);
+    until_noted(&mut guest, &seen, 2);
+    assert_eq!(*seen.noted.lock().unwrap(), ["replied: true", "ended"]);
+    assert_eq!(guest.end(), 2);
+}
+
+#[test]
+fn a_connection_whose_guest_sends_bytes_after_it_ends_tls_still_ends() {
+    let (root, config) = server();
+    let (port, _) = destination(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
+    for (resets, turns) in [(false, 1), (true, 2)] {
+        let mut guest = Guest::new(&rules, vec![root.clone()], port);
+        let handle = guest.connect();
+        let mut tls = Guest::http1(&guest.authority.clone());
+        let answer = guest.exchange(handle, Some(&mut tls), &get("/allowed/a"));
+        assert!(answer.is_ok(), "{answer:?}");
+        tls.send_close_notify();
+        // The proxy reads the end of TLS alone, so the rest stays unread.
+        send_raw(&mut guest, handle, &flight(&mut tls));
+        send_raw(&mut guest, handle, &after_close());
+        match resets {
+            true => reset(&mut guest, handle),
+            false => close_last(&mut guest, handle),
+        }
+        assert_eq!(guest.end(), turns, "resets: {resets}");
+    }
 }
 
 // spec(NETWORK): A file that can't be read, or isn't a regular file, adds none.

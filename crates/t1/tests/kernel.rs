@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 
 #[test]
@@ -19,9 +18,7 @@ fn two_fetches_in_one_process_both_return_the_pinned_kernel() {
 
     let digest = ap::fetch::kernel().sha256;
     for path in paths {
-        let output = Command::new("sha256sum").arg(&path).output().unwrap();
-        assert!(output.status.success());
-        assert!(output.stdout.starts_with(digest.as_bytes()));
+        assert_eq!(t1::sha256(&path), digest);
     }
     fs::remove_dir_all(&directory).unwrap();
 }

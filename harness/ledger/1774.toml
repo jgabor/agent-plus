@@ -1,0 +1,40 @@
+issue = 1774
+pr = 3439
+commit = "2e374d513605a97ff255f634573de707ff881d88"
+base = "e107bcdef801d6d7b6e0455554b9be923b0ee684"
+batch = { top = "8f4151aa1c0fe450b5bc9273a5419a98793ef968", prs = [3439, 3442] }
+date = "2026-12-25"
+host = "linux-x86_64"
+spec = { proven = 2278, promises = 2351, ran = ["ap", "control", "guest", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 14078960
+boot_ms = 122.86
+desktop_idle_mib = 0.14
+idle_mib = 60.24
+kernel_bytes = 15655304
+noop_build_ms = 1.44
+os_bytes = 183574528
+run_ms = 147.45
+spec_general = 1940
+spec_general_unproven = 73
+spec_promises = 2351
+spec_unproven = 73
+version_ms = 0.32
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 19.6
+lint = 31.6
+tests = 187.1
+journey = 191.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.6, 6 = 0.1, 7 = 0.4, 8 = 15.6, 9 = 0.8, 10 = 5.0, 11 = 1.8, 14 = 17.3, 15 = 3.0, 16 = 6.2, 17 = 14.8, 18 = 2.6, 19 = 7.8, 20 = 6.9, 22 = 30.9, 24 = 0.2, 25 = 2.8, 26 = 6.5, 27 = 27.1, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/floor_guest_host.rs", seconds = 43.5 }, { package = "t1", name = "tests/acp.rs", seconds = 35.2, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 35.1 }, sum = 56.5 }, { package = "ap", name = "tests/apply.rs", seconds = 27.1, tests = 107, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 27.1 }, sum = 166.5 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 26.6, tests = 15, longest = { name = "a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server", seconds = 26.6 }, sum = 266.1 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 23.4, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 23.3 }, sum = 23.3 }, { package = "ap", name = "tests/build.rs", seconds = 20.1, tests = 305, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 14.0 }, sum = 219.5 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 19.3, tests = 3, longest = { name = "ap_boot_boots_a_machine_that_holds_no_agent", seconds = 19.2 }, sum = 56.4 }, { package = "t1", name = "tests/ap_boot.rs", seconds = 18.5, tests = 3, longest = { name = "a_guest_that_powers_off_without_reporting_ready_is_a_failure", seconds = 18.5 }, sum = 45.7 }, { package = "t1", name = "tests/run.rs", seconds = 17.6, tests = 103, longest = { name = "ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm", seconds = 11.0 }, sum = 251.6 }, { package = "t1", name = "tests/compositor.rs", seconds = 17.0, tests = 3, longest = { name = "a_window_that_grows_past_the_screen_keeps_the_side_it_was_limited_on", seconds = 17.0 }, sum = 50.6 }]
+
+[downloads]
+layers = 1
+files = 8

@@ -1285,7 +1285,8 @@ fn setting(root: &Tree, path: &str, key: &str) -> String {
 }
 
 /// `guest/os/build.sh` runs this on the standard layer above minimal. Each
-/// program is where the PATH that `guest/os/standard.sh` names finds it.
+/// program is where the PATH that `guest/os/standard.sh` names finds it, and
+/// the ones whose downloads hold no license have theirs beside Debian's.
 #[test]
 #[ignore = "needs AP_OS_IMAGE and AP_OS_LOWER, which guest/os/build.sh sets"]
 fn the_standard_layer_holds_each_toolchain() {
@@ -1328,6 +1329,24 @@ fn the_standard_layer_holds_each_toolchain() {
     ];
     let missing: Vec<_> = programs.iter().filter(|path| !runs(&root, path)).collect();
     assert!(missing.is_empty(), "these don't run: {missing:?}");
+    for (path, words) in [
+        ("rustup/LICENSE-APACHE", "Apache License"),
+        ("rustup/LICENSE-MIT", "The Rust Project Developers"),
+        ("uv/LICENSE-APACHE", "Apache License"),
+        ("uv/LICENSE-MIT", "Astral Software Inc."),
+    ] {
+        holds_text(&root, &format!("usr/share/doc/{path}"), words);
+    }
+}
+
+/// Fails unless `path` in `root` is a file that anyone can read, and that has
+/// `words` in it.
+fn holds_text(root: &Tree, path: &str, words: &str) {
+    let Some(Tree::File(0o644, data)) = resolve(root, path) else {
+        panic!("{path} is a file with mode 644");
+    };
+    let text = String::from_utf8_lossy(data);
+    assert!(text.contains(words), "{path} says {words:?}");
 }
 
 /// `guest/os/build.sh` runs this on the standard layer, whose files in the
@@ -1419,8 +1438,9 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
 }
 
 /// `guest/os/build.sh` runs this on the compositor's layer, alone. It holds
-/// the compositor, where `ap` tells the init to find it, and nothing else, as
-/// directories that the root owns and anyone can read.
+/// the compositor, where `ap` tells the init to find it, its license and
+/// notices, and nothing else, as directories that the root owns and anyone can
+/// read.
 #[test]
 #[ignore = "needs AP_OS_IMAGE, which guest/os/build.sh sets"]
 fn the_compositor_layer_holds_only_the_compositor() {
@@ -1430,18 +1450,32 @@ fn the_compositor_layer_holds_only_the_compositor() {
         panic!("{program} is a program that runs");
     };
     assert_eq!(&data[..4], b"\x7fELF", "{program} is an ELF file");
-    let mut tree = &root;
-    for name in ["usr", "lib", "ap"] {
-        let Tree::Dir(0o755, entries) = tree else {
-            panic!("{name}'s directory has mode 755, and holds only {name}");
-        };
-        assert_eq!(entries.len(), 1, "{name}'s directory holds only {name}");
-        tree = &entries[name.as_bytes()];
+    let documents = "usr/share/doc/ap-compositor";
+    holds_text(&root, &format!("{documents}/LICENSE"), "Apache License");
+    for words in [
+        "\nsmithay ",
+        "the Rust standard library, and the crates in it\n",
+    ] {
+        holds_text(&root, &format!("{documents}/NOTICES"), words);
     }
-    let Tree::Dir(0o755, entries) = tree else {
-        panic!("usr/lib/ap has mode 755");
-    };
-    assert_eq!(entries.len(), 1, "usr/lib/ap holds only the compositor");
+    for (directory, holds) in [
+        ("", &["usr"][..]),
+        ("usr", &["lib", "share"]),
+        ("usr/lib", &["ap"]),
+        ("usr/lib/ap", &["compositor"]),
+        ("usr/share", &["doc"]),
+        ("usr/share/doc", &["ap-compositor"]),
+        (documents, &["LICENSE", "NOTICES"]),
+    ] {
+        let Some(Tree::Dir(0o755, entries)) = resolve(&root, directory) else {
+            panic!("/{directory} is a directory with mode 755");
+        };
+        let names: Vec<_> = entries
+            .keys()
+            .map(|name| String::from_utf8_lossy(name))
+            .collect();
+        assert_eq!(names, holds, "what /{directory} holds");
+    }
     assert!(owners.values().all(|owner| *owner == (0, 0)), "{owners:?}");
 }
 

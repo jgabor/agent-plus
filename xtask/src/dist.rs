@@ -1,5 +1,6 @@
 //! `cargo xtask dist`: a release's archive for a host, which is the same
-//! bytes each time one commit is built, and the script that installs it.
+//! bytes each time one commit is built, and the script that installs it. It
+//! also writes the notices that go with the compositor, in its OS layer.
 
 use crate::workspace::{self, no_cargo};
 use crate::{Problem, Verdict, base, bench, floors, journey, lock};
@@ -28,7 +29,7 @@ const LICENSES: &str = "harness/licenses";
 /// `ap` has no license text.
 pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
-    let crates = crates_in_ap(&root, LINUX)?;
+    let crates = crates_in(&root, "ap", LINUX)?;
     let version = crates
         .iter()
         .find(|package| package.name == "ap")
@@ -42,15 +43,10 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let tag = tag.map_or_else(|| format!("v{version}"), str::to_string);
     let installer = read(&root.join(INSTALLER))?;
     let license = read(&root.join("LICENSE"))?;
-    let mut notices = Notices::default();
-    let bare = notices.add_crates(&crates, &license)?;
-    if !bare.is_empty() {
-        for Package { name, version, .. } in bare {
-            eprintln!("dist: the crate {name} {version} has no license text");
-        }
+    let Some(mut notices) = Notices::of(&root, &crates, &license)? else {
         return Ok(Verdict::Fail);
-    }
-    notices.add_runtime(&root, &license)?;
+    };
+    notices.add_static(&root, &license)?;
 
     let _hold = lock::testing(&root)?;
     let target = lock::target(&root);
@@ -61,7 +57,11 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
         &format!("ap-{version}-{LINUX}"),
         &ap,
         &license,
-        &notices.text(&crates),
+        &notices.text(
+            "`ap` is built from these crates, the Rust standard library, LLVM's libunwind,\n\
+             and musl. ",
+            &crates,
+        ),
     )?;
     let digest = bench::sha256(&archive)?;
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
@@ -74,6 +74,23 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
         &fill(installer, &values)?,
     )?;
     println!("{digest}  {}", archive.display());
+    Ok(Verdict::Pass)
+}
+
+/// Prints the notices of the compositor that this machine builds, which
+/// `guest/os/compositor.sh` puts in its layer. It links the C library and the
+/// unwinder of the guest's Debian, so they aren't in it. Fails when a crate in
+/// it has no license text.
+pub fn run_notices() -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let crates = crates_in(&root, "compositor", &target)?;
+    let license = read(&root.join("LICENSE"))?;
+    let Some(notices) = Notices::of(&root, &crates, &license)? else {
+        return Ok(Verdict::Fail);
+    };
+    let about = "The compositor is built from these crates, and the Rust standard library.\n";
+    print!("{}", notices.text(about, &crates));
     Ok(Verdict::Pass)
 }
 
@@ -113,12 +130,12 @@ struct Package {
     directory: PathBuf,
 }
 
-/// The crates whose code is in an `ap` that is built for `target`, in name
-/// order. A proc macro, a build script, and what they use run only while
-/// `ap` builds.
-fn crates_in_ap(root: &Path, target: &str) -> Result<Vec<Package>, Problem> {
+/// The crates whose code is in a `program` that is built for `target`, in name
+/// order. A proc macro, a build script, and what they use run only while the
+/// program builds.
+fn crates_in(root: &Path, program: &str, target: &str) -> Result<Vec<Package>, Problem> {
     let output = Command::new("cargo")
-        .args(["tree", "--locked", "--package", "ap", "--target", target])
+        .args(["tree", "--locked", "--package", program, "--target", target])
         .args(["--edges", "normal,no-proc-macro"])
         .args(["--prefix", "none", "--format", "{p}"])
         .current_dir(root)
@@ -158,19 +175,30 @@ fn crates_in_ap(root: &Path, target: &str) -> Result<Vec<Package>, Problem> {
 }
 
 /// The license texts of a crate, each with the path of its file. There are
-/// none unless one covers the whole crate: a license file at its root, or
-/// `ours`, for a crate that ships no file but offers our license. Files
-/// deeper in it cover what it took from elsewhere.
-fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>, Problem> {
+/// none unless one covers the whole crate: a license file at its root, or for
+/// a crate that ships none, the one that [`LICENSES`] has from its repository
+/// for this version, or `ours`, when it offers our license. Files deeper in it
+/// cover what it took from elsewhere.
+fn license_texts(
+    root: &Path,
+    package: &Package,
+    ours: &str,
+) -> Result<Vec<(String, String)>, Problem> {
     let mut files = Vec::new();
     find_notices(&package.directory, "", &mut files)?;
     files.sort();
     let mut texts = Vec::new();
     if !files.iter().any(|file| covers_the_crate(file)) {
-        if !package.license.as_deref().is_some_and(offers_ours) {
+        let kept = root
+            .join(LICENSES)
+            .join(format!("{}-{}.txt", package.name, package.version));
+        if kept.exists() {
+            texts.push(("LICENSE in its repository".to_string(), read(&kept)?));
+        } else if package.license.as_deref().is_some_and(offers_ours) {
+            texts.push((OURS.to_string(), ours.to_string()));
+        } else {
             return Ok(texts);
         }
-        texts.push((OURS.to_string(), ours.to_string()));
     }
     for file in files {
         let text = read(&package.directory.join(&file))?;
@@ -184,10 +212,11 @@ fn license_texts(package: &Package, ours: &str) -> Result<Vec<(String, String)>,
 }
 
 /// The notice inside a Wayland protocol, which a crate generates code from.
+/// Some have an empty one.
 fn protocol_notice(xml: &str) -> Option<String> {
     let (_, rest) = xml.split_once("<copyright>")?;
     let (notice, _) = rest.split_once("</copyright>")?;
-    Some(plain(notice))
+    Some(plain(notice)).filter(|notice| !notice.trim().is_empty())
 }
 
 /// Whether `license`, an SPDX expression or Cargo's older form with `/`, lets
@@ -253,6 +282,26 @@ fn is_notice(path: &str) -> bool {
 struct Notices(Vec<(Vec<String>, String)>);
 
 impl Notices {
+    /// The texts of `crates`, and of the Rust standard library, which every
+    /// program has in it. There are none when a crate has no text, which this
+    /// names.
+    fn of(root: &Path, crates: &[Package], ours: &str) -> Result<Option<Notices>, Problem> {
+        let mut notices = Notices::default();
+        let bare = notices.add_crates(root, crates, ours)?;
+        if !bare.is_empty() {
+            for Package { name, version, .. } in bare {
+                eprintln!("dist: the crate {name} {version} has no license text");
+            }
+            return Ok(None);
+        }
+        let library = read(&sysroot(root)?.join("share/doc/rust/COPYRIGHT-library.html"))?;
+        notices.add(
+            "the Rust standard library, and the crates in it".to_string(),
+            &plain(&library),
+        );
+        Ok(Some(notices))
+    }
+
     fn add(&mut self, covers: String, text: &str) {
         let text = text.replace("\r\n", "\n");
         let text = text.trim_matches('\n');
@@ -265,12 +314,13 @@ impl Notices {
     /// Adds the texts of `crates`, and returns each crate that has none.
     fn add_crates<'a>(
         &mut self,
+        root: &Path,
         crates: &'a [Package],
         ours: &str,
     ) -> Result<Vec<&'a Package>, Problem> {
         let mut bare = Vec::new();
         for package in crates {
-            let texts = license_texts(package, ours)?;
+            let texts = license_texts(root, package, ours)?;
             if texts.is_empty() {
                 bare.push(package);
             }
@@ -284,17 +334,11 @@ impl Notices {
         Ok(bare)
     }
 
-    /// Adds the texts of what the toolchain links into every program.
-    /// LLVM's license is ours, with an exception.
-    fn add_runtime(&mut self, root: &Path, ours: &str) -> Result<(), Problem> {
+    /// Adds the texts of what the toolchain links into a static program, beside
+    /// the standard library. LLVM's license is ours, with an exception.
+    fn add_static(&mut self, root: &Path, ours: &str) -> Result<(), Problem> {
         let toolchain = sysroot(root)?;
-        let documents = toolchain.join("share/doc/rust");
-        let library = read(&documents.join("COPYRIGHT-library.html"))?;
-        self.add(
-            "the Rust standard library, and the crates in it".to_string(),
-            &plain(&library),
-        );
-        let exception = read(&documents.join("licenses/LLVM-exception.txt"))?;
+        let exception = read(&toolchain.join("share/doc/rust/licenses/LLVM-exception.txt"))?;
         self.add(format!("LLVM's libunwind ({OURS})"), ours);
         self.add("LLVM's libunwind (LLVM-exception)".to_string(), &exception);
         let (_, version) = MUSL.split_once('-').expect("MUSL has a version");
@@ -310,11 +354,10 @@ impl Notices {
         Ok(())
     }
 
-    fn text(&self, crates: &[Package]) -> String {
-        let mut out = String::from(
-            "`ap` is built from these crates, the Rust standard library, LLVM's libunwind,\n\
-             and musl. The license texts follow, each after what it covers.\n\n",
-        );
+    /// What a file of notices says. `about` is what a program is built from
+    /// beside `crates`, up to the next word.
+    fn text(&self, about: &str, crates: &[Package]) -> String {
+        let mut out = format!("{about}The license texts follow, each after what it covers.\n\n");
         for package in crates {
             let license = package.license.as_deref().unwrap_or("see its text");
             out += &format!("{} {}: {license}\n", package.name, package.version);
@@ -450,7 +493,8 @@ fn pack(
 #[cfg(test)]
 mod tests {
     use super::{
-        LINUX, Notices, covers_the_crate, crates_in_ap, fill, is_tag_of, offers_ours, plain,
+        LINUX, MUSL, Notices, covers_the_crate, crates_in, fill, is_tag_of, offers_ours, plain,
+        protocol_notice,
     };
     use crate::workspace;
 
@@ -530,12 +574,19 @@ mod tests {
     }
 
     #[test]
+    fn a_protocols_empty_notice_is_none() {
+        let notice = |held| protocol_notice(&format!("<copyright>{held}</copyright>"));
+        assert_eq!(notice("\n  A &amp; B\n").as_deref(), Some("\n  A & B\n"));
+        assert_eq!(notice("\n    \n  "), None);
+    }
+
+    #[test]
     fn a_text_is_given_once_with_everything_it_covers() {
         let mut notices = Notices::default();
         notices.add("a 1".to_string(), "\nOne.\r\nTwo.\r\n");
         notices.add("b 1".to_string(), "Three.");
         notices.add("c 1".to_string(), "One.\nTwo.");
-        let text = notices.text(&[]);
+        let text = notices.text("", &[]);
         assert_eq!(text.matches("One.\nTwo.\n").count(), 1, "{text}");
         assert!(text.contains("=\na 1\nc 1\n-"), "{text}");
         assert!(text.contains("=\nb 1\n-"), "{text}");
@@ -543,9 +594,10 @@ mod tests {
 
     #[test]
     fn the_keymap_the_keysyms_and_the_protocols_in_ap_have_their_notices() {
-        let crates = crates_in_ap(&workspace::root().unwrap(), LINUX).unwrap();
+        let root = workspace::root().unwrap();
+        let crates = crates_in(&root, "ap", LINUX).unwrap();
         let mut notices = Notices::default();
-        let bare = notices.add_crates(&crates, "Ours.").unwrap();
+        let bare = notices.add_crates(&root, &crates, "Ours.").unwrap();
         let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
         assert!(bare.is_empty(), "{bare:?}");
         for (name, file, words) in [
@@ -571,6 +623,20 @@ mod tests {
                     })
             });
             assert!(given, "{name} {file}");
+        }
+    }
+
+    #[test]
+    fn the_compositors_notices_have_each_crate_in_it_and_no_musl() {
+        let root = workspace::root().unwrap();
+        for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+            let crates = crates_in(&root, "compositor", target).unwrap();
+            let notices = Notices::of(&root, &crates, "Ours.").unwrap();
+            let text = notices.expect("each crate has a text").text("", &crates);
+            for words in ["\ncompositor 0.0.0: Apache-2.0\n", "\nsmithay 0.7.0: MIT\n"] {
+                assert!(text.contains(words), "{target} {words:?}");
+            }
+            assert!(!text.contains(MUSL), "{target}");
         }
     }
 

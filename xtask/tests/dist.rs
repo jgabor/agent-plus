@@ -166,6 +166,14 @@ fn each_crate_with_no_license_text_is_named() {
     let output = checkout.dist(&[]);
     assert_refused(&checkout, &output, "the crate silent 0.0.0 has no license");
     assert_refused(&checkout, &output, "the crate noted 3.1.4 has no license");
+
+    // A text that we keep counts for the one version it is of.
+    let kept = checkout.0.join("harness/licenses");
+    fs::write(kept.join("noted-3.1.4.txt"), NOTED).unwrap();
+    fs::write(kept.join("silent-0.0.1.txt"), NOTED).unwrap();
+    let output = checkout.dist(&[]);
+    assert_refused(&checkout, &output, "the crate silent 0.0.0 has no license");
+    assert!(!stderr(&output).contains("noted"), "{}", stderr(&output));
 }
 
 #[test]

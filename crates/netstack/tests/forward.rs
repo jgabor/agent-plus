@@ -495,6 +495,26 @@ fn a_connection_ends_only_once_what_the_guest_sent_is_read() {
 }
 
 #[test]
+fn a_small_write_leaves_before_the_guest_acknowledges_the_last_one() {
+    let mut net = Net::new();
+    net.connect();
+    net.until("held the SYN", |net| !net.held.is_empty());
+    let flow = net.held[0];
+    net.stack.release(flow, true, Instant::now());
+    net.until("accepted", |net| net.pending.is_some());
+    let id = net.pending.unwrap();
+    // The guest takes no frame from here on, so it acknowledges nothing.
+    let now = Instant::now();
+    for part in [b"first ten.", b"second ten"] {
+        assert_eq!(net.stack.send(id, part), part.len());
+        net.stack.poll(now);
+        let sent = std::iter::from_fn(|| net.stack.transmit());
+        let segments = sent.filter(|frame| frame.ends_with(part)).count();
+        assert_eq!(segments, 1, "{}", part.escape_ascii());
+    }
+}
+
+#[test]
 fn a_destination_that_refuses_gets_the_guest_a_reset() {
     let mut net = Net::new();
     let handle = net.connect();

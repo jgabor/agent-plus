@@ -126,10 +126,13 @@ const RECVFROM: u32 = 45;
 const SENDMSG: u32 = 46;
 const RECVMSG: u32 = 47;
 const SHUTDOWN: u32 = 48;
+const SETSOCKOPT: u32 = 54;
 const GETSOCKOPT: u32 = 55;
 const PPOLL: u32 = 271;
 const AF_INET: u32 = 2;
 const AF_INET6: u32 = 10;
+const IPPROTO_TCP: u32 = 6;
+const TCP_NODELAY: u32 = 1;
 const CLONE3: u32 = 435;
 const GETRANDOM: u32 = 318;
 const RESTART_SYSCALL: u32 = 219;
@@ -203,6 +206,9 @@ enum Rule {
     /// What the rule inside does, unless the argument at this index has a
     /// bit of this mask, which kills.
     UnlessSet(u32, u32, Box<Rule>),
+    /// What the rule inside does, when the argument at this index is this
+    /// value. Any other value kills.
+    When(u32, u32, Box<Rule>),
 }
 
 /// The calls that the VMM, its watchdog, and the output relay make while a
@@ -401,18 +407,21 @@ fn network_rules(link: RawFd) -> Vec<Rule> {
 }
 
 /// The calls of [`network_rules`], and those that connect out: it makes
-/// internet sockets, and connects, reads, writes, and shuts them. It also
-/// draws on the random source, to sign a certificate for a name it decrypts,
-/// and for the TLS it speaks. It still can't start a process, or open a
-/// file, and the only sockets it can make are IPv4 and IPv6 ones.
+/// internet sockets, and connects, reads, writes, and shuts them. The one
+/// option it sets on them is `TCP_NODELAY`. It also draws on the random
+/// source, to sign a certificate for a name it decrypts, and for the TLS it
+/// speaks. It still can't start a process, or open a file, and the only
+/// sockets it can make are IPv4 and IPv6 ones.
 fn network_connecting_rules(link: RawFd) -> Vec<Rule> {
-    use Rule::{Allow, AllowIf};
+    use Rule::{Allow, AllowIf, When};
+    let no_delay = AllowIf(SETSOCKOPT, 2, vec![TCP_NODELAY]);
     let mut rules = vec![
         AllowIf(SOCKET, 0, vec![AF_INET, AF_INET6]),
         Allow(CONNECT),
         Allow(SENDTO),
         Allow(RECVFROM),
         Allow(GETSOCKOPT),
+        When(1, IPPROTO_TCP, Box::new(no_delay)),
         Allow(SHUTDOWN),
         Allow(GETRANDOM),
     ];
@@ -545,6 +554,12 @@ fn compiled(rule: &Rule) -> (u32, Vec<Instruction>) {
         Rule::UnlessSet(index, mask, rule) => {
             let (number, inside) = compiled(rule);
             let mut body = vec![load(*index), op(JUMP_SET, 0, 1, *mask), kill];
+            body.extend(inside);
+            (number, body)
+        }
+        Rule::When(index, value, rule) => {
+            let (number, inside) = compiled(rule);
+            let mut body = vec![load(*index), op(JUMP_EQUAL, 1, 0, *value), kill];
             body.extend(inside);
             (number, body)
         }
@@ -1289,6 +1304,28 @@ mod tests {
         for number in [CONNECT, SENDTO, RECVFROM, GETSOCKOPT, SHUTDOWN, POLL] {
             assert_eq!(connecting_call(number, [4, 0, 0, 0, 0, 0]), RET_ALLOW);
         }
+    }
+
+    #[test]
+    fn a_connecting_network_process_sets_no_socket_option_but_tcp_nodelay() {
+        const SOL_IP: u32 = 0;
+        const SOL_SOCKET: u32 = 1;
+        const TCP_REPAIR: u32 = 19;
+        const TCP_ULP: u32 = 31;
+        let set = |level, option| connecting_call(SETSOCKOPT, [4, level, option, 0, 4, 0]);
+        assert_eq!(set(IPPROTO_TCP, TCP_NODELAY), RET_ALLOW);
+        for (level, option) in [
+            (SOL_IP, TCP_NODELAY),
+            (SOL_SOCKET, TCP_NODELAY),
+            (IPPROTO_TCP, TCP_REPAIR),
+            (IPPROTO_TCP, TCP_ULP),
+        ] {
+            assert_eq!(set(level, option), RET_KILL_PROCESS, "{level} {option}");
+        }
+        assert_eq!(
+            network_call(SETSOCKOPT, [4, IPPROTO_TCP, TCP_NODELAY, 0, 4, 0]),
+            RET_KILL_PROCESS
+        );
     }
 
     #[test]

@@ -1105,6 +1105,15 @@ fn open(to: SocketAddr, kind: libc::c_int) -> io::Result<OwnedFd> {
     }
     // SAFETY: `fd` is new, and nothing else owns it.
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let socket = if kind == libc::SOCK_STREAM {
+        // Nagle's algorithm would hold a small write until the destination
+        // acknowledges the last one, and the guest can't turn it off here.
+        let stream = TcpStream::from(socket);
+        stream.set_nodelay(true)?;
+        stream.into()
+    } else {
+        socket
+    };
     // SAFETY: `address` holds `length` bytes of a socket address.
     let connected = unsafe { libc::connect(fd, (&raw const address).cast(), length) };
     if connected != 0 {
@@ -1286,6 +1295,15 @@ mod tests {
         // name check alone.
         let closed = "NETWORK -\nNETWORK +github.com\n";
         assert!(read(closed, "github.com") == (Check::Name, true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tcp_connection_to_a_destination_never_holds_back_a_small_write() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let to = listener.local_addr().unwrap();
+        let upstream = TcpStream::from(open(to, libc::SOCK_STREAM).unwrap());
+        assert!(upstream.nodelay().unwrap());
     }
 
     /// What the network process reads of the `NETWORK` rules of `rules`,

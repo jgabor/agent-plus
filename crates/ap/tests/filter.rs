@@ -272,6 +272,8 @@ fn queries_for_the_terminals_own_state_pass() {
     assert_passes(b"\x1b]11;?\x07");
     assert_passes(b"\x1b]10;?\x1b\\");
     assert_passes(b"\x1b]4;1;?\x07");
+    assert_passes(b"\x1b]50;?\x07");
+    assert_passes(b"\x1b]50;?\x1b\\");
     assert_passes(b"\x1b]701;?\x07");
     assert_passes(b"\x1b]701;?\x1b\\");
     assert_passes(b"\xc2\x9d701;?\x07");
@@ -315,7 +317,7 @@ fn a_string_already_ended_is_not_closed_again() {
 fn a_clipboard_code_padded_with_zeros_is_removed() {
     // Some terminals read a fixed number of digits, and take the rest as data.
     assert_filters(b"a\x1b]000520c;?\x07b", b"ab");
-    assert_filters(b"a\x1b]050;monospace\x07b", b"ab");
+    assert_filters(b"a\x1b]050;?\x07b", b"ab");
 }
 
 #[test]
@@ -422,8 +424,6 @@ fn iterm2s_clipboard_sequences_are_removed() {
     assert_filters(b"a\x1b]1337;CopyToClipboard=\x07b", b"ab");
     assert_filters(b"a\x1b]1337;EndCopy\x07b", b"ab");
     assert_filters(b"a\x1b]1337;EndCopy\x1b\\b", b"ab");
-    // iTerm2 reads OSC 50 as an alias for OSC 1337.
-    assert_filters(b"a\x1b]50;Copy=:aGk=\x07b", b"ab");
 }
 
 #[test]
@@ -435,7 +435,6 @@ fn a_control_inside_iterm2s_key_does_not_hide_it() {
 #[test]
 fn other_iterm2_sequences_pass() {
     assert_passes(b"\x1b]1337;SetMark\x07");
-    assert_passes(b"\x1b]50;monospace\x07");
     assert_passes(b"\x1b]1337;CurrentDir=/tmp\x1b\\");
     assert_passes(b"\x1b]1337;File=name=Copy=;inline=1:aGk=\x07");
     assert_passes(b"\x1b]1337;copy=:aGk=\x07");
@@ -622,6 +621,29 @@ fn a_locale_that_could_leave_utf8_is_removed() {
     ] {
         assert_filters(&[switch, HIDDEN].concat(), &[rest, HIDDEN].concat());
     }
+}
+
+// spec(Run): Any OSC 50 is removed too, except the query `50;?` that BEL or `ESC \` ends, because the font it sets on xterm could make the question about a URL unreadable.
+#[test]
+fn a_font_that_could_hide_a_question_is_removed() {
+    // The first entry of xterm's font menu is one pixel wide.
+    assert_filters(b"a\x1b]50;#1\x07b", b"ab");
+    assert_filters(b"a\x1b]50;#+1\x1b\\b", b"ab");
+    // A font of arrows and other pointers, with no letters.
+    assert_filters(b"a\x1b]50;cursor\x07b", b"ab");
+    assert_filters(b"a\x9d50;cursor\x9cb", b"ab");
+    assert_filters(b"a\xc2\x9d50;cursor\xc2\x9cb", b"ab");
+    assert_filters(b"a\x1b]50\x07b", b"ab");
+    assert_filters(b"a\x1b]50;\x07b", b"ab");
+    assert_filters(b"a\x1b]50;?1\x07b", b"ab");
+    assert_filters(b"a\x1b]50;;?\x07b", b"ab");
+    assert_filters(b"a\x1b]50\n;?\x07b", b"ab");
+    assert_filters(b"a\x1b]50;?\x9cb", b"a\x9cb");
+    assert_filters(b"a\x1b]5\n0;cursor\x07b", b"ab");
+    // iTerm2 reads OSC 50 as an alias for OSC 1337.
+    assert_filters(b"a\x1b]50;Copy=:aGk=\x07b", b"ab");
+    assert_passes(b"\x1b]5;cursor\x07");
+    assert_passes(b"\x1b]501;cursor\x07");
 }
 
 #[test]

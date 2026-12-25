@@ -700,7 +700,9 @@ directory) and writes an image into the local store.
   inside it, because some of these sequences switch your terminal to an encoding
   in which part of a character starts a sequence. Any OSC 701 is removed too,
   except the query `701;?` that BEL or `ESC \` ends, because the locale it sets
-  can switch your terminal to such an encoding.
+  can switch your terminal to such an encoding. Any OSC 50 is removed too,
+  except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
+  xterm could make the question about a URL unreadable.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

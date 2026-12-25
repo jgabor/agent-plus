@@ -2893,21 +2893,9 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
 // spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
 #[test]
 fn an_import_removes_what_a_killed_apply_left() {
-    use std::os::unix::process::ExitStatusExt;
     let scratch = Scratch::new("interrupted-then-repository");
     let share = &scratch.share;
-    fs::write(share.join("big"), "yours\n").unwrap();
-    let (run, pending) = scratch.run("notes", 1);
-    change(share, &pending, "big", 0o644, &vec![b'x'; 1 << 20]);
-    let mut command = scratch.command(&["apply", &run]);
-    limit_file_size(&mut command, libc::SIG_DFL);
-    let killed = command.output().unwrap();
-    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
-    let names = scratch.names("");
-    assert!(
-        names.iter().any(|name| name.starts_with(".ap-")),
-        "{names:?}"
-    );
+    let (run, pending) = killed_apply(&scratch);
     repo::run(share, &["init", "-q"]);
 
     let output = scratch.ap_with_git(&["apply", &run]);
@@ -3116,6 +3104,27 @@ fn throwing_away(run: &str) -> [Vec<&str>; 3] {
     ]
 }
 
+/// Kills an `ap apply` while it writes the agent's `big` in place of yours,
+/// which leaves a copy beside it. Returns the run, and the share's pending
+/// directory.
+fn killed_apply(scratch: &Scratch) -> (String, PathBuf) {
+    use std::os::unix::process::ExitStatusExt;
+    fs::write(scratch.share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    change(&scratch.share, &pending, "big", 0o644, &large);
+    let mut apply = scratch.command(&["apply", &run]);
+    limit_file_size(&mut apply, libc::SIG_DFL);
+    let killed = apply.output().unwrap();
+    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
+    let names = scratch.names("");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
+    (run, pending)
+}
+
 /// Leaves what an `ap apply` killed while it wrote `partial/file` does: an
 /// empty copy beside it, which the share's journal names after a record
 /// that a crash garbled.
@@ -3133,23 +3142,10 @@ fn partial_copy(share: &Path, pending: &Path) {
 // spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.
 #[test]
 fn throwing_the_changes_away_removes_what_a_killed_apply_left() {
-    use std::os::unix::process::ExitStatusExt;
     for at in 0..3 {
         let scratch = Scratch::new(&format!("interrupted-thrown-away-{at}"));
         scratch.agent("notes");
-        let share = &scratch.share;
-        fs::write(share.join("big"), "yours\n").unwrap();
-        let (run, pending) = scratch.run("notes", 1);
-        change(share, &pending, "big", 0o644, &vec![b'x'; 1 << 20]);
-        let mut apply = scratch.command(&["apply", &run]);
-        limit_file_size(&mut apply, libc::SIG_DFL);
-        let killed = apply.output().unwrap();
-        assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
-        let names = scratch.names("");
-        assert!(
-            names.iter().any(|name| name.starts_with(".ap-")),
-            "{names:?}"
-        );
+        let (run, pending) = killed_apply(&scratch);
         let args = &throwing_away(&run)[at];
 
         let output = scratch.ap(args);
@@ -3806,10 +3802,7 @@ fn a_second_branch_that_can_t_be_written_takes_back_the_first() {
         })
         .collect();
 
-    let output = (scratch.command(&["apply", &run]))
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .output()
-        .unwrap();
+    let output = scratch.ap_with_git(&["apply", &run]);
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let expected = format!(
@@ -4062,10 +4055,7 @@ fn a_branch_that_can_t_be_taken_back_is_named() {
     fs::write(&hook, script).unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let output = (scratch.command(&["apply", &run]))
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .output()
-        .unwrap();
+    let output = scratch.ap_with_git(&["apply", &run]);
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let error = stderr(&output);
@@ -4083,10 +4073,7 @@ fn a_branch_that_can_t_be_taken_back_is_named() {
     let stays = repo::run(&scratch.share, &["rev-parse", &branch]);
     repo::run(&other, &["branch", "-D", "ap"]);
 
-    let output = (scratch.command(&["apply", &run]))
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .output()
-        .unwrap();
+    let output = scratch.ap_with_git(&["apply", &run]);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(repo::run(&scratch.share, &["rev-parse", &branch]), stays);

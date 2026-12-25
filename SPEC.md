@@ -313,7 +313,9 @@ cache directory contains a `:`. With them, a credential helper finds git's
 own programs on its `PATH`, and not where `git --exec-path` says. With them,
 `ssh` signs in only with your ssh-agent, and reads none of your ssh
 configuration. Without your credentials, `git` finds no Kerberos ticket, so a
-fetch through a proxy that asks for one fails.
+fetch through a proxy that asks for one fails. On macOS, without them it also
+finds no NTLM login that your Mac has stored. A fetch without them fails when
+`ap` runs in a macOS sandbox that lets it reach those logins.
 
 ## Grants
 

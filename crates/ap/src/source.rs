@@ -9,12 +9,12 @@
 //! SHA-256 of the URL, so that only a source you approved them for finds
 //! what they fetched. Each runs with the [`Credentials`] it is given. With them
 //! off, `git` has no configuration but its defaults, no credential helper, no
-//! `.netrc` or file that `NETRC` names, no Kerberos ticket, no ssh key or
-//! agent, and no prompt, and a remote that asks for credentials fails it with
-//! an error that [`needs_credentials`] tells apart. With yours, it also has
-//! your home and your system and global configuration, so their credential
-//! helpers find what they keep, and your ssh-agent, and it follows no
-//! redirect, and downloads no pack from a URI that the remote names. Either
+//! `.netrc` or file that `NETRC` names, no Kerberos ticket, no NTLM login
+//! that a Mac has stored, no ssh key or agent, and no prompt, and a remote
+//! that asks for credentials fails it with an error that
+//! [`needs_credentials`] tells apart. With yours, it also has your home and
+//! your system and global configuration, so their credential helpers find
+//! what they keep, and your ssh-agent, and it follows no redirect, and downloads no pack from a URI that the remote names. Either
 //! way `git` may use only the `https` and `ssh` transports, asks no other
 //! remote for an object, checks every object it receives, checks nothing
 //! out, runs no hook, and holds no object larger than [`MAX_OBJECT`] in
@@ -344,6 +344,53 @@ fn fetched(
     cache.join("git").join(name)
 }
 
+/// The service that keeps your stored logins on macOS: NTLM ones, such as
+/// that of a file server, and Kerberos tickets.
+#[cfg(target_os = "macos")]
+const STORED_LOGINS: &std::ffi::CStr = c"com.apple.GSSCred";
+
+/// A sandbox that keeps a process from [`STORED_LOGINS`], and from nothing
+/// else.
+#[cfg(target_os = "macos")]
+const NO_STORED_LOGINS: &str =
+    "(version 1)(allow default)(deny mach-lookup (global-name \"com.apple.GSSCred\"))";
+
+/// The program that [`Work::git`] starts. On macOS, a remote that asks for
+/// `Negotiate` gets any NTLM login that is stored there, whoever it is for,
+/// when a URL names a user, and a redirect can lead to one. No setting of
+/// `git` turns that off, and Apple's library reads none from the
+/// environment. So `git` without your credentials runs in a sandbox, unless
+/// `ap` is already in one that does the same, because macOS starts none
+/// inside another.
+fn program(credentials: Credentials) -> Command {
+    #[cfg(target_os = "macos")]
+    if credentials == Credentials::Off && !is_kept_from(std::process::id(), STORED_LOGINS) {
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", NO_STORED_LOGINS, "git"]);
+        return command;
+    }
+    let _ = credentials;
+    Command::new("git")
+}
+
+/// Whether the sandbox of the process `pid`, if it has one, keeps it from
+/// looking up `service`.
+#[cfg(target_os = "macos")]
+fn is_kept_from(pid: u32, service: &std::ffi::CStr) -> bool {
+    use std::ffi::{c_char, c_int};
+
+    // From libSystem, which the SDK gives no header for this. WebKit and
+    // Chromium declare it the same way.
+    unsafe extern "C" {
+        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
+    }
+    const GLOBAL_NAME: c_int = 2;
+    let operation = c"mach-lookup".as_ptr();
+    // SAFETY: both strings end in a NUL and outlive the call, and this
+    // filter takes one string.
+    unsafe { sandbox_check(pid as _, operation, GLOBAL_NAME, service.as_ptr()) == 1 }
+}
+
 /// A directory of its own in the download cache, which holds what `git`
 /// works in and an empty home for it, and which goes when this does.
 struct Work {
@@ -378,7 +425,7 @@ impl Work {
     /// what it says, and holds no more than an object of [`MAX_OBJECT`], its
     /// base, and its delta at once, beside a cache of 96 MiB.
     fn git(&self, credentials: Credentials) -> Command {
-        let mut command = Command::new("git");
+        let mut command = program(credentials);
         crate::unblock_signals(&mut command);
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_bytes();
@@ -2157,6 +2204,84 @@ mod tests {
             ]
         );
         assert_eq!(yours, [None, None, None, None, None]);
+    }
+
+    /// Whether macOS stops `git`, as [`Work::git`] gives it, from asking
+    /// `GSSCred` for your stored logins, or why that `git` didn't start.
+    #[cfg(target_os = "macos")]
+    fn is_kept_from_stored_logins(name: &str, credentials: Credentials) -> Result<bool, String> {
+        use std::io::{BufRead, BufReader, Write};
+
+        let repository = bare(name);
+        let cache = repository.with_extension("cache");
+        let work = Work::new(&cache).unwrap();
+        let mut command = work.git(credentials);
+        command
+            .arg("--git-dir")
+            .arg(&repository)
+            .args(["cat-file", "--batch-check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut git = command.spawn().unwrap();
+        // Once it answers, it is `git`, and in whatever sandbox it has. One
+        // that didn't start may be gone before it reads this.
+        let mut asks = git.stdin.take().unwrap();
+        let _ = asks.write_all(b"none\n");
+        let mut answer = String::new();
+        BufReader::new(git.stdout.take().unwrap())
+            .read_line(&mut answer)
+            .unwrap();
+        let kept = is_kept_from(git.id(), STORED_LOGINS);
+        drop(asks);
+        let output = git.wait_with_output().unwrap();
+        drop(work);
+        fs::remove_dir_all(&repository).unwrap();
+        fs::remove_dir_all(&cache).unwrap();
+        match answer.as_str() {
+            "none missing\n" => Ok(kept),
+            _ => Err(String::from_utf8(output.stderr).unwrap()),
+        }
+    }
+
+    // spec(Sources): On macOS, without them it also finds no NTLM login that your Mac has stored.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn git_finds_your_stored_logins_only_with_your_credentials() {
+        let off = is_kept_from_stored_logins("logins-off", Credentials::Off);
+        assert_eq!(off, Ok(true));
+        let yours = is_kept_from_stored_logins("logins-yours", Credentials::Yours);
+        assert_eq!(yours, Ok(false));
+    }
+
+    /// macOS starts no sandbox inside another. So in one that already keeps
+    /// `ap` from your stored logins, `git` needs none, and in any other it
+    /// doesn't start.
+    // spec(Sources): A fetch without them fails when `ap` runs in a macOS sandbox that lets it reach those logins.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn git_in_a_sandbox_finds_no_stored_logins_or_does_not_start() {
+        const INSIDE: &str = "AP_SOURCE_INSIDE";
+        if std::env::var_os(INSIDE).is_some() {
+            let kept = is_kept_from_stored_logins("logins-inside", Credentials::Off);
+            return assert_eq!(kept, Ok(true));
+        }
+        let inside = |profile: &str| {
+            let output = Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("source::tests::git_in_a_sandbox_finds_no_stored_logins_or_does_not_start")
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            let said = [output.stdout, output.stderr].concat();
+            (output.status.success(), String::from_utf8(said).unwrap())
+        };
+        let (kept, said) = inside(NO_STORED_LOGINS);
+        assert!(kept && said.contains("1 passed"), "{said}");
+        let (kept, said) = inside("(version 1)(allow default)");
+        assert!(!kept && said.contains("sandbox_apply"), "{said}");
     }
 
     #[test]

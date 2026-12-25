@@ -1433,7 +1433,9 @@ fn lint_thousands_of_skills(name: &str, description: impl Fn(usize) -> String) -
     let mut command = scratch.command(&scratch.agent(), &["lint"]);
     common::repo::limit_cpu(&mut command, 20);
     common::repo::limit_memory(&mut command, 512 << 20);
-    printed(&command.output().unwrap(), 0)
+    let found = printed(&command.output().unwrap(), 0);
+    fs::remove_dir_all(&scratch.root).unwrap();
+    found
 }
 
 /// What [`lint_thousands_of_skills`] finds about the skills past the first

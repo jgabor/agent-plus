@@ -598,7 +598,9 @@ fn an_unfinished_http2_frame_takes_little_memory() {
         });
         (kind, fed, held, check)
     });
-    let held = unfinished.each_ref().map(|(kind, _, held, _)| (*kind, *held));
+    let held = unfinished
+        .each_ref()
+        .map(|(kind, _, held, _)| (*kind, *held));
     assert!(held.iter().all(|(_, held)| *held < LIMIT), "{held:?}");
     let [data, headers, unknown] = unfinished;
     // No header block may be that long.

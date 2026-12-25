@@ -452,7 +452,8 @@ impl Decrypted {
     /// Whether it reads more from the guest: only once what came before has
     /// gone on, and, once the rules allowed a request, only once the
     /// destination's handshake is done. Until then, the check holds at most
-    /// a head, so a denied request or a close is seen however long the
+    /// a head, or part of an HTTP/2 header block or of a frame no longer than
+    /// one, so a denied request or a close is seen however long the
     /// destination takes.
     fn takes_from_guest(&self) -> bool {
         let waiting = match &self.stage {

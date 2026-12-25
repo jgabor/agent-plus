@@ -637,8 +637,12 @@ impl Http2 {
                 if end_stream {
                     self.ended(stream)?;
                 }
-                self.data(stream, &data, padding, end_stream, out);
-                return Ok(());
+                Frame::Data {
+                    stream,
+                    data,
+                    padding,
+                    end_stream,
+                }
             }
             Some(Event::Reset { stream, code }) => {
                 self.lengths.remove(&stream);
@@ -681,38 +685,6 @@ impl Http2 {
             Some(left) if left > 0 => Err(Refused),
             _ => Ok(()),
         }
-    }
-
-    /// Adds `data` to `out` in frames that any server takes, the last with
-    /// `padding`, so the server's windows count what the guest's do.
-    fn data(
-        &mut self,
-        stream: u32,
-        data: &[u8],
-        padding: Option<u8>,
-        end_stream: bool,
-        out: &mut Vec<u8>,
-    ) {
-        let padded = padding.map_or(0, |padding| usize::from(padding) + 1);
-        let mut rest = data;
-        while rest.len() + padded > h2::MAX_FRAME_SIZE {
-            let (part, after) = rest.split_at(rest.len().min(h2::MAX_FRAME_SIZE));
-            let part = Frame::Data {
-                stream,
-                data: part.to_vec(),
-                padding: None,
-                end_stream: false,
-            };
-            self.writer.write(&part, out);
-            rest = after;
-        }
-        let last = Frame::Data {
-            stream,
-            data: rest.to_vec(),
-            padding,
-            end_stream,
-        };
-        self.writer.write(&last, out);
     }
 }
 

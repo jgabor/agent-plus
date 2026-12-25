@@ -300,10 +300,11 @@ fn a_frame_too_long_to_keep_is_an_error_from_its_header_10_5() {
         reader.push(&head(kind, stream, length));
         reader.frame()
     };
-    // A block of 100 bytes, with a priority and the most padding.
-    for kind in [HEADERS, CONTINUATION] {
-        assert_eq!(read(kind, 1, 361), Ok(None));
-        assert_eq!(read(kind, 1, 362), Err(Error::ListSize));
+    // A block of 100 bytes, with a priority and the most padding. The
+    // CONTINUATION comes after a byte of its block.
+    for (kind, most) in [(HEADERS, 361), (CONTINUATION, 360)] {
+        assert_eq!(read(kind, 1, most), Ok(None));
+        assert_eq!(read(kind, 1, most + 1), Err(Error::ListSize));
     }
     assert_eq!(read(SETTINGS, 0, 16384), Ok(None));
     assert_eq!(read(SETTINGS, 0, 16385), Err(Error::FrameSize));

@@ -1160,7 +1160,7 @@ mod tests {
         }
         assert_eq!(share_call(FCNTL, [4, F_GETFD, 0, 0, 0, 0]), RET_ALLOW);
         // Reading, writing, or `O_PATH`, which Landlock holds to the roots
-        // or which changes nothing, with any other flag.
+        // or which changes nothing, with any other flag but `O_TRUNC`.
         let o_path = 0o1000_0000;
         for flags in [0, 1, 2, o_path, o_path | 1, 0o2_0000_0000 | 0o404_0000 | 2] {
             let args = [4, 0, flags, 0, 0, 0];

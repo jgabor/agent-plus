@@ -77,7 +77,7 @@ pub struct Fake {
     pub(crate) started: Watched<Vec<(Start, FakeRun)>>,
     /// Whether the server has asked for a run of [`SLOW`], and whether the
     /// test has let it start.
-    slow: Watched<(bool, bool)>,
+    pub(crate) slow: Watched<(bool, bool)>,
     pub(crate) warnings: Mutex<Vec<String>>,
 }
 

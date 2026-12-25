@@ -35,8 +35,9 @@ impl fmt::Debug for Swap<'_> {
 /// grow past [`LONGEST`] is added unchanged too.
 ///
 /// Returns whether `head` carries a header that `headers` names, and each one
-/// held only a placeholder that it replaced, alone or after `Bearer`. A key's
-/// host requires both, by NETWORK in SPEC.md.
+/// held only a placeholder that it replaced, alone or after `Bearer`, with no
+/// `X-Goog-Api-Key` that `headers` doesn't name. A key's host requires all of
+/// that, by NETWORK in SPEC.md.
 pub fn inject(
     head: &[u8],
     name: &str,
@@ -66,9 +67,14 @@ pub fn inject(
 /// placeholders would otherwise grow without bound.
 pub const LONGEST: usize = 1024 * 1024;
 
+/// The header of a key in Google's format, which `opencode.ai` reads a key
+/// from even beside one in `X-Api-Key`.
+const GOOGLE: &str = "X-Goog-Api-Key";
+
 /// Rewrites `head` into `out`, and returns whether the head has a header on
-/// the list, and each one held only a placeholder that it replaced. `Basic`
-/// credentials never do, because they can hold a second key.
+/// the list, each one held only a placeholder that it replaced, and none is
+/// [`GOOGLE`] off the list. `Basic` credentials never hold only that, because
+/// they can hold a second key.
 fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> bool {
     let mut lines = head.split_inclusive(|&byte| byte == b'\n');
     // The request line.
@@ -76,11 +82,10 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
     let (mut any, mut each) = (false, true);
     for line in lines {
         let colon = line.iter().position(|&byte| byte == b':');
-        let named = colon.filter(|&colon| {
-            let field = &line[..colon];
-            (headers.iter()).any(|header| header.as_bytes().eq_ignore_ascii_case(field))
-        });
-        let Some(colon) = named else {
+        let field = &line[..colon.unwrap_or_default()];
+        let is = |header: &&str| header.as_bytes().eq_ignore_ascii_case(field);
+        let Some(colon) = colon.filter(|_| headers.iter().any(is)) else {
+            each &= !is(&GOOGLE);
             out.extend_from_slice(line);
             continue;
         };

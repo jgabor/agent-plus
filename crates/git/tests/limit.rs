@@ -43,6 +43,14 @@ fn assert_corrupt(result: Result<Option<Object>, Error>) {
     assert!(matches!(read, Err(Error::Corrupt(_))), "{read:?}");
 }
 
+/// That `result` is refused as corrupt, with an error that ends in `why`.
+fn assert_corrupt_as(result: Result<Option<Object>, Error>, why: &str) {
+    match result {
+        Err(Error::Corrupt(error)) => assert!(error.ends_with(why), "{error}"),
+        other => panic!("{:?}", other.map(|object| object.is_some())),
+    }
+}
+
 fn assert_refused(result: Result<Option<Object>, Error>, held: usize) {
     assert_corrupt(result);
     assert!(held < LIMIT, "held {held} bytes");
@@ -555,10 +563,7 @@ fn a_sparse_pack_index_is_refused_before_it_is_read() {
     sparse(&index, &planted);
     let (result, held) = peak(|| Repository::at(&git).with_limit(LIMIT).object(&id(1)));
     assert!(held < LIMIT, "held {held} bytes");
-    match result {
-        Err(Error::Corrupt(why)) => assert!(why.ends_with("is larger than the limit"), "{why}"),
-        other => panic!("{:?}", other.map(|object| object.is_some())),
-    }
+    assert_corrupt_as(result, "is larger than the limit");
 }
 
 /// From #1912: an index takes 28 bytes for each object, and git reads only the
@@ -663,7 +668,7 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
     assert_eq!(read.unwrap().unwrap().data, b"four");
     // A byte less, and the reader holds less than the limit.
     let (result, held) = peak(|| Repository::at(&git).with_limit(all - 1).object(&id(1)));
-    assert_corrupt(result);
+    assert_corrupt_as(result, "are larger than the limit in all");
     assert!(held < all - 1, "held {held} bytes");
     // Sparse, each is half the limit long, and none is read.
     for index in &indexes {
@@ -671,7 +676,7 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
         file.set_len(LIMIT as u64 / 2).unwrap();
     }
     let (result, held) = peak(|| Repository::at(&git).with_limit(LIMIT).object(&id(1)));
-    assert_corrupt(result);
+    assert_corrupt_as(result, "are larger than the limit in all");
     assert!(held < LIMIT / 2, "held {held} bytes");
 }
 

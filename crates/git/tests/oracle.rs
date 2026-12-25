@@ -1283,6 +1283,8 @@ fn an_index_that_changed_since_it_was_found_is_refused() {
         fs::write(&idx, changed).unwrap();
         let why = format!("{} changed while it was read", idx.display());
         assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+        // Nothing to look for in it, so it isn't opened.
+        assert!(repo.pack(&BTreeSet::new(), u64::MAX).unwrap().is_some());
     }
 }
 

@@ -34,6 +34,10 @@ impl Repository {
         let mut names: HashMap<(usize, u64), Id> = HashMap::new();
         let mut places: Vec<_> = ids.iter().map(|id| (None, *id)).collect();
         for (n, pack) in packs.iter().enumerate() {
+            let mut left = places.iter().filter(|(place, _)| place.is_none());
+            if !left.any(|(_, id)| pack.may_hold(id)) {
+                continue;
+            }
             let Some(mut index) = pack.index()? else {
                 continue;
             };

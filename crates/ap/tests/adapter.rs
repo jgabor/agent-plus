@@ -3705,7 +3705,6 @@ fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
 
 // `HARNESS` in `crates/agentfile/src/paths.rs` lists these directories by
 // hand, because that crate knows no adapter. This holds the two together.
-// spec(Paths): These guest paths are reserved.
 // spec(Paths): Harness configuration directories, such as `~/.claude` and `~/.codex`.
 #[test]
 fn each_home_path_of_an_adapter_is_a_reserved_destination() {

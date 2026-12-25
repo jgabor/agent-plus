@@ -2336,23 +2336,24 @@ It proves each approved PR alone, as follows:
    each of those as the change's, and proves nothing on `main` for it. After the
    first failure of any other kind, which is a failed check, `Stopped by an
    error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own
-   gate on the newest `main`, in a tree of its own. If `main` passes, that
-   counts for later failures until the next PR merges, and if it fails, for the
-   rest of the run. That gate gets the merge timeout, which here counts its wait
-   for a place too. It is stopped there, with every command it started, and that
-   counts as a `main` that fails. It is stopped the same way when the refresh
-   itself stops. So a run where every PR is proven pays nothing more. If `main`
-   fails too, the fault is the machine's or `main`'s. Then no PR that failed
-   that way in the run loses `land-needed` or gets a comment, and `refresh`
-   names what failed on stderr, and exits 1. Otherwise the failure is the
-   change's. For a failure that is the change's, `refresh` removes `land-needed`
-   from the PR and its issue, so the dispatcher restarts the issue. It tries
-   each one, even when one fails, and names each failure. Then it comments on
-   the PR with the reason, and says the issue's label is gone only if it is. It
-   comments once for each head, so a later run that fails the same head again
-   posts nothing. Either way auto-merge stays armed, so the PR merges once a
-   refresh proves it, without another approval, unless the worker's new list
-   says more than the owner approved, which turns it off.
+   gate on the newest `main`, in a tree of its own. Whether it passes or fails,
+   that counts for later failures in the run until `main` moves, as when a PR
+   merges. The next failure then proves the newer one. That gate gets the merge
+   timeout, which here counts its wait for a place too. It is stopped there,
+   with every command it started, and that counts as a `main` that fails. It is
+   stopped the same way when the refresh itself stops. So a run where every PR
+   is proven pays nothing more. If `main` fails too, the fault is the machine's
+   or `main`'s. Then no PR that failed that way on that `main` loses
+   `land-needed` or gets a comment, and `refresh` names what failed on stderr,
+   and exits 1. Otherwise the failure is the change's. For a failure that is the
+   change's, `refresh` removes `land-needed` from the PR and its issue, so the
+   dispatcher restarts the issue. It tries each one, even when one fails, and
+   names each failure. Then it comments on the PR with the reason, and says the
+   issue's label is gone only if it is. It comments once for each head, so a
+   later run that fails the same head again posts nothing. Either way auto-merge
+   stays armed, so the PR merges once a refresh proves it, without another
+   approval, unless the worker's new list says more than the owner approved,
+   which turns it off.
 
 Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`, or, for
 one that it parks, that the PR waits for the owner now, and why. A proven PR

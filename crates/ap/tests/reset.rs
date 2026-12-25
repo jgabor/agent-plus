@@ -24,7 +24,7 @@ use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use common::{wait_until, waits_for_a_lock};
+use common::{open_once_read, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs, Subject, sha256};
 
 /// A test's own directory, with a home directory in it.
@@ -376,6 +376,42 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     assert!(!scratch.has_state("notes"));
     assert_eq!(runs.get(&run).unwrap(), None);
     assert!(!runs.list_pending().unwrap().contains(&run));
+}
+
+// spec(SHARE): `ap rm` and `ap reset` without `--force` take turns with them too, so they never make an `ap apply` fail, and say so on standard error when they wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn reset_waits_for_an_apply_that_has_landed_the_changes() {
+    let scratch = Scratch::new("landed-waits");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    let runs = Runs::new(scratch.store());
+    let (run, records) = common::run_that_waits_once_landed(&runs, &scratch.root, "notes");
+    let mut apply = scratch.spawn(&["apply", &run]);
+    let landing = open_once_read("ap apply", &records, || apply.exited());
+    assert!(landing.is_some(), "{}", stderr(&apply.output()));
+    assert!(!runs.has_pending(&run).unwrap());
+
+    let mut reset = scratch.spawn(&["reset", "notes"]);
+    let pending_lock = scratch.store().join("pending");
+    wait_until("ap reset", || {
+        reset.exited() || waits_for_a_lock(reset.id(), Some(&pending_lock))
+    });
+    drop(landing);
+
+    let apply = apply.output();
+    assert_eq!(apply.status.code(), Some(0), "{}", stderr(&apply));
+    assert_eq!(stderr(&apply), "");
+    let made = scratch.root.join("changed/made");
+    assert_eq!(fs::read_to_string(made).unwrap(), "the agent's\n");
+    let reset = reset.output();
+    assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
+    assert_eq!(
+        stderr(&reset),
+        "ap: waiting for another `ap` command to finish with the pending changes\n"
+    );
+    assert_eq!(runs.get(&run).unwrap(), None);
+    assert!(!scratch.has_state("notes"));
 }
 
 // spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.

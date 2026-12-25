@@ -36,14 +36,16 @@
 //! Each flow holds a socket of its own, so it raises its limit on open
 //! files first, since it can't once confined.
 //!
-//! It confines itself before it reads a frame. It can then make IPv4 and
-//! IPv6 sockets, unless its rules can reach nothing, but it can't start a
-//! process or open a host file. So it can't read your host's resolver
-//! configuration either, and asks `ap run` for each lookup instead, over a
-//! socket on its standard output. It reports each host it blocks on that
-//! socket too, as [`blocked`] says, for `ap run` to print when the run
-//! ends, and each decision it makes, as [`decisions`] says, for `ap run` to
-//! keep in the run's log. It ends when the other end of its link closes.
+//! It confines itself, and then tells `ap run` that it is ready, before it
+//! reads a frame. So no guest starts on a network process that failed while
+//! it started. Once confined, it can make IPv4 and IPv6 sockets, unless its
+//! rules can reach nothing, but it can't start a process or open a host
+//! file. So it can't read your host's resolver configuration either, and
+//! asks `ap run` for each lookup instead, over a socket on its standard
+//! output. It reports each host it blocks on that socket too, as [`blocked`]
+//! says, for `ap run` to print when the run ends, and each decision it
+//! makes, as [`decisions`] says, for `ap run` to keep in the run's log. It
+//! ends when the other end of its link closes.
 
 mod authority;
 pub mod blocked;
@@ -102,10 +104,14 @@ pub struct Started {
     pub authority: Vec<u8>,
 }
 
-/// How long `ap run` waits for the network process's authority.
-const AUTHORITY_WAIT: Duration = Duration::from_secs(10);
+/// How long `ap run` and the network process each wait for a message from
+/// the other while the network process starts.
+const START_WAIT: Duration = Duration::from_secs(10);
 /// The longest authority certificate, in PEM, that `ap run` takes.
 const LONGEST_AUTHORITY: usize = 4096;
+/// What the network process sends once it is confined, before it serves the
+/// guest.
+const READY: &[u8] = b"ready";
 
 /// Divides the harness's hosts from the `NETWORK` rules in the network
 /// process's arguments.
@@ -128,11 +134,11 @@ pub fn arguments(harness: &[&str], instructions: &[Instruction]) -> Vec<OsString
 /// Starts `program`, a build of `ap`, as a run's network process, with the
 /// `args` that [`arguments`] made. The link it returns is a socket that
 /// keeps message boundaries, for [`crate::boot::boot_linked`]. It returns
-/// once the process has sent its authority, and been sent `injection`. The
-/// process starts without a hidden secret's variable, or one that asks Rust
-/// for a backtrace, which the process's filter kills it for. Its standard
-/// error is a copy of `stderr`. It ends once every copy of the link is
-/// closed.
+/// once the process has sent its authority, been sent `injection`, and said
+/// that it is ready. The process starts without a hidden secret's variable,
+/// or one that asks Rust for a backtrace, which the process's filter kills
+/// it for. Its standard error is a copy of `stderr`. It ends once every copy
+/// of the link is closed.
 pub fn start(
     program: &Path,
     args: &[OsString],
@@ -156,8 +162,12 @@ pub fn start(
     // The command holds this process's copies of the network process's ends
     // of both sockets, which must close so that its exit reads as an end.
     drop(command);
+    set_timeout(answers.as_fd(), libc::SO_RCVTIMEO, START_WAIT)?;
     let authority = receive_authority(answers.as_fd())?;
     injection.send(answers.as_fd())?;
+    receive_ready(answers.as_fd())?;
+    // The lookups that follow can wait as long as they need.
+    set_timeout(answers.as_fd(), libc::SO_RCVTIMEO, Duration::ZERO)?;
     Ok(Started {
         process,
         link: mine,
@@ -166,25 +176,10 @@ pub fn start(
     })
 }
 
-/// The first message on `lookups`: the authority's certificate. The wait
-/// ends with it, so the lookups that follow can wait as long as they need.
+/// The first message on `lookups`: the authority's certificate.
 fn receive_authority(lookups: BorrowedFd) -> io::Result<Vec<u8>> {
-    set_timeout(lookups, libc::SO_RCVTIMEO, AUTHORITY_WAIT)?;
     let mut buffer = vec![0; LONGEST_AUTHORITY + 1];
-    // SAFETY: `buffer` has room for the bytes the call writes.
-    let read = unsafe {
-        libc::recv(
-            lookups.as_raw_fd(),
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            0,
-        )
-    };
-    let read = match read {
-        -1 => return Err(io::Error::last_os_error()),
-        read => read as usize,
-    };
-    set_timeout(lookups, libc::SO_RCVTIMEO, Duration::ZERO)?;
+    let read = secrets::receive(lookups, &mut buffer)?;
     buffer.truncate(read);
     let pem = buffer.starts_with(b"-----BEGIN CERTIFICATE-----")
         && read <= LONGEST_AUTHORITY
@@ -193,6 +188,19 @@ fn receive_authority(lookups: BorrowedFd) -> io::Result<Vec<u8>> {
         true => Ok(buffer),
         false => Err(io::Error::other(
             "the network process sent no certificate authority",
+        )),
+    }
+}
+
+/// Takes the second message on `lookups`, [`READY`]. The socket ends without
+/// it when the process exits.
+fn receive_ready(lookups: BorrowedFd) -> io::Result<()> {
+    let mut buffer = [0; READY.len() + 1];
+    let read = secrets::receive(lookups, &mut buffer)?;
+    match &buffer[..read] == READY {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            "the network process exited before it was ready",
         )),
     }
 }
@@ -270,7 +278,7 @@ pub fn main(args: &[OsString]) -> u8 {
         ));
         return 1;
     }
-    let injection = (lookups.set_read_timeout(Some(AUTHORITY_WAIT)))
+    let injection = (lookups.set_read_timeout(Some(START_WAIT)))
         .and_then(|()| Injection::receive(lookups.as_fd()))
         .and_then(|injection| lookups.set_read_timeout(None).map(|()| injection));
     let injection = match injection {
@@ -307,16 +315,21 @@ pub fn main(args: &[OsString]) -> u8 {
     // A proxy that can reach nothing asks for no lookups, so it needs no
     // socket but its link.
     let (mut proxy, confined) = match reaches_nothing(&network, &harness) {
-        true => (Proxy::refusing().reporting(reporter), confine(link.as_fd())),
+        true => (
+            Proxy::refusing().reporting(Rc::clone(&reporter)),
+            confine(link.as_fd()),
+        ),
         false => (
             (Proxy::new(network, harness, lookups))
                 .decrypting(decryption)
                 .injecting(injection)
-                .reporting(reporter),
+                .reporting(Rc::clone(&reporter)),
             confine_connecting(link.as_fd()),
         ),
     };
-    let served = confined.and_then(|()| proxy.serve(&link, &mut stack, &mut resolver));
+    let served = confined
+        .and_then(|()| reporter.send(READY))
+        .and_then(|()| proxy.serve(&link, &mut stack, &mut resolver));
     match served {
         Ok(()) => 0,
         Err(error) => {
@@ -573,8 +586,8 @@ mod tests {
         vmm::confine::shell_status(started.process.wait().unwrap())
     }
 
-    /// Does what the network process does before it confines itself,
-    /// confines itself, and panics.
+    /// Does what the network process does before it serves the guest, and
+    /// panics.
     fn panicking_network() -> c_int {
         // SAFETY: standard output is the socket that `start` passed, and
         // nothing else in this process owns it.
@@ -582,8 +595,11 @@ mod tests {
         let pem = b"-----BEGIN CERTIFICATE-----\n";
         lookups.send(pem).unwrap();
         Injection::receive(lookups.as_fd()).unwrap();
+        let (network, harness) = rules(&[RULES.into()]).unwrap();
+        let reporter = Reporter::new(STDOUT, network, harness);
         // SAFETY: standard input is the link that `start` passed.
         confine(unsafe { BorrowedFd::borrow_raw(STDIN) }).unwrap();
+        reporter.send(READY).unwrap();
         vmm::confine::panic_status(PANIC)
     }
 
@@ -639,6 +655,19 @@ mod tests {
                 io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
             ),
             "{error}"
+        );
+    }
+
+    /// The process reads both messages of the injection: its length, then
+    /// its bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_network_process_that_exits_after_the_secrets_fails_the_start() {
+        let script = "echo -----BEGIN CERTIFICATE-----; dd bs=16384 count=2 <&1 >/dev/null 2>&1";
+        let error = refusal("/bin/sh", &["-c", script], &Injection::default());
+        assert_eq!(
+            error.to_string(),
+            "the network process exited before it was ready"
         );
     }
 }

@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::io;
 use std::net::IpAddr;
 
 use agentfile::Network;
@@ -205,7 +206,7 @@ impl Reporter {
             address,
             port,
         };
-        if self.send(&decisions::write(allow, rule, &about)) {
+        if self.send(&decisions::write(allow, rule, &about)).is_ok() {
             *self.refused.borrow_mut() = None;
         }
     }
@@ -242,7 +243,7 @@ impl Reporter {
         let mut refused = self.refused.borrow_mut();
         if refused.as_ref() != Some(name) {
             let rule = Rule::by(&self.network, net::refusing(&self.network, name));
-            if self.send(&decisions::write(false, &rule, &blocked)) {
+            if self.send(&decisions::write(false, &rule, &blocked)).is_ok() {
                 *refused = Some(name.clone());
             }
         }
@@ -283,16 +284,19 @@ impl Reporter {
         };
         // The socket doesn't wait. A report that doesn't fit is sent again
         // the next time the host is blocked. Past `more`, nothing is.
-        if self.send(&message) {
+        if self.send(&message).is_ok() {
             hosts.insert(host, alone && !more);
         }
     }
 
-    /// Sends `message`, and returns whether it fit.
-    fn send(&self, message: &[u8]) -> bool {
+    /// Sends `message`, which fails when it doesn't fit.
+    pub(super) fn send(&self, message: &[u8]) -> io::Result<()> {
         // SAFETY: `message` holds the bytes the call reads.
         let sent = unsafe { libc::write(self.fd, message.as_ptr().cast(), message.len()) };
-        sent >= 0
+        match sent {
+            0.. => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 }
 

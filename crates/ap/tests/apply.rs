@@ -79,6 +79,13 @@ impl Scratch {
         self.command(args).output().unwrap()
     }
 
+    /// Runs `ap` as `ap` does, with the `PATH` of the tests, so it finds
+    /// `git`.
+    fn ap_with_git(&self, args: &[&str]) -> Output {
+        let path = std::env::var_os("PATH").unwrap();
+        self.command(args).env("PATH", path).output().unwrap()
+    }
+
     /// Runs `ap` with `args`, which must succeed, and returns `strace`'s
     /// output of each program it ran and each rename, removal, and sync.
     fn traced(&self, args: &[&str]) -> String {
@@ -1604,11 +1611,8 @@ impl Repository {
         repo::land(&self.guest, self.share(), &self.pending);
     }
 
-    /// Runs `ap apply` with the `PATH` of the tests, so it finds `git`.
     fn apply(&self) -> Output {
-        let path = std::env::var_os("PATH").unwrap();
-        let mut command = self.scratch.command(&["apply", &self.run]);
-        command.env("PATH", path).output().unwrap()
+        self.scratch.ap_with_git(&["apply", &self.run])
     }
 
     /// Runs `ap apply` as `apply` does, with at most `seconds` of CPU time.
@@ -2882,6 +2886,67 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
     assert_eq!(scratch.names("e"), ["big"]);
     assert_eq!(fs::read(share.join("e/big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// From #2765: your share can become a repository after an `ap apply` was
+/// killed in it. The next one imports a branch, and removes the copy too.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+#[test]
+fn an_import_removes_what_a_killed_apply_left() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-then-repository");
+    let share = &scratch.share;
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "big", 0o644, &vec![b'x'; 1 << 20]);
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let killed = command.output().unwrap();
+    assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
+    let names = scratch.names("");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
+    repo::run(share, &["init", "-q"]);
+
+    let output = scratch.ap_with_git(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.names(""), [".git", "big"]);
+    assert_eq!(scratch.read("big"), "yours\n");
+    let branch = format!("ap/notes/{run}");
+    let landed = repo::run(share, &["ls-tree", "-r", "--name-only", &branch]);
+    assert_eq!(landed, "big");
+    assert!(!pending.exists());
+}
+
+// spec(SHARE): An `ap apply` that imports a branch does the same when it can't remove the copy.
+#[test]
+fn an_import_waits_while_a_partial_copy_can_t_be_removed() {
+    let scratch = Scratch::new("stuck-copy-import");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    partial_copy(share, &pending);
+    repo::run(share, &["init", "-q"]);
+    let partial = share.join("partial");
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let refused = scratch.ap_with_git(&["apply", &run]);
+
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let why = "can't remove the copy a killed `ap apply` left: partial/.ap-1: Permission denied (os error 13), so everything stays pending";
+    let said = format!("ap: run {run}: {}: {why}\n", share.display());
+    assert_eq!(stderr(&refused), said);
+    assert_eq!(repo::run(share, &["for-each-ref"]), "");
+    assert!(scratch.runs().has_pending(&run).unwrap());
+
+    let output = scratch.ap_with_git(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(scratch.names("partial").is_empty());
+    assert!(!pending.exists());
 }
 
 /// From #2746: a power loss at any step of an `ap apply` can keep what it

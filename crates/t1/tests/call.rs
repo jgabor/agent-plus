@@ -427,6 +427,9 @@ fn a_called_run_whose_agent_isn_t_signed_in_ends_with_the_harness_s_error() {
     assert_eq!(runs_of(&scratch, "helper"), Vec::<String>::new());
     assert_eq!(ended(&scratch, run)[0], "exited");
     assert_eq!(runs_of(&scratch, "boss"), [boss]);
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
 /// Why `message_agent` from the run `from` to the run `run` is an error,

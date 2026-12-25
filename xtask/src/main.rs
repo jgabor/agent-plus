@@ -229,7 +229,8 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         }
         [] => Err(Problem(format!("no command given\n\n{USAGE}"))),
         [
-            command @ ("spec" | "score" | "bench" | "nightly" | "warm" | "refresh" | "remove"),
+            command @ ("spec" | "score" | "bench" | "notices" | "nightly" | "warm" | "refresh"
+            | "remove"),
             extra,
             ..,
         ] => Err(Problem(format!(

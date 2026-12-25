@@ -24,13 +24,14 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-1
 sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 
 # The SHA-256 of the scripts that built each layer, which its release holds, as
-# crates/erofs/tests/round_trip.rs reads them. The compositor's `sources` covers
-# the scripts that built its layer.
+# crates/erofs/tests/round_trip.rs reads them. A merge can replace all of the
+# compositor's table, so these are apart from it.
 [scripts]
 minimal = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
 minimal_arm64 = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
 standard = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
 desktop = "b6a2e34fa2ac47c199b34c430b91bdad02651539af191ddb908e5f05afd90233"
+compositor = "8014ddf08247de1967fdb1a20520cac4beb92fe2c895d62f7ad5d2642ff8a8ec"
 
 [compositor]
 version = "13-ap.204"

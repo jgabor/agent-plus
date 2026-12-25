@@ -1488,8 +1488,7 @@ const OS_SCRIPTS: [&str; 4] = ["build.sh", "debian.sh", "standard.sh", "composit
 /// The guest runs the OS layers that `guest/os/pin.toml` pins, not ones built
 /// here. Its `[scripts]` table has the digest of the scripts that built each
 /// layer, which the layer's release holds, so a change to one here fails until
-/// each layer it builds is published again with it. The compositor's `sources`
-/// covers its scripts, because a rebase can take another build of that layer.
+/// each layer it builds is published again with it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn each_pinned_os_layer_was_built_by_the_scripts_here() {
@@ -1506,11 +1505,11 @@ fn each_pinned_os_layer_was_built_by_the_scripts_here() {
 
     let mut pins = os_pins(&root);
     let built_by = pins.remove("scripts").expect("the pin has a scripts table");
-    pins.remove("compositor");
     let mut stale = String::new();
     for (layer, table) in pins {
         let scripts = match layer.trim_end_matches("_arm64") {
             "minimal" => &OS_SCRIPTS[..2],
+            "compositor" => &OS_SCRIPTS[..],
             _ => &OS_SCRIPTS[..3],
         };
         let files = scripts.iter().map(|name| Path::new("guest/os").join(name));
@@ -1585,7 +1584,8 @@ fn pinned<'a>(table: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("a table in guest/os/pin.toml has no {key}"))
 }
 
-/// The SHA-256 of what the compositor's layer is built from: the scripts, each
+/// The SHA-256 of what the compositor's layer is built from: the scripts,
+/// because a rebase can take a layer that others built, each
 /// package that Cargo builds the compositor from, by name, version, and
 /// features, and each file of the packages that the workspace at `root` holds,
 /// apart from their tests, by path and contents. A Rust file's contents leave

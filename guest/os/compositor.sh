@@ -31,7 +31,10 @@ if grep -q '"notices"' xtask/src/main.rs; then
   documents=/layer/usr/share/doc/ap-compositor
   mkdir -p "$documents"
   install -m 644 LICENSE "$documents/LICENSE"
-  cargo run --quiet --locked --package xtask -- notices > "$documents/NOTICES"
+  # Not `cargo run`, which a worker's worktree gives a runner on the host.
+  cargo build --quiet --locked --package xtask >&2
+  /target/debug/xtask notices > "$documents/NOTICES"
+  chmod 644 "$documents/NOTICES"
 fi
 find /layer -type d -exec chmod 755 {} +
 tar -C /layer -c --sort=name --numeric-owner --owner=0 --group=0 \

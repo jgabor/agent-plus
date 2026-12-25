@@ -212,11 +212,12 @@ fn license_texts(
 }
 
 /// The notice inside a Wayland protocol, which a crate generates code from.
-/// Some have an empty one.
+/// A CDATA section holds its text as it is, with no tags or entities.
 fn protocol_notice(xml: &str) -> Option<String> {
     let (_, rest) = xml.split_once("<copyright>")?;
     let (notice, _) = rest.split_once("</copyright>")?;
-    Some(plain(notice)).filter(|notice| !notice.trim().is_empty())
+    let literal = (notice.trim().strip_prefix("<![CDATA[")).and_then(|n| n.strip_suffix("]]>"));
+    Some(literal.map_or_else(|| plain(notice), str::to_string))
 }
 
 /// Whether `license`, an SPDX expression or Cargo's older form with `/`, lets
@@ -574,10 +575,13 @@ mod tests {
     }
 
     #[test]
-    fn a_protocols_empty_notice_is_none() {
-        let notice = |held| protocol_notice(&format!("<copyright>{held}</copyright>"));
-        assert_eq!(notice("\n  A &amp; B\n").as_deref(), Some("\n  A & B\n"));
-        assert_eq!(notice("\n    \n  "), None);
+    fn a_protocols_notice_can_be_in_a_cdata_section() {
+        let notice = |held| protocol_notice(&format!("<copyright>{held}</copyright>")).unwrap();
+        assert_eq!(notice("\n  A &amp; B\n"), "\n  A & B\n");
+        assert_eq!(
+            notice("\n<![CDATA[\n  A <a@b.c> &amp;\n]]>\n"),
+            "\n  A <a@b.c> &amp;\n"
+        );
     }
 
     #[test]
@@ -633,7 +637,11 @@ mod tests {
             let crates = crates_in(&root, "compositor", target).unwrap();
             let notices = Notices::of(&root, &crates, "Ours.").unwrap();
             let text = notices.expect("each crate has a text").text("", &crates);
-            for words in ["\ncompositor 0.0.0: Apache-2.0\n", "\nsmithay 0.7.0: MIT\n"] {
+            for words in [
+                "\ncompositor 0.0.0: Apache-2.0\n",
+                "\nsmithay 0.7.0: MIT\n",
+                "SPDX-FileCopyrightText: 2015 Martin Gräßlin\n",
+            ] {
                 assert!(text.contains(words), "{target} {words:?}");
             }
             assert!(!text.contains(MUSL), "{target}");

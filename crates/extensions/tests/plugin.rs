@@ -1167,6 +1167,25 @@ fn a_file_is_read_as_one_component_at_most() {
 }
 
 #[test]
+fn a_folder_in_both_skills_and_commands_gives_both() {
+    let source = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "skills": "./extra", "commands": "./extra"}"#,
+        ),
+        ("extra/lint/SKILL.md", &skill("lint")),
+        ("extra/deploy.md", ""),
+    ]);
+    // The skill's own file isn't a command too.
+    for target in BOTH {
+        assert_eq!(
+            names(&source.plugin(target)),
+            listed(&[("skills", &["lint"]), ("commands", &["deploy"])])
+        );
+    }
+}
+
+#[test]
 fn a_codex_compatibility_manifest_reads_as_codex_does() {
     // With no keys, skills are in `skills/` at any depth, servers in
     // `.mcp.json`, and hooks in `hooks/hooks.json`.

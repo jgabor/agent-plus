@@ -11,7 +11,6 @@
 
 #![expect(
     clippy::print_stdout,
-    clippy::disallowed_methods,
     reason = "this is the module that writes to your terminal"
 )]
 
@@ -68,6 +67,10 @@ pub fn eprintln(text: impl Display) {
 /// Standard output, for a caller that writes bytes, or that handles a write
 /// that fails. What it writes shows as it is, so the caller escapes what a
 /// source, an agent, or a remote chose.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the module that writes to your terminal"
+)]
 pub fn stdout() -> io::Stdout {
     io::stdout()
 }
@@ -75,6 +78,10 @@ pub fn stdout() -> io::Stdout {
 /// Standard error, for a caller that writes bytes, or that handles a write
 /// that fails. What it writes shows as it is, so the caller escapes what a
 /// source, an agent, or a remote chose.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the module that writes to your terminal"
+)]
 pub fn stderr() -> io::Stderr {
     io::stderr()
 }

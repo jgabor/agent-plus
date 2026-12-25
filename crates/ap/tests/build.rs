@@ -3787,6 +3787,39 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+// spec(SECRET): A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate variables below, because the run would replace its value.
+// spec(SEAL): A `SEAL` can't use a name `ap` or the adapter sets, or one the harness reads for sign-in, and can't bind one of the harness's own hosts, as a `SECRET` can't.
+#[test]
+fn only_the_desktop_tier_keeps_the_display_variables() {
+    let scratch = Scratch::new("display-reserved");
+    for (at, (line, key)) in [
+        ("ENV WAYLAND_DISPLAY x", "WAYLAND_DISPLAY"),
+        ("ENV XDG_RUNTIME_DIR x", "XDG_RUNTIME_DIR"),
+        ("ENV DISPLAY x", "DISPLAY"),
+        ("SECRET DISPLAY visible", "DISPLAY"),
+        ("SEAL WAYLAND_DISPLAY visible", "WAYLAND_DISPLAY"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = scratch.project(
+            &format!("desktop-{at}"),
+            &format!("AGENT claude\nOS desktop\nENV OK 1\n{line}\n"),
+        );
+        let output = scratch.ap(&dir, &["build", "-t", "notes"]);
+        assert_eq!(output.status.code(), Some(1), "{line}");
+        let message = stderr(&output);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(message.starts_with("Agentfile:4: "), "{message}");
+        assert!(message.contains(&format!("`{key}`")), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+    // `ap` sets none of them in the other tiers.
+    let dir = scratch.project("minimal", "AGENT claude\nOS minimal\nENV DISPLAY :1\n");
+    let output = scratch.ap(&dir, &["build", "-t", "notes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.
 // spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]

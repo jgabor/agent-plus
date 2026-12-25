@@ -40,12 +40,12 @@
 //!
 //! `root` holds an absolute path, as bytes, with no newline.
 //!
-//! `ap apply`, `ap discard`, `ap rm --force`, `ap reset --force`, and
-//! `ap build --replace` hold an exclusive lock on `pending` itself while they
-//! change what it holds, which [`Runs::hold_pending`] takes. Whoever also
-//! takes the lock on the store's agents takes this one first, so neither
-//! waits for the other. Two runs can change the same file of yours, so one
-//! command waits for the other whatever runs they name.
+//! `ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace`
+//! hold an exclusive lock on `pending` itself while they change what it
+//! holds, which [`Runs::hold_pending`] takes. Whoever also takes the lock on
+//! the store's agents takes this one first, so neither waits for the other.
+//! Two runs can change the same file of yours, so one command waits for the
+//! other whatever runs they name.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};

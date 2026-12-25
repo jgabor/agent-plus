@@ -677,6 +677,42 @@ fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
     assert!(!runs.list_pending().unwrap().contains(&run));
 }
 
+// spec(SHARE): `ap rm` and `ap reset` without `--force` take turns with them too, so they never delete what a running `ap apply` still uses, and say so on standard error when they wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn rm_waits_for_an_apply_that_has_landed_the_changes() {
+    let scratch = Scratch::new("landed-waits");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let runs = Runs::new(scratch.store());
+    let (run, records) = common::run_that_waits_once_landed(&runs, &scratch.root, "notes");
+    let mut apply = scratch.spawn(&["apply", &run]);
+    let landing = open_once_read("ap apply", &records, || apply.exited());
+    assert!(landing.is_some(), "{}", stderr(&apply.output()));
+    assert!(!runs.has_pending(&run).unwrap());
+
+    let mut rm = scratch.spawn(&["rm", "notes"]);
+    let pending_lock = scratch.store().join("pending");
+    wait_until("ap rm", || {
+        rm.exited() || waits_for_a_lock(rm.id(), Some(&pending_lock))
+    });
+    drop(landing);
+
+    let apply = apply.output();
+    assert_eq!(apply.status.code(), Some(0), "{}", stderr(&apply));
+    assert_eq!(stderr(&apply), "");
+    let made = scratch.root.join("changed/made");
+    assert_eq!(fs::read_to_string(made).unwrap(), "the agent's\n");
+    let rm = rm.output();
+    assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    assert_eq!(
+        stderr(&rm),
+        "ap: waiting for another `ap` command to finish with the pending changes\n"
+    );
+    assert_eq!(runs.get(&run).unwrap(), None);
+    assert_eq!(scratch.ok_in(&scratch.root, &["ls"]), "");
+}
+
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
 #[cfg(target_os = "linux")]
 #[test]

@@ -440,6 +440,32 @@ pub fn open_once_read(
     opened
 }
 
+/// Records a finished run of `agent` with two copy-on-write shares, of
+/// directories it makes in `root`. The agent changed a file only in the
+/// first, so an `ap apply` of the run has landed every change once it reads
+/// the records of the second. Those are a FIFO, so it waits there until a
+/// writer closes it. This returns the run's name and the FIFO.
+pub fn run_that_waits_once_landed(
+    runs: &store::Runs,
+    root: &Path,
+    agent: &str,
+) -> (String, PathBuf) {
+    let run = runs.create(agent, 1).unwrap().name;
+    runs.create_pending(&run).unwrap();
+    let [changed, unchanged] = ["changed", "unchanged"].map(|name| {
+        let share = root.join(name);
+        fs::create_dir(&share).unwrap();
+        let pending = runs.create_pending_share(&run, &share).unwrap();
+        fs::create_dir(pending.join("tree")).unwrap();
+        pending
+    });
+    fs::write(changed.join("records"), "BASE \"made\" none\n").unwrap();
+    repo::write(&changed, "made", 0o644, b"the agent's\n");
+    let records = unchanged.join("records");
+    mkfifo(&records);
+    (run, records)
+}
+
 /// Waits until `done` is true, and fails the test after a minute.
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);

@@ -140,7 +140,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
                 let reads_key = value.iter().any(
                     |part| matches!(part, Part::Variable { name, .. } if name == reserved.key),
                 );
-                if sets(key) {
+                if sets(&key) {
                     format!("`ap` sets `{key}` for {harness}, so `ENV` can't set it")
                 } else if reserved.sign_in.contains(&key.as_str()) {
                     format!(
@@ -165,7 +165,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
                     let host = crate::network::normal(host);
                     (reserved.hosts.iter()).any(|own| own.eq_ignore_ascii_case(&host))
                 });
-                if sets(name) {
+                if sets(&name) {
                     format!("`ap` sets `{name}` for {harness}, so it can't be a `{what}`")
                 } else if reserved.sign_in.contains(&name.as_str()) {
                     format!(

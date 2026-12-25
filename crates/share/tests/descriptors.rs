@@ -7,7 +7,6 @@
 mod guest;
 
 use guest::*;
-use share::Mode;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -101,13 +100,11 @@ fn a_server_looks_up_more_files_than_its_starting_limit() {
 #[test]
 fn a_server_starts_on_kept_state_nested_deeper_than_its_limit() {
     let dir = state("deep");
-    let mut guest = Guest::with(&dir, Mode::State);
-    let mut node = 1;
-    for _ in 0..MORE {
-        node = guest.mkdir(node, b"d").unwrap();
-    }
-    drop(guest);
     let deepest = vec!["d"; MORE].join("/");
+    fs::create_dir_all(dir.join("tree").join(&deepest)).unwrap();
+    // Each name takes two bytes with the slash before it.
+    let records = (0..MORE).map(|above| format!("DIR \"{}\" 755\n", &deepest[..2 * above + 1]));
+    fs::write(dir.join("records"), records.collect::<String>()).unwrap();
     // What a server that stopped left with no record, which the next one
     // removes wherever it is, and however deep it goes.
     let left = dir.join("tree").join(&deepest).join("left");

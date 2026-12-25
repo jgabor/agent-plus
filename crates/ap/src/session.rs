@@ -1856,7 +1856,7 @@ mod tests {
     // spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
     // spec(ap trace): It holds one JSON-RPC message on each line, in UTF-8.
     // spec(ap trace): A turn is a `session/prompt` request with the prompt, then the `session/update` messages that report the turn, then the answer to the request, which holds ACP's stop reason.
-    // spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind.
+    // spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind but `available_commands_update`, which lists the harness's commands.
     // spec(ap trace): A transcript holds no other message.
     // spec(ap trace): A message's session ID, where it has one, is the run's name.
     #[test]

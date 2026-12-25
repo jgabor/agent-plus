@@ -530,7 +530,7 @@ fn a_prompt_response_preserves_ap_usage_and_strips_other_guest_meta() {
 }
 
 // spec(Messages): | `session/update` | `ap` | Reports a turn as it happens |
-// spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind.
+// spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind but `available_commands_update`, which lists the harness's commands.
 #[test]
 fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
     let fake = Fake::shared();

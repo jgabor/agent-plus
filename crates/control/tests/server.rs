@@ -1274,8 +1274,8 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
         ("source", "opened/src"),
         ("todo.txt", "notes.txt"),
         ("elsewhere", "other"),
-        ("my project/todo.txt", "../notes.txt"),
-        ("my project/elsewhere", "../other"),
+        ("my project/todo.txt", "notes.txt"),
+        ("my project/elsewhere", "other"),
     ] {
         symlink(me.join(target), me.join(path)).unwrap();
     }

@@ -103,14 +103,24 @@ fn format(args: &Args) -> Result<(), String> {
 /// either. The new file keeps the old one's mode.
 fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     let permissions = fs::metadata(target)?.permissions();
-    let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(format!(".ap-fmt-{}", std::process::id()));
-    let temporary = target.with_file_name(name);
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    // A killed `ap fmt` can leave a name behind, and its process id can come
+    // round again.
+    let mut id = std::process::id();
+    let (temporary, mut file) = loop {
+        let mut name = OsString::from(".");
+        name.push(target.file_name().unwrap_or_default());
+        name.push(format!(".ap-fmt-{id}"));
+        let temporary = target.with_file_name(name);
+        let created = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temporary);
+        match created {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+            Err(error) => return Err(error),
+        }
+    };
     let written = (|| {
         file.write_all(contents)?;
         // After the write, which can clear setuid and setgid bits.
@@ -123,4 +133,30 @@ fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_temporary_file_that_a_killed_fmt_left_does_not_stop_the_next() {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("ap-fmt-left-{id}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("Agentfile");
+        let left = dir.join(format!(".Agentfile.ap-fmt-{id}"));
+        fs::write(&target, "agent claude\n").unwrap();
+        fs::write(&left, "AGE").unwrap();
+
+        replace(&target, b"AGENT claude\n").unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"AGENT claude\n");
+        // It can be the file of an `ap fmt` in another container, whose
+        // process id is the same, so it stays as it was.
+        assert_eq!(fs::read(&left).unwrap(), b"AGE");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

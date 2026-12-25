@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -2947,6 +2947,33 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
+/// What the adapter prepares for a run in the home of an agent with
+/// `settings`, no layers, and nothing in its image.
+fn prepared_run(
+    settings: &agentfile::Settings,
+    taking: Taking,
+    resume: bool,
+    keeps_home: bool,
+    prompt: Option<&[u8]>,
+) -> adapter::PreparedRun {
+    let context = adapter::RunContext {
+        settings,
+        auth: None,
+        version: "2.5.1",
+        taking,
+        resume,
+        keeps_home,
+        directory: "/home/agent",
+        workspace: &[],
+        env: &BTreeMap::new(),
+        root: Path::new("/"),
+        layers: &[],
+        prompt_path: "/etc/ap/prompt",
+        configured: &|_| Ok(None),
+    };
+    adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
+}
+
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 // spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
@@ -3003,25 +3030,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         agentfile::Settings::read(&instructions).unwrap()
     };
     let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
-        let settings = settings_for(model);
-        let env = BTreeMap::new();
-        let configured = |_: &str| Ok(None);
-        let context = adapter::RunContext {
-            settings: &settings,
-            auth: None,
-            version: "2.5.1",
-            taking,
-            resume,
-            keeps_home: false,
-            directory: "/home/agent",
-            workspace: &[],
-            env: &env,
-            root: Path::new("/"),
-            layers: &[],
-            prompt_path: "/etc/ap/prompt",
-            configured: &configured,
-        };
-        adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
+        prepared_run(&settings_for(model), taking, resume, false, prompt)
     };
     fn plugin_of(prepared: &adapter::PreparedRun) -> Option<&[u8]> {
         prepared
@@ -3634,6 +3643,90 @@ fn each_harness_has_an_adapter() {
         let files = adapter::session_files(harness, "/home/agent").is_some();
         let replay = adapter::replay(harness, false, false, None, |_| false).is_some();
         assert!(files ^ replay, "{harness:?}");
+    }
+}
+
+/// Each path under `/home/agent` that the adapter for `harness` gives: what it
+/// writes in the image and in a run, where it puts skills and plugins, and
+/// where the harness keeps its sign-in, its history, and its plugins' data.
+fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for mode in MODES {
+        let files = adapter::files(harness, &[b"Be brief.".to_vec()], mode);
+        paths.extend(files.into_iter().map(|(path, _)| path.to_owned()));
+    }
+    paths.extend(adapter::config_dirs(harness).iter().map(|&dir| dir.into()));
+    paths.push(adapter::mcp_file(harness, &[]).0.to_owned());
+    paths.push(format!("{}/review", adapter::skills(harness)));
+    let plugin = adapter::plugin_dir(harness, 1, "tools");
+    paths.push(format!("{}/{plugin}", adapter::plugins(harness)));
+    paths.extend(adapter::plugin::data_dir(harness, "tools"));
+
+    for login in [false, true] {
+        let key = Some(&b"placeholder"[..]);
+        let files = adapter::run_files(harness, "/home/agent", key, login);
+        let files = files.written.into_iter().chain(files.absent);
+        paths.extend(files.map(|(path, _)| path.to_owned()));
+        for (sessions, home) in [(false, false), (true, false), (false, true)] {
+            for kept in adapter::persisted(harness, login, sessions, home).0 {
+                let names = match kept.keeps {
+                    adapter::Keeps::SignIn(names) => names.iter().map(|&it| it.into()).collect(),
+                    adapter::Keeps::Sessions => Vec::new(),
+                    adapter::Keeps::Home(left_out) => left_out,
+                };
+                let image = kept.from_image.into_iter().map(str::to_owned);
+                let beneath = names.into_iter().chain(image);
+                paths.extend(beneath.map(|name| format!("{}/{name}", kept.path)));
+                paths.push(kept.path.to_owned());
+            }
+        }
+    }
+
+    let source = format!("AGENT {}\nOS minimal\n", harness.name());
+    let settings = agentfile::Settings::read(&agentfile::parse(&source).unwrap()).unwrap();
+    for taking in [Taking::Headless, Taking::Interactive, Taking::Session] {
+        let prepared = prepared_run(&settings, taking, false, true, None);
+        paths.extend(prepared.files.into_iter().map(|(path, _)| path));
+        paths.extend(adapter::transcripts(harness, taking).map(str::to_owned));
+    }
+    let sessions = adapter::session_files(harness, "/home/agent/project");
+    let replay = adapter::replay(harness, false, false, None, |_| false);
+    let guest = (sessions.into_iter().map(|files| files.directory))
+        .chain(replay.into_iter().flat_map(|replay| replay.preserve_files));
+    paths.extend(guest.map(|path| String::from_utf8(path).unwrap()));
+
+    // The rest is in the system directories, or is the home itself. A path in
+    // another form, such as `~/.claude`, would be left out unseen.
+    let relative = paths.iter().find(|path| !path.starts_with('/'));
+    assert_eq!(relative, None, "{harness:?}");
+    paths.retain(|path| path.starts_with("/home/agent/"));
+    paths.into_iter().collect()
+}
+
+// `HARNESS` in `crates/agentfile/src/paths.rs` lists these directories by
+// hand, because that crate knows no adapter. This holds the two together.
+// spec(Paths): These guest paths are reserved.
+// spec(Paths): Harness configuration directories, such as `~/.claude` and `~/.codex`.
+#[test]
+fn each_home_path_of_an_adapter_is_a_reserved_destination() {
+    for &harness in agentfile::Harness::ALL {
+        let paths = home_paths(harness);
+        assert!(!paths.is_empty(), "{harness:?}");
+        // A name inside the path is reserved too, so what reserves it covers
+        // all of it, and isn't only something else beneath it.
+        for path in (paths.iter()).flat_map(|path| [path.clone(), format!("{path}/x")]) {
+            let line = format!("ADD ./x {path}");
+            let source = format!("AGENT {}\n{line}\n", harness.name());
+            let instructions = agentfile::parse(&source).unwrap();
+            let errors = match agentfile::GuestPath::read(&instructions, "project") {
+                Ok(_) => panic!("{harness:?}: `{line}` isn't reserved"),
+                Err(errors) => errors,
+            };
+            let reserved = format!("the destination `{path}` is reserved, because it overlaps `~/");
+            assert_eq!(errors.len(), 1, "{line}: {errors:?}");
+            let message = &errors[0].message;
+            assert!(message.starts_with(&reserved), "{line}: {message}");
+        }
     }
 }
 

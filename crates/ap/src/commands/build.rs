@@ -1045,7 +1045,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         // between moves the rest when it runs again. `ap apply` and the
         // others that change pending changes wait, as this waits for them.
         let runs = ::store::Runs::new(root);
-        let _held = super::rm::hold_forced(&runs, args.replace)?;
+        let _held = match args.replace {
+            true => super::rm::hold(&runs)?,
+            false => None,
+        };
         let moving = |old: &Path| {
             let new = Path::new(directory);
             ap::store::move_sessions(root, &name, old, new)

@@ -17,8 +17,7 @@
 //! state only once it holds the lock, so it never serves state that
 //! `ap reset` deleted.
 //!
-//! With `--force`, it first waits for any `ap apply` or `ap discard`, as
-//! `ap rm --force` does.
+//! It first waits for any `ap apply` or `ap discard`, as `ap rm` does.
 
 use super::rm;
 
@@ -34,7 +33,7 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
         return Err(rm::unknown(name));
     }
     let runs = ::store::Runs::new(&root);
-    let _held = rm::hold_forced(&runs, force)?;
+    let _held = rm::hold(&runs)?;
     let read = |error: std::io::Error| {
         std::io::Error::new(
             error.kind(),

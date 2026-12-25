@@ -107,10 +107,9 @@ apply, because they changed on your side too, or because a write failed.
 such as git-ignored ones, don't stay pending. When the branch import
 fails, everything stays pending.
 
-`ap apply`, `ap discard`, `ap rm --force`, and `ap reset --force` run one at
-a time, even for different runs, because two runs can change the same file.
-One that starts while another runs waits for it, and says so on standard
-error.
+`ap apply`, `ap discard`, `ap rm`, and `ap reset` run one at a time, even for
+different runs, because two runs can change the same file. One that starts
+while another runs waits for it, and says so on standard error.
 
 ## Output
 

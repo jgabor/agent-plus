@@ -18,9 +18,12 @@
 //! agent's name. That holds for the runs an earlier `ap rm` left, too.
 //! `ap rm --force` deletes the pending changes of the finished runs it
 //! removes. An active run keeps them, as it keeps its log, because its
-//! share server may still be writing them. It waits for any `ap apply` or
-//! `ap discard` before it takes the lock on the agents, so it has removed
-//! nothing while it waits, and no run waits to start.
+//! share server may still be writing them.
+//!
+//! With or without `--force`, it waits for any `ap apply` or `ap discard`,
+//! because an `ap apply` still uses its run's pending directory once every
+//! change in it has landed. It waits before it takes the lock on the agents,
+//! so it has removed nothing while it waits, and no run waits to start.
 //!
 //! It also removes the agent's persisted state, as the PERSIST section
 //! says, with the runs and under the same lock. An active run's share
@@ -97,15 +100,10 @@ pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
     )
 }
 
-/// With `force`, or `ap build`'s `--replace`, takes the store's lock on
-/// pending changes, which `ap apply` and `ap discard` hold until they
-/// finish. Without `--force`, a run whose changes haven't all landed still
-/// has pending changes, so it is kept, and needs no lock.
-pub fn hold_forced(runs: &::store::Runs, force: bool) -> Result<Option<::store::Held>, String> {
-    match force {
-        true => hold_pending(runs).map_err(|error| format!("ap: {error}")),
-        false => Ok(None),
-    }
+/// Takes the store's lock on pending changes, which `ap apply` and
+/// `ap discard` hold until they finish.
+pub fn hold(runs: &::store::Runs) -> Result<Option<::store::Held>, String> {
+    hold_pending(runs).map_err(|error| format!("ap: {error}"))
 }
 
 fn remove(name: &str, force: bool) -> Result<(), String> {
@@ -114,7 +112,7 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
         return Err(unknown(name));
     }
     let runs = ::store::Runs::new(&root);
-    let _held = hold_forced(&runs, force)?;
+    let _held = hold(&runs)?;
     let pending_runs = match force {
         true => Vec::new(),
         false => runs_where(&runs, name, |run| runs.has_pending(run))

@@ -9,6 +9,7 @@ use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT}
 use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
 use smithay::input::keyboard::{Keycode, xkb};
+use smithay::reexports::rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -1406,18 +1407,14 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
     assert_eq!(titles(&compositor), ["first"]);
     for socket in [SOCKET, guest::agent::ACCESSIBILITY_BUS] {
         let limit = one_more_file();
-        let mut dropped = UnixStream::connect(directory.join(socket)).unwrap();
-        // A guard against a hang, far past the moment a drop takes.
-        dropped.set_read_timeout(Some(HANG)).unwrap();
-        // The client took the last file, so the compositor has none for
+        // The client takes the last file, so the compositor has none for
         // its end of the connection.
-        let read = dropped.read(&mut [0]);
-        assert!(matches!(read, Ok(0)), "{socket}: {read:?}");
+        assert_dropped(&directory.join(socket));
         // It has finished with the connection, and opened its spare file
         // again, so no file is free for the next one it can't accept.
         assert_eq!(titles(&compositor), ["first"], "{socket}");
         assert!(File::open("/dev/null").is_err(), "{socket}");
-        set_limit(libc::RLIMIT_NOFILE, limit);
+        setrlimit(Resource::Nofile, limit).unwrap();
     }
     let mut second = Opened::new(&compositor, "second", None);
     second.show(&directory.join("second"), 4, 4, 0);
@@ -1432,28 +1429,31 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     }
     let compositor = Compositor::start("compositor-no-thread");
     let directory = &compositor.directory.link;
-    let limit = limit_on(libc::RLIMIT_NPROC);
-    set_limit(
-        libc::RLIMIT_NPROC,
-        libc::rlimit {
-            rlim_cur: 0,
-            ..limit
-        },
-    );
+    let limit = getrlimit(Resource::Nproc);
+    let none = Rlimit {
+        current: Some(0),
+        ..limit
+    };
+    setrlimit(Resource::Nproc, none).unwrap();
     // Root has no such limit, so this can't run as root.
     let started = thread::Builder::new().spawn(|| {});
     assert!(started.is_err(), "a thread started past the limit");
-    let bus = directory.join(guest::agent::ACCESSIBILITY_BUS);
-    let mut dropped = UnixStream::connect(bus).unwrap();
-    // A guard against a hang, far past the moment a drop takes.
-    dropped.set_read_timeout(Some(HANG)).unwrap();
-    let read = dropped.read(&mut [0]);
-    assert!(matches!(read, Ok(0)), "{read:?}");
-    set_limit(libc::RLIMIT_NPROC, limit);
+    assert_dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
+    setrlimit(Resource::Nproc, limit).unwrap();
     let mut window = Opened::new(&compositor, "after", None);
     window.show(&directory.join("after"), 4, 4, 0);
     assert_eq!(titles(&compositor), ["after"]);
     compositor.stop();
+}
+
+/// Connects to `socket`, and checks that the compositor drops the
+/// connection.
+fn assert_dropped(socket: &Path) {
+    let mut dropped = UnixStream::connect(socket).unwrap();
+    // A guard against a hang, far past the moment a drop takes.
+    dropped.set_read_timeout(Some(HANG)).unwrap();
+    let read = dropped.read(&mut [0]);
+    assert!(matches!(read, Ok(0)), "{socket:?}: {read:?}");
 }
 
 /// The title of each window, once the compositor has handled what it
@@ -1467,37 +1467,19 @@ fn titles(compositor: &Compositor) -> Vec<String> {
 /// more and no others, and returns the limit as it was. The compositor's
 /// spare files stay below the limit while no two files below them have
 /// closed since they opened.
-fn one_more_file() -> libc::rlimit {
-    let limit = limit_on(libc::RLIMIT_NOFILE);
+fn one_more_file() -> Rlimit {
+    let limit = getrlimit(Resource::Nofile);
     let one_more = File::open("/dev/null").unwrap();
     // A process opens a file at the lowest number that is free, and only
     // below its limit.
     let lowest = File::open("/dev/null").unwrap().as_raw_fd();
-    let lowered = libc::rlimit {
-        rlim_cur: libc::rlim_t::try_from(lowest).unwrap(),
+    let lowered = Rlimit {
+        current: Some(u64::try_from(lowest).unwrap()),
         ..limit
     };
-    set_limit(libc::RLIMIT_NOFILE, lowered);
+    setrlimit(Resource::Nofile, lowered).unwrap();
     drop(one_more);
     limit
-}
-
-/// This process's limit on `resource`.
-fn limit_on(resource: libc::__rlimit_resource_t) -> libc::rlimit {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: it writes only to `limit`, which outlives the call.
-    let got = unsafe { libc::getrlimit(resource, &raw mut limit) };
-    assert_eq!(got, 0);
-    limit
-}
-
-fn set_limit(resource: libc::__rlimit_resource_t, limit: libc::rlimit) {
-    // SAFETY: it reads only `limit`, which outlives the call.
-    let set = unsafe { libc::setrlimit(resource, &raw const limit) };
-    assert_eq!(set, 0);
 }
 
 #[derive(Default)]

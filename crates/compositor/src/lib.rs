@@ -548,7 +548,8 @@ impl Socket {
     /// Serves clients on `devices`, for as long as the process lives, the
     /// client on `first` first, when something else accepted it, and X11's
     /// on `x11` too, when given, as the module says. A connection from root
-    /// is the init's, as the module says.
+    /// is the init's, as the module says. One that it can't take is dropped,
+    /// `first` too.
     pub fn serve_on(
         self,
         devices: Devices,
@@ -944,7 +945,8 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
 
 /// Takes a connection to the socket: the init's, which asks through `init`,
 /// when `init` is given and it comes from root, and the compositor doesn't
-/// run as root, or else a client's.
+/// run as root, or else a client's. The init's connection is dropped when no
+/// thread can start for it.
 fn take(display: &mut DisplayHandle, init: Option<&Handle>, stream: UnixStream) -> io::Result<()> {
     match init {
         // SAFETY: `geteuid` takes nothing, and can't fail.

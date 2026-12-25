@@ -1414,6 +1414,62 @@ PLUGIN ./ops
     }
 }
 
+/// What `ap lint` finds in a local plugin of 4,096 skills, as many as a remote
+/// one can hold, each with what `description` gives for its index. The CPU and
+/// memory limits are far above what comparing the first 1,000 takes, and below
+/// what comparing every two skills, or keeping a finding for each pair, takes.
+#[cfg(target_os = "linux")]
+fn lint_thousands_of_skills(name: &str, description: impl Fn(usize) -> String) -> Vec<String> {
+    let scratch = Scratch::new(name);
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nPLUGIN ./ops\n"),
+        ("ops/.claude-plugin/plugin.json", "{\"name\":\"ops\"}\n"),
+    ]);
+    for index in 0..4096 {
+        let name = format!("s{index:04}");
+        let text = described_skill(&name, &description(index));
+        scratch.write(&[(&format!("ops/skills/{name}/SKILL.md"), &text)]);
+    }
+    let mut command = scratch.command(&scratch.agent(), &["lint"]);
+    common::repo::limit_cpu(&mut command, 20);
+    common::repo::limit_memory(&mut command, 512 << 20);
+    let found = printed(&command.output().unwrap(), 0);
+    fs::remove_dir_all(&scratch.root).unwrap();
+    found
+}
+
+/// What [`lint_thousands_of_skills`] finds about the skills past the first
+/// 1,000.
+#[cfg(target_os = "linux")]
+const LEFT_OUT: &str = "Agentfile:2: warning: trigger-overlap: compares only the first 1000 of \
+                        4096 skills, and none from s1000 on";
+
+// spec(ap lint): `trigger-overlap` flags a skill at most once, and names the first skill before it, by line and then by name, that it overlaps.
+// spec(ap lint): Past 1,000 skills, it compares only the first 1,000, by line and then by name, and one more finding names the first skill that it leaves out.
+#[cfg(target_os = "linux")]
+#[test]
+fn thousands_of_skills_with_one_description_get_a_finding_each_at_most() {
+    let found = lint_thousands_of_skills("overlap-same", |_| "Deploy web services.".to_string());
+    let overlaps = (1..1000).map(|index| {
+        format!(
+            "Agentfile:2: warning: trigger-overlap: skills s0000 and s{index:04} share 3 of 3 words"
+        )
+    });
+    let expected: Vec<String> = [LEFT_OUT.to_string()].into_iter().chain(overlaps).collect();
+    assert_eq!(found, expected);
+}
+
+/// Each description has 170 words that no other one has.
+#[cfg(target_os = "linux")]
+#[test]
+fn thousands_of_skills_with_long_descriptions_that_differ_are_compared_within_a_bound() {
+    let found = lint_thousands_of_skills("overlap-own", |index| {
+        let words = (0..170).map(|word| format!("{:05x}", index * 170 + word));
+        words.collect::<Vec<_>>().join(" ")
+    });
+    assert_eq!(found, [LEFT_OUT]);
+}
+
 // spec(ap lint): It escapes control characters and bidirectional overrides in a name that a source chose, as approval prompts do.
 #[test]
 fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {

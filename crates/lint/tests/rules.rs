@@ -692,3 +692,63 @@ fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
         ]
     );
 }
+
+// spec(ap lint): `trigger-overlap` flags a skill at most once, and names the first skill before it, by line and then by name, that it overlaps.
+#[test]
+fn trigger_overlap_names_only_the_first_skill_that_a_later_one_overlaps() {
+    let deploy = described("web", "Deploy web services to staging.");
+    let pdf = described("pdf", "Read, merge, split, rotate PDF files.");
+    // `ship` overlaps `web` and `launch`, and `scan` overlaps only `pdf`.
+    let skills = [
+        skill(6, "scan", &pdf),
+        skill(5, "ship", &deploy),
+        skill(5, "launch", &deploy),
+        skill(4, "pdf", &pdf),
+        skill(3, "web", &deploy),
+    ];
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [
+            warning(
+                5,
+                "trigger-overlap: skills web and launch share 5 of 5 words"
+            ),
+            warning(5, "trigger-overlap: skills web and ship share 5 of 5 words"),
+            warning(6, "trigger-overlap: skills pdf and scan share 6 of 6 words"),
+        ]
+    );
+}
+
+// spec(ap lint): Past 1,000 skills, it compares only the first 1,000, by line and then by name, and one more finding names the first skill that it leaves out.
+#[test]
+fn trigger_overlap_compares_the_first_skills_by_line_then_name_and_says_which_it_leaves_out() {
+    // By name, the first skill would be the last, and the last the first. Each
+    // description is a word of its own, but for the last two, which overlap.
+    let mut owned: Vec<(usize, String, String)> = vec![(3, "z".into(), described("z", "first"))];
+    for index in 1..1_000 {
+        let name = format!("s{index:04}");
+        let text = described(&name, &format!("word{index}"));
+        owned.push((4, name, text));
+    }
+    owned.push((5, "a".into(), described("a", "word999")));
+    let mut skills: Vec<Skill> = (owned.iter().rev())
+        .map(|(line, name, text)| skill(*line, name, text))
+        .collect();
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [warning(
+            5,
+            "trigger-overlap: compares only the first 1000 of 1001 skills, and none from a on"
+        )]
+    );
+
+    // Without the first one, every two are compared.
+    skills.pop();
+    assert_eq!(
+        check(&[], b"", None, &skills),
+        [warning(
+            5,
+            "trigger-overlap: skills s0999 and a share 1 of 1 word"
+        )]
+    );
+}

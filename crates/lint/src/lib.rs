@@ -14,7 +14,7 @@
 //! - `rule-conflict` flags two lines in the `SYSTEM` text and the skills'
 //!   bodies that contradict each other.
 //! - `trigger-overlap` flags two skills whose descriptions share at least
-//!   [`OVERLAP_SHARE`] of their words.
+//!   [`OVERLAP_SHARE`] of their words, among the first [`OVERLAP_SKILLS`].
 //!
 //! A text past [`MAX_FILE`] gets the size finding of its rule, and no other
 //! rule reads it. [`tokens`] estimates the token count of a text for
@@ -55,6 +55,10 @@ pub const PARAGRAPH_WORDS: usize = 20;
 /// The smallest share of words that `trigger-overlap` flags, as a fraction
 /// `(numerator, denominator)`: two thirds. This limit is ours.
 pub const OVERLAP_SHARE: (usize, usize) = (2, 3);
+
+/// The most skills that `trigger-overlap` compares, because its time grows
+/// with the square of their number. This limit is ours.
+pub const OVERLAP_SKILLS: usize = 1_000;
 
 /// A `SYSTEM` value, which the adapter joins with the others into the
 /// `SYSTEM` text.
@@ -442,38 +446,67 @@ fn paragraphs(text: &[u8], first: usize) -> Vec<(Vec<u8>, usize, usize)> {
     found
 }
 
-/// `trigger-overlap`'s findings: one for each pair of skills whose
-/// descriptions share at least [`OVERLAP_SHARE`] of their unique lowercase
-/// alphanumeric words. Each finding has the later skill's line and names
-/// both skills escaped as approval prompts do.
+/// `trigger-overlap`'s findings: one for each skill whose description shares
+/// at least [`OVERLAP_SHARE`] of its unique lowercase alphanumeric words with
+/// an earlier one's, in the order of their lines, then of their names. Each
+/// finding has the later skill's line and names the first such skill and the
+/// later one, escaped as approval prompts do. It compares the first
+/// [`OVERLAP_SKILLS`], and one more finding names the first skill past them.
 fn trigger_overlap(skills: &[&Skill]) -> Vec<Finding> {
-    let mut described: Vec<(usize, String, HashSet<String>)> = skills
+    let mut described: Vec<(usize, String, String)> = skills
         .iter()
         .filter_map(|skill| {
             let text = extensions::skill::description(skill.text)?;
-            Some((skill.line, agentfile::printable(skill.name), words(&text)))
+            Some((skill.line, agentfile::printable(skill.name), text))
         })
         .collect();
     described.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let (num, den) = OVERLAP_SHARE;
     let mut found = Vec::new();
-    for (i, (_, first_name, first_words)) in described.iter().enumerate() {
-        for (line, second_name, second_words) in &described[i + 1..] {
-            let shared = first_words.intersection(second_words).count();
-            let total = first_words.len() + second_words.len() - shared;
-            if total > 0 && shared * den >= total * num {
-                let unit = match total == 1 {
-                    true => "word",
-                    false => "words",
-                };
-                found.push(Finding {
-                    line: *line,
-                    message: format!(
-                        "trigger-overlap: skills {first_name} and {second_name} share {shared} of {total} {unit}"
-                    ),
-                });
+    if let Some((line, name, _)) = described.get(OVERLAP_SKILLS) {
+        found.push(Finding {
+            line: *line,
+            message: format!(
+                "trigger-overlap: compares only the first {OVERLAP_SKILLS} of {} skills, and none from {name} on",
+                described.len()
+            ),
+        });
+        described.truncate(OVERLAP_SKILLS);
+    }
+    let (num, den) = OVERLAP_SHARE;
+    // The skills so far that have each word, and how many words each has, so
+    // that a skill is compared only by the words that it shares.
+    let mut having: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut sizes: Vec<usize> = Vec::new();
+    for (index, (line, name, text)) in described.iter().enumerate() {
+        let words = words(text);
+        let size = words.len();
+        let mut shares = vec![0; index];
+        for word in words {
+            let earlier = having.entry(word).or_default();
+            for other in earlier.iter() {
+                shares[*other] += 1;
             }
+            earlier.push(index);
         }
+        sizes.push(size);
+        let total = |other: usize, shared: usize| size + sizes[other] - shared;
+        let first = (shares.into_iter().enumerate())
+            .find(|&(other, shared)| shared > 0 && shared * den >= total(other, shared) * num);
+        let Some((other, shared)) = first else {
+            continue;
+        };
+        let total = total(other, shared);
+        let unit = match total == 1 {
+            true => "word",
+            false => "words",
+        };
+        found.push(Finding {
+            line: *line,
+            message: format!(
+                "trigger-overlap: skills {} and {name} share {shared} of {total} {unit}",
+                described[other].1
+            ),
+        });
     }
     found
 }

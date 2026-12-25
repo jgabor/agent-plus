@@ -971,6 +971,10 @@ Its rules:
 - For `trigger-overlap`, a word is a run of letters and digits, in
   lowercase, and each word counts once. The share is the number of words
   that both descriptions have, divided by the number that either has.
+- `trigger-overlap` flags a skill at most once, and names the first skill
+  before it, by line and then by name, that it overlaps. Past 1,000 skills,
+  it compares only the first 1,000, by line and then by name, and one more
+  finding names the first skill that it leaves out.
 
 **Cost.** `ap lint --cost` prints no rule's finding. In their place, it
 prints a table on standard output of what each part of the agent adds to

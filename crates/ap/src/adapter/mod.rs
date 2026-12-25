@@ -577,10 +577,11 @@ const SESSION_TRIES: usize = 64;
 const WAL_HEADER: u64 = 32;
 
 /// The ID of `harness`'s latest session in the guest directory `directory`,
-/// or `None` if it has none, from SPEC.md's `PERSIST`: `history` is the
-/// host directory that holds what the guest sees at the path that
-/// [`persisted`] gives the sessions. The latest is the one whose file
-/// changed last, as the harness appends to a session in place.
+/// or `None` if it has none, from SPEC.md's `PERSIST`. `directory` has no
+/// symlink in it, because a harness records the path that the guest's kernel
+/// resolves. `history` is the host directory that holds what the guest sees
+/// at the path that [`persisted`] gives the sessions. The latest is the one
+/// whose file changed last, as the harness appends to a session in place.
 ///
 /// The agent wrote those files, so the reader is strict and bounded. It
 /// lists at most [`SESSION_ENTRIES`] entries, keeps the [`SESSION_TRIES`]

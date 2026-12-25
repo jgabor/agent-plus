@@ -491,6 +491,9 @@ fn attempt(
     loop {
         let message = match mine.recv(&mut buffer) {
             Ok(len @ 1..) => &buffer[..len],
+            // A stop and a resume end a read that has a timeout, and `xtask`
+            // pauses this program so while a bench runs.
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 let _ = child.kill();
                 let _ = child.wait();

@@ -622,6 +622,8 @@ fn freeing_keeps_what_a_live_writer_holds() {
     free();
     let written = writer.finish().unwrap();
     free();
+    // No agent records the layer, so only a build's hold keeps it.
+    let _held = layers.hold().unwrap();
     assert_eq!(written.keep().unwrap(), DATA_SHA256);
 
     let lock = layers.lock(DATA_SHA256).unwrap();

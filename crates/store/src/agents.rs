@@ -31,10 +31,14 @@
 //! record still names it, and no repository in a persisted home depends on
 //! it, as [`Repositories`] says. A run that is starting holds the lock
 //! shared, from finding its agent and layers still in the store until it has
-//! opened the layers, so that none is freed before it has it open. A layer
-//! that a build has put
-//! and not yet recorded can be freed in that time, so recording it is then
-//! an error, and the build puts it again.
+//! opened the layers, so that none is freed before it has it open.
+//!
+//! A build holds the layers, as [`Layers::hold`] says, from before it puts one
+//! until it has recorded its agent. A layer that no record names, as a failed
+//! or killed build leaves, is freed only while no build holds them. A layer
+//! that a build found in the store can still be freed with the last record
+//! that named it, so recording it is then an error, and the build puts it
+//! again.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -181,7 +185,7 @@ impl Agents {
     /// the error is `NotFound`. A record under the same name from another
     /// directory is an `AlreadyExists` error, unless `replace` is set.
     pub fn record(&self, agent: &Agent, replace: bool) -> io::Result<()> {
-        self.record_moving(agent, replace, |_| Ok(()))
+        self.record_moving(agent, replace, None, |_| Ok(()))
     }
 
     /// Records `agent`, as [`Agents::record`] does. If the record it replaces
@@ -189,10 +193,14 @@ impl Agents {
     /// and the lock held, so that no run of the agent starts meanwhile. The
     /// record names the old directory until `moving` succeeds, so a build
     /// after one that was killed or failed calls it again.
+    ///
+    /// `held` is the build's hold on the layers, from [`Layers::hold`]. It
+    /// ends once the record names them, before any layer is freed.
     pub fn record_moving(
         &self,
         agent: &Agent,
         replace: bool,
+        held: Option<File>,
         moving: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let text = record_text(agent)?;
@@ -231,6 +239,7 @@ impl Agents {
         file.sync_all()?;
         fs::rename(&partial.0, self.dir.join(&agent.name))?;
         sync_up_from(&self.dir)?;
+        drop(held);
         if let Some(old) = old {
             self.free(digests(old.layers))?;
         }
@@ -420,13 +429,13 @@ impl Agents {
         Ok(freed)
     }
 
-    /// Removes each of these layers that no record names, and that no
-    /// repository in a persisted home depends on. The caller holds
-    /// the lock. When any valid-named agent record in the store is
-    /// unreadable, or what a home depends on is, freeing is skipped so no
-    /// layer it may still use is removed, and this returns `false`; stray
-    /// files with invalid names can't be agent records and don't block
-    /// freeing.
+    /// Removes each of these layers, and every other layer unless a build
+    /// holds them, that no record names, and that no repository in a persisted
+    /// home depends on. The caller holds the lock. When any valid-named agent
+    /// record in the store is unreadable, or what a home depends on is,
+    /// freeing is skipped so no layer it may still use is removed, and this
+    /// returns `false`; stray files with invalid names can't be agent records
+    /// and don't block freeing.
     fn free_unused(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
@@ -439,7 +448,8 @@ impl Agents {
             .flat_map(|agent| digests(agent.layers))
             .chain(kept)
             .collect();
-        for digest in layers {
+        let (_lock, stored) = self.layers.unheld()?.unzip();
+        for digest in layers.into_iter().chain(stored.unwrap_or_default()) {
             if used.contains(&digest) {
                 continue;
             }

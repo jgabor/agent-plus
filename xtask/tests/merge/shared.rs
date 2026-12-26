@@ -1031,7 +1031,9 @@ fi
 /// at once, and each release build leaves a program that exits 0. A test that
 /// isn't about what cargo does sets it, so that its proof's work takes about
 /// 2 seconds, where the real commands take up to 40 on a loaded machine.
-const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
+/// The check of the compositor's pin, in `erofs`, still runs, because a merge
+/// reads what it says.
+const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ] && [ "$3" != erofs ]; then
   case "$1 $2" in
     "fmt --all" | "clippy --workspace" | "test --package") maybe_kill after; exit 0 ;;
     "build --release")
@@ -1165,6 +1167,30 @@ pub fn builds(repo: &Repo) -> usize {
     repo.calls()
         .matches("cargo build --quiet --package xtask")
         .count()
+}
+
+/// How many proofs ran. Each runs the format check once.
+pub fn proofs(repo: &Repo) -> usize {
+    repo.calls().matches("cargo fmt --all").count()
+}
+
+/// What each commit on `main` after `before` says, as `Squash PR 9`.
+pub fn squashed(repo: &Repo, before: &str) -> Vec<String> {
+    let range = format!("{before}..refs/heads/main");
+    let listed = repo.origin(&["log", "--reverse", "--format=%s", &range]);
+    listed.lines().map(String::from).collect()
+}
+
+/// The record that the head of `branch` adds, for `issue`.
+pub fn record_on(repo: &Repo, branch: &str, issue: u64) -> String {
+    let head = repo.head_of(branch);
+    let path = format!("harness/ledger/{issue}.toml");
+    let added = repo.origin(&["diff-tree", "--no-commit-id", "--name-only", "-r", &head]);
+    assert_eq!(
+        added, path,
+        "the head of {branch} adds more than its record"
+    );
+    repo.origin(&["show", &format!("{head}:{path}")])
 }
 
 /// `main` gains a commit that changes `path` from `before` to `after`, and adds

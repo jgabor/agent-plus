@@ -1,6 +1,6 @@
 //! Rewrites an Agentfile by the rules in SPEC.md's `ap fmt` section.
 
-use crate::{Error, Harness, Reserved, parse_for, text};
+use crate::{Error, Harness, Reserved, normalized, parse_for, text};
 
 /// Formats a whole Agentfile. It returns the formatted text, or every error
 /// that [`parse_for`] found with `adapter`, because a file with errors isn't
@@ -15,7 +15,7 @@ pub fn format<'a>(
     adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
 ) -> Result<String, Vec<Error>> {
     parse_for(source, adapter)?;
-    let source = source.replace("\r\n", "\n").replace('\r', "\n");
+    let source = normalized(source);
     let mut out = String::new();
     // Whether a blank line comes before the next line that isn't blank.
     let mut blank = false;

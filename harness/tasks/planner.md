@@ -322,12 +322,20 @@ Drafter targets, in order:
    jq -r '.promises[] | select(.heading | IN($ARGS.positional[])) |
      "\(.heading): \(.sentence)"' target/gaps.json --args -- '<heading>' ...
    ```
-9. Read the parent's sub-issues, open and closed, with `gh issue view <parent>
-   --json subIssues`. Choose the next work, only from gaps within the
-   parent's goal and its milestone, and leave out any gap already covered by
-   an open sub-issue or by a standalone `auto:*` issue (an open `auto:*` issue
-   with no parent, no sub-issues, and no `Milestone:` line, such as an adopted
-   blocker).
+9. Read the parent's sub-issues, open and closed. Don't use `gh issue view
+   --json subIssues`, because it lists only the first 100:
+
+   ```sh
+   gh api --paginate \
+     'repos/{owner}/{repo}/issues/<parent>/sub_issues?per_page=100' \
+     --jq '.[] | "\(.number) \(.state) \(.closed_at // "-") \(.title)"'
+   ```
+
+   If it doesn't exit 0, report the error and stop. Choose the next work, only
+   from gaps within the parent's goal and its milestone, and leave out any gap
+   already covered by an open sub-issue or by a standalone `auto:*` issue (an
+   open `auto:*` issue with no parent, no sub-issues, and no `Milestone:` line,
+   such as an adopted blocker).
 
    Each entry in `steps` of `target/gaps.json` has `"spend": true|false`,
    which is `true` for a step that spends money or needs one that does. When

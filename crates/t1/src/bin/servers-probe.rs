@@ -48,6 +48,7 @@ fn main() {
     let servers = Servers {
         config: "/srv/config".to_owned(),
         started: "/srv/started".to_owned(),
+        directories: Vec::new(),
     };
     agent::add_project_servers(&servers, Path::new("/srv/project")).unwrap();
     let listed = fs::read("/srv/config/mcp_config.json").unwrap_or_default();

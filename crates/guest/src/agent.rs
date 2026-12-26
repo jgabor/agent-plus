@@ -136,6 +136,7 @@ use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
+use std::iter;
 use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, OwnedFd, RawFd};
@@ -2148,7 +2149,8 @@ impl AddedServers {
     }
 }
 
-/// Adds the servers of the project at `directory` to the user's in
+/// Adds the project's servers, those of the harness's working directory,
+/// `directory`, and of `servers.directories`, to the user's in
 /// `servers.config`, so that the harness starts them as it starts those, and
 /// [`wait_for_servers`] waits for them. Antigravity 1.5.30 on its own starts
 /// them only once it takes a prompt, whose model requests don't list them,
@@ -2164,7 +2166,7 @@ pub fn add_project_servers(
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
     let mut taken = configured_servers(config);
-    let mut added = as_agent(|| project_servers(config, directory))?;
+    let mut added = as_agent(|| project_servers(servers, directory))?;
     added.retain(|(name, _)| {
         let new = !taken.contains(name);
         taken.push(name.clone());
@@ -2217,14 +2219,19 @@ fn as_agent<T: Send>(read: impl FnOnce() -> T + Send) -> io::Result<T> {
     })
 }
 
-/// The servers that Antigravity 1.5.30 starts for the project at
-/// `directory`, by the name it gives each, with the one it runs first where
-/// two have the same name. Its files are in `.agents` in `directory`, and in
-/// each directory above it up to the first with a `.git`, if one has it: an
-/// `mcp_config.json`, and one for each plugin in `plugins`, unless `config`
-/// turns that plugin off. It follows a symlink to any of them, as Antigravity
-/// does, so [`add_project_servers`] calls it [`as_agent`].
-fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
+/// The directories where Antigravity 1.5.30 looks for a project's servers, in
+/// each directory of its workspace.
+const PROJECT_DIRECTORIES: [&str; 4] = [".agent", ".agents", "_agent", "_agents"];
+
+/// The servers that Antigravity 1.5.30 starts for the project at `directory`
+/// and `servers.directories`, by the name it gives each, with the one it runs
+/// first where two have the same name. Its files are in each of
+/// [`PROJECT_DIRECTORIES`], in each of those directories and in each one above
+/// it up to the first with a `.git`, if one has it: an `mcp_config.json`, and
+/// one for each plugin in `plugins`, unless `servers.config` turns that plugin
+/// off. It follows a symlink to any of them, as Antigravity does, so
+/// [`add_project_servers`] calls it [`as_agent`].
+fn project_servers(servers: &Servers, directory: &Path) -> Vec<(String, Value)> {
     // A FIFO there holds nothing up.
     let read = |path: PathBuf| {
         File::options()
@@ -2233,32 +2240,40 @@ fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
             .open(path)
     };
     let file = extensions::mcp::Format::Antigravity.file();
-    let top = (directory.ancestors()).position(|above| above.join(".git").exists());
-    let mut agents: Vec<PathBuf> = (directory.ancestors().take(top.unwrap_or(0) + 1))
-        .map(|above| above.join(".agents"))
-        .collect();
-    agents.reverse();
+    let mut agents: Vec<PathBuf> = Vec::new();
+    for directory in iter::once(directory).chain(servers.directories.iter().map(Path::new)) {
+        let top = (directory.ancestors()).position(|above| above.join(".git").exists());
+        for above in directory.ancestors().take(top.unwrap_or(0) + 1) {
+            agents.extend(PROJECT_DIRECTORIES.map(|name| above.join(name)));
+        }
+    }
+    agents.sort_by_cached_key(|agents| session::url_order(agents.as_os_str().as_bytes()));
+    agents.dedup();
+    let config = Path::new(&servers.config).join("config.json");
+    let off = session::plugins_off(&contents(open_unfollowed(&config)));
     let mut servers: Vec<(String, Value)> = (agents.iter())
         .flat_map(|agents| session::named_servers(&contents(read(agents.join(file))), None))
         .collect();
-    let off = session::plugins_off(&contents(open_unfollowed(&config.join("config.json"))));
+    let mut loaded = Vec::new();
     for agents in &agents {
         let plugins = fs::read_dir(agents.join("plugins")).into_iter().flatten();
         let mut plugins: Vec<PathBuf> = plugins.flatten().map(|plugin| plugin.path()).collect();
         plugins.sort();
         for plugin in plugins {
-            let name = plugin.file_name().and_then(OsStr::to_str);
-            let (Some(name), Some(directory)) = (name, plugin.to_str()) else {
+            let folder = plugin.file_name().and_then(OsStr::to_str);
+            let (Some(folder), Some(directory)) = (folder, plugin.to_str()) else {
                 continue;
             };
             let manifest = ([ANTIGRAVITY, GEMINI, ROOT].into_iter())
                 .find_map(|manifest| Some((manifest, read(plugin.join(manifest)).ok()?)));
             if let Some((manifest, opened)) = manifest
-                && session::plugin_loads(manifest, &contents(Ok(opened)))
-                && !off.iter().any(|off| off == name)
+                && !off.iter().any(|off| off == folder)
+                && let Some(name) = session::plugin_name(manifest, &contents(Ok(opened)), folder)
+                && !loaded.contains(&name)
             {
+                loaded.push(name);
                 let config = contents(read(plugin.join(file)));
-                servers.extend(session::project_plugin_servers(&config, name, directory));
+                servers.extend(session::project_plugin_servers(&config, folder, directory));
             }
         }
     }

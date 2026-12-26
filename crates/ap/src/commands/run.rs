@@ -3155,7 +3155,7 @@ fn start_image(
     };
     let driver = args
         .session
-        .then(|| ap::adapter::driver(&settings, version, secrets.auth));
+        .then(|| ap::adapter::driver(&settings, version, secrets.auth, &directories));
     let network = ap::network::arguments(reserved.hosts, &merged);
     let injection = Injection::new(settings.agent.harness, hidden);
     let model_lock = ModelLock {

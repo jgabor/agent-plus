@@ -389,6 +389,7 @@ fn every_message_survives_the_wire() {
                 servers: Some(Servers {
                     config: "/home/agent/.gemini/config".to_owned(),
                     started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
+                    directories: vec!["/home/agent/shared".to_owned(), "/srv/a b".to_owned()],
                 }),
                 signed_out_error: Some("CatalogNotReady".to_owned()),
             }),
@@ -1710,6 +1711,18 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     let ToGuest::Start(followed) = start(None) else {
         panic!("not a start");
     };
+    let serving = |directory: String| {
+        let servers = Servers {
+            config: "c".to_owned(),
+            started: "s".to_owned(),
+            directories: vec![directory],
+        };
+        let config = PassThroughConfig {
+            servers: Some(servers),
+            ..PassThroughConfig::default()
+        };
+        driven(start(None), Driver::PassThrough(config))
+    };
     for message in [
         ToGuest::Session(followed, Driver::Claude),
         session(in_terminal(start(None), 24, 80)),
@@ -1770,6 +1783,8 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
                 ..PassThroughConfig::default()
             }),
         ),
+        serving("/srv/a\0b".to_owned()),
+        serving("x".repeat(MAX_TEXT + 1)),
     ] {
         assert!(
             matches!(message.write(&mut wire), Err(ProtocolError::Malformed)),
@@ -1782,6 +1797,11 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     let default_prefix = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let start_body = &wire_of(without_session_files(start(None)))[5..];
     let followed = &wire_of(start(None))[5..];
+    // A session whose servers have `count` directories, and what follows.
+    let directories = |count: &[u8], rest: &[u8]| {
+        let servers = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, b'c', 0, b's', 0];
+        [&servers[..], count, rest].concat()
+    };
     for body in [
         [&default_prefix[..], followed].concat(),
         [&default_prefix[..], &prompted[5..]].concat(),
@@ -1807,6 +1827,10 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
             start_body,
         ]
         .concat(),
+        // Directories of a cut short count, of a huge one, and not of UTF-8.
+        directories(&[1, 0], &[]),
+        directories(&[0xff; 4], start_body),
+        directories(&[1, 0, 0, 0], &[&[0xff, 0][..], start_body].concat()),
         vec![SESSION],
         vec![SESSION, 1],
         vec![SESSION, 1, 0],

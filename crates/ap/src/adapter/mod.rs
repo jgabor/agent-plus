@@ -177,9 +177,15 @@ pub fn environment(settings: &agentfile::Settings, version: &str) -> Vec<(String
 /// The driver that runs a session of `settings`'s harness at `version` with
 /// `auth` in the guest: Claude Code's translates its `stream-json`, Codex's
 /// its app server's messages, Antigravity's passes ACP through with the
-/// adapter's sign-in method, mode, options, and read-mode refusal, and
-/// OpenCode's passes ACP through with its signed-out error mapping.
-pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>) -> Driver {
+/// adapter's sign-in method, mode, options, read-mode refusal, and
+/// `directories`, from [`workspace`], and OpenCode's passes ACP through with
+/// its signed-out error mapping.
+pub fn driver(
+    settings: &agentfile::Settings,
+    version: &str,
+    auth: Option<Auth>,
+    directories: &[&str],
+) -> Driver {
     match settings.agent.harness {
         Harness::Claude => Driver::Claude,
         Harness::Codex => Driver::Codex,
@@ -189,6 +195,7 @@ pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>)
             settings.effort,
             settings.mode,
             auth,
+            directories,
         )),
         Harness::OpenCode => Driver::PassThrough(opencode::session_driver(settings.provider())),
     }

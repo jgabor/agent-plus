@@ -22,7 +22,7 @@
 //! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
 //! because `agy acp` answers `session/new` before it has started them, and
 //! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
-//! run doesn't count. It holds it for the project's own servers too, which
+//! run doesn't count. It holds it for the workspace's own servers too, which
 //! [`guest::agent::add_project_servers`] lists in [`MCP_CONFIG`] while
 //! Antigravity starts, because `agy acp` on its own starts them only once it
 //! takes a prompt. Its environment turns automatic updates off with
@@ -456,12 +456,14 @@ pub(super) const REPLAY_ARGUMENTS: &[&str] = &[
 /// `MODE read`, and the servers that [`CONFIG_DIR`] names, the user's and
 /// each plugin's, to wait for in [`MCP_STARTED`], because Antigravity 1.5.30
 /// starts them on its own and answers `session/new` before they have started.
+/// It starts those of `directories` too, from [`super::workspace`].
 pub fn session_driver(
     version_text: &str,
     model: Option<&str>,
     effort: Option<Effort>,
     mode: Mode,
     auth: Option<Auth>,
+    directories: &[&str],
 ) -> PassThroughConfig {
     let (effective, _) = self::mode(version_text, mode, auth);
     let session_mode = match effective {
@@ -492,6 +494,7 @@ pub fn session_driver(
         servers: Some(Servers {
             config: CONFIG_DIR.to_owned(),
             started: MCP_STARTED.to_owned(),
+            directories: directories.iter().map(ToString::to_string).collect(),
         }),
         signed_out_error: None,
     }

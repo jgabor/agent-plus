@@ -19,7 +19,7 @@ mod theirs;
 use acp::{
     Answer, Content, MAX_MESSAGE, Message, Method, Notification, Request, SessionUpdate, StopReason,
 };
-use guest::replay::{self, Options, Outcome, Snapshot};
+use guest::replay::{self, Options, Outcome, Resumed, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,16 @@ fn default_options(cwd: &str) -> Options {
         resume: false,
         target_session: None,
         preserve_files: Vec::new(),
+    }
+}
+
+/// What the snapshot has of a session that replayed `updates`, and gives its
+/// prompts no ID.
+fn resumed(id: &str, updates: usize) -> Resumed {
+    Resumed {
+        id: id.to_owned(),
+        updates,
+        ..Resumed::default()
     }
 }
 
@@ -549,7 +559,7 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     };
     let snap = replay::snapshot(acp_command(&harness, &dir, &[]), &base_options, HANG_GUARD)
         .expect("pre-run snapshot succeeds");
-    assert_eq!(snap.resumed, Some((parent_id.to_owned(), 3)));
+    assert_eq!(snap.resumed, Some(resumed(parent_id, 3)));
 
     let mut updated = initial_updates;
     updated.push(user_text(parent_id, "Second prompt"));
@@ -649,6 +659,27 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
     let (messages, left_out) = replay(&[&kept[..], &with_image].concat());
     assert!(left_out, "{messages:?}");
     assert_eq!(messages.len(), 3, "{messages:?}");
+}
+
+#[test]
+fn the_session_that_a_run_resumes_is_the_first_line_of_the_command_that_finds_it() {
+    let (_turn, _) = turn();
+    let find = |script: &str, timeout, stopped: bool| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        replay::find_session(command, timeout, || stopped)
+    };
+    let id = Some("ses_1".to_owned());
+    assert_eq!(find("echo ses_1; echo more", HANG_GUARD, false), id);
+    // As when there is no session, and then the run fails too.
+    for finds_none in ["exit 125", "printf ses_1", "echo"] {
+        assert_eq!(find(finds_none, HANG_GUARD, false), None, "{finds_none}");
+    }
+    let started = Instant::now();
+    let hangs = "exec sleep 600";
+    assert_eq!(find(hangs, Duration::from_millis(50), false), None);
+    assert_eq!(find(hangs, HANG_GUARD, true), None);
+    assert!(started.elapsed() < HANG_GUARD);
 }
 
 // spec(ap trace across harnesses): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
@@ -818,7 +849,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
         HANG_GUARD,
     )
     .expect("direct target snapshot succeeds even when hidden from session/list");
-    assert_eq!(snap_other.resumed, Some((old_other.to_owned(), 2)));
+    assert_eq!(snap_other.resumed, Some(resumed(old_other, 2)));
 
     write_replay_session(
         &dir,

@@ -4257,6 +4257,16 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         assert_eq!(resume(Taking::Headless, list, "hi"), expected);
     }
 
+    // The guest finds the same session before the run.
+    for (list, finds) in [
+        (Some(list), (Some(0), "ses_d8Qx\n")),
+        (Some(r#"{"data":[],"cursor":{}}"#), (Some(125), "")),
+        (None, (Some(7), "")),
+    ] {
+        let (status, found, _) = run(opencode::find_latest(program), list, None);
+        assert_eq!((status, &found[..]), finds);
+    }
+
     // It changes what the session has only where the agent's lines differ, and
     // a title that looks like a member is none.
     let list = r#"{"data":[{"id":"ses_1","agent":"build","model":{"id":"b/c","providerID":"a","variant":"default"},"title":"\"agent\":\"plan\""}]}"#;

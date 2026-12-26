@@ -576,6 +576,9 @@ pub struct Replay {
     pub has_prior_sessions: bool,
     /// The session ID the host resolved for `--resume`, if known on the host.
     pub resumed_session: Option<String>,
+    /// Where the host doesn't know that ID, the command that prints it in the
+    /// guest, before the harness starts. No argument is empty.
+    pub find_resumed: Vec<Vec<u8>>,
     /// Absolute guest file paths that each replay pass snapshots before
     /// starting the ACP server and restores (or removes if absent before) once
     /// the server exits, so offline authentication cannot clobber kept state.
@@ -1395,9 +1398,9 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// session files' directory (followed by its format name when non-empty), each
 /// empty when there is none, the replay fields when
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
-/// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, and
-/// absolute paths to preserve across each pass ended by an empty string), and
-/// the prompt if there is one. Every string ends with a NUL. A start in a
+/// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, the
+/// command that finds it, and absolute paths to preserve across each pass, the
+/// last two each ended by an empty string), and the prompt if there is one. Every string ends with a NUL. A start in a
 /// terminal has its own tag, and the terminal's rows and columns, each a
 /// little-endian `u16`, before the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
@@ -1407,6 +1410,8 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             && (replay.auth_method.as_deref()).is_none_or(|method| is_name(method.as_bytes()))
             && (replay.resumed_session.as_deref()).is_none_or(|id| is_name(id.as_bytes()))
             && (replay.resumed_session.is_none() || replay.resume)
+            && (replay.find_resumed.is_empty() || replay.resume)
+            && !replay.find_resumed.iter().any(Vec::is_empty)
             && replay
                 .preserve_files
                 .iter()
@@ -1482,6 +1487,8 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
                 .as_bytes()
                 .to_vec(),
         );
+        replay_strings.extend(replay.find_resumed.iter().cloned());
+        replay_strings.push(Vec::new());
         replay_strings.extend(replay.preserve_files.iter().cloned());
         replay_strings.push(Vec::new());
     }
@@ -1662,7 +1669,14 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         let resumed_session = (!resumed.is_empty())
             .then(|| read_name(&resumed))
             .transpose()?;
-        if resumed_session.is_some() && !resume {
+        let mut find_resumed = Vec::new();
+        loop {
+            match strings.next().ok_or(ProtocolError::Malformed)? {
+                argument if argument.is_empty() => break,
+                argument => find_resumed.push(argument),
+            }
+        }
+        if (resumed_session.is_some() || !find_resumed.is_empty()) && !resume {
             return Err(ProtocolError::Malformed);
         }
         let mut preserve_files = Vec::new();
@@ -1682,6 +1696,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
             resume,
             has_prior_sessions,
             resumed_session,
+            find_resumed,
             preserve_files,
         })
     };

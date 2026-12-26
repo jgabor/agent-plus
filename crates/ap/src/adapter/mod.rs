@@ -1391,6 +1391,10 @@ pub fn replay(
     };
     let mut argv = vec![binary_path(harness)];
     argv.extend(arguments.iter().map(|&argument| argument.to_owned()));
+    let find_resumed = match harness {
+        Harness::OpenCode if resume => opencode::find_latest(&argv[0]),
+        _ => Vec::new(),
+    };
     Some(guest::protocol::Replay {
         argv: argv_bytes(argv),
         env,
@@ -1399,6 +1403,7 @@ pub fn replay(
         resume,
         has_prior_sessions,
         resumed_session,
+        find_resumed: argv_bytes(find_resumed),
         preserve_files,
     })
 }

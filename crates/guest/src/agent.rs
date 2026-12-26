@@ -1705,13 +1705,11 @@ struct ReplayRun {
     snapshot: Option<replay::Snapshot>,
 }
 
-/// Builds the ACP server command for `replay` as `agent` in `context`, with no
-/// network, because a harness reports to its maker as it starts.
-fn replay_command(replay: &Replay, context: &Context) -> Command {
-    let mut command = beside_harness(
-        replay.argv.iter().map(|arg| OsStr::from_bytes(arg)),
-        context,
-    );
+/// Builds `argv`, which is one of the commands of `replay`, as `agent` in
+/// `context`, with no network, because a harness reports to its maker as it
+/// starts.
+fn replay_command(argv: &[Vec<u8>], replay: &Replay, context: &Context) -> Command {
+    let mut command = beside_harness(argv.iter().map(|arg| OsStr::from_bytes(arg)), context);
     command.arg0(EXEC_OFFLINE);
     for (key, value) in &replay.env {
         let key = OsStr::from_bytes(key);
@@ -1741,19 +1739,26 @@ fn replay_options(config: &Replay, cwd: &str, read_model: bool) -> replay::Optio
 /// Prepares ACP replay before the harness starts, capturing a pre-run
 /// snapshot whenever the guest may already hold sessions (`PERSIST sessions`,
 /// `PERSIST home`, or `--resume`) so only sessions and turns added by this run
-/// are emitted.
-fn prepare_replay(config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
+/// are emitted. Finding the session that the run resumes takes from the time
+/// that the snapshot has.
+fn prepare_replay(mut config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
     let dir = Path::new(OsStr::from_bytes(&context.directory));
     let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let cwd = resolved.to_string_lossy().into_owned();
+    let started = Instant::now();
+    let stop = || context.relays.was_stopped();
+    if !config.find_resumed.is_empty() {
+        let command = replay_command(&config.find_resumed, &config, &context);
+        config.resumed_session = replay::find_session(command, replay::TIMEOUT, stop);
+    }
     let snapshot = if config.has_prior_sessions || config.resume || config.resumed_session.is_some()
     {
         let options = replay_options(&config, &cwd, false);
         replay::snapshot_with_stop(
-            replay_command(&config, &context),
+            replay_command(&config.argv, &config, &context),
             &options,
-            replay::TIMEOUT,
-            || context.relays.was_stopped(),
+            replay::TIMEOUT.saturating_sub(started.elapsed()),
+            stop,
         )
     } else {
         Some(replay::Snapshot::empty())
@@ -1786,7 +1791,11 @@ fn emit_replay(
     );
     let mut write_error: Option<ProtocolError> = None;
     let outcome = replay::stream_with_stop(
-        replay_command(&replay_run.config, &replay_run.context),
+        replay_command(
+            &replay_run.config.argv,
+            &replay_run.config,
+            &replay_run.context,
+        ),
         &options,
         snapshot,
         replay::TIMEOUT,

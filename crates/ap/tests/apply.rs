@@ -1872,6 +1872,31 @@ fn the_agent_s_commits_land_whatever_language_your_git_prints_in() {
     );
 }
 
+/// From #1878: your home is a symlink, so the path of the store goes through
+/// one.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+#[test]
+fn the_agent_s_commits_land_when_the_store_is_reached_through_a_symlink() {
+    let mut repository = Repository::new("store-symlink", true, &[]);
+    repository.commit("README", "hello, world\n");
+    let history = repo::history(&repository.guest, "HEAD");
+    repository.land();
+    let home = repository.scratch.root.join("link");
+    symlink(&repository.scratch.home, &home).unwrap();
+    repository.scratch.home = home;
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        history
+    );
+    assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+}
+
 /// From #1898: your repository keeps its refs in reftable, and so does the
 /// agent's git, whose `HEAD` is on its first branch, on one it made, or on
 /// none. A run that made no commits makes no branch, so the commit your

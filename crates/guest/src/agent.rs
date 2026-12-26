@@ -2248,6 +2248,7 @@ fn project_servers(servers: &Servers, directory: &Path) -> Vec<(String, Value)> 
         }
     }
     agents.sort_by_cached_key(|agents| session::url_order(agents.as_os_str().as_bytes()));
+    agents.dedup();
     let config = Path::new(&servers.config).join("config.json");
     let off = session::plugins_off(&contents(open_unfollowed(&config)));
     let mut servers: Vec<(String, Value)> = (agents.iter())

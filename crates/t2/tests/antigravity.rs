@@ -2134,27 +2134,27 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     // The path of `~/extra` sorts before the project's, so its `both` runs,
     // and the project's would leave a file. Its `far` is in a file too long
     // for `ap` to read, so only Antigravity starts it, once it takes the
-    // prompt. `far` holds `initialize` longer than `kit`'s `jot` (2 s vs 1 s),
-    // so if Antigravity started `other_name_jot` (manifest name) instead of
-    // keeping `my_kit_jot` (directory name), it would appear before `far`.
+    // prompt. By then `ap` has taken its list out, and a server leaves a file
+    // if it finds one. `far` holds `initialize` longer than `kit`'s `jot` (2 s
+    // vs 1 s), so if Antigravity started `other_name_jot` (manifest name)
+    // instead of keeping `my_kit_jot` (directory name), it would appear before
+    // `far`.
+    let config = ap::adapter::antigravity::MCP_CONFIG;
     let shared = scratch.root.join("agy-project/shared");
     let recorder = |name: &str, hold: u32| {
         format!(
-            r#""{name}": {{"command": "/bin/sh", "args": ["/home/agent/extra/server.sh"], "env": {{"HOLD": "{hold}"}}}}"#
+            r#""{name}": {{"command": "/bin/sh", "args": ["-c", "[ ! -e {config} ] || : > /tmp/early-{name}; exec /bin/sh /home/agent/extra/server.sh"], "env": {{"HOLD": "{hold}"}}}}"#
         )
     };
     for (directory, servers, spaces) in [
-        (
-            ".agents",
-            format!("{}, {}", recorder("near", 1), recorder("both", 1)),
-            0,
-        ),
+        (".agents", recorder("both", 1), 0),
+        ("_agents", recorder("near", 1), 0),
         (".agent", recorder("far", 2), 64 * 1024),
     ] {
         fs::create_dir_all(shared.join(directory)).unwrap();
         let spaces = " ".repeat(spaces);
-        let config = format!(r#"{{"mcpServers": {{{servers}}}{spaces}}}"#);
-        fs::write(shared.join(directory).join("mcp_config.json"), config).unwrap();
+        let servers = format!(r#"{{"mcpServers": {{{servers}}}{spaces}}}"#);
+        fs::write(shared.join(directory).join("mcp_config.json"), servers).unwrap();
     }
     fs::write(shared.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
     // The agent has no server of its own, so nothing else makes the file.
@@ -2178,7 +2178,6 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     for server in ["proj", "my_kit_jot", "near", "both"] {
         assert!(lists_server(first, server), "{server}: {first}");
     }
-    let config = ap::adapter::antigravity::MCP_CONFIG;
     let kept = scratch.ap(&["exec", &session, "test", "!", "-e", config]);
     assert_eq!(kept.status.code(), Some(0), "{kept:?}");
 
@@ -2192,7 +2191,9 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
 
     let mcp = ap::adapter::antigravity::MCP_STARTED;
     let started = format!(
-        "until [ -d {mcp}/far ]; do sleep 0.1; done; ls -1 {mcp}; [ ! -e /tmp/project-both ] && [ ! -d {mcp}/other_name_jot ]"
+        "until [ -d {mcp}/far ]; do sleep 0.1; done; ls -1 {mcp} /tmp; \
+         [ -e /tmp/early-near ] && [ ! -e /tmp/early-far ] && \
+         [ ! -e /tmp/project-both ] && [ ! -d {mcp}/other_name_jot ]"
     );
     let started = scratch.ap(&["exec", &session, "timeout", "120", "sh", "-c", &started]);
     assert_eq!(started.status.code(), Some(0), "{started:?}");

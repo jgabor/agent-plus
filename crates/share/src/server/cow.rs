@@ -257,20 +257,15 @@ impl View {
         Ok(stat)
     }
 
-    /// Whether this is your file that `fd` has open.
-    fn shows(&self, fd: &OwnedFd) -> Result<bool, i32> {
-        Ok(self.entry.is_none() && is_file(fd.as_fd(), &self.stat()?)?)
-    }
-
     fn is_dir(&self) -> Result<bool, i32> {
         Ok(is(self.stat()?.st_mode, libc::S_IFDIR))
     }
 }
 
-/// A node the guest holds: its path, or none once it is gone. One that has
-/// your file open for reading stays that file, so once something else is at
-/// its path, that gets a node of its own, and this one keeps the path only as
-/// the name the guest last reached it by.
+/// A node the guest holds: its path, or none once it is gone. While the guest
+/// has your file open as the node, the node is that file, so once something
+/// else is at its path, that gets a node of its own, which [`Cow::paths`]
+/// leads to from then on.
 struct Node {
     path: Option<Vec<u8>>,
     lookups: u64,
@@ -1703,30 +1698,15 @@ impl Cow {
             .filter(|fd| sys::fstat(fd.as_fd()).is_ok_and(|stat| is(stat.st_mode, libc::S_IFDIR)))
     }
 
+    /// The path that leads to `node`, or `ESTALE` once it leads to another
+    /// node, and then the guest's kernel looks its name up again.
     fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
-        self.nodes
-            .get(&node)
-            .ok_or(libc::ESTALE)?
-            .path
-            .clone()
-            .ok_or(libc::ENOENT)
-    }
-
-    /// The path of `node`, or `ESTALE` if the guest has a file of yours open
-    /// there that you have since replaced. The guest's kernel then looks the
-    /// name up again, and gets the node of what is there now.
-    fn current_path(&self, node: u64) -> Result<Vec<u8>, i32> {
-        let path = self.path(node)?;
-        if self.paths.get(&path) != Some(&node) {
-            return Err(libc::ESTALE);
+        let found = self.nodes.get(&node).ok_or(libc::ESTALE)?;
+        let path = found.path.as_ref().ok_or(libc::ENOENT)?;
+        match self.paths.get(path) == Some(&node) {
+            true => Ok(path.clone()),
+            false => Err(libc::ESTALE),
         }
-        if let Some(fd) = self.reading(node)
-            && let Ok(view) = self.view(&path)
-            && !view.shows(fd)?
-        {
-            return Err(libc::ESTALE);
-        }
-        Ok(path)
     }
 
     /// Each handle the guest has open on the file `node`.
@@ -1744,6 +1724,15 @@ impl Cow {
             } => Some(fd),
             _ => None,
         })
+    }
+
+    /// Whether the guest has a file of yours open as `node` that isn't the
+    /// one that `stat` describes.
+    fn reads_another(&self, node: u64, stat: &libc::stat) -> Result<bool, i32> {
+        match self.reading(node) {
+            Some(fd) => Ok(!is_file(fd.as_fd(), stat)?),
+            None => Ok(false),
+        }
     }
 
     /// The path of a directory node.
@@ -1961,11 +1950,18 @@ impl Cow {
         Ok(())
     }
 
-    /// Gives `path` the agent's own copy of your file, if it has none yet.
+    /// Gives `path` the agent's own copy of your file, if it has none yet. It
+    /// fails with `ESTALE` if you replaced the file that the guest has open
+    /// there, and the guest hasn't looked its name up since.
     fn copy_up(&mut self, path: &[u8]) -> Result<(), i32> {
         let view = self.view(path)?;
         if view.entry.is_some() {
             return Ok(());
+        }
+        if let Some(&node) = self.paths.get(path)
+            && self.reads_another(node, &view.stat()?)?
+        {
+            return Err(libc::ESTALE);
         }
         self.make_parents(path)?;
         let Some(lower) = &view.lower else {
@@ -2139,19 +2135,14 @@ impl Cow {
     /// Gives the guest a node for `path`, and answers with its entry.
     fn remember(&mut self, path: Vec<u8>) -> Answer {
         let view = self.view(&path)?;
-        let mut known = self.paths.get(&path).copied();
-        if let Some(fd) = known.and_then(|node| self.reading(node))
-            && !view.shows(fd)?
-        {
-            known = None;
-        }
-        let node = match known {
-            Some(node) => {
+        let mut stat = view.stat()?;
+        let node = match self.paths.get(&path) {
+            Some(&node) if !self.reads_another(node, &stat)? => {
                 let found = self.nodes.get_mut(&node).ok_or(libc::EIO)?;
                 found.lookups = found.lookups.saturating_add(1);
                 node
             }
-            None => {
+            _ => {
                 let node = self.next_node;
                 self.next_node += 1;
                 self.paths.insert(path.clone(), node);
@@ -2165,7 +2156,8 @@ impl Cow {
                 node
             }
         };
-        Ok(entry(node, &self.attributes(node, &view)?, self.owner))
+        stat.st_ino = node;
+        Ok(entry(node, &stat, self.owner))
     }
 
     fn lookup(&mut self, parent: u64, body: &[u8]) -> Answer {
@@ -2207,7 +2199,7 @@ impl Cow {
             stat.st_ino = node;
             return Ok(attr_out(&stat, self.owner));
         }
-        match self.current_path(node) {
+        match self.path(node) {
             Ok(path) => {
                 let mut stat = match (self.view(&path), &self.only) {
                     (Err(libc::ESTALE), Some(only)) => {
@@ -2290,7 +2282,11 @@ impl Cow {
             }
             fd
         } else if lower {
-            self.open_lower(path, open_flags(flags))?
+            let fd = self.open_lower(path, open_flags(flags))?;
+            if self.reads_another(node, &sys::fstat(fd.as_fd()).map_err(errno)?)? {
+                return Err(libc::ESTALE);
+            }
+            fd
         } else {
             self.open_copy(path, open_flags(flags))?
         };
@@ -2306,7 +2302,7 @@ impl Cow {
 
     fn open(&mut self, node: u64, body: &[u8]) -> Answer {
         let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
-        let path = self.current_path(node)?;
+        let path = self.path(node)?;
         Ok(open_out(self.open_path(node, &path, flags)?))
     }
 
@@ -2960,7 +2956,7 @@ impl Cow {
         if valid & (FATTR_UID | FATTR_GID) != 0 && !self.keeps_owner(node, valid, body)? {
             return Err(libc::EPERM);
         }
-        let path = match self.current_path(node) {
+        let path = match self.path(node) {
             Err(libc::ENOENT) if valid & FATTR_FH != 0 => return self.setattr_open(node, body),
             path => path?,
         };
@@ -3106,12 +3102,8 @@ impl Cow {
             self.hold()?;
             self.let_go();
         }
-        let path = match self.path(node) {
-            Ok(path) => Some(path),
-            // The agent removed it.
-            Err(libc::ENOENT) => None,
-            Err(error) => return Err(error),
-        };
+        // None once the agent removed it, or you replaced it.
+        let path = self.path(node).ok();
         self.sync_removals()?;
         match (self.file(body), &path) {
             (Ok((fd, _)), path) => {
@@ -3195,10 +3187,8 @@ impl Cow {
         let (dev, ino) = file_id(fd.as_fd())?;
         let key = (node, owner, dev, ino);
         if !self.locks.contains_key(&key) {
-            let path = self.path(node)?;
-            match self.view(&path) {
-                // Your host replaced a file share's file, which the handle
-                // still reads.
+            match self.path(node).and_then(|path| self.view(&path)) {
+                // You replaced the file, which the handle still reads.
                 Err(libc::ESTALE) if reads_yours => {}
                 view => {
                     if !is(view?.stat()?.st_mode, libc::S_IFREG) {
@@ -3208,7 +3198,7 @@ impl Cow {
             }
             let fd = match reads_yours {
                 true => self.open_again(fd.as_fd(), READ_FLAGS)?,
-                false => self.open_upper(&path, LOCK_FLAGS)?,
+                false => self.open_upper(&self.path(node)?, LOCK_FLAGS)?,
             };
             self.locks.insert(key, Locks::new(fd));
         }

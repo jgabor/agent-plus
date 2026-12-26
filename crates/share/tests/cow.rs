@@ -870,7 +870,9 @@ fn a_reader_of_a_file_you_replaced_with_a_symlink_reads_the_file_it_opened() {
     let reader = guest.open(hello, 0).unwrap();
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink("dir/nested.txt", &path).unwrap();
-    // Renaming it makes the agent's copy, a symlink.
+    // Renaming it makes the agent's copy, a symlink. The guest's kernel looks
+    // a name up before it renames it.
+    guest.walk("hello.txt").unwrap();
     assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), 0);
     let read = guest.read(READ, reader, 0, 64);
     assert_eq!(read, (0, INSIDE.to_vec()));
@@ -910,7 +912,10 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     let opened = tree.root.join("hello.txt~");
     fs::rename(&path, &opened).unwrap();
     fs::write(&path, b"yours, again").unwrap();
-    // Renaming it makes the agent's copy, of the file that replaced it.
+    // Renaming it makes the agent's copy, of the file that replaced it, once
+    // the guest looks its name up again, as its kernel does for `ESTALE`.
+    assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), ESTALE);
+    guest.walk("hello.txt").unwrap();
     assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), 0);
     let read = guest.read(READ, reader, 0, 64);
     assert_eq!(read, (0, INSIDE.to_vec()));
@@ -940,8 +945,8 @@ fn size_of(guest: &mut Guest, node: u64, handle: Option<u64>) -> Result<u64, i32
 }
 
 // spec(SHARE): In a copy-on-write share, when you remove a file that the agent has open for reading, the agent keeps reading the file it opened.
-// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading describes the file it opened, after you replace or remove that file.
-// spec(SHARE): In a copy-on-write share, once you replace or remove a file that the agent has open for reading, changing its mode or times through the open file fails.
+// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading, and hasn't written, describes the file it opened, after you replace or remove that file.
+// spec(SHARE): In a copy-on-write share, once you replace or remove a file that the agent has open for reading, and hasn't written, changing its mode or times through the open file fails.
 #[test]
 fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() {
     let tree = Tree::new("cow-reader-describes");
@@ -988,6 +993,31 @@ fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() 
     assert_eq!(size_of(&mut guest, hello, None), Err(ESTALE));
     assert_eq!(guest.walk("hello.txt"), Ok(new));
     assert_eq!(size_of(&mut guest, new, None), Ok(11));
+}
+
+#[test]
+fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_nothing() {
+    let tree = Tree::new("cow-reader-raced");
+    let pending = pending(&tree);
+    let root = cow_root(&tree.root, &pending);
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::made(move || {
+        // You replace your file once the open has seen the one it reads.
+        share::when_a_write_opens(Some(Box::new(move || {
+            let _ = fs::remove_file(&path);
+            fs::write(&path, b"new").unwrap();
+        })));
+        Server::new(vec![root]).unwrap()
+    });
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    assert_eq!(guest.open(hello, O_RDWR), Err(ESTALE));
+    assert!(records(&pending).is_empty());
+    let new = guest.walk("hello.txt").unwrap();
+    let writer = guest.open(new, O_RDWR).unwrap();
+    assert_eq!(guest.read(READ, writer, 0, 64), (0, b"new".to_vec()));
+    assert_eq!(size_of(&mut guest, new, Some(writer)), Ok(3));
+    assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
 }
 
 #[test]

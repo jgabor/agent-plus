@@ -1033,7 +1033,7 @@ fn a_run_with_share_applies_a_relative_permissions_rule_in_both_places() {
 // spec(Run): Four things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its transcript (see [`ap trace`](#ap-trace)).
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): In a copy-on-write share, when you remove a file that the agent has open for reading, the agent keeps reading the file it opened.
-// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading describes the file it opened, after you replace or remove that file.
+// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading, and hasn't written, describes the file it opened, after you replace or remove that file.
 #[test]
 fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     let scratch = scratch("cow");

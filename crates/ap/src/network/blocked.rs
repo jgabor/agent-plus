@@ -4,10 +4,10 @@
 //! The network process reports each host the first time it blocks it, as
 //! one message on the socket it asks for lookups on: `!`, then `lookup
 //! <name>`, or `connect <name or -> <address> <port>`, with ` yours` after
-//! it when a lookup found the address and it is one of your host's own.
-//! Before either, `alone ` says that no rule for the host alone would allow
-//! what it blocked, and it reports the host again, without it, once it
-//! blocks something that such a rule would. Past [`MOST_BLOCKED`] hosts, it
+//! it when the address is known to be one of your host's own. Before
+//! either, `alone ` says that no rule for the host alone would allow what
+//! it blocked, and it reports the host again, without it, once it blocks
+//! something that such a rule would. Past [`MOST_BLOCKED`] hosts, it
 //! reports `more` once, and nothing after. `ap run` reads each report as
 //! data, and works out each host's rule itself, from the run's rules.
 
@@ -212,36 +212,21 @@ impl Reporter {
     /// reported already. A reverse lookup, of the name for an address, is
     /// no host, so it isn't reported.
     pub(super) fn report(&self, blocked: Blocked) {
-        let name = match &blocked {
-            Blocked::Lookup(name)
-                if name.ends_with(".in-addr.arpa")
-                    || name.ends_with(".ip6.arpa")
-                    || name.parse::<IpAddr>().is_ok() =>
-            {
-                return;
-            }
-            Blocked::Lookup(name) => name,
-            Blocked::Connection {
-                name,
-                address,
-                port,
-                on_your_host,
-            } => {
-                let connection = net::Connection {
-                    name: name.as_deref(),
-                    address: *address,
-                    port: *port,
-                    request: None,
-                    on_your_host: *on_your_host,
-                };
-                return self.blocked(&connection);
-            }
-        };
+        if let Some(connection) = blocked.connection() {
+            return self.blocked(&connection);
+        }
+        let name = blocked.host();
+        if name.ends_with(".in-addr.arpa")
+            || name.ends_with(".ip6.arpa")
+            || name.parse::<IpAddr>().is_ok()
+        {
+            return;
+        }
         let mut refused = self.refused.borrow_mut();
-        if refused.as_ref() != Some(name) {
-            let rule = Rule::by(&self.network, net::refusing(&self.network, name));
+        if refused.as_ref() != Some(&name) {
+            let rule = Rule::by(&self.network, net::refusing(&self.network, &name));
             if self.send(&decisions::write(false, &rule, &blocked)).is_ok() {
-                *refused = Some(name.clone());
+                *refused = Some(name);
             }
         }
         drop(refused);
@@ -327,28 +312,10 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
             }
             // SPEC.md's NETWORK, under **Cloud metadata** and **Local
             // addresses**.
-            (
-                None,
-                Blocked::Connection {
-                    name: Some(name),
-                    address,
-                    port,
-                    on_your_host,
-                },
-            ) => {
-                let connection = net::Connection {
-                    name: Some(name),
-                    address: *address,
-                    port: *port,
-                    request: None,
-                    on_your_host: *on_your_host,
-                };
-                match by_ip_rule_alone(&network, &harness, &connection) {
-                    Some(rule) => rule.named(&[]).unwrap_or_default(),
-                    None => "no rule for this host alone allows it".to_owned(),
-                }
-            }
-            (None, _) => "no rule for this host alone allows it".to_owned(),
+            (None, _) => (blocked.connection())
+                .and_then(|connection| by_ip_rule_alone(&network, &harness, &connection))
+                .and_then(|rule| rule.named(&[]))
+                .unwrap_or_else(|| "no rule for this host alone allows it".to_owned()),
         };
         let _ = writeln!(text, "  {host:width$}  {rule}");
     }
@@ -358,8 +325,8 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
     Some(text)
 }
 
-/// What refuses `connection`, to a name, because only an IP rule reaches
-/// its address, if that is why: cloud metadata, or a local address.
+/// What refuses `connection` because only an IP rule reaches its address, if
+/// that is why: cloud metadata, or a local address.
 fn by_ip_rule_alone(
     network: &Network,
     harness: &[&str],

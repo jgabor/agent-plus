@@ -595,6 +595,25 @@ impl Blocked {
             Blocked::Connection { address, .. } => address.to_string(),
         }
     }
+
+    /// The connection it was, without a request, if it was one.
+    pub fn connection(&self) -> Option<Connection<'_>> {
+        match self {
+            Blocked::Lookup(_) => None,
+            Blocked::Connection {
+                name,
+                address,
+                port,
+                on_your_host,
+            } => Some(Connection {
+                name: name.as_deref(),
+                address: *address,
+                port: *port,
+                request: None,
+                on_your_host: *on_your_host,
+            }),
+        }
+    }
 }
 
 /// The rule that, added to `network`'s rules, allows `blocked`, with
@@ -603,26 +622,11 @@ impl Blocked {
 /// rule for the host would tie with a `-` rule or lose to one. `None` when
 /// neither would allow it.
 pub fn allowing(network: &Network, harness: &[&str], blocked: &Blocked) -> Option<String> {
-    match blocked {
-        Blocked::Lookup(name) => {
-            suggest(network, blocked, |added| could_allow(added, harness, name))
-        }
-        Blocked::Connection {
-            name,
-            address,
-            port,
-            on_your_host,
-        } => {
-            let connection = Connection {
-                name: name.as_deref(),
-                address: *address,
-                port: *port,
-                request: None,
-                on_your_host: *on_your_host,
-            };
-            allowing_request(network, harness, &connection)
-        }
+    if let Some(connection) = blocked.connection() {
+        return allowing_request(network, harness, &connection);
     }
+    let name = blocked.host();
+    suggest(network, blocked, |added| could_allow(added, harness, &name))
 }
 
 /// The rule that [`allowing`] suggests for `connection`, which allows the

@@ -19,23 +19,9 @@ fn network(lines: &str) -> Network {
 
 /// Whether `network` allows `blocked`.
 fn allows(network: &Network, blocked: &Blocked) -> bool {
-    match blocked {
-        Blocked::Lookup(name) => could_allow(network, HARNESS, name),
-        Blocked::Connection {
-            name,
-            address,
-            port,
-            on_your_host,
-        } => {
-            let connection = Connection {
-                name: name.as_deref(),
-                address: *address,
-                port: *port,
-                request: None,
-                on_your_host: *on_your_host,
-            };
-            proxied(network, HARNESS, &connection).allows()
-        }
+    match blocked.connection() {
+        Some(connection) => proxied(network, HARNESS, &connection).allows(),
+        None => could_allow(network, HARNESS, &blocked.host()),
     }
 }
 
@@ -174,6 +160,15 @@ fn no_rule_is_suggested_where_none_would_allow() {
     let closed = network("NETWORK -\n");
     let loopback = connection(None, "127.0.0.1", 8080);
     assert_eq!(allowing(&closed, HARNESS, &loopback), None);
+    // Only an IP rule reaches your host's own address by a name.
+    let own = Blocked::from(&Connection {
+        name: Some("example.com"),
+        address: "93.184.215.14".parse().unwrap(),
+        port: 443,
+        request: None,
+        on_your_host: true,
+    });
+    assert_eq!(allowing(&closed, HARNESS, &own), None);
 }
 
 // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.

@@ -334,6 +334,51 @@ fn a_client_that_stops_reading_holds_up_no_end_of_ap_api() {
     assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
 }
 
+// spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
+#[test]
+fn an_ap_api_out_of_descriptors_pauses_between_accepts_and_still_ends_at_a_signal() {
+    let scratch = Scratch::new("descriptors", true);
+    let mut api = Api::start(&scratch);
+    let pid = api.process.id();
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let old = std::ptr::null_mut();
+    // SAFETY: `none` is valid for the whole call, and the old limit isn't
+    // asked for.
+    let limited = unsafe { libc::prlimit(pid as i32, libc::RLIMIT_NOFILE, &raw const none, old) };
+    assert_eq!(limited, 0, "{}", io::Error::last_os_error());
+    // An accept that already waits has its descriptor, so a client ends it.
+    // Every later one fails at once.
+    let dir = File::open(api.socket.parent().unwrap()).unwrap();
+    let _client = UnixStream::connect(ap::runs::short_path(&dir, "ap-api.sock")).unwrap();
+
+    // The thread that accepts sleeps in each pause, and never in a spin.
+    // Taking the client is at most a few sleeps, so ten more are pauses.
+    let slept = sleeps(pid);
+    common::wait_until("ten pauses", || sleeps(pid) >= slept + 10);
+
+    // No connection of its own can wake the loop now.
+    guest::linux::terminate(pid).unwrap();
+    let mut status = None;
+    common::wait_until("ap api's end", || {
+        status = api.process.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(!api.socket.exists());
+}
+
+/// How many times the main thread of the process `pid` has slept.
+fn sleeps(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let count = status
+        .lines()
+        .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+    count.unwrap().trim().parse().unwrap()
+}
+
 // spec(The socket): While one `ap api` runs, a second one fails with status 125, and names the first one's process ID.
 #[test]
 fn a_second_ap_api_fails_with_status_125_and_names_the_first() {

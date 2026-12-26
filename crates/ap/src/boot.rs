@@ -1310,7 +1310,8 @@ struct Machine<'vm, F, I> {
     /// terminal.
     keys: Option<Connection>,
     /// Connections the guest opened for commands beside the harness, which
-    /// no command has yet.
+    /// no command has yet. The vsock device bounds them, because
+    /// [`Machine::accept`] lets go of each that ended.
     spares: VecDeque<Connection>,
     /// Each command's connection, and what it has sent of a frame so far.
     bound: BTreeMap<u32, (Connection, Vec<u8>)>,
@@ -1323,7 +1324,7 @@ struct Machine<'vm, F, I> {
     computing: Option<(Connection, Computing)>,
     /// The connections that asked for a computer-use tool while another was
     /// carried out, the first first, each with the time its request has to
-    /// arrive whole by. The vsock device bounds them.
+    /// arrive whole by. The vsock device bounds them as it does `spares`.
     waiting: VecDeque<(Connection, Instant)>,
     /// The connections that ask to call an agent, each with how far the
     /// host has come with it. The vsock device bounds them.
@@ -1593,8 +1594,20 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
     /// open a URL, unless another still does, each to [`COMPUTER_PORT`]
     /// asks for a computer-use tool, in its turn, and each to [`CALL_PORT`]
-    /// asks to call an agent.
+    /// asks to call an agent. First it lets go of those that ended while they
+    /// waited for a command or for their turn, as all do when the guest resets
+    /// the device, which then takes as many again.
     fn accept(&mut self) {
+        let vsock = &mut self.vsock;
+        let mut is_open = |connection: Connection| {
+            let ended = vsock.guest_finished(connection);
+            if ended {
+                vsock.reset(connection);
+            }
+            !ended
+        };
+        self.spares.retain(|connection| is_open(*connection));
+        self.waiting.retain(|(connection, _)| is_open(*connection));
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
                 EXEC_PORT => self.spares.push_back(connection),

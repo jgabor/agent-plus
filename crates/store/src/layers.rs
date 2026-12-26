@@ -102,6 +102,34 @@ impl Layers {
         }
     }
 
+    /// Takes a build's hold on the store's layers, which lasts until the
+    /// returned file closes. While a build has it, only the layers that a
+    /// record named are freed. So a build that takes it before it puts its
+    /// first layer, and keeps it until its agent is recorded, loses none that
+    /// only it knows of.
+    pub fn hold(&self) -> io::Result<File> {
+        create_private_dir(&self.dir)?;
+        let dir = File::open(&self.dir)?;
+        dir.lock_shared()?;
+        Ok(dir)
+    }
+
+    /// The digest of every layer in the store, with a lock that keeps builds
+    /// from taking a hold until it closes, or `None` while one has it, as
+    /// [`Layers::hold`] says, or if there are no layers.
+    pub(crate) fn unheld(&self) -> io::Result<Option<(File, Vec<String>)>> {
+        let dir = match File::open(&self.dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            dir => dir?,
+        };
+        if !try_lock(&dir)? {
+            return Ok(None);
+        }
+        let mut digests = entries(&self.dir)?;
+        digests.retain(|name| is_digest(name));
+        Ok(Some((dir, digests)))
+    }
+
     /// The uncompressed bytes of the layer with this digest. A stored file
     /// whose bytes no longer hash to its name is an error.
     pub fn get(&self, digest: &str) -> io::Result<Vec<u8>> {
@@ -413,14 +441,18 @@ fn remove_unheld(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         file => file?,
     };
-    match file.try_lock() {
-        Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(error)) => return Err(error),
-        Ok(()) => {}
-    }
-    match names(path, &file)? {
+    match try_lock(&file)? && names(path, &file)? {
         true => remove_if_there(path),
         false => Ok(()),
+    }
+}
+
+/// Locks `file`, unless another holds its lock, and returns whether it did.
+fn try_lock(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 

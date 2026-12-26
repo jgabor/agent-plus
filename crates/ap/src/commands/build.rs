@@ -1019,6 +1019,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 continue;
             }
         }
+        // Until the record names them, no other `ap` frees the layers that
+        // this puts.
+        let held = layers.hold().map_err(|error| format!("ap: {error}"))?;
         let (built, lines) = keep_layers(&layers, made)?;
         let agent = ::store::Agent {
             name: name.clone(),
@@ -1058,7 +1061,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     ))
                 })
         };
-        match agents.record_moving(&agent, args.replace, moving) {
+        match agents.record_moving(&agent, args.replace, Some(held), moving) {
             Ok(()) => break (lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {

@@ -529,21 +529,43 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     assert_eq!(none.unwrap(), None);
 }
 
+// spec(Build): When no other build is storing layers, they also free every other layer that nothing needs, such as one that a failed or killed build stored.
 #[test]
-fn removing_an_agent_leaves_layers_no_agent_recorded() {
+fn a_layer_no_agent_recorded_is_freed_once_no_build_holds_it() {
     let root = store_root("unrecorded");
     let agents = Agents::new(&root);
+    let store = Layers::new(&root);
     let recorded = layers(&root, &["recorded"]);
-    // A build that has put its layer and not yet recorded its agent.
+    // What a killed build left, and what a build that goes on has put.
+    let left = layers(&root, &["left"]);
+    store.open(&left[0].digest).unwrap();
+    let copy = root.join("plain-layers").join(&left[0].digest);
+    let held = store.hold().unwrap();
     let building = layers(&root, &["building"]);
     agents
         .record(&agent("a", "/work/a", recorded.clone()), false)
         .unwrap();
 
+    // While a build holds the layers, only what a record named is freed.
     agents.remove("a").unwrap();
-
     assert!(!has_layer(&root, &recorded[0].digest));
+    assert!(has_layer(&root, &left[0].digest));
+    assert!(copy.exists());
     assert!(has_layer(&root, &building[0].digest));
+
+    // The build records its agent, and the next rebuild, which holds the
+    // layers itself until it has recorded it, frees what no record names.
+    let mut built = agent("b", "/work/b", building.clone());
+    (agents.record_moving(&built, false, Some(held), |_| Ok(()))).unwrap();
+    assert!(has_layer(&root, &left[0].digest));
+    let held = store.hold().unwrap();
+    built.layers.extend(layers(&root, &["added"]));
+    (agents.record_moving(&built, false, Some(held), |_| Ok(()))).unwrap();
+    assert!(!has_layer(&root, &left[0].digest));
+    assert!(!copy.exists());
+    for layer in &built.layers {
+        assert!(has_layer(&root, &layer.digest));
+    }
 }
 
 #[test]
@@ -673,8 +695,9 @@ fn a_reader_sees_a_whole_record_or_the_one_before_it() {
 /// again.
 fn build(agents: &Agents, root: &Path, name: &str, contents: &[&str]) -> Agent {
     loop {
+        let held = Layers::new(root).hold().unwrap();
         let recorded = agent(name, &format!("/work/{name}"), layers(root, contents));
-        match agents.record(&recorded, false) {
+        match agents.record_moving(&recorded, false, Some(held), |_| Ok(())) {
             Ok(()) => return recorded,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => panic!("{error}"),

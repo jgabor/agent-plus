@@ -833,6 +833,11 @@ standalone executable.
 <!-- waived: pointer -->
 [Build](#build) specifies `ap update`.
 
+`ap update [dir]` updates the agent whose Agentfile is in `dir`, and rewrites
+`Agentfile.lock` there. `dir` defaults to the current directory. `ap update`
+takes `-t <name>`, `--strict`, `--replace`, and `--approve=<file>`, as
+`ap build` does.
+
 ### ap fmt
 
 `ap fmt [dir]` rewrites the Agentfile in `dir` in place. `dir` defaults to

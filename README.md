@@ -151,7 +151,7 @@ desktop in a native window.
 - `ap init [dir]`: create an Agentfile with sensible defaults, network and
   agent calls closed
 - `ap build [dir]`: build an agent into the local store
-- `ap update [agent]`: re-resolve versions and refs, rewrite
+- `ap update [dir]`: re-resolve versions and refs, rewrite
   `Agentfile.lock`, forget the model a session recorded, and rebuild
 - `ap fmt [dir]`: format an Agentfile
 - `ap lint [dir]`: flag what wastes an agent's context or contradicts

@@ -2708,7 +2708,7 @@ fn cost_measures_a_remote_plugin_as_a_local_one() {
             "---\ndescription: Run.\n---\nRun it.\n",
         ),
         // `ap` opens any `SKILL.md`, however large, and this one is a command.
-        ("alpha/commands/SKILL.md", &big),
+        ("alpha/commands/huge/SKILL.md", &big),
         ("beta/skills/big/SKILL.md", &big),
         (
             "beta/agents/look.md",
@@ -2746,7 +2746,7 @@ fn cost_measures_a_remote_plugin_as_a_local_one() {
         what,
         [
             "MCP plugin:beta:docs, tools not counted",
-            "command alpha:SKILL, over 1 MiB",
+            "command alpha:huge, over 1 MiB",
             "command alpha:run",
             "skill alpha:big, over 1 MiB",
             "skill alpha:small",

@@ -381,6 +381,7 @@ fn an_entry_s_paths_in_the_default_folder_keep_its_names() {
         MANIFEST,
         ("commands/foo/SKILL.md", "S"),
         ("commands/foo/other.md", "O"),
+        ("commands/foo/deep/z.md", "Z"),
         ("commands/x/b.md", "B"),
         ("more/c.md", "C"),
         ("more/y/d.md", "D"),
@@ -394,6 +395,13 @@ fn an_entry_s_paths_in_the_default_folder_keep_its_names() {
         let entry = format!(r#""commands": "{listed}""#);
         assert_eq!(value(&entry, &files, "commands"), format!("{{{own}}}"));
     }
+    // The default folder leaves out a file in a folder beside a `SKILL.md`.
+    let entry = r#""commands": "./commands/foo/deep/z.md""#;
+    let deep = r#""z":{"source":"./commands/foo/deep/z.md"}"#;
+    assert_eq!(
+        value(entry, &files, "commands"),
+        format!("{{{own},{deep}}}")
+    );
     let entry = r#""commands": ["./commands/x", "./more", "./more/y/d.md"]"#;
     let more = r#""d":{"source":"./more/y/d.md"},"c":{"source":"./more/c.md"}"#;
     assert_eq!(

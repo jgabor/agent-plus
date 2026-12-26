@@ -141,7 +141,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -591,6 +591,19 @@ impl<W: Write> Turns<W> {
     }
 }
 
+/// The most bytes of a session's prompts and answers that wait here for the
+/// run process to take them. Past it, the run ends, so a guest that asks
+/// without end, and reads no answer, holds a bounded amount of your host's
+/// memory. What isn't counted here is up to two messages, of at most
+/// [`acp::MAX_MESSAGE`] each, that the run process holds, and what fits in
+/// the buffers on the way to the guest. With the message that goes past this,
+/// that is less than 16 MiB more, so SPEC.md's Questions says that the run
+/// ends between 16 and 32 MiB.
+const MOST_UNREAD: usize = 16 << 20;
+
+/// Why a run ends whose guest left more than [`MOST_UNREAD`] unread.
+const LEFT_UNREAD: &str = "its guest left more than 16 MiB of prompts and answers unread";
+
 /// Passes what a session's client sends on to its run, after `held`, what
 /// it sent while it was asked about the run's shares: each ACP message to
 /// the run process on `keys`, once a prompt in it is in `log`, and each
@@ -599,7 +612,8 @@ impl<W: Write> Turns<W> {
 /// or anything else it sends, stops the run too. One thread reads the
 /// client until its input ends, and another writes to the run, so the
 /// client never waits for the guest, even once the run is stopping, and
-/// what the guest hasn't read yet waits in memory.
+/// what the guest hasn't read yet waits in memory. Once that is more than
+/// [`MOST_UNREAD`], the run stops, and no message goes further.
 fn pass_client(
     mut input: File,
     held: Vec<Vec<u8>>,
@@ -608,39 +622,57 @@ fn pass_client(
     opening: Arc<AskingClient>,
 ) {
     let (messages, received) = mpsc::channel::<Vec<u8>>();
-    for message in held {
-        log.record_client(&message);
-        let _ = messages.send(message);
-    }
+    let unread = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::clone(&unread);
     thread::spawn(move || {
         while let Ok(message) = received.recv() {
             let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
-            if runs::send_acp(&mut *keys, &message).is_err() {
-                return;
-            }
+            // Once the run process has stopped reading, a message goes
+            // nowhere, and waits no more.
+            let _ = runs::send_acp(&mut *keys, &message);
+            waiting.fetch_sub(message.len(), Ordering::Relaxed);
         }
     });
+    let stop = {
+        let to_run = Arc::clone(&to_run);
+        move || {
+            let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = runs::send_stop(&mut *to_run);
+        }
+    };
+    let client = Arc::clone(&opening);
+    let pass = {
+        let (log, stop) = (Arc::clone(&log), stop.clone());
+        move |message: Vec<u8>| {
+            log.record_client(&message);
+            if client.left_unread.load(Ordering::SeqCst) {
+                return;
+            }
+            let len = message.len();
+            if unread.fetch_add(len, Ordering::Relaxed) + len > MOST_UNREAD {
+                client.left_unread.store(true, Ordering::SeqCst);
+                stop();
+                return;
+            }
+            let _ = messages.send(message);
+        }
+    };
+    held.into_iter().for_each(&pass);
     thread::spawn(move || {
         loop {
             match FromClient::read(&mut input) {
                 Some(FromClient::Acp(message)) if opening.answer(&message) => {}
-                Some(FromClient::Acp(message)) => {
-                    log.record_client(&message);
-                    // Once the run process has stopped reading, a message
-                    // goes nowhere.
-                    let _ = messages.send(message);
-                }
+                Some(FromClient::Acp(message)) => pass(message),
                 // As with a message, once the run process has stopped
                 // reading, an answer goes nowhere.
                 Some(FromClient::Answer(id, frames)) => {
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
                     let _ = runs::send_answer(&mut *to_run, id, &frames);
                 }
-                stop => {
+                other => {
                     log.stop_received();
-                    let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
-                    let _ = runs::send_stop(&mut *to_run);
-                    if stop.is_none() {
+                    stop();
+                    if other.is_none() {
                         return;
                     }
                 }
@@ -1082,7 +1114,11 @@ fn run_agent(
     }
     // A VM that `ap stop` powered off ends the run with no report.
     let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
+    let left_unread =
+        (turns.client()).is_some_and(|client| client.left_unread.load(Ordering::SeqCst));
     let ended = match end {
+        // The stop that followed says less.
+        _ if left_unread => Err(Error::Failed(LEFT_UNREAD.to_owned())),
         Err(_) if killed => Ok(runs::KILLED),
         Err(error) => Err(error),
         Ok(End::Exited(status)) => Ok(status),
@@ -2051,6 +2087,9 @@ struct AskingClient<W = File> {
     /// its run ends, because the client still shows it, and its answer must
     /// go no further than this.
     asked: Mutex<(Opening, Option<Question>)>,
+    /// Whether the guest left more than [`MOST_UNREAD`] unread, which ends
+    /// the run.
+    left_unread: AtomicBool,
 }
 
 impl<W: Write> AskingClient<W> {
@@ -2060,6 +2099,7 @@ impl<W: Write> AskingClient<W> {
             forwarding,
             output: Mutex::new(output),
             asked: Mutex::new((Opening::default(), None)),
+            left_unread: AtomicBool::new(false),
         }
     }
 
@@ -5709,6 +5749,123 @@ mod tests {
         );
     }
 
+    /// What serves a run's `ap exec`s, on a socket in `root`.
+    fn serve_execs(root: &Path) -> Arc<runs::Execs> {
+        // Bind through a short link in `/tmp`, because a socket's address
+        // holds about 104 bytes, fewer than a long `TMPDIR` (such as `cargo
+        // mutants`'s `target/mutants/tmp`) leaves.
+        let _ = fs::remove_file(root.join("exec.sock"));
+        let name = root.file_name().unwrap().to_str().unwrap();
+        let link = PathBuf::from(format!("/tmp/{name}-sock"));
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(root, &link).unwrap();
+        let listener = UnixListener::bind(link.join("exec.sock"));
+        fs::remove_file(&link).unwrap();
+        let (to_run, _) = UnixStream::pair().unwrap();
+        runs::Execs::serve(
+            listener.unwrap(),
+            Arc::new(Mutex::new(to_run)),
+            None,
+            share_with_attach("helper", Os::Minimal, None),
+        )
+    }
+
+    #[test]
+    fn a_guest_that_asks_without_end_and_reads_no_answer_ends_its_run() {
+        let root = std::env::temp_dir().join(format!("ap-run-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let create = |name| File::create(root.join(name)).unwrap();
+        let log = SessionLog {
+            written: Mutex::new((create("log"), Transcript::default(), None)),
+            execs: serve_execs(&root),
+        };
+        let client = Arc::new(AskingClient::new("helper-1", None, create("output")));
+        let (input, mut to_session) = io::pipe().unwrap();
+        // The run process reads none of the session's messages, as it does
+        // once its guest has left enough unread.
+        let (keys, _unread) = UnixStream::pair().unwrap();
+        let (to_run, mut run) = UnixStream::pair().unwrap();
+        // A guard against a hang, far past the slowest run.
+        run.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        pass_client(
+            File::from(OwnedFd::from(input)),
+            Vec::new(),
+            (Arc::new(Mutex::new(keys)), Arc::new(Mutex::new(to_run))),
+            Arc::new(log),
+            Arc::clone(&client),
+        );
+
+        // The control API's server, with a session whose run is `()`.
+        let mut server = control::Connection::new(None);
+        let mut hear = |line: &str| {
+            let message = acp::read(line.as_bytes());
+            server.from_client(message, &control::LinkedFiles::new())
+        };
+        hear(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#);
+        let mut effects = hear(
+            r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/","mcpServers":[],"_meta":{"ap/agent":"helper"}}}"#,
+        );
+        let Some(control::Effect::Start(id, start)) = effects.pop() else {
+            panic!("the session doesn't start");
+        };
+        let started = control::Started {
+            name: "helper-1".to_owned(),
+            shares: Vec::new(),
+            policy: Policy {
+                default: agentfile::Sign::Deny,
+                rules: Vec::new(),
+            },
+            run: (),
+        };
+        server.started(id, start, Ok(started));
+
+        // The guest's questions, whose IDs are all as long as one can be here.
+        // The client answers none, so the server answers each past the 16th.
+        let mut asked = 0;
+        let mut ask = |to_session: &mut io::PipeWriter| {
+            asked += 1;
+            let id = format!("{asked}{}", "x".repeat(4_000_000));
+            let question = format!(
+                r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"c"}},"options":[]}}}}"#
+            );
+            let mut answers = 0;
+            for effect in server.from_run("helper-1", question.as_bytes()) {
+                if let control::Effect::Send(_, answer) = effect {
+                    runs::send_acp(to_session, answer.as_bytes()).unwrap();
+                    answers += 1;
+                }
+            }
+            answers
+        };
+        for _ in 0..16 {
+            assert_eq!(ask(&mut to_session), 0);
+        }
+        // Four such answers can wait. The answer to a call takes the same
+        // way, after them, so what comes first says that nothing stopped.
+        for _ in 0..4 {
+            assert_eq!(ask(&mut to_session), 1);
+        }
+        runs::send_answer(&mut to_session, 1, b"").unwrap();
+        let next = |run: &mut UnixStream| match FromClient::read(run) {
+            Some(FromClient::Answer(id, _)) => format!("answer {id}"),
+            Some(FromClient::Stop) => "stop".to_owned(),
+            Some(FromClient::Acp(_)) => "a message".to_owned(),
+            None => "nothing".to_owned(),
+        };
+        assert_eq!(next(&mut run), "answer 1");
+        assert!(!client.left_unread.load(Ordering::SeqCst));
+        // One more stops the run, once, and each one after it goes nowhere.
+        for _ in 0..8 {
+            assert_eq!(ask(&mut to_session), 1);
+        }
+        runs::send_answer(&mut to_session, 2, b"").unwrap();
+        assert_eq!(next(&mut run), "stop");
+        assert_eq!(next(&mut run), "answer 2");
+        assert!(client.left_unread.load(Ordering::SeqCst));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     // spec(MODEL): When the harness reports another model than the lockfile holds, the run goes on.
     // spec(MODEL): When `ap` can't read the lockfile or write the line, it says so on standard error, and the run goes on.
     // spec(MODEL): `ap` neither records nor compares any other report, and says so on standard error.
@@ -5732,24 +5889,7 @@ mod tests {
                     runs::send_to_exec(&mut run_end, frame).unwrap();
                 }
                 drop(run_end);
-                // Bind through a short link in `/tmp`, because a socket's
-                // address holds about 104 bytes, fewer than a long `TMPDIR`
-                // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
-                let sock = root.join("exec.sock");
-                let _ = fs::remove_file(&sock);
-                let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
-                let _ = fs::remove_file(&link);
-                std::os::unix::fs::symlink(&root, &link).unwrap();
-                let listener = UnixListener::bind(link.join("exec.sock"));
-                fs::remove_file(&link).unwrap();
-                let listener = listener.unwrap();
-                let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
-                let execs = runs::Execs::serve(
-                    listener,
-                    Arc::new(Mutex::new(dummy_a)),
-                    None,
-                    share_with_attach("helper", Os::Minimal, None),
-                );
+                let execs = serve_execs(&root);
                 let mut log_file = File::options()
                     .create(true)
                     .truncate(true)

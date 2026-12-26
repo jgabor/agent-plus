@@ -2,6 +2,7 @@
 //! or VM behind.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::thread;
@@ -11,6 +12,10 @@ use std::time::{Duration, Instant};
 /// `timeout -k 10` sends its command `SIGKILL` 10 seconds after passing
 /// `SIGTERM` on, and exits soon after.
 const GRACE: Duration = Duration::from_secs(15);
+
+/// How long [`Stop::new`] waits: a guard against a hang, far past the
+/// slowest stop seen.
+const STOPS_WITHIN: Duration = Duration::from_secs(180);
 
 /// A process a test started, stopped and reaped when it's dropped.
 ///
@@ -45,6 +50,48 @@ impl Drop for Started {
         }
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// A process that a check stopped, as `SIGSTOP` stops it, until this drops,
+/// so that a failed check leaves no run behind.
+pub struct Stop(u32);
+
+impl Stop {
+    /// Stops process `pid`, and returns once every thread of it is stopped.
+    pub fn new(pid: u32) -> Stop {
+        send(pid, libc::SIGSTOP).unwrap();
+        let stop = Stop(pid);
+        let deadline = Instant::now() + STOPS_WITHIN;
+        while !stopped(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} didn't stop or end"
+            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop
+    }
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        // It fails once the process has ended.
+        let _ = send(self.0, libc::SIGCONT);
+    }
+}
+
+/// Sends `signal` to process `pid`.
+fn send(pid: u32, signal: libc::c_int) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(pid).unwrap();
+    // SAFETY: `kill` takes any ID and signal, and says if it failed.
+    match unsafe { libc::kill(pid, signal) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 

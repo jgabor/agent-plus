@@ -30,7 +30,7 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
     let written = runs
         .create_pending_share(&run, &share.canonicalize().unwrap())
         .unwrap();
-    // What the agent wrote. Only its last entry completes `b`.
+    // What the agent wrote. Only `refs` completes `b`, and nothing does `c`.
     let paths = [
         "LONGNA~1/a/HEAD",
         "LONGNA~1/a/config",
@@ -40,6 +40,8 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
         "LONGNA~1/b/objects/a",
         "long name/b/config",
         "long name/b/refs/a",
+        "LONGNA~1/c/HEAD",
+        "long name/c/config",
     ];
     let mut records = String::new();
     for path in paths {
@@ -79,14 +81,16 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
         concat!(
             "skipped long name/a/objects/a: it is in a bare repository\n",
             "skipped long name/a/refs/a: it is in a bare repository\n",
+            "skipped long name/b/config: it is in a bare repository\n",
             "skipped long name/b/refs/a: it is in a bare repository\n",
         )
     );
     let landed = |path: &str| fs::symlink_metadata(long.join(path)).is_ok();
     assert!(landed("a/HEAD") && landed("a/config"));
     assert!(!landed("a/objects") && !landed("a/refs"));
-    assert!(landed("b/HEAD") && landed("b/config") && landed("b/objects/a"));
-    assert!(!landed("b/refs"));
+    assert!(landed("b/HEAD") && landed("b/objects/a"));
+    assert!(!landed("b/config") && !landed("b/refs"));
+    assert!(landed("c/HEAD") && landed("c/config"));
     // Left out on purpose, so none of it stays pending.
     assert!(!pending.exists());
 }

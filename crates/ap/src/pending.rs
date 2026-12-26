@@ -402,16 +402,11 @@ impl Bare {
         Ok(false)
     }
 
-    /// Whether the agent's file at `path` would complete a bare repository
-    /// now. Two names that only your filesystem takes for one directory, as
-    /// vfat does a long name and its short one, can't be matched before
-    /// something lands under one of them. So this looks again at a path with
-    /// a name git finds one by, and remembers nothing from before.
-    fn completes(&self, host: &Host, path: &[u8]) -> io::Result<bool> {
-        let mut names = path.split(|&byte| byte == b'/');
-        if !names.any(|name| bare_entry(name).is_some()) {
-            return Ok(false);
-        }
+    /// What [`Bare::holds`] says now, with nothing remembered from before.
+    /// Two names that only your filesystem takes for one directory, as vfat
+    /// does a long name and its short one, can't be matched before something
+    /// lands under one of them.
+    fn holds_now(&self, host: &Host, path: &[u8]) -> io::Result<bool> {
         self.found.borrow_mut().clear();
         self.holds(host, path)
     }
@@ -1525,7 +1520,7 @@ impl Share<'_> {
         // Nothing else is written here. A directory of the agent's is made
         // only to hold what lands in it, as that lands.
         for (path, temp) in temps {
-            let landed = match bare.completes(&host, path) {
+            let landed = match bare.holds_now(&host, path) {
                 Ok(true) => {
                     let mut out = Vec::new();
                     line(&mut out, "skipped", path, IN_BARE);

@@ -64,7 +64,10 @@ impl Stop {
         let stop = Stop(pid);
         let deadline = Instant::now() + STOPS_WITHIN;
         while !stopped(pid) {
-            assert!(Instant::now() < deadline, "process {pid} didn't stop or end");
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} didn't stop or end"
+            );
             #[expect(
                 clippy::disallowed_methods,
                 reason = "polls for the condition it waits for"

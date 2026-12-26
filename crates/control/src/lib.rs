@@ -54,7 +54,8 @@ pub const NOT_FOUND: i32 = -32002;
 
 /// The most questions that one session's run can have open with the client.
 /// A question past it is answered as cancelled, so a guest that asks without
-/// end holds a bounded amount of your host's memory.
+/// end holds a bounded amount of your host's memory, as long as the run
+/// bounds the answers that wait for its guest, as [`Run::send`] says.
 const MAX_QUESTIONS: usize = 16;
 
 /// The most symlinks that a link's path can go through, which is what Linux
@@ -98,7 +99,8 @@ pub trait Host: Sync {
 pub trait Run: Send + Sync {
     /// Sends `line`, one message with no line feed, to the run's guest, or to
     /// `ap`, when it answers a question that `ap` asked. It doesn't wait for
-    /// the guest to read it, and a run that ended drops it.
+    /// the guest to read it, and a run that ended drops it. A run whose guest
+    /// leaves too much unread ends.
     fn send(&self, line: &str);
 
     /// The next message that the run's guest sends, or that `ap` asks

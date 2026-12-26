@@ -141,7 +141,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -591,6 +591,14 @@ impl<W: Write> Turns<W> {
     }
 }
 
+/// The most bytes of a session's prompts and answers that wait for its guest
+/// to read them. Past it, the run ends, so a guest that asks without end,
+/// and reads no answer, holds a bounded amount of your host's memory.
+const MOST_UNREAD: usize = 16 << 20;
+
+/// Why a run ends whose guest left more than [`MOST_UNREAD`] unread.
+const LEFT_UNREAD: &str = "its guest left more than 16 MiB of prompts and answers unread";
+
 /// Passes what a session's client sends on to its run, after `held`, what
 /// it sent while it was asked about the run's shares: each ACP message to
 /// the run process on `keys`, once a prompt in it is in `log`, and each
@@ -599,7 +607,8 @@ impl<W: Write> Turns<W> {
 /// or anything else it sends, stops the run too. One thread reads the
 /// client until its input ends, and another writes to the run, so the
 /// client never waits for the guest, even once the run is stopping, and
-/// what the guest hasn't read yet waits in memory.
+/// what the guest hasn't read yet waits in memory. Once that is more than
+/// [`MOST_UNREAD`], the run stops, and no message goes further.
 fn pass_client(
     mut input: File,
     held: Vec<Vec<u8>>,
@@ -608,39 +617,57 @@ fn pass_client(
     opening: Arc<AskingClient>,
 ) {
     let (messages, received) = mpsc::channel::<Vec<u8>>();
-    for message in held {
-        log.record_client(&message);
-        let _ = messages.send(message);
-    }
+    let unread = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::clone(&unread);
     thread::spawn(move || {
         while let Ok(message) = received.recv() {
             let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
-            if runs::send_acp(&mut *keys, &message).is_err() {
-                return;
-            }
+            // Once the run process has stopped reading, a message goes
+            // nowhere, and waits no more.
+            let _ = runs::send_acp(&mut *keys, &message);
+            waiting.fetch_sub(message.len(), Ordering::Relaxed);
         }
     });
+    let stop = {
+        let to_run = Arc::clone(&to_run);
+        move || {
+            let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = runs::send_stop(&mut *to_run);
+        }
+    };
+    let client = Arc::clone(&opening);
+    let pass = {
+        let (log, stop) = (Arc::clone(&log), stop.clone());
+        move |message: Vec<u8>| {
+            log.record_client(&message);
+            if client.left_unread.load(Ordering::Relaxed) {
+                return;
+            }
+            let len = message.len();
+            if unread.fetch_add(len, Ordering::Relaxed) + len > MOST_UNREAD {
+                client.left_unread.store(true, Ordering::Relaxed);
+                stop();
+                return;
+            }
+            let _ = messages.send(message);
+        }
+    };
+    held.into_iter().for_each(&pass);
     thread::spawn(move || {
         loop {
             match FromClient::read(&mut input) {
                 Some(FromClient::Acp(message)) if opening.answer(&message) => {}
-                Some(FromClient::Acp(message)) => {
-                    log.record_client(&message);
-                    // Once the run process has stopped reading, a message
-                    // goes nowhere.
-                    let _ = messages.send(message);
-                }
+                Some(FromClient::Acp(message)) => pass(message),
                 // As with a message, once the run process has stopped
                 // reading, an answer goes nowhere.
                 Some(FromClient::Answer(id, frames)) => {
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
                     let _ = runs::send_answer(&mut *to_run, id, &frames);
                 }
-                stop => {
+                other => {
                     log.stop_received();
-                    let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
-                    let _ = runs::send_stop(&mut *to_run);
-                    if stop.is_none() {
+                    stop();
+                    if other.is_none() {
                         return;
                     }
                 }
@@ -1082,7 +1109,11 @@ fn run_agent(
     }
     // A VM that `ap stop` powered off ends the run with no report.
     let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
+    let left_unread =
+        (turns.client()).is_some_and(|client| client.left_unread.load(Ordering::Relaxed));
     let ended = match end {
+        // The stop that followed says less.
+        _ if left_unread => Err(Error::Failed(LEFT_UNREAD.to_owned())),
         Err(_) if killed => Ok(runs::KILLED),
         Err(error) => Err(error),
         Ok(End::Exited(status)) => Ok(status),

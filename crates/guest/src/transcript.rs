@@ -492,7 +492,10 @@ impl Follower {
         paths: BTreeSet<PathBuf>,
         taker: &mut Taker<F>,
     ) -> Result<(), Gone> {
-        for path in paths {
+        // A new file can hold copies of what a known one has yet to give.
+        let (known, new): (Vec<_>, Vec<_>) =
+            (paths.into_iter()).partition(|path| self.files.contains_key(path));
+        for path in known.into_iter().chain(new) {
             if let Some(starts) = &mut self.starts
                 && let Some(id) = codex_trace::session_id(name_of(&path))
                 && let Some(found) = starts.found.get_mut(id)
@@ -929,6 +932,25 @@ mod tests {
             look(&mut follower, true);
             assert_eq!(got, [acp(PROMPT), acp(ANSWER)], "{each}");
         }
+    }
+
+    #[test]
+    fn a_session_is_read_before_a_new_one_that_holds_copies_of_it() {
+        const ASKED: &str = r#"{"type":"user","message":{"role":"user","content":"Go."},"uuid":"a0000000-0000-4000-8000-000000000001"}"#;
+        const DONE: &str = r#"{"type":"assistant","message":{"model":"m","content":[{"type":"text","text":"Gone."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a0000000-0000-4000-8000-000000000002"}"#;
+        let sessions = Sessions::new("forked");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
+        let forked = "ffffffff-0000-4000-8000-000000000000.jsonl";
+        sessions.add(forked, format!("{ASKED}\n"));
+        assert_eq!(sent(&mut follower).len(), 1);
+        // The guest looks again once the fork is there too, whose name comes
+        // first.
+        sessions.add(forked, format!("{DONE}\n"));
+        let fork = "00000000-0000-4000-8000-000000000000.jsonl";
+        sessions.add(fork, format!("{ASKED}\n{DONE}\n"));
+        let got = sent(&mut follower);
+        assert!(matches!(&got[..], [ToHost::Acp(_)]), "{got:?}");
+        assert!(follower.files[Path::new(fork)].written);
     }
 
     #[test]

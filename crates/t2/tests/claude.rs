@@ -1664,6 +1664,7 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     let fork = "session=$(basename ~/.claude/projects/*/*.jsonl .jsonl) && \
                 claude -p --resume \"$session\" --fork-session 'thinking: go on'";
     let forked = scratch.ap(&["exec", &run3, "sh", "-c", fork]);
+    assert_eq!(forked.status.code(), Some(0), "{forked:?}");
     assert_eq!(forked.stdout, b"done\n", "{forked:?}");
     let stopped = scratch.ap(&["stop", &run3]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");

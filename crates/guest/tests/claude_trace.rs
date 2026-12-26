@@ -373,6 +373,7 @@ fn a_session_that_claude_code_forks_is_in_the_transcript_once() {
     drop(running);
     received.iter().for_each(&mut take);
 
+    assert_valid_acp_messages(&lines);
     let got = answers(&lines);
     let output = |(_, meta): &(_, acp::TranscriptMeta)| meta.usage?.output_tokens;
     assert_eq!(

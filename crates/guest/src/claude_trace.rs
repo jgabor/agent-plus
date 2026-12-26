@@ -139,6 +139,10 @@ const IGNORED_TYPES: &[&str] = &[
     "worktree-state",
 ];
 
+/// The most entries whose `uuid` is kept, so that no number of them fills the
+/// guest's memory. They take 9 MiB at most.
+const MOST_KEPT: usize = 1 << 18;
+
 /// What tells an entry that Claude Code copied from another session from one
 /// that the run added. The readers of a run's files share it.
 ///
@@ -148,16 +152,21 @@ const IGNORED_TYPES: &[&str] = &[
 pub struct Copies {
     /// When the run started, in seconds and nanoseconds since 1970.
     start: (i64, u32),
-    /// The `uuid` of each entry that the run's files had so far.
+    /// The `uuid` of each entry that the run's files had so far, up to
+    /// [`MOST_KEPT`].
     had: Arc<Mutex<HashSet<u128>>>,
 }
 
 impl Copies {
-    /// An entry from before `start`, when the run started, is a copy.
+    /// An entry from before `start`, when the run started, is a copy. Claude
+    /// Code writes a time to the millisecond, rounded down, and so is `start`.
     pub fn since(start: SystemTime) -> Copies {
         let since = start.duration_since(UNIX_EPOCH).unwrap_or_default();
         Copies {
-            start: (since.as_secs().cast_signed(), since.subsec_nanos()),
+            start: (
+                since.as_secs().cast_signed(),
+                since.subsec_millis() * 1_000_000,
+            ),
             had: Arc::default(),
         }
     }
@@ -172,7 +181,10 @@ impl Copies {
         let mut had = self.had.lock().unwrap_or_else(PoisonError::into_inner);
         entry.get("forkedFrom").is_some()
             || written.is_some_and(|written| written < self.start)
-            || uuid.is_some_and(|uuid| !had.insert(uuid))
+            || uuid.is_some_and(|uuid| match had.len() < MOST_KEPT {
+                true => !had.insert(uuid),
+                false => had.contains(&uuid),
+            })
     }
 }
 
@@ -608,6 +620,23 @@ fn record_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_number_of_entries_fills_the_guest_s_memory() {
+        let copies = Copies {
+            had: Arc::new(Mutex::new((1..MOST_KEPT as u128).collect())),
+            ..Copies::default()
+        };
+        let entry = |number: usize| {
+            let line = format!(r#"{{"uuid":"a0000000-0000-4000-8000-{number:012}"}}"#);
+            json::object(line.as_bytes(), MAX_MESSAGE).unwrap()
+        };
+        // The first is the last that is kept.
+        assert!(!copies.is_copy(&entry(1)));
+        assert!(!copies.is_copy(&entry(2)));
+        assert!(copies.is_copy(&entry(1)));
+        assert_eq!(copies.had.lock().unwrap().len(), MOST_KEPT);
+    }
 
     // The expected names are what Claude Code 2.1.323's own function gives in
     // Node.js.

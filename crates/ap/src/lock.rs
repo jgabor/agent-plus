@@ -1122,7 +1122,8 @@ fn check_file(path: &Path, sha256: &str, what: &str) -> io::Result<()> {
 /// The exact version that the publisher of the harness that `agent` names
 /// publishes for it, at `origins`, and what it lists of each file, for a guest
 /// of each architecture. A file that it lists with no digest is
-/// [`Recorded::Unrecorded`]. Only a version that it doesn't have gives a
+/// [`Recorded::Unrecorded`], and so is each file after it, because there the
+/// lockfile's line ends. Only a version that it doesn't have gives a
 /// `NotFound` error.
 fn resolve(agent: &Agent, client: &Client, origins: &Origins) -> io::Result<Locked> {
     let (harness, asked) = (agent.harness, &*agent.version);
@@ -1144,9 +1145,12 @@ fn resolve(agent: &Agent, client: &Client, origins: &Origins) -> io::Result<Lock
         harness,
         version,
         files: PerArch::new(|arch| {
-            Files::new(|place| match assets(harness, arch).get(place) {
-                Some(asset) => listed(asset),
-                None => Recorded::Unpublished,
+            let mut ended = false;
+            Files::new(|place| {
+                let file = (assets(harness, arch).get(place))
+                    .map_or(Recorded::Unpublished, |asset| listed(asset));
+                ended |= file == Recorded::Unrecorded;
+                if ended { Recorded::Unrecorded } else { file }
             })
         }),
     })

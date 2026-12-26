@@ -50,6 +50,8 @@ edit those issues.
    Leave out `gate` if the log has a line starting `nightly: filed #`,
    `nightly: picking up #`, or a line ending `already covers the failing
    gate`. The command has already filed that issue, so never file a second.
+   Leave it out too if a line starts `nightly: no place was free`, because
+   the gate didn't run.
    If the summary includes `gate` and `t2`, leave out `t2` when T2 failed
    only because the gate stopped before running it (for example on an early
    `fail spec`, `fail pins`, or a gate error before T2 ran). Check `main`'s
@@ -65,12 +67,11 @@ edit those issues.
    ```
 
    Keep `t2` only if that exits 0 (meaning `gate.rs` ran T2 on `main` and
-   failed it); otherwise leave out `t2`. Leave out `gate` if the log has a
-   line starting `nightly: no place was free`, because the gate didn't run.
-   If `gate` is still left, leave out `sandbox` too when the log has a line
-   starting `sandbox: the warm sandbox stays as it was, because the gate on
-   main failed`, because that is the same failure. A gate that fails only in
-   the sandbox keeps `sandbox`. Leave out `vm` in the same way when a line
+   failed it); otherwise leave out `t2`. If the summary includes `gate`, and
+   the gate ran, leave out `sandbox` too when the log has a line starting
+   `sandbox: the warm sandbox stays as it was, because the gate on main
+   failed`, because that is the same failure. A gate that fails only in the
+   sandbox keeps `sandbox`. Leave out `vm` in the same way when a line
    starts `sandbox: the second machine's warm disk stays as it was, because
    the gate on main failed`. Leave out `sandbox` too if the log has a line
    starting `nightly: filed action-needed #` or ending `already covers the

@@ -64,6 +64,9 @@ const MAX_OTHERS: u64 = MAX_OBJECTS / git::LEAST;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";
 
+/// Takes an object of the last commit, and returns its name.
+type Keep<'a> = dyn FnMut(Object) -> Result<Id, git::Error> + 'a;
+
 /// The agent's git directory, as the agent's git sees it.
 struct Agent<'a> {
     records: &'a Records,
@@ -72,9 +75,6 @@ struct Agent<'a> {
     /// The objects the agent wrote, in the tree.
     written: Repository,
     yours: Repository,
-    /// The trees and blobs of the last commit, and the commit, which are
-    /// nowhere else until they go in quarantine.
-    made: RefCell<HashMap<Id, Object>>,
     /// What the last commit leaves out where git-ignored files stay.
     replacing: Replacing,
     /// How many paths of the tree of its `HEAD` have been read, and how
@@ -94,19 +94,10 @@ impl<'a> Agent<'a> {
                 .with_limit(MAX_OBJECT)
                 .with_total(MAX_OBJECTS),
             yours: Repository::at(share.root.join(".git")).with_alternates(),
-            made: RefCell::default(),
             replacing: Replacing::default(),
             read: Cell::new((0, 0)),
             trees: RefCell::default(),
         }
-    }
-
-    /// Keeps `object` with the ones the agent's history has, and returns
-    /// its name.
-    fn make(&self, object: Object) -> Id {
-        let id = object.id();
-        self.made.borrow_mut().entry(id).or_insert(object);
-        id
     }
 
     /// The agent's file at `path` in its `.git`, or `None` if it has no
@@ -145,13 +136,9 @@ impl<'a> Agent<'a> {
     /// The object named `id`, from the agent's objects or yours. Its
     /// contents must have that name.
     fn object(&self, id: &Id) -> Result<Object, git::Error> {
-        let made = self.made.borrow().get(id).cloned();
-        let object = match made {
+        let object = match self.written.object(id)? {
             Some(object) => Some(object),
-            None => match self.written.object(id)? {
-                Some(object) => Some(object),
-                None => self.yours.object(id)?,
-            },
+            None => self.yours.object(id)?,
         };
         let object = object.ok_or_else(|| {
             git::Error::Corrupt(format!("the agent's history is missing object {id}"))
@@ -357,12 +344,20 @@ impl<'a> Agent<'a> {
     }
 
     /// The tree of the files as the agent left them: the tree of its `HEAD`,
-    /// `tree`, with every file put in, changed, or removed that lands.
-    fn left(&self, host: &Host, ignore: &Gitignore, tree: Option<Id>) -> Result<Id, git::Error> {
+    /// `tree`, with every file put in, changed, or removed that lands. Gives
+    /// each blob and tree it makes to `keep`, which returns its name, before
+    /// it reads the next file, so it holds one file at a time.
+    fn left(
+        &self,
+        host: &Host,
+        ignore: &Gitignore,
+        tree: Option<Id>,
+        keep: &mut Keep,
+    ) -> Result<Id, git::Error> {
         let head = tree.map(|tree| (TREE, tree));
-        match self.left_at(host, ignore, b"", Above::Open, head, false)? {
+        match self.left_at(host, ignore, b"", Above::Open, head, false, keep)? {
             Some((_, tree)) => Ok(tree),
-            None => Ok(self.make(Object::tree(Vec::new()))),
+            None => keep(Object::tree(Vec::new())),
         }
     }
 
@@ -382,6 +377,10 @@ impl<'a> Agent<'a> {
     /// deleted a directory above, is there only if you have it now, as the
     /// agent sees it. That is `removed`. `above` is what the records say of
     /// `path`, as the directories above it show them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each but `keep` is what the walk carries down"
+    )]
     fn left_at(
         &self,
         host: &Host,
@@ -390,6 +389,7 @@ impl<'a> Agent<'a> {
         above: Above,
         head: Option<(u32, Id)>,
         removed: bool,
+        keep: &mut Keep,
     ) -> Result<Option<(u32, Id)>, git::Error> {
         let root = path.is_empty();
         let (view, within) = match root {
@@ -449,8 +449,8 @@ impl<'a> Agent<'a> {
                     }
                 }
             };
-            let blob = |data| {
-                self.make(Object {
+            let mut blob = |data| {
+                keep(Object {
                     kind: Kind::Blob,
                     data,
                 })
@@ -459,9 +459,9 @@ impl<'a> Agent<'a> {
                 View::Yours => head.filter(|_| there),
                 View::Agent(Entry::File { mode }) => {
                     let data = File::open(tree_file(self.dir, path)).and_then(read_at_most)?;
-                    Some((git_mode(*mode), blob(data)))
+                    Some((git_mode(*mode), blob(data)?))
                 }
-                View::Agent(Entry::Symlink { target }) => Some((SYMLINK, blob(target.clone()))),
+                View::Agent(Entry::Symlink { target }) => Some((SYMLINK, blob(target.clone())?)),
                 _ => None,
             });
         }
@@ -494,7 +494,7 @@ impl<'a> Agent<'a> {
             // Git keeps no `.git`, and the agent's history comes as commits.
             let left = match is_dot_git(&name) {
                 true => head,
-                false => self.left_at(host, ignore, &inner, within, head, removed)?,
+                false => self.left_at(host, ignore, &inner, within, head, removed, keep)?,
             };
             if let Some((mode, id)) = left {
                 tree.push(git::TreeEntry { mode, name, id });
@@ -507,7 +507,7 @@ impl<'a> Agent<'a> {
         if head == Some((TREE, tree.id())) {
             return Ok(head);
         }
-        Ok(Some((TREE, self.make(tree))))
+        Ok(Some((TREE, keep(tree)?)))
     }
 }
 
@@ -891,23 +891,25 @@ impl Share<'_> {
         // `left` reads what `replacing_in` read again, and has the same
         // limit to itself.
         agent.read.set((0, 0));
-        let left = agent.left(&host, &ignore, tree).map_err(read_failed)?;
+        let mut keep = |object: Object| {
+            let id = object.id();
+            if !agent.yours.contains(&id)? && !held.contains(&id)? {
+                objects.push(held.write(&object)?);
+            }
+            Ok(id)
+        };
+        let left = (agent.left(&host, &ignore, tree, &mut keep)).map_err(read_failed)?;
         let empty = Object::tree(Vec::new()).id();
-        let last = (tree.unwrap_or(empty) != left).then(|| {
+        let mut last = None;
+        if tree.unwrap_or(empty) != left {
             let time = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default();
             let time = i64::try_from(time.as_secs()).unwrap_or(i64::MAX);
             let message = format!("Uncommitted changes from {agent_name}/{run}\n");
             let parents: Vec<Id> = head.into_iter().collect();
-            agent.make(Object::new_commit(left, &parents, IDENTITY, time, &message))
-        });
-        if last.is_some() {
-            for (id, object) in agent.made.borrow().iter() {
-                if !agent.yours.contains(id).map_err(read_failed)? {
-                    objects.push(held.write(object).map_err(read_failed)?);
-                }
-            }
+            let commit = Object::new_commit(left, &parents, IDENTITY, time, &message);
+            last = Some(keep(commit).map_err(read_failed)?);
         }
         let mut import = Import {
             share: self,
@@ -1171,7 +1173,7 @@ mod tests {
         };
 
         agent.replacing = agent.replacing_in(ignore, Some(head)).unwrap();
-        agent.left(&host, ignore, Some(head)).unwrap();
+        (agent.left(&host, ignore, Some(head), &mut |object| Ok(object.id()))).unwrap();
 
         (agent.read.get().0, records.looked_up.get())
     }

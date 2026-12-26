@@ -4523,6 +4523,65 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_removed_stays_pending() {
     }
 }
 
+/// From #3423: the agent left 12 files of 32 MiB uncommitted, none like
+/// another, which cost almost nothing as sparse files. `ap apply` makes
+/// their commit within a fixed memory, which holds several of them, and not
+/// all 384 MiB.
+#[test]
+fn large_uncommitted_files_land_in_less_memory_than_they_hold() {
+    let repository = Repository::new("many-large-files", true, &[]);
+    for at in 0..12 {
+        let (path, len) = (format!("model-{at}"), (32 << 20) + at);
+        repo::sparse(&repository.pending, &path, len);
+        let file = fs::File::create(repository.guest.join(&path)).unwrap();
+        file.set_len(len).unwrap();
+    }
+    let tree = repository.tree_after(&[&["add", "-A"]]);
+
+    let path = std::env::var_os("PATH").unwrap();
+    let mut command = repository.scratch.command(&["apply", &repository.run]);
+    repo::limit_memory(command.env("PATH", path), 256 << 20);
+    let (output, during) = timed(|| command.output().unwrap());
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    repository.assert_last_commit(&tree, during);
+}
+
+/// From #3423: the agent left `a` and `b` uncommitted, and `b` is larger
+/// than `ap` may write, once `a` is in quarantine. Nothing of either is left
+/// in your repository or in quarantine, and the next `ap apply` lands both.
+// spec(SHARE): If the branch import fails, everything stays pending.
+#[test]
+fn an_uncommitted_file_that_can_t_be_written_keeps_everything_pending() {
+    let repository = Repository::new("failed-quarantine", true, &[]);
+    // Bytes that no compression makes smaller.
+    let mut state = 1u32;
+    let large: Vec<u8> = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    })
+    .take(1 << 20)
+    .collect();
+    for (path, data) in [("a", &b"a\n"[..]), ("b", &large)] {
+        write(&repository.pending, path, 0o644, data);
+        fs::write(repository.guest.join(path), data).unwrap();
+    }
+    let tree = repository.tree_after(&[&["add", "-A"]]);
+    let before = repository.objects_and_refs();
+
+    let path = std::env::var_os("PATH").unwrap();
+    let mut command = repository.scratch.command(&["apply", &repository.run]);
+    limit_file_size(command.env("PATH", path), libc::SIG_IGN);
+    let output = command.output().unwrap();
+
+    repository.stays_pending(&output, "File too large (os error 27)", &before);
+    assert!(!repository.pending.join("quarantine").exists());
+    let (output, during) = repository.apply_timed();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    repository.assert_last_commit(&tree, during);
+}
+
 /// From #694: the agent commits `big`, a byte more than 512 MiB of zeros,
 /// which its git compresses to about half a MiB, loose or packed. Or it
 /// packs its commits, and the index of that pack is a byte more than 512

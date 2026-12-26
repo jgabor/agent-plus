@@ -410,10 +410,9 @@ impl Image {
         }
     }
 
-    /// The digest of the layer for a guest on this host, which each image that
-    /// isn't [`Image::unsupported`] there has.
-    pub fn own(&self) -> &str {
-        (self.sha256.get(Arch::HOST).as_deref()).expect("the image has a digest for this host")
+    /// The digest of the layer for a guest on this host, if it has one.
+    pub fn own(&self) -> Option<&str> {
+        self.sha256.get(Arch::HOST).as_deref()
     }
 
     /// Where the layer is published for a guest of `arch`. Each version has a
@@ -434,27 +433,23 @@ impl Image {
         )
     }
 
-    /// Why a build for a guest of `arch` can't use this layer: it is older
-    /// than [`OsLayer::oldest`], or it has no digest for `arch`. A version
-    /// that isn't `<Debian release>-ap.<n>` counts as older.
+    /// Why a build for a guest of `arch` needs `ap update` to lock another
+    /// image: this layer is older than [`OsLayer::oldest`], or it has no
+    /// digest for `arch`, and `ap` pins one that does. A version that isn't
+    /// `<Debian release>-ap.<n>` counts as older.
     pub fn unsupported(&self, arch: Arch) -> Option<String> {
         let (name, version) = (self.layer.name(), &self.version);
-        let update = "Run `ap update` to lock the image `ap` pins";
         let oldest = self.layer.oldest();
-        if release(version) < release(oldest) {
-            return Some(format!(
-                "OS {name} {version} is older than {oldest}, the oldest image `ap` builds with. \
-                 {update}"
-            ));
-        }
-        if self.sha256.get(arch).is_some() {
+        let why = if release(version) < release(oldest) {
+            format!("is older than {oldest}, the oldest image `ap` builds with")
+        } else if self.sha256.get(arch).is_none() && fetch::os_on(arch, name).is_some() {
+            format!("has no digest for {}", arch.name())
+        } else {
             return None;
-        }
-        let missing = format!("OS {name} {version} has no digest for {}", arch.name());
-        Some(match fetch::os_on(arch, name) {
-            Some(_) => format!("{missing}. {update}"),
-            None => missing,
-        })
+        };
+        Some(format!(
+            "OS {name} {version} {why}. Run `ap update` to lock the image `ap` pins"
+        ))
     }
 }
 

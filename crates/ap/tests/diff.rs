@@ -2009,6 +2009,44 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
     );
 }
 
+/// From #2594: the agent's `HEAD` is in the records, and it makes the branch
+/// `work` once `ap diff` has read them, so they lack the ref that its `HEAD`
+/// then names. A `HEAD` that names a branch with no commits still counts none.
+// spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
+#[cfg(target_os = "linux")]
+#[test]
+fn commits_on_a_branch_the_agent_makes_while_the_share_is_read_are_counted() {
+    let scratch = Scratch::new("branching");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    repo::run(&guest, &["checkout", "-q", "-b", "first"]);
+    repo::commit(&guest, "a", "a\n", "one");
+    repo::land(&guest, share, &pending);
+    let _held = scratch.runs().hold(&run).unwrap();
+    let checkout = |how: &str, branch: &str| {
+        diff_while(&scratch, &run, &pending, || {
+            repo::run(&guest, &["checkout", "-q", how, branch]);
+            repo::land(&guest, share, &pending);
+        })
+    };
+
+    let made = checkout("-b", "work");
+    let unborn = checkout("--orphan", "unborn");
+
+    for (output, commits) in [(made, "1 commit"), (unborn, "0 commits")] {
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("branch ap/notes/{run} would carry {commits}\n")
+        );
+    }
+}
+
 // spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.
 #[cfg(target_os = "linux")]
 #[test]

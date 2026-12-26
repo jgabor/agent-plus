@@ -915,7 +915,7 @@ if [ "$1 $2 $3" != "-s KILL LIMIT" ]; then exit 125; fi
 shift 3
 "$(PATH="${PATH#*:}" command -v timeout)" -s KILL 1 "$@"
 status=$?
-if [ "$status" = 137 ]; then exit KILLED; fi
+case "$status" in 124 | 137) exit KILLED ;; esac
 exit "$status"
 "#;
 

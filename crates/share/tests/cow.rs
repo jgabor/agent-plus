@@ -1459,6 +1459,69 @@ fn a_removal_of_a_file_that_no_synced_record_names_syncs_nothing() {
     assert_eq!(log.take(), ["step"; 6]);
 }
 
+// A branch import reads `head`, and `HEAD` and the refs in the captured
+// `.git`, so they are on disk before their names are. It reads nothing else
+// of the copy, and a symlink has nothing but its name to sync.
+#[test]
+fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
+    let host = Tree::new("cow-fsync-git");
+    let git = host.root.join(".git");
+    for dir in ["logs", "objects", "refs/heads/topic", "reftable"] {
+        fs::create_dir_all(git.join(dir)).unwrap();
+    }
+    for file in [
+        "HEAD",
+        "config",
+        "index",
+        "logs/HEAD",
+        "packed-refs",
+        "refs/heads/main",
+        "refs/heads/topic/one",
+        "reftable/tables.list",
+    ] {
+        fs::write(git.join(file), "ref: refs/heads/none\n").unwrap();
+    }
+    std::os::unix::fs::symlink("main", git.join("refs/heads/link")).unwrap();
+    make_special(&git.join("refs/heads/pipe"), libc::S_IFIFO | 0o644);
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+
+    // Before the agent changes anything, there is nothing to lose.
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, O_RDONLY).unwrap();
+    assert_eq!(guest.fsync(FSYNC, hello, reader), 0);
+    let yours = format!("sync {}", host.root.join("hello.txt").display());
+    assert_eq!(log.take(), [yours]);
+
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    let mut synced = log.take();
+    assert_eq!(synced.pop().as_deref(), Some("sync "));
+    let captured = synced.split_off(synced.len().min(3));
+    assert_eq!(synced, ["sync tree/z", "sync tree", "sync records"]);
+    assert_eq!(
+        BTreeSet::from_iter(captured.iter().map(String::as_str)),
+        BTreeSet::from([
+            "sync head",
+            "sync git",
+            "sync git/HEAD",
+            "sync git/packed-refs",
+            "sync git/refs",
+            "sync git/refs/heads",
+            "sync git/refs/heads/main",
+            "sync git/refs/heads/topic",
+            "sync git/refs/heads/topic/one",
+            "sync git/reftable",
+            "sync git/reftable/tables.list",
+        ])
+    );
+
+    // The server never changes them, so they are synced once.
+    guest.create(1, b"y", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(log.take(), ["sync tree/z", "sync tree", "sync records"]);
+}
+
 // A reader of a file you replaced stays on it, so its fsync isn't one of the
 // copy the agent has since made at that path.
 #[test]

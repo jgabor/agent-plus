@@ -2161,11 +2161,12 @@ fn send_answer(
     Some(sent)
 }
 
-/// The most presses and releases that the host types a text with. The guest's
-/// kernel takes each from the keyboard at once, with the `SYN_REPORT` after
-/// it, and keeps 64 events for the compositor to read. It drops them all when
-/// that many wait, and the host can't tell when the compositor reads some.
-pub const MAX_TYPED: usize = 31;
+/// The most presses and releases that the host types a text with, which are
+/// those of 15 keys. The guest's kernel takes each from the keyboard at once,
+/// with the `SYN_REPORT` after it, and keeps 64 events for the compositor to
+/// read. It drops them all when that many wait, and the host can't tell when
+/// the compositor reads some.
+pub const MAX_TYPED: usize = 30;
 
 /// Why the host doesn't carry out a computer-use tool.
 #[derive(Debug, PartialEq, Eq)]

@@ -25,6 +25,9 @@ pub(crate) const HEADERS: usize = 128;
 /// The longest frame a server may let a client send, by section 4.2 of
 /// RFC 9113.
 const LONGEST_FRAME: u32 = (1 << 24) - 1;
+/// Once this many bytes of HTTP/2 have passed, no other frame does until the
+/// server has taken them.
+const PASSED_LIMIT: usize = 64 * 1024;
 
 /// Reads what the guest sends on one connection, and passes the bytes on
 /// once they agree with the name.
@@ -118,7 +121,9 @@ impl NameCheck {
     /// guest and server agreed HTTP/2, which reads each request as
     /// [`NameCheck::requests`] reads HTTP/1.1: its `:authority` and `Host`
     /// must name `name`, and [`NameCheck::feed_deciding`] decides its
-    /// `:path`.
+    /// `:path`. It writes a request again without a header table, so a few
+    /// bytes can become many. It passes only so many, then holds the rest as
+    /// the guest sent it, until [`NameCheck::taken`].
     pub fn http2(name: &str) -> NameCheck {
         NameCheck {
             state: State::Http2(Box::new(Http2::new())),
@@ -255,8 +260,20 @@ impl NameCheck {
         }
     }
 
+    /// Whether an HTTP/2 check has passed as much as it may before
+    /// [`NameCheck::taken`], so it holds what else it is fed.
+    pub fn full(&self) -> bool {
+        matches!(&self.state, State::Http2(http2) if http2.passed >= PASSED_LIMIT)
+    }
+
+    /// Says that the server has taken all that passed. Returns whether the
+    /// check was full, so a feed, even of nothing, may pass what it held.
     pub fn taken(&mut self) -> bool {
-        false
+        let full = self.full();
+        if let State::Http2(http2) = &mut self.state {
+            http2.passed = 0;
+        }
+        full
     }
 
     /// Whether it holds bytes that it can't pass until more come, or is
@@ -532,6 +549,8 @@ struct Http2 {
     lengths: BTreeMap<u32, u64>,
     /// The preface has passed.
     started: bool,
+    /// How many bytes passed since the server had taken all that did.
+    passed: usize,
 }
 
 impl Http2 {
@@ -549,12 +568,14 @@ impl Http2 {
             writer,
             lengths: BTreeMap::new(),
             started: false,
+            passed: 0,
         }
     }
 
-    /// Reads `input`, and adds the frames that pass to `out`, until a
-    /// request that doesn't name `name`, that `allows` doesn't allow, or
-    /// that isn't well formed, or a stream or connection error.
+    /// Reads `input`, and adds the frames that pass to `out`, until it is
+    /// full, or until a request that doesn't name `name`, that `allows`
+    /// doesn't allow, or that isn't well formed, or a stream or connection
+    /// error.
     fn feed(
         &mut self,
         input: &[u8],
@@ -563,12 +584,17 @@ impl Http2 {
         allows: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), Refused> {
         self.reader.push(input);
-        while let Some(frame) = self.reader.frame().map_err(|_| Refused)? {
+        while self.passed < PASSED_LIMIT {
+            let Some(frame) = self.reader.frame().map_err(|_| Refused)? else {
+                break;
+            };
+            let before = out.len();
             if !self.started {
                 out.extend_from_slice(h2::PREFACE);
                 self.started = true;
             }
             self.pass(frame, name, out, allows)?;
+            self.passed += out.len() - before;
         }
         Ok(())
     }

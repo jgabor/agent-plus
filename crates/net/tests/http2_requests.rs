@@ -591,6 +591,7 @@ fn an_unfinished_http2_frame_takes_little_memory() {
             while left > 0 {
                 let piece = left.min(payload.len());
                 out.clear();
+                check.taken();
                 check.feed(&payload[..piece], &mut out)?;
                 left -= piece;
             }

@@ -88,7 +88,7 @@ fn a_change_that_touches_no_grant_widens_nothing() {
     assert_eq!(widened(approved, now), []);
 }
 
-// spec(Grants): a host path outside the build context that you haven't approved, including an approved path whose canonical location changed
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_new_host_path_outside_the_build_context_widens() {
     let approved = "SHARE ~/notes /notes\n";
@@ -102,7 +102,7 @@ fn a_new_host_path_outside_the_build_context_widens() {
     );
 }
 
-// spec(Grants): a host path outside the build context that you haven't approved, including an approved path whose canonical location changed
+// spec(Grants): an approved path whose canonical location changed
 #[test]
 fn an_approved_path_whose_canonical_location_changed_widens() {
     let instructions = parse("AGENT claude\nSHARE ~/data /data\n").unwrap();
@@ -123,7 +123,7 @@ fn an_approved_path_whose_canonical_location_changed_widens() {
     );
 }
 
-// spec(Grants): write access (`rw`) to a path that didn't have it
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn write_access_to_a_path_that_did_not_have_it_widens() {
     assert_eq!(
@@ -146,7 +146,7 @@ fn dropping_a_path_or_its_write_access_narrows() {
     assert_eq!(widened(approved, "SHARE ~/notes /notes\n"), []);
 }
 
-// spec(Grants): a new host environment variable
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_new_host_environment_variable_widens() {
     assert_eq!(
@@ -156,7 +156,7 @@ fn a_new_host_environment_variable_widens() {
     assert_eq!(widened("ENV A $USER\nENV B $HOME\n", "ENV A $USER\n"), []);
 }
 
-// spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_new_secret_widens() {
     assert_eq!(
@@ -183,7 +183,7 @@ fn a_new_secret_widens() {
     );
 }
 
-// spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_new_bound_host_widens() {
     assert_eq!(
@@ -208,7 +208,7 @@ fn a_new_bound_host_widens() {
     assert_eq!(widened_open("SECRET T @A.com.\n", "SECRET T @a.COM\n"), []);
 }
 
-// spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_secret_that_becomes_visible_widens() {
     assert_eq!(
@@ -217,7 +217,7 @@ fn a_secret_that_becomes_visible_widens() {
     );
 }
 
-// spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`
+// spec(Grants): moving a secret from `SECRET` to `SEAL`
 #[test]
 fn a_secret_that_moves_from_secret_to_seal_widens() {
     assert_eq!(
@@ -234,7 +234,7 @@ fn a_secret_that_narrows_widens_nothing() {
     assert_eq!(widened_open(approved, now), []);
 }
 
-// spec(Grants): adding `AUTH key` or `AUTH token`, or changing one to the other
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn adding_auth_key_or_token_widens() {
     assert_eq!(widened("", "AUTH key\n"), [Widening::Auth(Auth::Key)]);
@@ -244,7 +244,7 @@ fn adding_auth_key_or_token_widens() {
     );
 }
 
-// spec(Grants): adding `AUTH key` or `AUTH token`, or changing one to the other
+// spec(Grants): changing `AUTH key` to `AUTH token`, or `AUTH token` to `AUTH key`
 #[test]
 fn changing_auth_key_to_token_or_back_widens() {
     assert_eq!(
@@ -773,7 +773,7 @@ fn removing_allow_rules_and_adding_deny_rules_narrows() {
     assert_eq!(widened(approved, now), []);
 }
 
-// spec(Grants): a `POLICY` change that lets the agent call an agent it couldn't before
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_policy_that_lets_the_agent_call_a_new_agent_widens() {
     assert_eq!(
@@ -791,7 +791,7 @@ fn a_policy_that_lets_the_agent_call_a_new_agent_widens() {
     );
 }
 
-// spec(Grants): a `POLICY` change that lets the agent call an agent it couldn't before
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_policy_that_opens_its_default_widens() {
     assert_eq!(widened("POLICY -\n", "POLICY +\n"), [Widening::CallAny]);

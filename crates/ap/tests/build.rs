@@ -1494,7 +1494,7 @@ fn a_missing_text_file_is_an_error() {
     );
 }
 
-// spec(Build): To tell directories from files, `ap build` checks every share source, so a missing source is a build error (see [SHARE](#share)).
+// spec(SHARE): A missing `<src>` is an error, at build time and at run time.
 #[test]
 fn a_missing_share_source_is_an_error() {
     let scratch = Scratch::new("share-missing");
@@ -2087,7 +2087,7 @@ fn a_bad_lockfile_fails() {
 /// `ap` pins for this tier.
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
-// spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
+// spec(Build): A lockfile that records no OS image for the agent's tier, because it is from before `ap` recorded one or because `OS` changed, gets the one that `ap` pins for that tier.
 // spec(Build): **Layers.** The agent's lowest layers are those of its tier's OS image.
 #[test]
 fn each_tier_builds_on_the_layers_of_its_image() {
@@ -2435,7 +2435,7 @@ fn a_download_with_the_wrong_digest_stores_nothing_and_writes_no_lock() {
     assert!(settling.cached().is_empty(), "{:?}", settling.cached());
 }
 
-// spec(Build): When the connection ends before a download is complete, `ap` starts the download over from its first byte, at most 3 more times.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
 #[test]
 fn a_download_the_server_ends_early_starts_over() {
     let digest = common::digest(common::HARNESS);
@@ -2463,8 +2463,8 @@ fn a_download_the_server_ends_early_starts_over() {
     );
 }
 
-// spec(Build): When the connection ends before a download is complete, `ap` starts the download over from its first byte, at most 3 more times.
-// spec(Build): If the last try ends early too, it fails with that try's error.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
+// spec(Build): If the last try fails too, the error is that try's, and says so when the link expired.
 #[test]
 fn a_download_that_always_ends_early_fails_after_4_tries() {
     let digest = common::digest(common::HARNESS);
@@ -4278,8 +4278,8 @@ fn with_repo(lines: &str) -> String {
 // spec(REPO): Without `<dest>`, the repository lands in `~/git/<repository name>`.
 // spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
 // spec(Sources): `ap build` fetches a remote source, which is any form but a local path, with the `git` on your host.
-// spec(REPO): The clone's `origin` is the source's repository.
-// spec(REPO): When the ref names a branch, the clone is on that branch, and it tracks the branch on `origin`.
+// spec(REPO): The `origin` of a remote source's clone is the source's repository, and the clone's branch tracks the branch on `origin`.
+// spec(REPO): The clone is on the branch that the ref names, or that a local repository's `HEAD` names.
 #[test]
 fn a_repo_lands_in_git_under_home_at_its_pinned_commit() {
     let scratch = Scratch::new("repo-lands");
@@ -4461,7 +4461,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
 }
 
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
-// spec(Build): A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
+// spec(Build): A lockfile that records no OS image for the agent's tier, because it is from before `ap` recorded one or because `OS` changed, gets the one that `ap` pins for that tier.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 // spec(OS): Images are read-only, versioned with `ap` releases, pinned by the lockfile, and updated with `ap update`.
 #[test]
@@ -4921,7 +4921,7 @@ fn rebuild_hits(scratch: &Scratch, dir: &Path, server: &common::git_server::GitS
 // spec(Sources): They are used on your host, only during the build, and they never reach the guest.
 // spec(Sources): A source that needs them is a [grant](#grants), because an Agentfile could otherwise copy your private code into its agent.
 // spec(Grants): | Your git credentials, for sources that need them | `REPO`, `PLUGIN`, `SKILL`, `MCP` |
-// spec(Grants): a source that newly needs your git credentials
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 // spec(Sources): When the lockfile doesn't record that a source needs them, `ap build` finds out only when its fetch without them fails, and asks you for that grant then, before it uses them.
 #[test]
 fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
@@ -5621,8 +5621,7 @@ fn a_build_with_a_remote_source_and_no_git_says_it_needs_git() {
     assert!(message.contains("needs `git`"), "{message}");
 }
 
-// spec(Build): **No compiler.** `ap build` assembles layers.
-// spec(Build): It never invokes a compiler.
+// spec(Build): **No compiler.** `ap build` never invokes a compiler.
 // spec(Build): An Agentfile with no remote source needs nothing beyond the `ap` binary to build (see [Host requirements](#host-requirements)).
 #[test]
 fn a_build_with_no_remote_source_needs_nothing_on_its_path() {
@@ -5649,7 +5648,7 @@ fn a_build_with_no_remote_source_needs_nothing_on_its_path() {
     assert_eq!(scratch.layer_files(), digests);
 }
 
-// spec(REPO): Two repositories with the same name are an error; give one a destination.
+// spec(Paths): Two destinations where one equals or contains the other are an error, whichever instructions they come from.
 #[test]
 fn two_repos_with_one_name_fail_before_any_fetch() {
     let scratch = Scratch::new("repo-one-name");
@@ -5703,7 +5702,7 @@ fn a_forge_page_resolves_to_the_commit_it_shows() {
 
 /// A branch, an annotated tag, and a commit each resolve to the commit they
 /// name. A ref that names nothing fails, and the error names the source.
-// spec(REPO): Otherwise its `HEAD` is detached at the commit.
+// spec(REPO): When that names no branch, the clone's `HEAD` is detached at the commit.
 #[test]
 fn a_ref_resolves_to_the_commit_it_names() {
     let scratch = Scratch::new("repo-refs");
@@ -5828,9 +5827,9 @@ fn finds(repo: &Path, args: &[&str]) -> bool {
 // spec(Sources): In a `REPO`, a local path is a git repository, and `ap build` clones a commit of it instead (see [REPO](#repo)).
 // spec(REPO): `REPO` clones the commit that a local repository's `HEAD` names when `ap build` runs.
 // spec(REPO): What you haven't committed stays behind.
-// spec(REPO): The clone of a local repository is on the branch that `HEAD` names there.
-// spec(REPO): When `HEAD` names no branch, the clone's `HEAD` is detached at the commit.
-// spec(REPO): The clone has no `origin`, because the agent can't reach a path on your host.
+// spec(REPO): The clone is on the branch that the ref names, or that a local repository's `HEAD` names.
+// spec(REPO): When that names no branch, the clone's `HEAD` is detached at the commit.
+// spec(REPO): The clone of a local repository has no `origin`, because the agent can't reach a path on your host.
 // spec(REPO): In the guest, the repository belongs to the user `agent`.
 // spec(REPO): By default, `REPO` stores only the pinned commit (depth 1), leaves Git LFS pointers unresolved, and does not fetch submodules.
 // spec(Build): An Agentfile with no remote source needs nothing beyond the `ap` binary to build (see [Host requirements](#host-requirements)).
@@ -13881,8 +13880,7 @@ fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
     }
 }
 
-// spec(Build): For each one the network policy would deny, it suggests a host rule for that exact host, such as `NETWORK +mcp.context7.com`.
-// spec(Build): A host that the policy would deny gets its rule on its line, such as `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com`.
+// spec(Build): For each one that the network policy would deny, the line suggests a host rule for that exact host, such as `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com`.
 // spec(MCP): `ap build` suggests a rule for each remote server whose host the policy denies.
 #[test]
 fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
@@ -13941,7 +13939,7 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
     );
 }
 
-// spec(Build): It never adds rules itself.
+// spec(Build): `ap build` never adds rules itself.
 #[test]
 fn build_adds_no_rule_that_it_suggests() {
     let scratch = Scratch::new("hosts-no-rule");
@@ -14061,7 +14059,7 @@ fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
     );
 }
 
-// spec(Build): **Escaping.** Build warnings and errors escape control characters and bidirectional overrides in text that a source names, as approval prompts do.
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
 #[test]
 fn what_a_source_names_prints_escaped_in_build_messages() {
     // Each source names a text that would drive your terminal, or show a
@@ -14191,8 +14189,7 @@ fn build_records_no_model_and_refuses_second_or_bad_model_line() {
     assert!(scratch.agents().get("bad-model").unwrap().is_none());
 }
 
-// spec(Build): A session can add a `MODEL` line, such as `MODEL opus claude-opus-5-5` (see [MODEL](#model)).
-// spec(Build): It holds the name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the model that the agent's harness reported.
+// spec(Build): The `MODEL` line that a session adds (see [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the model that the agent's harness reported.
 // spec(Build): The line is part of no layer's key, so a build after a session adds it builds no layer again.
 #[test]
 fn a_session_model_line_is_part_of_no_layer_key() {
@@ -14232,7 +14229,7 @@ fn a_session_model_line_is_part_of_no_layer_key() {
     }
 }
 
-// spec(Build): A build keeps the line while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
+// spec(Build): A build keeps the line only while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
 #[test]
 fn build_keeps_matching_model_line_across_harness_version_change() {
     let digest = common::digest(common::HARNESS);
@@ -14264,7 +14261,7 @@ fn build_keeps_matching_model_line_across_harness_version_change() {
     }
 }
 
-// spec(Build): Otherwise, the build drops the line.
+// spec(Build): A build keeps the line only while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
 #[test]
 fn build_drops_nonmatching_model_line() {
     let scratch = Scratch::new("model-line-drop");
@@ -14326,7 +14323,7 @@ fn build_drops_nonmatching_model_line() {
     }
 }
 
-// spec(Build): `ap update` drops it too, so the next session records the model again.
+// spec(Build): `ap update` drops it, so the next session records the model again.
 #[test]
 fn update_drops_the_model_line() {
     let scratch = Scratch::new("model-line-update");
@@ -15370,9 +15367,6 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
     assert_eq!(stderr(&strict), "");
 }
 
-// spec(Build): Its first line is `LOCK 1`.
-// spec(Build): A headerless lockfile is accepted as legacy input and converted to `LOCK 1` on the next successful build or lockfile write without discarding valid pins.
-// spec(Build): Before resolving anything or replacing the file, `ap build` and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a malformed record, leaving `Agentfile.lock` unchanged.
 // spec(`ap` implementation): **Lockfile writes.** `ap build`, `ap update`, and running sessions that record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`, convert headerless legacy lockfiles on a successful write without discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown record, or malformed record before any resolution or replacement.
 #[test]
 fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {

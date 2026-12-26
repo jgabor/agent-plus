@@ -297,7 +297,7 @@ fn a_source_that_needs_your_git_credentials_is_a_grant() {
     assert_eq!(lines, vec![1, 2, 3], "{errors:?}");
 }
 
-// spec(Grants): a source that newly needs your git credentials
+// spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn a_source_that_newly_needs_your_git_credentials_widens() {
     let adapter = |_, _: Option<&str>| Reserved::default();

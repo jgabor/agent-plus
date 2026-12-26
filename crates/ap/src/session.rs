@@ -1796,7 +1796,7 @@ mod tests {
         assert_eq!(stderr, "called helper ab12cd34\n");
     }
 
-    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
+    // spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
     fn a_session_that_ap_refuses_says_why_escaped() {
         let scratch = Scratch::new("refused");

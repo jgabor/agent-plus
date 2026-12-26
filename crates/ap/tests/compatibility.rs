@@ -322,7 +322,7 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
 }
 
 // spec(Build): A `LOCK` line is valid only as the first record and at most once, with a positive base-10 integer version without leading zeros.
-// spec(Build): When a running session adds a `MODEL` line, it writes `LOCK 1` as the first line; when it encounters an unsupported `LOCK <n>`, an unknown record, or a malformed record, it leaves `Agentfile.lock` unchanged, reports the error on standard error, and continues running.
+// spec(`ap` implementation): **Lockfile writes.** `ap build`, `ap update`, and running sessions that record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`, convert headerless legacy lockfiles on a successful write without discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown record, or malformed record before any resolution or replacement.
 // spec(Agentfile specification): A `LOCK 1` lockfile has `LOCK 1` as its first record, and a reader refuses an unsupported `LOCK <n>`, an unknown record, or a malformed record before rewriting the file.
 #[test]
 fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers() {

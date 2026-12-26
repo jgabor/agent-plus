@@ -450,9 +450,12 @@ fn a_gitignore_never_applies_to_git() {
             "data/.gitignore",
         ]
     );
+}
 
-    // A pattern that matches everything leaves `.git` whole. In a linked
-    // worktree it is a file.
+/// In a linked worktree, `.git` is a file.
+#[test]
+fn a_gitignore_that_matches_everything_leaves_git() {
+    let s = Scratch::new("ignored-all-but-git");
     write(&s.context.join("all/.gitignore"), "*\n!tree\n");
     write(&s.context.join("all/.git/config"), "c");
     write(&s.context.join("all/a.txt"), "a");

@@ -372,7 +372,12 @@ fn a_host_with_no_archive_is_refused_with_the_hosts_that_have_one() {
         ("FreeBSD amd64", "", INTEL, hosts),
         ("Darwin x86_64", "15.1", INTEL, hosts),
         // A shell under Rosetta.
-        ("Darwin x86_64", "14.7.2", APPLE_SILICON, hosts),
+        (
+            "Darwin x86_64",
+            "14.7.2",
+            APPLE_SILICON,
+            "and this is Darwin arm64 14.7.2",
+        ),
         ("Darwin arm64", "14.7.2", APPLE_SILICON, hosts),
         // `dist` builds no archive for this one yet.
         (

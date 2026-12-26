@@ -6138,12 +6138,15 @@ fn approving(state: &str, keys: &[&str]) -> String {
 #[test]
 fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
     let scratch = scratch("login-codex");
-    let codex = fake_codex("AUTH login\nSYSTEM Be careful.\n");
+    let codex = fake_codex("AUTH login\nSYSTEM Be careful.\nPLUGIN ./plugin\n");
+    plugin_saying(&scratch, "signed", "Tidy.");
     scratch.build("signed", &codex);
     let (status, _, said) = run_signed(&scratch, "signed", "signed-in");
     assert_eq!(status, Some(1), "{said}");
-    let prompt = "sign-in codex token\nput .codex/history.jsonl typed";
-    let (status, _, said) = run_signed(&scratch, "signed", prompt);
+    // The agent can write beside its plugin, which shows over the share.
+    let data = ".codex/plugins/data/tools-ap/state.json";
+    let prompt = format!("sign-in codex token\nput .codex/history.jsonl typed\nput {data} data");
+    let (status, _, said) = run_signed(&scratch, "signed", &prompt);
     assert_eq!(status, Some(STATUS), "{said}");
 
     let (status, report, said) = run_signed(&scratch, "signed", "signed-in");
@@ -6156,13 +6159,13 @@ fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
         ".codex/auth.json.lock",
         ".codex/config.toml",
         ".codex/AGENTS.md",
+        ".codex/plugins/cache/ap/tools/local/skills/tidy/SKILL.md",
     ] {
         assert!(files.iter().any(|found| found == file), "{file}: {report}");
     }
-    assert!(
-        !files.iter().any(|file| file == ".codex/history.jsonl"),
-        "{report}"
-    );
+    for file in [".codex/history.jsonl", data] {
+        assert!(!files.iter().any(|found| found == file), "{file}: {report}");
+    }
     let tree = sign_in(&scratch, "signed", "codex");
     assert_eq!(
         names_in(&tree),
@@ -6370,6 +6373,50 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     // What the first run left runs in the run after that too.
     let (mut run, name, report) = start_reporting(&scratch, "home", &[]);
     left_behind(&scratch, &name, &report, &held);
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+}
+
+/// Writes a plugin named `tools` to `plugin` in the build context of `agent`,
+/// with one skill, whose text is `text`.
+fn plugin_saying(scratch: &Scratch, agent: &str, text: &str) {
+    let plugin = scratch.root.join(agent).join("plugin");
+    let skill = plugin.join("skills/tidy");
+    fs::create_dir_all(&skill).unwrap();
+    fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+    let manifest = r#"{"name":"tools"}"#;
+    fs::write(plugin.join(".claude-plugin/plugin.json"), manifest).unwrap();
+    let skill_file = format!("---\nname: tidy\ndescription: Tidies.\n---\n{text}\n");
+    fs::write(skill.join("SKILL.md"), skill_file).unwrap();
+}
+
+// spec(PLUGIN under Codex): Under `AGENT codex`, `PERSIST home` keeps what a plugin's hooks and MCP servers write in the plugin's data directory, in `~/.codex/plugins/data`, through a rebuild too, and the plugin itself comes from the image on every run.
+#[test]
+fn persist_home_keeps_the_data_of_a_codex_plugin_and_not_the_plugin() {
+    let scratch = scratch("persist-home-codex-plugin");
+    let agentfile = fake_codex("PERSIST home\nPLUGIN ./plugin\n");
+    plugin_saying(&scratch, "home", "From the first build.");
+    scratch.build("home", &agentfile);
+    // Where Codex 0.172.0 keeps the data of a plugin with
+    // `.codex-plugin/plugin.json`, and of one with a root `plugin.json`.
+    let data = [
+        ".codex/plugins/data/tools-ap/state.json",
+        ".codex/plugins/data/agent-plugins/0123456789abcdef/state.json",
+    ];
+    let skill = ".codex/plugins/cache/ap/tools/local/skills/tidy/SKILL.md";
+    let [hooks, servers] = data;
+    let first = format!("put {hooks} hooks\nput {servers} servers\nput {skill} the agent");
+    scratch.run(&["home", "-p", &first]);
+
+    plugin_saying(&scratch, "home", "From the rebuild.");
+    scratch.build("home", &format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+    let cat = |path: &str| scratch.exec(&name, &["cat", &format!("/home/agent/{path}")], b"");
+    let shown = cat(skill);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(text.ends_with("From the rebuild.\n"), "{shown:?}");
+    printed(&cat(hooks), "hooks\n");
+    printed(&cat(servers), "servers\n");
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
 }

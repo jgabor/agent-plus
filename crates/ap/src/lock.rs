@@ -3,30 +3,35 @@
 //!
 //! ```text
 //! LOCK 1
-//! HARNESS claude 2.1.3 0b1f63c4…
+//! HARNESS claude 2.1.3 x86_64 0b1f63c4… arm64 9c2e81d7…
 //! ```
 //!
 //! `LOCK 1` is the format header, written as the first line. Headerless
 //! pre-v0.1.0 lockfiles are accepted as legacy input and converted to `LOCK 1`
 //! on the next successful write.
 //!
-//! `HARNESS` holds the harness, its exact version, and the SHA-256 digest of
-//! the file it is installed from. For Codex, it then holds the digest of the
-//! file its code-mode host is installed from, and then of the file its
-//! bubblewrap is installed from, each `-` for a release that publishes none.
-//! A Codex line that ends before either was written before `ap` installed
-//! it.
+//! `HARNESS` holds the harness, its exact version, and for each architecture
+//! that a guest can have, its name and then the SHA-256 digest of the file the
+//! harness is installed from there, or `-` when its publisher has none. For
+//! Codex, that digest is followed by the digest of the file its code-mode
+//! host is installed from, and then of the file its bubblewrap is installed
+//! from, each `-` for a release that publishes none. A Codex architecture that
+//! ends before either was written before `ap` installed it. An architecture
+//! that isn't there is one that `ap` couldn't ask the publisher about.
 //!
 //! ```text
-//! OS minimal 13-ap.2 92bc91d05…
-//! OS standard 13-ap.1 2f49eb187…
+//! OS minimal 13-ap.2 x86_64 92bc91d05… arm64 64a77f9ff…
+//! OS standard 13-ap.1 x86_64 2f49eb187…
 //! ```
 //!
 //! Each `OS` line holds one layer of the OS image, as [`OsLayer`] names it,
-//! its version, and its SHA-256 digest, which [`Image::url`] downloads. A
-//! lock holds the layers of one tier, each once. A build uses them when
-//! they are the layers of the Agentfile's tier, and otherwise the layers
-//! `ap` pins for it, [`pinned`].
+//! its version, and its SHA-256 digest for each architecture that it is built
+//! for, which [`Image::url`] downloads. A lock holds the layers of one tier,
+//! each once. A build uses them when they are the layers of the Agentfile's
+//! tier, and otherwise the layers `ap` pins for it, [`pinned`].
+//!
+//! On both, a digest with no architecture before it is x86_64's, from a lock
+//! that held no other.
 //!
 //! ```text
 //! SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 adc218676…
@@ -56,6 +61,7 @@
 //! harness is published at.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -68,7 +74,7 @@ use extensions::json::{self, Value};
 
 use graviola::hashing::sha2::Sha256Context;
 
-use crate::fetch::{self, Client, Pin};
+use crate::fetch::{self, Arch, Client, Pin};
 use crate::store::Store;
 
 /// Where Anthropic publishes Claude Code. `<base>/<channel>` holds a
@@ -76,9 +82,6 @@ use crate::store::Store;
 /// SHA-256 digest of each platform's file, and
 /// `<base>/<version>/<platform>/claude` the file.
 pub const ANTHROPIC: &str = "https://downloads.claude.ai/claude-code-releases";
-
-/// The platform the guest runs Claude Code on.
-const PLATFORM: &str = "linux-x64";
 
 /// Where OpenAI publishes Codex's releases in GitHub's API.
 /// `<api>/releases/latest` is the newest release, and
@@ -90,20 +93,6 @@ pub const OPENAI_API: &str = "https://api.github.com/repos/openai/codex";
 /// `<base>/releases/download/rust-v<version>/<asset>` is a release's asset.
 pub const OPENAI: &str = "https://github.com/openai/codex";
 
-/// The asset the guest runs Codex from: the static Linux x86_64 binary, in
-/// one zstd frame.
-pub const CODEX_ASSET: &str = "codex-x86_64-unknown-linux-musl.zst";
-
-/// The asset the guest runs Codex's code-mode host from, in one zstd frame.
-/// Codex 0.171.0 runs every tool through the host, and releases publish it
-/// from 0.143.0.
-pub const CODEX_HOST_ASSET: &str = "codex-code-mode-host-x86_64-unknown-linux-musl.zst";
-
-/// The asset the guest runs bubblewrap from, in one zstd frame. Codex
-/// 0.171.0's sandbox runs each command in it, and releases publish it from
-/// 0.129.0.
-pub const CODEX_BWRAP_ASSET: &str = "bwrap-x86_64-unknown-linux-musl.zst";
-
 /// Where Google publishes Antigravity's releases in GitHub's API.
 /// `<api>/releases/latest` is the newest release, and
 /// `<api>/releases/tags/<version>` a version's. Each lists its assets, with
@@ -114,10 +103,6 @@ pub const ANTIGRAVITY_API: &str = "https://api.github.com/repos/google-antigravi
 /// `<base>/releases/download/<version>/<asset>` is a release's asset.
 pub const ANTIGRAVITY: &str = "https://github.com/google-antigravity/antigravity-cli";
 
-/// The asset the guest runs Antigravity from: the Linux x86_64 glibc
-/// binary, in a gzip-compressed tar archive.
-pub const ANTIGRAVITY_ASSET: &str = "agy_cli_linux_x64.tar.gz";
-
 /// Where OpenCode's releases are in GitHub's API. `<api>/releases/latest` is
 /// the newest release, and `<api>/releases/tags/v<version>` a version's. Each
 /// lists its assets, with the SHA-256 digest of each.
@@ -127,9 +112,34 @@ pub const OPENCODE_API: &str = "https://api.github.com/repos/anomalyco/opencode"
 /// `<base>/releases/download/v<version>/<asset>` is a release's asset.
 pub const OPENCODE: &str = "https://github.com/anomalyco/opencode";
 
-/// The asset the guest runs OpenCode from: the Linux x86_64 glibc binary, in
-/// a gzip-compressed tar archive.
-pub const OPENCODE_ASSET: &str = "opencode-linux-x64.tar.gz";
+/// What the publisher of `harness` calls each file that a guest of `arch`
+/// installs it from, after a version's own URL, in the order of
+/// [`Files::all`]. Claude Code's file is the binary. Codex's are static
+/// binaries, each in one zstd frame: Codex, the code-mode host that Codex
+/// 0.171.0 runs every tool through, which releases publish from 0.143.0, and
+/// the bubblewrap that its sandbox runs each command in, which they publish
+/// from 0.129.0. Antigravity's and OpenCode's are the glibc binary, in a
+/// gzip-compressed tar archive.
+fn assets(harness: Harness, arch: Arch) -> &'static [&'static str] {
+    match (harness, arch) {
+        (Harness::Claude, Arch::X86_64) => &["linux-x64/claude"],
+        (Harness::Claude, Arch::Arm64) => &["linux-arm64/claude"],
+        (Harness::Codex, Arch::X86_64) => &[
+            "codex-x86_64-unknown-linux-musl.zst",
+            "codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+            "bwrap-x86_64-unknown-linux-musl.zst",
+        ],
+        (Harness::Codex, Arch::Arm64) => &[
+            "codex-aarch64-unknown-linux-musl.zst",
+            "codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+            "bwrap-aarch64-unknown-linux-musl.zst",
+        ],
+        (Harness::Antigravity, Arch::X86_64) => &["agy_cli_linux_x64.tar.gz"],
+        (Harness::Antigravity, Arch::Arm64) => &["agy_cli_linux_arm64.tar.gz"],
+        (Harness::OpenCode, Arch::X86_64) => &["opencode-linux-x64.tar.gz"],
+        (Harness::OpenCode, Arch::Arm64) => &["opencode-linux-arm64.tar.gz"],
+    }
+}
 
 /// The prefix of a Codex release's tag, before its version.
 const CODEX_TAG: &str = "rust-v";
@@ -141,8 +151,10 @@ const OPENCODE_TAG: &str = "v";
 /// it the list of assets.
 const MAX_RELEASE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Where [`settle`] resolves and downloads each harness.
+/// Where [`settle`] resolves and downloads each harness, and for which guest.
 pub struct Origins<'a> {
+    /// The guest's architecture.
+    pub arch: Arch,
     /// Claude Code's releases, as [`ANTHROPIC`].
     pub claude: &'a str,
     /// Codex's releases in GitHub's API, as [`OPENAI_API`].
@@ -159,8 +171,9 @@ pub struct Origins<'a> {
     pub opencode: &'a str,
 }
 
-/// Where each harness is published.
+/// Where each harness is published, for a guest on this host.
 pub const ORIGINS: Origins<'static> = Origins {
+    arch: Arch::HOST,
     claude: ANTHROPIC,
     codex_api: OPENAI_API,
     codex: OPENAI,
@@ -186,6 +199,58 @@ pub enum Format {
     V1,
     /// A pre-v0.1.0 headerless legacy lockfile.
     Legacy,
+}
+
+/// What a lockfile holds for a guest of each architecture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerArch<T> {
+    pub x86_64: T,
+    pub arm64: T,
+}
+
+impl<T> PerArch<T> {
+    fn new(mut of: impl FnMut(Arch) -> T) -> PerArch<T> {
+        PerArch {
+            x86_64: of(Arch::X86_64),
+            arm64: of(Arch::Arm64),
+        }
+    }
+
+    pub fn get(&self, arch: Arch) -> &T {
+        match arch {
+            Arch::X86_64 => &self.x86_64,
+            Arch::Arm64 => &self.arm64,
+        }
+    }
+
+    fn get_mut(&mut self, arch: Arch) -> &mut T {
+        match arch {
+            Arch::X86_64 => &mut self.x86_64,
+            Arch::Arm64 => &mut self.arm64,
+        }
+    }
+}
+
+impl<'a> PerArch<&'a [String]> {
+    /// The fields after each architecture's name in `arguments`, or `None`
+    /// when a name has no field after it or is there twice. Fields with no
+    /// name before them are x86_64's.
+    fn read(arguments: &'a [String]) -> Option<Self> {
+        let named = |field: &String| Arch::ALL.into_iter().find(|arch| arch.name() == field);
+        let mut fields = PerArch::new(|_| [].as_slice());
+        let mut rest = arguments;
+        while let Some((first, after)) = rest.split_first() {
+            let (arch, of) = named(first).map_or((Arch::X86_64, rest), |arch| (arch, after));
+            let end = of.iter().position(|field| named(field).is_some());
+            let (own, next) = of.split_at(end.unwrap_or(of.len()));
+            if own.is_empty() || !fields.get(arch).is_empty() {
+                return None;
+            }
+            *fields.get_mut(arch) = own;
+            rest = next;
+        }
+        Some(fields)
+    }
 }
 
 /// What a lockfile pins.
@@ -294,8 +359,22 @@ pub struct Image {
     pub layer: OsLayer,
     /// The version of the guest's release that publishes it.
     pub version: String,
-    /// The SHA-256 digest of the layer.
-    pub sha256: String,
+    /// The SHA-256 digest of the layer, or `None` for an architecture that
+    /// the lock has none for.
+    pub sha256: PerArch<Option<String>>,
+}
+
+/// The layer's line in a lockfile.
+impl fmt::Display for Image {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "OS {} {}", self.layer.name(), self.version)?;
+        for arch in Arch::ALL {
+            if let Some(sha256) = self.sha256.get(arch) {
+                write!(f, " {} {sha256}", arch.name())?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Image {
@@ -304,32 +383,77 @@ impl Image {
         Image {
             layer,
             version: fetch::os_version(layer.name()).to_string(),
-            sha256: fetch::os(layer.name()).sha256.to_string(),
+            sha256: PerArch::new(|arch| {
+                fetch::os_on(arch, layer.name()).map(|pin| pin.sha256.to_string())
+            }),
         }
     }
 
-    /// Where the layer is published. Each version has a release of its own, so
-    /// this is the URL in `guest/os/pin.toml` with this layer's version in it,
-    /// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
-    pub fn url(&self) -> String {
-        let name = self.layer.name();
-        fetch::os(name)
-            .url
-            .replacen(fetch::os_version(name), &self.version, 1)
+    /// This layer, with each digest it lacks that this `ap` pins for its
+    /// version, unless it has a digest that isn't the one `ap` pins.
+    fn completed(&self) -> Image {
+        let pinned = Image::pinned(self.layer);
+        let differs = |arch| {
+            let (locked, pinned) = (self.sha256.get(arch), pinned.sha256.get(arch));
+            locked.is_some() && pinned.is_some() && locked != pinned
+        };
+        if self.version != pinned.version || Arch::ALL.into_iter().any(differs) {
+            return self.clone();
+        }
+        Image {
+            sha256: PerArch::new(|arch| {
+                (self.sha256.get(arch).as_ref())
+                    .or(pinned.sha256.get(arch).as_ref())
+                    .cloned()
+            }),
+            ..pinned
+        }
     }
 
-    /// Why a build can't use this layer: it is older than
-    /// [`OsLayer::oldest`]. A version that isn't `<Debian release>-ap.<n>`
-    /// counts as older.
-    pub fn unsupported(&self) -> Option<String> {
+    /// The digest of the layer for a guest on this host, which each image that
+    /// isn't [`Image::unsupported`] there has.
+    pub fn own(&self) -> &str {
+        (self.sha256.get(Arch::HOST).as_deref()).expect("the image has a digest for this host")
+    }
+
+    /// Where the layer is published for a guest of `arch`. Each version has a
+    /// release of its own for each architecture, so this is x86_64's URL in
+    /// `guest/os/pin.toml` with this layer's in it, such as
+    /// `<base>/os-minimal-arm64-13-ap.2/minimal.erofs`.
+    pub fn url(&self, arch: Arch) -> String {
+        let name = self.layer.name();
+        let arch = match arch {
+            Arch::X86_64 => "",
+            Arch::Arm64 => "arm64-",
+        };
+        let pin = fetch::os_on(Arch::X86_64, name).expect("each layer is built for x86_64");
+        pin.url.replacen(
+            &format!("/os-{name}-{}/", fetch::os_version(name)),
+            &format!("/os-{name}-{arch}{}/", self.version),
+            1,
+        )
+    }
+
+    /// Why a build for a guest of `arch` can't use this layer: it is older
+    /// than [`OsLayer::oldest`], or it has no digest for `arch`. A version
+    /// that isn't `<Debian release>-ap.<n>` counts as older.
+    pub fn unsupported(&self, arch: Arch) -> Option<String> {
+        let (name, version) = (self.layer.name(), &self.version);
+        let update = "Run `ap update` to lock the image `ap` pins";
         let oldest = self.layer.oldest();
-        (release(&self.version) < release(oldest)).then(|| {
-            format!(
-                "OS {} {} is older than {oldest}, the oldest image `ap` builds with. \
-                 Run `ap update` to lock the image `ap` pins",
-                self.layer.name(),
-                self.version
-            )
+        if release(version) < release(oldest) {
+            return Some(format!(
+                "OS {name} {version} is older than {oldest}, the oldest image `ap` builds with. \
+                 {update}"
+            ));
+        }
+        if self.sha256.get(arch).is_some() {
+            return None;
+        }
+        let missing = format!("OS {name} {version} has no digest for {}", arch.name());
+        Some(match fetch::os_on(arch, name) {
+            Some(_) => format!("{missing}. {update}"),
+            None => missing,
         })
     }
 }
@@ -364,25 +488,83 @@ pub struct Locked {
     pub harness: Harness,
     /// An exact version.
     pub version: String,
-    /// The SHA-256 digest of the file the harness is installed from.
-    pub sha256: String,
-    /// Codex's code-mode host.
-    pub code_mode_host: Companion,
-    /// The bubblewrap that Codex's sandbox runs commands in.
-    pub bwrap: Companion,
+    pub files: PerArch<Files>,
 }
 
-/// What a lock records of a file that Codex's release publishes, which `ap`
-/// installs with Codex.
+/// What a lock records of the files that a harness is installed from, for one
+/// architecture.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Companion {
-    /// The SHA-256 digest of the file it is installed from.
+pub struct Files {
+    /// The harness's own program.
+    pub program: Recorded,
+    /// Codex's code-mode host.
+    pub code_mode_host: Recorded,
+    /// The bubblewrap that Codex's sandbox runs commands in.
+    pub bwrap: Recorded,
+}
+
+impl Files {
+    /// The files, each from its place in [`Files::all`].
+    fn new(of: impl FnMut(usize) -> Recorded) -> Files {
+        let [program, code_mode_host, bwrap] = [0, 1, 2].map(of);
+        Files {
+            program,
+            code_mode_host,
+            bwrap,
+        }
+    }
+
+    fn all(&self) -> [&Recorded; 3] {
+        [&self.program, &self.code_mode_host, &self.bwrap]
+    }
+
+    /// The files that `fields` of a lockfile's line record, for a harness that
+    /// is installed from `count` of them, or `None` when they aren't digests
+    /// or `-`, or are too many.
+    fn read(fields: &[String], count: usize) -> Option<Files> {
+        let valid = |field: &String| field == "-" || is_digest(field);
+        (fields.len() <= count && fields.iter().all(valid)).then(|| {
+            Files::new(|place| match fields.get(place).map(String::as_str) {
+                None if place >= count && !fields.is_empty() => Recorded::Unpublished,
+                None => Recorded::Unrecorded,
+                Some("-") => Recorded::Unpublished,
+                Some(digest) => Recorded::Digest(digest.to_string()),
+            })
+        })
+    }
+
+    /// Whether the lock says for each file what its publisher has.
+    fn answered(&self) -> bool {
+        self.program == Recorded::Unpublished || !self.all().contains(&&Recorded::Unrecorded)
+    }
+}
+
+/// What a lock records of a file that a harness is installed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// The file's SHA-256 digest.
     Digest(String),
-    /// The release publishes none, or the harness isn't Codex.
+    /// The release publishes none, or the harness has no such file.
     Unpublished,
-    /// The lock is a Codex lock from before `ap` installed it, so it doesn't
-    /// say.
+    /// The lock doesn't say, because it is from before `ap` recorded the
+    /// file, or `ap` couldn't ask its publisher.
     Unrecorded,
+}
+
+impl Recorded {
+    pub fn digest(&self) -> Option<&str> {
+        match self {
+            Recorded::Digest(digest) => Some(digest),
+            Recorded::Unpublished | Recorded::Unrecorded => None,
+        }
+    }
+}
+
+/// The digest, or `-` for none, as the lockfile writes it.
+impl fmt::Display for Recorded {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.digest().unwrap_or("-"))
+    }
 }
 
 /// What kind of problem a lockfile [`Error`] reports.
@@ -497,73 +679,74 @@ impl Lock {
                     return Err(fail("a second `HARNESS`".to_string()));
                 }
                 "HARNESS" => {
-                    let companion = |field: Option<&String>| match field.map(String::as_str) {
-                        None => Some(Companion::Unrecorded),
-                        Some("-") => Some(Companion::Unpublished),
-                        Some(digest) if is_digest(digest) => {
-                            Some(Companion::Digest(digest.to_string()))
-                        }
-                        Some(_) => None,
+                    let malformed = || {
+                        fail(
+                            "`HARNESS` takes a harness, a version, and then `x86_64`, `arm64`, \
+                             or both, each before a SHA-256 digest or `-`, and for Codex then \
+                             the digests of its code-mode host and its bubblewrap, each or `-`"
+                                .to_string(),
+                        )
                     };
-                    let parsed = arguments.first().and_then(|name| Harness::from_name(name));
-                    let companions = match arguments.as_slice() {
-                        [_, _, _] if parsed != Some(Harness::Codex) => {
-                            Some((Companion::Unpublished, Companion::Unpublished))
-                        }
-                        [_, _, _, rest @ ..]
-                            if parsed == Some(Harness::Codex) && rest.len() <= 2 =>
-                        {
-                            companion(rest.first()).zip(companion(rest.get(1)))
-                        }
-                        _ => None,
+                    let [name, version, fields @ ..] = arguments.as_slice() else {
+                        return Err(malformed());
                     };
-                    match (arguments.as_slice(), companions) {
-                        ([harness, version, sha256, ..], Some((code_mode_host, bwrap)))
-                            if check_version(version).is_ok() && is_digest(sha256) =>
-                        {
-                            let harness = parsed
-                                .ok_or_else(|| fail(format!("`{harness}` isn't a harness")))?;
-                            lock.harness = Some(Locked {
-                                harness,
-                                version: version.clone(),
-                                sha256: sha256.clone(),
-                                code_mode_host,
-                                bwrap,
-                            });
-                        }
-                        _ => {
-                            return Err(fail(
-                                "`HARNESS` takes a harness, a version, and a SHA-256 digest, \
-                                 and for Codex then the digests of its code-mode host and its \
-                                 bubblewrap, each or `-`"
-                                    .to_string(),
-                            ));
-                        }
+                    let fields = PerArch::read(fields)
+                        .filter(|_| check_version(version).is_ok())
+                        .ok_or_else(malformed)?;
+                    let harness = Harness::from_name(name)
+                        .ok_or_else(|| fail(format!("`{name}` isn't a harness")))?;
+                    let read = |arch| {
+                        Files::read(fields.get(arch), assets(harness, arch).len())
+                            .ok_or_else(malformed)
+                    };
+                    let files = PerArch {
+                        x86_64: read(Arch::X86_64)?,
+                        arm64: read(Arch::Arm64)?,
+                    };
+                    let digest = |arch| files.get(arch).program.digest().is_some();
+                    if !Arch::ALL.into_iter().any(digest) {
+                        return Err(malformed());
                     }
+                    lock.harness = Some(Locked {
+                        harness,
+                        version: version.clone(),
+                        files,
+                    });
                 }
                 "OS" => {
                     let layer = arguments.first().and_then(|name| {
                         OsLayer::ALL.into_iter().find(|layer| layer.name() == name)
                     });
+                    let read = |version: &String, fields| {
+                        let fields = PerArch::read(fields)?;
+                        let valid = |arch| match fields.get(arch) {
+                            [] => true,
+                            [sha256] => is_digest(sha256),
+                            _ => false,
+                        };
+                        let any = Arch::ALL.iter().any(|arch| !fields.get(*arch).is_empty());
+                        (any && Arch::ALL.into_iter().all(valid) && check_version(version).is_ok())
+                            .then(|| PerArch::new(|arch| fields.get(arch).first().cloned()))
+                    };
                     let image = match (layer, arguments.as_slice()) {
-                        (Some(layer), [_, version, sha256])
-                            if check_version(version).is_ok() && is_digest(sha256) =>
-                        {
-                            Image {
+                        (Some(layer), [_, version, fields @ ..]) => {
+                            read(version, fields).map(|sha256| Image {
                                 layer,
                                 version: version.clone(),
-                                sha256: sha256.clone(),
-                            }
+                                sha256,
+                            })
                         }
-                        _ => {
-                            return Err(fail(format!(
-                                "`OS` takes a layer, `{}`, `{}`, `{}`, or `{}`, a version, and a SHA-256 digest",
-                                OsLayer::Minimal.name(),
-                                OsLayer::Standard.name(),
-                                OsLayer::Desktop.name(),
-                                OsLayer::Compositor.name(),
-                            )));
-                        }
+                        _ => None,
+                    };
+                    let Some(image) = image else {
+                        return Err(fail(format!(
+                            "`OS` takes a layer, `{}`, `{}`, `{}`, or `{}`, a version, and then \
+                             `x86_64`, `arm64`, or both, each before a SHA-256 digest",
+                            OsLayer::Minimal.name(),
+                            OsLayer::Standard.name(),
+                            OsLayer::Desktop.name(),
+                            OsLayer::Compositor.name(),
+                        )));
                     };
                     if lock.os.iter().any(|locked| locked.layer == image.layer) {
                         return Err(fail(format!("a second `OS {}`", image.layer.name())));
@@ -650,12 +833,12 @@ impl Lock {
     }
 
     /// The layers of the OS image of `os` that a build uses: the ones the
-    /// lock records, when they are that image's layers, or else the ones
-    /// `ap` pins for it.
+    /// lock records, when they are that image's layers, each
+    /// [`Image::completed`], or else the ones `ap` pins for it.
     pub fn image(&self, os: Os) -> Vec<Image> {
         let locked: Vec<OsLayer> = self.os.iter().map(|image| image.layer).collect();
         match locked == OsLayer::of(os) {
-            true => self.os.clone(),
+            true => self.os.iter().map(Image::completed).collect(),
             false => pinned(os),
         }
     }
@@ -701,12 +884,7 @@ impl Lock {
         let mut text = format!("LOCK {FORMAT_VERSION}\n");
         text.push_str(&self.harness_text());
         for image in &self.os {
-            text.push_str(&format!(
-                "OS {} {} {}\n",
-                image.layer.name(),
-                image.version,
-                image.sha256
-            ));
+            text.push_str(&format!("{image}\n"));
         }
         for source in &self.sources {
             let name = source.resolved.name.as_deref().unwrap_or("-");
@@ -735,45 +913,38 @@ impl Lock {
     }
 
     fn harness_text(&self) -> String {
-        match &self.harness {
-            Some(locked) => {
-                // A field that a lock doesn't record ends the line.
-                let companions: String = match locked.harness {
-                    Harness::Claude | Harness::Antigravity | Harness::OpenCode => String::new(),
-                    Harness::Codex => [&locked.code_mode_host, &locked.bwrap]
-                        .into_iter()
-                        .map_while(|companion| match companion {
-                            Companion::Digest(digest) => Some(format!(" {digest}")),
-                            Companion::Unpublished => Some(" -".to_string()),
-                            Companion::Unrecorded => None,
-                        })
-                        .collect(),
-                };
-                format!(
-                    "HARNESS {} {} {}{companions}\n",
-                    locked.harness.name(),
-                    locked.version,
-                    locked.sha256
-                )
+        let Some(locked) = &self.harness else {
+            return String::new();
+        };
+        let mut text = format!("HARNESS {} {}", locked.harness.name(), locked.version);
+        for arch in Arch::ALL {
+            let files = locked.files.get(arch).all();
+            // A field that a lock doesn't record ends the architecture's.
+            let recorded = (files.iter().take(assets(locked.harness, arch).len()))
+                .take_while(|file| ***file != Recorded::Unrecorded);
+            for (place, file) in recorded.enumerate() {
+                if place == 0 {
+                    text.push_str(&format!(" {}", arch.name()));
+                }
+                text.push_str(&format!(" {file}"));
             }
-            None => String::new(),
         }
+        text.push('\n');
+        text
     }
 }
 
 /// Settles the harness that `agent` names, and returns whether `lock`
-/// changed. A lock that resolves `agent` is kept. A Codex lock that would,
-/// but doesn't record the code-mode host or bubblewrap, resolves the version
-/// it locks again, and a digest for Codex's file, or for a code-mode host the
-/// lock records, that isn't the lock's is an error. Any other resolves again:
-/// a channel resolves to the exact version the harness's publisher
+/// changed. A lock that names it is [`Locked::completed`]. Any other resolves
+/// again: a channel resolves to the exact version the harness's publisher
 /// publishes for it, and the lock gets that version and the digest the
-/// publisher publishes for its file, and for Codex's code-mode host and
-/// bubblewrap. Each
-/// file is downloaded from `origins` into `cache`, unless `cache` holds it or
-/// `stored` says the store has the harness layer. A file whose digest
-/// isn't the lock's is an error, and isn't stored. A changed lock checks a
-/// file the cache already holds, and only then replaces the lockfile `path`.
+/// publisher publishes for each of its files, for a guest of each
+/// architecture. One that `origins`' guest needs and the publisher doesn't
+/// have is an error. Each file for that guest is downloaded into `cache`,
+/// unless `cache` holds it or `stored` says the store has the harness layer. A
+/// file whose digest isn't the lock's is an error, and isn't stored. A changed
+/// lock checks a file the cache already holds, and only then replaces the
+/// lockfile `path`.
 pub fn settle(
     path: &Path,
     lock: &mut Lock,
@@ -784,69 +955,23 @@ pub fn settle(
     stored: impl Fn(&Locked) -> bool,
 ) -> io::Result<bool> {
     let locked = match &lock.harness {
-        Some(locked) if locked.resolves(agent) => locked.clone(),
-        Some(locked) if locked.pins(agent) => {
-            let missing = match locked.code_mode_host {
-                Companion::Unrecorded => "the code-mode host",
-                _ => "bubblewrap",
-            };
-            let again = |error: io::Error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "Agentfile.lock doesn't record {missing} of `{}`, \
-                         so `ap` resolves it again: {error}",
-                        locked.label()
-                    ),
-                )
-            };
-            let resolved =
-                resolve_codex(&locked.version, client, origins.codex_api).map_err(again)?;
-            let changed = |what: &str, given: &str, locked: &str| {
-                again(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "GitHub gives {what} the digest {given}, not the {locked} that the lock locks"
-                    ),
-                ))
-            };
-            if resolved.sha256 != locked.sha256 {
-                return Err(changed("its file", &resolved.sha256, &locked.sha256));
-            }
-            let shown = |companion: &Companion| match companion {
-                Companion::Digest(digest) => digest.clone(),
-                _ => "-".to_string(),
-            };
-            if locked.code_mode_host != Companion::Unrecorded
-                && resolved.code_mode_host != locked.code_mode_host
-            {
-                return Err(changed(
-                    "its code-mode host",
-                    &shown(&resolved.code_mode_host),
-                    &shown(&locked.code_mode_host),
-                ));
-            }
-            resolved
-        }
-        _ => match agent.harness {
-            Harness::Claude => resolve(agent, client, origins.claude)?,
-            Harness::Codex => resolve_codex(&agent.version, client, origins.codex_api)?,
-            Harness::Antigravity => resolve_one_asset(
-                agent,
-                "Antigravity",
-                ("", ANTIGRAVITY_ASSET),
-                client,
-                origins.antigravity_api,
-            )?,
-            Harness::OpenCode => resolve_one_asset(
-                agent,
-                "OpenCode",
-                (OPENCODE_TAG, OPENCODE_ASSET),
-                client,
-                origins.opencode_api,
-            )?,
-        },
+        Some(locked) if locked.pins(agent) => locked.completed(client, origins)?,
+        _ => resolve(agent, client, origins)?,
     };
+    if let Some(place) = locked.lacks(origins.arch) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "resolving `AGENT {}:{}`: {} {} has no SHA-256 digest for {}, its file for {}",
+                agent.harness.name(),
+                agent.version,
+                crate::adapter::name(locked.harness),
+                locked.version,
+                assets(locked.harness, origins.arch)[place],
+                origins.arch.name(),
+            ),
+        ));
+    }
     let store = Store::flat(cache);
     let changed = lock.harness.as_ref() != Some(&locked);
     let stored = stored(&locked);
@@ -933,51 +1058,26 @@ pub fn record_model(
     }
 }
 
-/// The files `locked` is installed from: what each is, its digest, and the
-/// URL `origins` publishes it at.
+/// The files `locked` is installed from for the guest of `origins`: what each
+/// is, its digest, and the URL `origins` publishes it at.
 fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, String)> {
     let version = &locked.version;
-    let label = locked.label();
     // A release on GitHub, whose tag is `tag` and then its version.
-    let release = |base: &str, tag: &str, asset: &str| {
-        format!("{base}/releases/download/{tag}{version}/{asset}")
+    let release = |base: &str, tag: &str| format!("{base}/releases/download/{tag}{version}");
+    let base = match locked.harness {
+        Harness::Claude => format!("{}/{version}", origins.claude),
+        Harness::Codex => release(origins.codex, CODEX_TAG),
+        Harness::Antigravity => release(origins.antigravity, ""),
+        Harness::OpenCode => release(origins.opencode, OPENCODE_TAG),
     };
-    match locked.harness {
-        Harness::Claude => vec![(
-            format!("`{label}`"),
-            &locked.sha256,
-            format!("{}/{version}/{PLATFORM}/claude", origins.claude),
-        )],
-        Harness::Codex => {
-            let url = |asset: &str| release(origins.codex, CODEX_TAG, asset);
-            let mut files = vec![(format!("`{label}`"), &*locked.sha256, url(CODEX_ASSET))];
-            if let Companion::Digest(host) = &locked.code_mode_host {
-                files.push((
-                    format!("the code-mode host of `{label}`"),
-                    host,
-                    url(CODEX_HOST_ASSET),
-                ));
-            }
-            if let Companion::Digest(bwrap) = &locked.bwrap {
-                files.push((
-                    format!("bubblewrap of `{label}`"),
-                    bwrap,
-                    url(CODEX_BWRAP_ASSET),
-                ));
-            }
-            files
-        }
-        Harness::Antigravity => vec![(
-            format!("`{label}`"),
-            &locked.sha256,
-            release(origins.antigravity, "", ANTIGRAVITY_ASSET),
-        )],
-        Harness::OpenCode => vec![(
-            format!("`{label}`"),
-            &locked.sha256,
-            release(origins.opencode, OPENCODE_TAG, OPENCODE_ASSET),
-        )],
-    }
+    let files = locked.files.get(origins.arch).all();
+    (assets(locked.harness, origins.arch).iter().zip(files))
+        .enumerate()
+        .filter_map(|(place, (asset, file))| {
+            let sha256 = file.digest()?;
+            Some((locked.file(place), sha256, format!("{base}/{asset}")))
+        })
+        .collect()
 }
 
 /// Opens `path` non-blockingly for reading and checks that it is a regular
@@ -1024,174 +1124,134 @@ fn check_file(path: &Path, sha256: &str, what: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The exact version and digest that Anthropic publishes for what `agent`
-/// names.
-fn resolve(agent: &Agent, client: &Client, base: &str) -> io::Result<Locked> {
-    let failed = |error: io::Error| {
+/// The exact version that the publisher of the harness that `agent` names
+/// publishes for it, at `origins`, and what it lists of each file, for a guest
+/// of each architecture. A file that it lists with no digest is
+/// [`Recorded::Unrecorded`]. Only a version that it doesn't have gives a
+/// `NotFound` error.
+fn resolve(agent: &Agent, client: &Client, origins: &Origins) -> io::Result<Locked> {
+    let (harness, asked) = (agent.harness, &*agent.version);
+    check_version(asked)?;
+    let github = |tag, api| github_release(harness, tag, asked, client, api);
+    let release = match harness {
+        Harness::Claude => claude_release(asked, client, origins.claude),
+        Harness::Codex => github(CODEX_TAG, origins.codex_api),
+        Harness::Antigravity => github("", origins.antigravity_api),
+        Harness::OpenCode => github(OPENCODE_TAG, origins.opencode_api),
+    };
+    let (version, listed) = release.map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("resolving `AGENT claude:{}`: {error}", agent.version),
+            format!("resolving `AGENT {}:{asked}`: {error}", harness.name()),
         )
+    })?;
+    Ok(Locked {
+        harness,
+        version,
+        files: PerArch::new(|arch| {
+            Files::new(|place| match assets(harness, arch).get(place) {
+                Some(asset) => listed(asset),
+                None => Recorded::Unpublished,
+            })
+        }),
+    })
+}
+
+/// An exact version, and what its publisher lists of the file that
+/// [`assets`] names.
+type Release = (String, Box<dyn Fn(&str) -> Recorded>);
+
+/// What `entry`, a publisher's entry for a file, says of its digest, which is
+/// after `prefix` in its `key`.
+fn listed(entry: Option<&Value>, key: &str, prefix: &str) -> Recorded {
+    let Some(entry) = entry else {
+        return Recorded::Unpublished;
     };
-    check_version(&agent.version)?;
-    let version = match is_exact(&agent.version) {
-        true => agent.version.clone(),
+    (entry.get(key).and_then(Value::as_str))
+        .and_then(|digest| digest.strip_prefix(prefix))
+        .filter(|digest| is_digest(digest))
+        .map_or(Recorded::Unrecorded, |digest| {
+            Recorded::Digest(digest.to_string())
+        })
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+/// The Claude Code that `asked` names, an exact version or a channel, which
+/// Anthropic publishes at `base`.
+fn claude_release(asked: &str, client: &Client, base: &str) -> io::Result<Release> {
+    let version = match is_exact(asked) {
+        true => asked.to_string(),
         false => {
-            let url = format!("{base}/{}", agent.version);
-            let version = fetch::text(client, &url, MAX_TEXT_BYTES).map_err(failed)?;
+            let version = fetch::text(client, &format!("{base}/{asked}"), MAX_TEXT_BYTES)?;
             let version = version.trim();
             if !is_exact(version) || check_version(version).is_err() {
-                return Err(failed(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Anthropic sent a version that isn't one".to_string(),
-                )));
+                return Err(invalid("Anthropic sent a version that isn't one"));
             }
             version.to_string()
         }
     };
     let url = format!("{base}/{version}/manifest.json");
-    let manifest = fetch::text(client, &url, MAX_TEXT_BYTES).map_err(failed)?;
-    let sha256 = checksum(&manifest, PLATFORM).ok_or_else(|| {
-        failed(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("the manifest of Claude Code {version} has no digest for {PLATFORM}"),
-        ))
-    })?;
-    Ok(Locked {
-        harness: Harness::Claude,
-        version,
-        sha256,
-        code_mode_host: Companion::Unpublished,
-        bwrap: Companion::Unpublished,
-    })
-}
-
-/// The exact version and digests that GitHub's API at `api` publishes for
-/// the Codex that `asked` names, an exact version or a channel. Codex publishes
-/// one channel, `latest`, its newest release.
-fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
-    let release = resolve_github_release(Harness::Codex, "Codex", CODEX_TAG, asked, client, api)?;
-    let sha256 = release.digest(CODEX_ASSET)?;
-    let companion = |name: &str| match release.asset(name) {
-        Some(_) => release.digest(name).map(Companion::Digest),
-        None => Ok(Companion::Unpublished),
+    let platforms = platforms(&fetch::text(client, &url, MAX_TEXT_BYTES)?)
+        .ok_or_else(|| invalid("Anthropic sent a manifest that lists no platforms"))?;
+    let release = move |asset: &str| {
+        let platform = asset.split('/').next().unwrap_or(asset);
+        listed(platforms.get(platform), "checksum", "")
     };
-    let (code_mode_host, bwrap) = (companion(CODEX_HOST_ASSET)?, companion(CODEX_BWRAP_ASSET)?);
-    Ok(Locked {
-        harness: Harness::Codex,
-        version: release.version,
-        sha256,
-        code_mode_host,
-        bwrap,
-    })
+    Ok((version, Box::new(release)))
 }
 
-/// The exact version and digest that GitHub's API at `api` publishes for the
-/// harness that `agent` names, shown as `display`, whose releases each hold
-/// it in the one asset `asset`, under a tag that starts with `tag_prefix`.
-/// Such a harness publishes one channel, `latest`, its newest release.
-fn resolve_one_asset(
-    agent: &Agent,
-    display: &'static str,
-    (tag_prefix, asset): (&str, &str),
-    client: &Client,
-    api: &str,
-) -> io::Result<Locked> {
-    let (harness, asked) = (agent.harness, &agent.version);
-    let release = resolve_github_release(harness, display, tag_prefix, asked, client, api)?;
-    let sha256 = release.digest(asset)?;
-    Ok(Locked {
-        harness,
-        version: release.version,
-        sha256,
-        code_mode_host: Companion::Unpublished,
-        bwrap: Companion::Unpublished,
-    })
+/// The `platforms` of a Claude Code manifest, which names each platform's
+/// file.
+fn platforms(manifest: &str) -> Option<Value> {
+    json::parse(manifest)?
+        .get("platforms")
+        .filter(|platforms| platforms.as_object().is_some())
+        .cloned()
 }
 
-/// A GitHub release fetched for a harness whose only channel is `latest`.
-struct GitHubRelease {
-    harness: &'static str,
-    display: &'static str,
-    asked: String,
-    version: String,
-    assets: Vec<Value>,
-}
-
-impl GitHubRelease {
-    fn asset(&self, name: &str) -> Option<&Value> {
-        self.assets
-            .iter()
-            .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name))
-    }
-
-    fn digest(&self, name: &str) -> io::Result<String> {
-        self.asset(name)
-            .and_then(|asset| asset.get("digest")?.as_str()?.strip_prefix("sha256:"))
-            .filter(|digest| is_digest(digest))
-            .map(str::to_string)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "resolving `AGENT {}:{}`: {} {} has no SHA-256 digest for {name}",
-                        self.harness, self.asked, self.display, self.version
-                    ),
-                )
-            })
-    }
-}
-
-/// Fetches a GitHub release at `api` for `harness`, whose tag starts with
-/// `tag_prefix` and whose only channel is `latest`.
-fn resolve_github_release(
+/// The release that GitHub's API at `api` publishes for the `harness` that
+/// `asked` names, an exact version or a channel, under a tag that starts with
+/// `tag_prefix`. Such a harness publishes one channel, `latest`, its newest
+/// release.
+fn github_release(
     harness: Harness,
-    display: &'static str,
     tag_prefix: &str,
     asked: &str,
     client: &Client,
     api: &str,
-) -> io::Result<GitHubRelease> {
-    let harness_name = harness.name();
-    let failed = |error: io::Error| {
-        io::Error::new(
-            error.kind(),
-            format!("resolving `AGENT {harness_name}:{asked}`: {error}"),
-        )
-    };
-    let invalid = |what: String| failed(io::Error::new(io::ErrorKind::InvalidData, what));
-    check_version(asked)?;
+) -> io::Result<Release> {
     let url = match asked {
         version if is_exact(version) => format!("{api}/releases/tags/{tag_prefix}{version}"),
         "latest" => format!("{api}/releases/latest"),
         _ => {
-            return Err(failed(io::Error::new(
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{display} publishes no channel but `latest`"),
-            )));
+                format!(
+                    "{} publishes no channel but `latest`",
+                    crate::adapter::name(harness)
+                ),
+            ));
         }
     };
-    let release = fetch::text(client, &url, MAX_RELEASE_BYTES).map_err(failed)?;
-    let release = json::parse(&release)
-        .ok_or_else(|| invalid("GitHub sent a release that isn't JSON".to_string()))?;
+    let release = json::parse(&fetch::text(client, &url, MAX_RELEASE_BYTES)?)
+        .ok_or_else(|| invalid("GitHub sent a release that isn't JSON"))?;
     let version = (release.get("tag_name").and_then(Value::as_str))
         .and_then(|tag| tag.strip_prefix(tag_prefix))
         .filter(|version| is_exact(version) && check_version(version).is_ok())
         .filter(|version| !is_exact(asked) || *version == asked)
-        .ok_or_else(|| invalid("GitHub sent a release that isn't the one asked for".to_string()))?
+        .ok_or_else(|| invalid("GitHub sent a release that isn't the one asked for"))?
         .to_string();
-    let assets = release
-        .get("assets")
-        .and_then(Value::as_array)
-        .map(<[_]>::to_vec)
-        .unwrap_or_default();
-    Ok(GitHubRelease {
-        harness: harness_name,
-        display,
-        asked: asked.to_string(),
-        version,
-        assets,
-    })
+    let assets = (release.get("assets").and_then(Value::as_array))
+        .ok_or_else(|| invalid("GitHub sent a release that lists no assets"))?
+        .to_vec();
+    let release = move |name: &str| {
+        let named = |asset: &&Value| asset.get("name").and_then(Value::as_str) == Some(name);
+        listed(assets.iter().find(named), "digest", "sha256:")
+    };
+    Ok((version, Box::new(release)))
 }
 
 /// Whether a version is exact. One that starts with a digit is, and any
@@ -1210,17 +1270,6 @@ fn check_version(version: &str) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-/// The digest a Claude Code manifest gives for `platform`'s file: the
-/// `checksum` of `platform` in its `platforms`.
-fn checksum(manifest: &str, platform: &str) -> Option<String> {
-    let manifest = json::parse(manifest)?;
-    let digest = manifest.get("platforms")?.get(platform)?.get("checksum")?;
-    digest
-        .as_str()
-        .filter(|digest| is_digest(digest))
-        .map(str::to_string)
 }
 
 /// Replaces the file at `path` with `text`. The file appears complete, or
@@ -1255,23 +1304,122 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 }
 
 impl Locked {
-    /// Whether this is a resolution of what `AGENT` names: the same harness,
-    /// and the same version unless `AGENT` names a channel. A version that
-    /// starts with a digit is exact, and any other is a channel.
-    /// A Codex lock that doesn't record the code-mode host or bubblewrap
-    /// resolves nothing.
+    /// Whether this is a resolution of what `AGENT` names that a build on this
+    /// host can install: [`Locked::pins`] it, and [`Locked::lacks`] nothing.
     pub fn resolves(&self, agent: &Agent) -> bool {
-        self.pins(agent)
-            && self.code_mode_host != Companion::Unrecorded
-            && self.bwrap != Companion::Unrecorded
+        self.pins(agent) && self.lacks(Arch::HOST).is_none()
     }
 
-    /// Whether this locks the harness and version that `AGENT` names, as
-    /// [`Locked::resolves`] says, whatever it records of the code-mode host
-    /// and bubblewrap.
+    /// Whether this locks the harness that `AGENT` names, and the same version
+    /// unless `AGENT` names a channel. A version that starts with a digit is
+    /// exact, and any other is a channel.
     fn pins(&self, agent: &Agent) -> bool {
         self.harness == agent.harness
             && (!is_exact(&agent.version) || agent.version == self.version)
+    }
+
+    /// What this records for a guest on this host.
+    pub fn own(&self) -> &Files {
+        self.files.get(Arch::HOST)
+    }
+
+    /// The place in [`Files::all`] of the first file that a guest of `arch`
+    /// needs and this has no digest for. It doesn't need a file that the
+    /// release publishes for neither architecture.
+    fn lacks(&self, arch: Arch) -> Option<usize> {
+        let (own, other) = (
+            self.files.get(arch).all(),
+            self.files.get(arch.other()).all(),
+        );
+        own.iter()
+            .zip(other)
+            .enumerate()
+            .position(|(place, (own, other))| match own {
+                Recorded::Digest(_) => false,
+                Recorded::Unpublished => place == 0 || other.digest().is_some(),
+                Recorded::Unrecorded => true,
+            })
+    }
+
+    /// This lock, with what it doesn't record of a file, for a guest of either
+    /// architecture, as the publisher at `origins` lists it for the version it
+    /// locks. A lock that lacks nothing resolves nothing again. The guest of
+    /// `origins` needs only its own files, so when this lacks none of them, a
+    /// publisher that can't be asked changes nothing, and one that no longer
+    /// has the version has no other file.
+    fn completed(&self, client: &Client, origins: &Origins) -> io::Result<Locked> {
+        let other = origins.arch.other();
+        let lacks = self.lacks(origins.arch);
+        if lacks.is_none() && self.files.get(other).answered() {
+            return Ok(self.clone());
+        }
+        let agent = Agent {
+            harness: self.harness,
+            version: self.version.clone(),
+        };
+        let completed =
+            resolve(&agent, client, origins).and_then(|published| self.filled(&published));
+        match (lacks, completed) {
+            (_, Ok(completed)) => Ok(completed),
+            (Some(place), Err(error)) => Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "Agentfile.lock doesn't record {} for {}, so `ap` resolves it again: {error}",
+                    self.file(place),
+                    origins.arch.name()
+                ),
+            )),
+            (None, Err(error)) => {
+                let mut kept = self.clone();
+                if error.kind() == io::ErrorKind::NotFound {
+                    let recorded = self.files.get(other).all();
+                    *kept.files.get_mut(other) = Files::new(|place| match recorded[place] {
+                        Recorded::Unrecorded => Recorded::Unpublished,
+                        recorded => recorded.clone(),
+                    });
+                }
+                Ok(kept)
+            }
+        }
+    }
+
+    /// This lock, with each digest it lacks from `published`, the same version
+    /// as its publisher lists it now. A file that this records and the
+    /// publisher gives another digest, or none, is an error.
+    fn filled(&self, published: &Locked) -> io::Result<Locked> {
+        for arch in Arch::ALL {
+            let recorded = self.files.get(arch).all();
+            let other = self.files.get(arch.other()).all();
+            let given = published.files.get(arch).all();
+            for (place, what) in ["file", "code-mode host", "bubblewrap"].iter().enumerate() {
+                let open = match recorded[place] {
+                    Recorded::Digest(_) => false,
+                    // The publisher can add a file that it had for only one.
+                    Recorded::Unpublished => other[place].digest().is_some(),
+                    Recorded::Unrecorded => true,
+                };
+                if !open && recorded[place] != given[place] {
+                    let publisher = match self.harness {
+                        Harness::Claude => "Anthropic",
+                        Harness::Codex | Harness::Antigravity | Harness::OpenCode => "GitHub",
+                    };
+                    return Err(invalid(&format!(
+                        "{publisher} gives its {what} the digest {}, not the {} that the lock \
+                         locks for {}",
+                        given[place],
+                        recorded[place],
+                        arch.name()
+                    )));
+                }
+            }
+        }
+        Ok(published.clone())
+    }
+
+    /// How an error names the file at `place` in [`Files::all`].
+    fn file(&self, place: usize) -> String {
+        let what = ["", "the code-mode host of ", "bubblewrap of "][place];
+        format!("{what}`{}`", self.label())
     }
 
     /// The `AGENT` line this resolves to, such as `AGENT claude:2.1.3`.
@@ -1338,9 +1486,10 @@ pub(crate) mod tests {
 }}"#
         );
         for manifest in [escaped, nested] {
+            let platforms = platforms(&manifest).unwrap();
             assert_eq!(
-                checksum(&manifest, "linux-x64"),
-                Some(digest.clone()),
+                listed(platforms.get("linux-x64"), "checksum", ""),
+                Recorded::Digest(digest.clone()),
                 "{manifest}"
             );
         }
@@ -1365,7 +1514,7 @@ pub(crate) mod tests {
 
     #[test]
     fn model_line_reads_writes_and_round_trips() {
-        let sha = "a".repeat(64);
+        let sha = format!("x86_64 {0} arm64 {0}", "a".repeat(64));
         let max_resolved = "m".repeat(MAX_MODEL_BYTES);
         for (input, expected_name, expected_resolved, canonical_model) in [
             (
@@ -1529,8 +1678,8 @@ pub(crate) mod tests {
 
         let scratch = Scratch::new("record-model");
         let path = scratch.0.join("Agentfile.lock");
-        let sha = "d".repeat(64);
-        let os_sha = "e".repeat(64);
+        let sha = format!("x86_64 {0} arm64 {0}", "d".repeat(64));
+        let os_sha = format!("x86_64 {0} arm64 {0}", "e".repeat(64));
         let commit = "1".repeat(40);
         let base = format!(
             "LOCK 1\n\
@@ -1689,29 +1838,42 @@ pub(crate) mod tests {
     #[test]
     fn harness_lock_round_trips_for_every_harness() {
         let sha = "a".repeat(64);
-        let host_sha = "b".repeat(64);
-        let bwrap_sha = "c".repeat(64);
+        let digest = |letter: &str| Recorded::Digest(letter.repeat(64));
         for &harness in Harness::ALL {
-            let lock = Lock {
-                harness: Some(Locked {
-                    harness,
-                    version: "1.2.3".to_string(),
-                    sha256: sha.clone(),
-                    code_mode_host: Companion::Unpublished,
-                    bwrap: Companion::Unpublished,
-                }),
-                ..Lock::default()
-            };
-            let printed = lock.text();
-            assert_eq!(Lock::read(&printed).unwrap(), lock, "{harness:?}");
+            for places in [[0, 1], [0, 0], [1, 0]] {
+                let files = places.map(|place| {
+                    let program = [digest("a"), Recorded::Unpublished][place].clone();
+                    Files::new(|place| match place {
+                        0 => program.clone(),
+                        _ => Recorded::Unpublished,
+                    })
+                });
+                let [x86_64, arm64] = files;
+                let lock = Lock {
+                    harness: Some(Locked {
+                        harness,
+                        version: "1.2.3".to_string(),
+                        files: PerArch { x86_64, arm64 },
+                    }),
+                    ..Lock::default()
+                };
+                let printed = lock.text();
+                assert_eq!(Lock::read(&printed).unwrap(), lock, "{harness:?}");
+            }
         }
+        let recorded = |first: &str, second: &str, third: &str| Files {
+            program: digest(first),
+            code_mode_host: digest(second),
+            bwrap: digest(third),
+        };
         let codex = Lock {
             harness: Some(Locked {
                 harness: Harness::Codex,
                 version: "0.172.0".to_string(),
-                sha256: sha.clone(),
-                code_mode_host: Companion::Digest(host_sha),
-                bwrap: Companion::Digest(bwrap_sha),
+                files: PerArch {
+                    x86_64: recorded("a", "b", "c"),
+                    arm64: recorded("d", "e", "f"),
+                },
             }),
             ..Lock::default()
         };

@@ -14,8 +14,6 @@ use crate::store::Store;
 
 const KERNEL_PIN: &str = include_str!("../../../guest/kernel/pin.toml");
 const OS_PIN: &str = include_str!("../../../guest/os/pin.toml");
-/// Whether this host, and so its guest, is arm64.
-const ARM64: bool = cfg!(target_arch = "aarch64");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// Far above any file `ap` pins, the largest of which is the `standard` OS
@@ -30,6 +28,40 @@ const TRIES_AGAIN: u32 = 3;
 /// download again gets a new link.
 const EXPIRED: u16 = 618;
 
+/// A CPU architecture that a guest can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arch {
+    X86_64,
+    Arm64,
+}
+
+impl Arch {
+    /// Every architecture, in the order a lockfile gives them.
+    pub const ALL: [Arch; 2] = [Arch::X86_64, Arch::Arm64];
+
+    /// This host's, and so its guest's.
+    pub const HOST: Arch = match cfg!(target_arch = "aarch64") {
+        true => Arch::Arm64,
+        false => Arch::X86_64,
+    };
+
+    /// The one that isn't this one.
+    pub fn other(self) -> Arch {
+        match self {
+            Arch::X86_64 => Arch::Arm64,
+            Arch::Arm64 => Arch::X86_64,
+        }
+    }
+
+    /// Its name, as SPEC.md writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Arch::X86_64 => "x86_64",
+            Arch::Arm64 => "arm64",
+        }
+    }
+}
+
 /// A file to download, and the digest it must have.
 pub struct Pin<'a> {
     pub url: &'a str,
@@ -39,7 +71,7 @@ pub struct Pin<'a> {
 /// The guest kernel named in `guest/kernel/pin.toml`, for a guest of this
 /// host's architecture: at the top level for x86_64, and in a table for arm64.
 pub fn kernel() -> Pin<'static> {
-    let table = ARM64.then_some("arm64");
+    let table = (Arch::HOST == Arch::Arm64).then_some("arm64");
     Pin {
         url: value_in(KERNEL_PIN, table, "url"),
         sha256: value_in(KERNEL_PIN, table, "sha256"),
@@ -47,28 +79,37 @@ pub fn kernel() -> Pin<'static> {
 }
 
 /// The OS layer named `name` in `guest/os/pin.toml`, for a guest of this
-/// host's architecture.
+/// host's architecture, which has to be one the layer is built for.
 pub fn os(name: &str) -> Pin<'static> {
-    Pin {
-        url: os_value(ARM64, name, "url"),
-        sha256: os_value(ARM64, name, "sha256"),
-    }
+    os_on(Arch::HOST, name)
+        .unwrap_or_else(|| panic!("`OS {name}` isn't built for {}", Arch::HOST.name()))
 }
 
-/// The version of the OS layer named `name` in `guest/os/pin.toml`, for a
-/// guest of this host's architecture.
+/// The OS layer named `name` in `guest/os/pin.toml`, for a guest of the
+/// architecture `arch`, or `None` when it isn't built for that one yet. The
+/// layer is at the top level for `minimal`, and in the table of its name for
+/// each layer above it, with `_arm64` after the name for an arm64 guest.
+pub fn os_on(arch: Arch, name: &str) -> Option<Pin<'static>> {
+    let table = match arch {
+        Arch::X86_64 => os_table(name).map(str::to_owned),
+        Arch::Arm64 => Some(format!("{name}_arm64")),
+    };
+    let value = |key| find(OS_PIN, table.as_deref(), key);
+    Some(Pin {
+        url: value("url")?,
+        sha256: value("sha256")?,
+    })
+}
+
+/// The version of the OS layer named `name` in `guest/os/pin.toml`, which is
+/// the same for each architecture that the layer is built for.
 pub fn os_version(name: &str) -> &'static str {
-    os_value(ARM64, name, "version")
+    value_in(OS_PIN, os_table(name), "version")
 }
 
-/// The value of `key` for the OS layer named `name`: the top-level key for
-/// `minimal`, and the key in the table of its name for each layer above it.
-/// The layer for an `arm64` guest is in the table `<name>_arm64`. A layer that
-/// isn't built for arm64 yet has no such table, and gives x86_64's.
-fn os_value(arm64: bool, name: &str, key: &str) -> &'static str {
-    let own = arm64.then(|| format!("{name}_arm64"));
-    own.and_then(|table| find(OS_PIN, Some(&table), key))
-        .unwrap_or_else(|| value_in(OS_PIN, (name != "minimal").then_some(name), key))
+/// The table in `guest/os/pin.toml` of the x86_64 layer named `name`.
+fn os_table(name: &str) -> Option<&str> {
+    (name != "minimal").then_some(name)
 }
 
 /// The value of `key` in a `pin.toml`, at its top level for no `table`, or
@@ -357,10 +398,15 @@ impl Response {
     }
 
     /// The body, which errors if the connection ends before its full length
-    /// or, when it is chunked, before its last chunk.
+    /// or, when it is chunked, before its last chunk. Only a server that says
+    /// it has no such file gives a `NotFound` error.
     fn body(self) -> io::Result<Body> {
         if self.status == EXPIRED {
             return Err(io::Error::new(io::ErrorKind::InvalidData, Expired));
+        }
+        if self.status == 404 {
+            let missing = bad_response("status 404");
+            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
         }
         if self.status != 200 {
             return Err(bad_response(&format!("status {}", self.status)));
@@ -474,7 +520,7 @@ fn ended_early() -> io::Error {
 }
 
 fn connect(host: &str, port: u16, read_timeout: Duration) -> io::Result<TcpStream> {
-    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
+    let mut last = io::Error::other(format!("{host} has no address"));
     for address in (host, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, TIMEOUT) {
             Ok(stream) => {
@@ -539,7 +585,7 @@ fn bad_response(what: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{OS_PIN, os_value};
+    use super::{Arch, OS_PIN, find, os_on, os_version};
 
     /// Each layer that is built for arm64 has a release of its own there, with
     /// the version that x86_64's has, because one line of a lockfile names the
@@ -547,24 +593,24 @@ mod tests {
     #[test]
     fn an_arm64_guest_gets_each_layer_that_is_built_for_it() {
         for name in ["minimal", "standard", "desktop", "compositor"] {
-            let [x86_64, arm64] = [false, true]
-                .map(|arm64| ["version", "url", "sha256"].map(|key| os_value(arm64, name, key)));
-            if !OS_PIN.contains(&format!("\n[{name}_arm64]\n")) {
+            let x86_64 = os_on(Arch::X86_64, name).unwrap();
+            let table = format!("{name}_arm64");
+            let Some(arm64) = os_on(Arch::Arm64, name) else {
                 assert_ne!(name, "minimal", "it is built for arm64");
-                assert_eq!(arm64, x86_64, "{name}");
+                assert!(!OS_PIN.contains(&format!("\n[{table}]\n")), "{name}");
                 continue;
-            }
-            let [version, url, sha256] = arm64;
-            assert_eq!(version, x86_64[0], "{name}");
+            };
+            let version = os_version(name);
+            assert_eq!(find(OS_PIN, Some(&table), "version"), Some(version));
             assert_eq!(
-                url,
+                arm64.url,
                 format!(
                     "https://github.com/jgabor/agent-plus-guest/releases/download/\
                      os-{name}-arm64-{version}/{name}.erofs"
                 )
             );
-            assert_eq!(sha256.len(), 64, "{name}");
-            assert_ne!(sha256, x86_64[2], "{name}");
+            assert_eq!(arm64.sha256.len(), 64, "{name}");
+            assert_ne!(arm64.sha256, x86_64.sha256, "{name}");
         }
     }
 }

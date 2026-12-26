@@ -328,8 +328,8 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
 fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers() {
     let scratch = Scratch::new("lock-1-session");
     let version = ap_version(&scratch);
-    let sha = "a".repeat(64);
-    let os_sha = "b".repeat(64);
+    let sha = format!("x86_64 {} arm64 {}", "a".repeat(64), "c".repeat(64));
+    let os_sha = format!("x86_64 {} arm64 {}", "b".repeat(64), "d".repeat(64));
     let commit = "1".repeat(40);
     let lock_path = scratch.agent().join("Agentfile.lock");
 

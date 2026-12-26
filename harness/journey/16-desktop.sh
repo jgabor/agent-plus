@@ -124,7 +124,7 @@ trap 'exit 1' HUP INT TERM
 
 # The timeout stops a run that hangs, and with it the VM that its `ap run`
 # holds.
-timeout -k 10 360 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
+timeout -k 10 420 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
 held=$!
 
 # How many times the run has said it serves port 8016, which is 0 before

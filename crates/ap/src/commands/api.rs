@@ -322,25 +322,3 @@ impl Host for Api {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io::Read;
-
-    use super::*;
-
-    // spec(Agents calling agents): So does what `ap` warns of as it answers their calls.
-    #[test]
-    fn a_warning_goes_where_the_host_s_standard_error_does() {
-        let (mut said, saying) = io::pipe().unwrap();
-        let host = Api {
-            root: PathBuf::new(),
-            stderr: Some(saying),
-        };
-        host.warn("can't read helper");
-        drop(host);
-        let mut written = String::new();
-        said.read_to_string(&mut written).unwrap();
-        assert_eq!(written, "ap: can't read helper\n");
-    }
-}

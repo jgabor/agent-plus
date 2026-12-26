@@ -1027,8 +1027,8 @@ fn run_agent(
             Turns::Session(log, client, models)
         }
     };
-    // Only a run that may call agents has called runs.
-    let (held_back, called_stderr) = (interactive && policy.allows_any())
+    // A guest's calls are answered even when `POLICY` allows none.
+    let (held_back, called_stderr) = interactive
         .then(HeldBack::start)
         .transpose()
         .map_err(fail("can't start the run"))?
@@ -1127,13 +1127,14 @@ fn run_agent(
     let reports = lookups.reports(REPORTS_WAIT);
     // What the network process said comes before its report.
     drop(said);
-    if let Some(held_back) = held_back {
-        held_back.show(&mut output::stderr());
-    }
     if let Some(report) = ap::network::report(network, &reports) {
         // As with the run's own output, a failed write doesn't change how
         // the run ends.
         let _ = output::stderr().write_all(report.as_bytes());
+    }
+    // Last, so that nothing of this run's own reads as a called run's.
+    if let Some(held_back) = held_back {
+        held_back.show(&mut output::stderr());
     }
     ended
 }
@@ -4858,7 +4859,6 @@ mod tests {
         on_row(24, text)
     }
 
-    // spec(Agents calling agents): All of it then shows on standard error, escaped as approval prompts are, after a line that says it was held back.
     // spec(Agents calling agents): Past 1 MiB of it, the oldest lines are left out, and that line says how many bytes they held.
     #[test]
     fn what_called_runs_write_is_held_back_up_to_a_bound() {
@@ -4876,16 +4876,19 @@ mod tests {
         let escaped = "\\u{1b}]52;c;aGk=\\u{7}one\ntwo\n";
         assert_eq!(shown(written), format!("{says}:\n{escaped}"));
 
-        // Lines of 16 bytes fill it exactly. A byte more leaves out the first
-        // line, and all of it.
+        // Lines of 16 bytes fill it exactly. A line of 17 more leaves out the
+        // first two, and all of both, and an empty one after it leaves out
+        // none. One more line of 16 leaves out another.
         let full: String = (0..HELD / 16).map(|line| format!("{line:015}\n")).collect();
         assert_eq!(shown(full.as_bytes()), format!("{says}:\n{full}"));
-        let past = format!("{full}\n");
-        let kept = &past[16..];
-        assert_eq!(
-            shown(past.as_bytes()),
-            format!("{says}, less the first 16 bytes:\n{kept}")
-        );
+        let past = format!("{full}{0:016}\n\n{0:015}\n", 0);
+        for (written, left_out) in [(HELD + 17, 32), (HELD + 18, 32), (HELD + 34, 48)] {
+            let kept = &past[left_out..written];
+            assert_eq!(
+                shown(&past.as_bytes()[..written]),
+                format!("{says}, less the first {left_out} bytes:\n{kept}")
+            );
+        }
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.

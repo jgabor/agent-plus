@@ -4233,9 +4233,10 @@ finishes.
   `NETWORK` blocked, waits until the first run has ended and your terminal's
   modes are put back. So does what `ap` warns of as it answers their calls.
   All of it then shows on standard error, escaped as approval prompts are,
-  after a line that says it was held back. Past 1 MiB of it, the oldest lines
-  are left out, and that line says how many bytes they held. When a signal
-  ends the first run, none of it shows.
+  after the hosts that the first run's `NETWORK` blocked and a line that says
+  it was held back. Past 1 MiB of it, the oldest lines are left out, and that
+  line says how many bytes they held. When a signal ends the first run, none
+  of it shows.
 - Any code in the agent, including plugin code, can use this server, and
   whatever `POLICY` allows, it allows to all of that code. An agent it may
   call acts with that agent's own grants, including its network, so

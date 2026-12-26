@@ -3825,7 +3825,9 @@ What happens to a path with each of these shapes:
   brackets.
 - Names match in any case, with or without a final dot. An IPv4-mapped IPv6
   address, such as `::ffff:1.1.1.1`, meets the rules for its IPv4 address as
-  well as its own.
+  well as its own. A plain IPv4 address meets an IPv6 rule only when the rule
+  is inside `::ffff:0:0/96`, so `10.9.0.1` meets `+[::ffff:10.0.0.0]/104`, but
+  `1.1.1.1` doesn't meet `-[::]/0`.
 
 **Evaluation.** The most specific matching rule wins, so line order never
 matters. For each connection:
@@ -3835,7 +3837,8 @@ matters. For each connection:
    path beats a shorter one, and a host with more labels beats one with
    fewer. A rule with a port beats the same rule without one.
 2. **Address decision.** Among IP rules that match the destination address,
-   take the one with the longest prefix. A rule with a port beats the same
+   take the one with the longest prefix. Prefixes compare in IPv6 bits, so an
+   IPv4 `/8` is as long as an IPv6 `/104`. A rule with a port beats the same
    rule without one.
 3. If both decisions exist and disagree, deny. If only one exists, it
    decides. If neither exists, the default decides.

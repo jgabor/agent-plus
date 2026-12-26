@@ -1312,7 +1312,7 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     // Keys from either terminal reach the harness, and both show what it
     // draws.
     // The harness's terminal keeps `ap run`'s size.
-    let mut attached = Interactive::attach(&scratch, &name, size(30, 100));
+    let attached = Interactive::attach(&scratch, &name, size(30, 100));
     attached.type_line("size");
     run.wait_for("size 24x80");
     attached.wait_for("size 24x80");
@@ -3776,7 +3776,7 @@ fn threads(pid: u32) -> Vec<String> {
 fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
     let scratch = scratch("unread-keys");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
-    let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
+    let run = Interactive::start(&scratch, &["deaf"], size(30, 100));
     run.wait_for_report();
     // The harness reads nothing after `exit`, until it ends.
     run.type_line("exit");

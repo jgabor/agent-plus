@@ -591,9 +591,12 @@ impl<W: Write> Turns<W> {
     }
 }
 
-/// The most bytes of a session's prompts and answers that wait for its guest
-/// to read them. Past it, the run ends, so a guest that asks without end,
-/// and reads no answer, holds a bounded amount of your host's memory.
+/// The most bytes of a session's prompts and answers that wait here for the
+/// run process to take them. Past it, the run ends, so a guest that asks
+/// without end, and reads no answer, holds a bounded amount of your host's
+/// memory. The run process holds up to two messages more, of at most
+/// [`acp::MAX_MESSAGE`] each, and the socket to it holds part of another, so
+/// SPEC.md's Questions says that the run ends between 16 and 32 MiB.
 const MOST_UNREAD: usize = 16 << 20;
 
 /// Why a run ends whose guest left more than [`MOST_UNREAD`] unread.
@@ -640,12 +643,12 @@ fn pass_client(
         let (log, stop) = (Arc::clone(&log), stop.clone());
         move |message: Vec<u8>| {
             log.record_client(&message);
-            if client.left_unread.load(Ordering::Relaxed) {
+            if client.left_unread.load(Ordering::SeqCst) {
                 return;
             }
             let len = message.len();
             if unread.fetch_add(len, Ordering::Relaxed) + len > MOST_UNREAD {
-                client.left_unread.store(true, Ordering::Relaxed);
+                client.left_unread.store(true, Ordering::SeqCst);
                 stop();
                 return;
             }
@@ -1110,7 +1113,7 @@ fn run_agent(
     // A VM that `ap stop` powered off ends the run with no report.
     let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
     let left_unread =
-        (turns.client()).is_some_and(|client| client.left_unread.load(Ordering::Relaxed));
+        (turns.client()).is_some_and(|client| client.left_unread.load(Ordering::SeqCst));
     let ended = match end {
         // The stop that followed says less.
         _ if left_unread => Err(Error::Failed(LEFT_UNREAD.to_owned())),
@@ -5765,7 +5768,6 @@ mod tests {
         )
     }
 
-    // spec(Questions): A session's run ends when more than 16 MiB of prompts and answers wait for its guest to read them, and `session/prompt` answers with an error that says so.
     #[test]
     fn a_guest_that_asks_without_end_and_reads_no_answer_ends_its_run() {
         let root = std::env::temp_dir().join(format!("ap-run-unread-{}", std::process::id()));

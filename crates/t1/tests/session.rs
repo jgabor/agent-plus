@@ -472,7 +472,7 @@ fn child_with(parent: u32, argument: &str) -> u32 {
     }
 }
 
-// spec(Questions): A session's run ends when more than 16 MiB of prompts and answers wait for its guest to read them, and `session/prompt` answers with an error that says so.
+// spec(Questions): A session's run ends once its guest leaves between 16 and 32 MiB of prompts and answers unread, and `session/prompt` answers with an error that says so.
 #[test]
 fn a_run_whose_guest_reads_none_of_its_messages_ends_with_an_error_that_says_so() {
     let scratch = scratch("unread");

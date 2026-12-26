@@ -18,14 +18,14 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ap::fetch;
 use ap::store::Store;
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
 use t1::scratch::Scratch;
-use t1::started::{Stop, children, still_stopped, stopped};
+use t1::started::{Stop, children, still_stopped, wait_stopped_or_ended, wait_until};
 use t1::{guest_binary, os};
 
 /// How long each `ap` that runs under `timeout` may take: a guard against a
@@ -282,22 +282,4 @@ fn pid(id: u32) -> libc::pid_t {
 fn send(to: libc::pid_t, signal: libc::c_int) {
     // SAFETY: `kill` takes any ID and signal, and says if it failed.
     assert_eq!(unsafe { libc::kill(to, signal) }, 0);
-}
-
-/// Waits until every thread of process `id` has stopped or ended.
-fn wait_stopped_or_ended(id: u32) {
-    wait_until(|| stopped(id), &format!("process {id} didn't stop or end"));
-}
-
-/// Waits until `met` holds, or fails with `failure`.
-fn wait_until(met: impl Fn() -> bool, failure: &str) {
-    let deadline = Instant::now() + LINE_WAIT;
-    while !met() {
-        assert!(Instant::now() < deadline, "{failure}");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(10));
-    }
 }

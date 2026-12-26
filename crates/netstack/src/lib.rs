@@ -869,7 +869,8 @@ enum Seen {
 struct Link {
     rx: VecDeque<Vec<u8>>,
     tx: VecDeque<Vec<u8>>,
-    /// When the stack last asked for each address.
+    /// When the stack last asked for each address, for as long as it doesn't
+    /// ask again. Empty only once smoltcp may ask for any.
     asked: BTreeMap<IpAddress, SmolInstant>,
     /// Whether a socket had a packet that smoltcp made no frame of. Either
     /// it asked for some address too lately to ask for this one, or this one
@@ -917,14 +918,14 @@ impl phy::TxToken for TxToken<'_> {
         self.waits = false;
         let mut frame = vec![0; len];
         let result = f(&mut frame);
-        if let Some(address) = asks_for(&frame) {
-            // smoltcp doesn't know what [`Link::ask`] asked for.
-            if self.link.asked.contains_key(&address) {
-                return result;
-            }
-            self.link.asked.insert(address, self.at);
+        // smoltcp doesn't know what [`Link::ask`] asked for, so this drops a
+        // request that repeats one. smoltcp still counts it as sent, and so
+        // does the time here.
+        let again = asks_for(&frame)
+            .is_some_and(|address| self.link.asked.insert(address, self.at).is_some());
+        if !again {
+            self.link.tx.push_back(frame);
         }
-        self.link.tx.push_back(frame);
         result
     }
 }

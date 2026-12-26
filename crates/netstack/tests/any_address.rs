@@ -1712,27 +1712,38 @@ fn asks_of(stack: &mut Stack) -> Vec<IpAddr> {
 
 #[test]
 fn an_address_just_asked_for_is_not_asked_for_again() {
-    for (hosts, silent, other) in [
-        (["1.1.1.1:53", "1.1.1.1:54"], "10.0.2.99", "10.0.2.98"),
+    for (hosts, silent, other, third) in [
+        (
+            ["1.1.1.1:53", "1.1.1.1:54"],
+            "10.0.2.99",
+            "10.0.2.98",
+            "10.0.2.97",
+        ),
         (
             ["[2606:4700::1111]:53", "[2606:4700::1111]:54"],
             "fd00::99",
             "fd00::98",
+            "fd00::97",
         ),
     ] {
         let to: [SocketAddr; 2] = hosts.map(|to| to.parse().unwrap());
-        let (silent, other) = (ip(silent), ip(other));
+        let [silent, other, third] = [silent, other, third].map(ip);
         let (mut stack, start, _, unknown) = asked_by_silent(to[0], silent);
         let syns = to.map(|to| readdressed(&syn_frame(to), Some(other), None));
         assert!(stack.send_datagram(to[0], unknown, b"reply"));
         stack.poll(start);
         assert_eq!(asks_of(&mut stack), [silent]);
-        // smoltcp may not ask for another address yet.
+        stack.unbind(53);
+        // smoltcp may not ask for another address yet, so the stack does.
         stack.receive(&syns[0], start + Duration::from_millis(950), allow);
         assert_eq!(asks_of(&mut stack), [other]);
-        // Now it may, and the first that needs one is the other again.
+        // Now smoltcp may, and asks for the same one.
         stack.receive(&syns[1], start + Duration::from_millis(1000), allow);
-        assert_eq!(asks_of(&mut stack), [silent]);
+        assert_eq!(asks_of(&mut stack), [] as [IpAddr; 0]);
+        // That took its turn, but keeps the stack from asking for no other.
+        let syn = readdressed(&syns[0], Some(third), None);
+        stack.receive(&syn, start + Duration::from_millis(1960), allow);
+        assert_eq!(asks_of(&mut stack), [third]);
     }
 }
 
@@ -1743,13 +1754,20 @@ fn a_connection_from_off_the_link_has_the_stack_ask_for_no_address() {
         ("[2606:4700::1111]:443", "2001:db8::2"),
     ] {
         let to: SocketAddr = to.parse().unwrap();
+        let mut stack = stack();
         let start = Instant::now();
         let mut guest = Guest::new();
-        let mut stack = stack();
         guest.connect(to, 49152);
-        exchange(&mut guest, &mut stack, start);
+        exchange_by(
+            &mut guest,
+            &mut stack,
+            start,
+            || start,
+            allow,
+            |frame| frame,
+        );
         stack.accept().expect("the stack accepted the connection");
-        let mut now = Instant::now();
+        let mut now = start;
         stack.receive(
             &readdressed(&syn_frame(to), Some(ip(off)), None),
             now,

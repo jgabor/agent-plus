@@ -641,8 +641,96 @@ fn renaming_or_hard_linking_a_file_to_a_denied_path_or_above_one_fails() {
     }
 }
 
-/// A write to an `ro` share fails with SHARE's read-only error, even where a
-/// rule denies it too.
+// spec(PERMISSIONS): A change that `SHARE` refuses too fails with the error that `SHARE` gives it.
+#[test]
+fn a_change_that_an_rw_share_refuses_fails_with_its_error_under_a_rule() {
+    let tree = protected_tree("permissions-both");
+    let root = &tree.root;
+    fs::create_dir(root.join("almost")).unwrap();
+    fs::create_dir(root.join("almost/objects")).unwrap();
+    fs::write(root.join("almost/HEAD"), "ref").unwrap();
+    fs::write(root.join("one"), "one").unwrap();
+    fs::hard_link(root.join("one"), root.join("two")).unwrap();
+    let rules = [("-read:3", ""), ("-write:3", "")];
+    let mut guest = ruled(direct(root, Mode::ReadWrite), &rules);
+    let [config, hello, one, dir, git, modules, hooks, almost] = [
+        ".git/config",
+        "hello.txt",
+        "one",
+        "dir",
+        ".git",
+        ".git/modules",
+        ".git/hooks",
+        "almost",
+    ]
+    .map(|path| guest.walk(path).unwrap());
+
+    // Opening for a change, and changing in place.
+    for node in [config, one] {
+        for flags in [O_WRONLY, O_RDWR, O_TRUNC, O_APPEND] {
+            assert_eq!(guest.open(node, flags), Err(EPERM), "{flags:o}");
+        }
+        assert_eq!(guest.setattr(node, FATTR_SIZE, 0, 0), EPERM);
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o600), EPERM);
+    }
+    assert_eq!(guest.setattr(hello, FATTR_UID, 0, 0), EPERM);
+    assert_eq!(guest.setxattr(hello, b"user.a", b"y", 0), ENOSYS);
+    // Making an entry.
+    assert_eq!(guest.create(dir, b"Agentfile", 0), Err(EPERM));
+    assert_eq!(guest.mkdir(dir, b".git"), Err(EPERM));
+    assert_eq!(guest.mkdir(almost, b"refs"), Err(EPERM));
+    assert_eq!(guest.mknod(dir, b"fifo", S_IFIFO | 0o600, 0), Err(EPERM));
+    assert_eq!(guest.symlink(dir, b".git", b"x"), Err(EPERM));
+    assert_eq!(guest.symlink(modules, b"evil", b"x"), Err(EPERM));
+    assert_eq!(guest.link(hello, hooks, b"post-merge"), Err(EPERM));
+    assert_eq!(guest.link(config, dir, b"alias"), Err(EPERM));
+    // Removing and renaming one.
+    assert_eq!(guest.remove(UNLINK, git, b"config"), EPERM);
+    assert_eq!(guest.remove(RMDIR, 1, b".git"), EPERM);
+    assert_eq!(guest.rename(git, b"config", dir, b"moved", 0), EPERM);
+    assert_eq!(guest.rename(1, b"hello.txt", git, b"config", 0), EPERM);
+    let exchange = guest.rename(1, b"hello.txt", 1, b"Agentfile", RENAME_EXCHANGE);
+    assert_eq!(exchange, EPERM);
+    assert_eq!(guest.rename(1, b"dir", modules, b"evil", 0), EPERM);
+
+    // Reading a file isn't changing it, and what only the rules refuse fails
+    // with their error.
+    assert_eq!(guest.open(config, 0), Err(EACCES));
+    assert_eq!(guest.open(hello, O_WRONLY), Err(EACCES));
+    assert_eq!(guest.setattr(hello, FATTR_MODE, 0, 0o600), EACCES);
+    assert_eq!(guest.create(dir, b"new", 0), Err(EACCES));
+    assert_eq!(guest.mkdir(dir, b"new"), Err(EACCES));
+    assert_eq!(guest.symlink(dir, b"new", b"x"), Err(EACCES));
+    assert_eq!(guest.link(hello, dir, b"new"), Err(EACCES));
+    assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), EACCES);
+    assert_eq!(guest.remove(UNLINK, 1, b"missing"), EACCES);
+    assert_eq!(guest.rename(1, b"hello.txt", dir, b"new", 0), EACCES);
+    assert_eq!(guest.rename(1, b"missing", dir, b"new", 0), EACCES);
+    drop(guest);
+
+    assert_eq!(fs::read(root.join(".git/config")).unwrap(), b"host");
+    assert_eq!(fs::read(root.join("one")).unwrap(), b"one");
+    assert!(root.join("hello.txt").exists());
+    for (dir, entries) in [
+        ("dir", 1),
+        (".git/modules", 2),
+        (".git/hooks", 1),
+        ("almost", 2),
+    ] {
+        let found = fs::read_dir(root.join(dir)).unwrap().count();
+        assert_eq!(found, entries, "{dir}");
+    }
+
+    // A file share lets no name beside its file change.
+    let directory = OwnedFd::from(File::open(root).unwrap());
+    let file = Root::file(directory, c"hello.txt".into(), Mode::ReadWrite);
+    let mut guest = ruled(file, &[("-write:3", "")]);
+    assert_eq!(guest.create(1, b"new", 0), Err(EPERM));
+    assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), EPERM);
+    assert_eq!(guest.overwrite("hello.txt", b"agent"), Err(EACCES));
+}
+
+// spec(PERMISSIONS): A change that `SHARE` refuses too fails with the error that `SHARE` gives it.
 #[test]
 fn a_write_to_an_ro_share_fails_read_only_under_a_write_rule() {
     let tree = project("permissions-ro");

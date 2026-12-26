@@ -408,7 +408,7 @@ fn a_run_that_fails_before_the_harness_starts_exits_125() {
 }
 
 // spec(Run): **Size.** The prompt from `-p`, the harness's arguments and environment, and the files that `ap` writes as a run starts take at most 60 KiB together.
-// spec(Run): A run that needs more fails with status 125 before it starts, and the error gives the limit and the size of the prompt.
+// spec(Run): A run that needs more fails with status 125 before it starts, and the error gives the limit, and the size of a prompt from `-p`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_prompt_too_large_to_send_fails_before_the_run_is_recorded() {

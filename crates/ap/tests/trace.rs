@@ -14,6 +14,13 @@ use acp::{
 };
 use store::Runs;
 
+#[path = "common/outputs.rs"]
+mod outputs;
+
+#[cfg(target_os = "linux")]
+use outputs::full;
+use outputs::unread;
+
 const TIME: &str = "2026-12-01T10:00:00Z";
 
 /// A test's own directory, which holds a home with a store.
@@ -44,12 +51,20 @@ impl Scratch {
 
     /// Runs `ap` with only `HOME` in its environment and no terminal.
     fn ap(&self, args: &[&str]) -> Output {
+        self.ap_writing_to(args, Stdio::piped(), Stdio::piped())
+    }
+
+    /// Runs `ap` as [`Scratch::ap`] does, with its output going to `stdout`
+    /// and `stderr`.
+    fn ap_writing_to(&self, args: &[&str], stdout: Stdio, stderr: Stdio) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ap"))
             .args(args)
             .current_dir(&self.home)
             .env_clear()
             .env("HOME", &self.home)
             .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .output()
             .unwrap()
     }
@@ -847,4 +862,73 @@ fn trace_says_on_stderr_that_something_was_left_out() {
     }
     // What it holds prints as before.
     assert_eq!(stdout(&scratch.ap(&["trace", &run])), stdout(&plain));
+}
+
+/// Runs with something for `ap trace` to say on standard error: totals that
+/// leave out a turn, a transcript that reached its limit, and one that
+/// leaves something out.
+fn runs_with_notices(scratch: &Scratch) -> [String; 3] {
+    let turn = |id, usage| {
+        [
+            prompt_line(id, "r1", vec![Content::Text("hi".to_owned())]),
+            answer_line(id, StopReason::EndTurn, usage, None),
+        ]
+    };
+    let counted = TurnUsage {
+        input_tokens: Some(1),
+        ..TurnUsage::default()
+    };
+    let marked = |mark| {
+        let run = scratch.run_with(&turn(1, None));
+        scratch.runs().mark_transcript(&run, mark).unwrap();
+        run
+    };
+    [
+        scratch.run_with(&[turn(1, Some(counted)), turn(2, None)].concat()),
+        marked(store::TranscriptMark::Limited),
+        marked(store::TranscriptMark::LeftOut),
+    ]
+}
+
+// spec(ap trace): When a write to its standard output or standard error fails, `ap trace` does what `ap logs` does (see [Commands](#commands) and [`ap logs`](#ap-logs)).
+#[cfg(target_os = "linux")]
+#[test]
+fn trace_fails_when_it_cannot_write() {
+    let scratch = Scratch::new("full");
+    for run in runs_with_notices(&scratch) {
+        for args in [&["trace", &run][..], &["trace", "--json", &run]] {
+            let output = scratch.ap_writing_to(args, full(), Stdio::piped());
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            assert_eq!(
+                stderr(&output),
+                format!(
+                    "ap: can't print the transcript of run {run}: No space left on device (os error 28)\n"
+                )
+            );
+        }
+
+        // A failed write to standard error leaves nowhere to say so.
+        let output = scratch.ap_writing_to(&["trace", &run], Stdio::piped(), full());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+// spec(ap trace): When a write to its standard output or standard error fails, `ap trace` does what `ap logs` does (see [Commands](#commands) and [`ap logs`](#ap-logs)).
+#[test]
+fn trace_is_done_when_its_reader_goes_away() {
+    let scratch = Scratch::new("unread");
+    for run in runs_with_notices(&scratch) {
+        for args in [&["trace", &run][..], &["trace", "--json", &run]] {
+            let whole = scratch.ap(args);
+            assert_eq!(whole.status.code(), Some(0), "{args:?}: {whole:?}");
+
+            let output = scratch.ap_writing_to(args, unread(), Stdio::piped());
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+            assert_eq!(stderr(&output), "", "{args:?}");
+
+            let output = scratch.ap_writing_to(args, Stdio::piped(), unread());
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+            assert_eq!(stdout(&output), stdout(&whole), "{args:?}");
+        }
+    }
 }

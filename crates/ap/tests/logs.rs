@@ -3,12 +3,18 @@
 //! logs`.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use ap::runs;
 use store::Runs;
+
+#[path = "common/outputs.rs"]
+mod outputs;
+
+#[cfg(target_os = "linux")]
+use outputs::full;
+use outputs::unread;
 
 /// A test's own directory, which holds a home with a store.
 struct Scratch {
@@ -71,30 +77,6 @@ fn both_streams(log: &mut File) {
 /// Writes a decision to `log`.
 fn decision(log: &mut File) {
     runs::write_decision(log, 0, "deny   denied.example  the default").unwrap();
-}
-
-/// A file that every write to fails, as on a full disk.
-#[cfg(target_os = "linux")]
-fn full() -> Stdio {
-    File::options()
-        .write(true)
-        .open("/dev/full")
-        .unwrap()
-        .into()
-}
-
-/// A pipe that nothing reads. A child that another test forks holds a copy
-/// of the read end until it execs, so this writes until no copy is left.
-fn unread() -> Stdio {
-    let (reader, mut writer) = io::pipe().unwrap();
-    drop(reader);
-    let error = loop {
-        if let Err(error) = writer.write_all(&[0; 4096]) {
-            break error;
-        }
-    };
-    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-    writer.into()
 }
 
 // spec(Run): A command that takes a run accepts a name of any length, so names can get longer later.

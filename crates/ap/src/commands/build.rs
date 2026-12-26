@@ -452,7 +452,7 @@ pub struct Texts {
     /// read.
     pub system: Vec<SystemText>,
     /// Each skill that the harness takes, from the `SKILL` and `PLUGIN`
-    /// sources that were read.
+    /// sources that were read, by the name the harness shows.
     pub skills: Vec<SkillText>,
     /// Each error that stopped the reading of what a rule reads: an error
     /// in a `SYSTEM` file, or in a `SKILL` or `PLUGIN` source. One in the
@@ -479,9 +479,6 @@ pub struct CostData {
     /// The `PROMPT` instruction, if present and non-empty (or oversized / not
     /// checked).
     pub prompt: Option<PromptText>,
-    /// Each skill that the harness takes, with the name the harness shows and
-    /// up to `MAX_FILE + 1` bytes of its `SKILL.md`.
-    pub skills: Vec<SkillText>,
     /// Each command that the harness takes.
     pub commands: Vec<CostComponent>,
     /// Each subagent that the harness takes.
@@ -1423,19 +1420,29 @@ impl Resolved {
     }
 
     /// Keeps each of the skills in `texts`, from the instruction on `line`,
-    /// that `harness` takes. Reading as `ap build` does keeps none.
-    fn skills(&mut self, line: usize, harness: Harness, texts: &[(String, Vec<u8>)]) {
+    /// that `harness` takes, by the name it shows for one of `plugin`, or for
+    /// one that `SKILL` installs. Reading as `ap build` does keeps none.
+    fn skills(
+        &mut self,
+        line: usize,
+        harness: Harness,
+        plugin: Option<&str>,
+        texts: &[(String, Vec<u8>)],
+    ) {
         if let Reach::All = self.reach {
             return;
         }
         for (name, text) in texts {
-            if ap::adapter::unloaded(harness, name).is_none() {
-                self.texts.skills.push(SkillText {
-                    line,
-                    name: name.clone(),
-                    text: text.clone(),
-                });
-            }
+            let name = match plugin {
+                Some(plugin) => ap::adapter::shown(harness, plugin, Kind::Skill, name),
+                None if ap::adapter::unloaded(harness, name).is_some() => continue,
+                None => name.clone(),
+            };
+            self.texts.skills.push(SkillText {
+                line,
+                name,
+                text: text.clone(),
+            });
         }
     }
 
@@ -1444,26 +1451,6 @@ impl Resolved {
     fn cost_stopped(&mut self, found: &[Error]) {
         if !matches!(self.reach, Reach::All) {
             push_errors(&mut self.texts.cost.errors, found);
-        }
-    }
-
-    /// Keeps standalone skills in `texts` from `line` that `harness` takes, for
-    /// `ap lint --cost`.
-    fn cost_skills(&mut self, line: usize, harness: Harness, texts: &[(String, Vec<u8>)]) {
-        if let Reach::All = self.reach {
-            return;
-        }
-        if !ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill) {
-            return;
-        }
-        for (name, text) in texts {
-            if ap::adapter::unloaded(harness, name).is_none() {
-                self.texts.cost.skills.push(SkillText {
-                    line,
-                    name: name.clone(),
-                    text: text.clone(),
-                });
-            }
         }
     }
 
@@ -2186,8 +2173,7 @@ fn plan(
                 });
                 match layer {
                     Ok((layer, found)) => {
-                        resolved.skills(skill.line, settings.agent.harness, &layer.texts);
-                        resolved.cost_skills(skill.line, settings.agent.harness, &layer.texts);
+                        resolved.skills(skill.line, settings.agent.harness, None, &layer.texts);
                         let warned = layer.warnings.iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         let key = layer.key.clone();
@@ -2243,8 +2229,7 @@ fn plan(
                 );
                 match read {
                     Ok(read) => {
-                        resolved.skills(skill.line, settings.agent.harness, read.texts());
-                        resolved.cost_skills(skill.line, settings.agent.harness, read.texts());
+                        resolved.skills(skill.line, settings.agent.harness, None, read.texts());
                         for (name, file, tools) in read.allowed_tools() {
                             if ap::adapter::unloaded(settings.agent.harness, name).is_none() {
                                 tool_checks.push(ToolCheck {
@@ -2487,17 +2472,8 @@ fn plan(
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for read in found {
             let one = read.plugin;
-            resolved.skills(line, harness, &read.texts);
+            resolved.skills(line, harness, Some(&one.name), &read.texts);
             if !matches!(resolved.reach, Reach::All) {
-                if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Skill) {
-                    for (name, text) in read.texts {
-                        resolved.texts.cost.skills.push(SkillText {
-                            line,
-                            name: ap::adapter::shown(harness, &one.name, Kind::Skill, &name),
-                            text,
-                        });
-                    }
-                }
                 let commands =
                     if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
                         ap::adapter::plugin::taken_commands(harness, &one)
@@ -4508,7 +4484,7 @@ SKILL ./warn
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
         assert_eq!(bounded.findings[0].line, 6);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy")] {
+        for (line, name) in [(2, "dup"), (4, "dup"), (5, "p-big:deploy")] {
             assert!(
                 bounded
                     .texts
@@ -4579,7 +4555,12 @@ SKILL skillful/codex-nested@main
             "{:?}",
             bounded.findings
         );
-        for (line, name) in [(2, "inner"), (2, "other"), (3, "parent"), (4, "parent")] {
+        for (line, name) in [
+            (2, "p-codex:inner"),
+            (2, "p-codex:other"),
+            (3, "parent"),
+            (4, "parent"),
+        ] {
             assert!(
                 bounded
                     .texts

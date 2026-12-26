@@ -160,26 +160,27 @@ impl<W: Write> Filtered<W> {
         Ok(())
     }
 
-    /// Keeps why a write failed, and stops what writes.
-    fn keep(&mut self, written: io::Result<()>) -> io::Result<()> {
-        written.map_err(|error| {
-            let kind = error.kind();
-            self.failed = Some(error);
-            kind.into()
-        })
+    /// Writes with `write`, unless an earlier write failed, because `out` may
+    /// have taken part of that one. Keeps why the first one failed.
+    fn unless_failed(&mut self, write: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        if self.failed.is_none() {
+            self.failed = write(self).err();
+        }
+        match &self.failed {
+            Some(error) => Err(error.kind().into()),
+            None => Ok(()),
+        }
     }
 }
 
 impl<W: Write> Write for Filtered<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.filter(bytes);
-        self.keep(written)?;
+        self.unless_failed(|filtered| filtered.filter(bytes))?;
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let flushed = self.out.flush();
-        self.keep(flushed)
+        self.unless_failed(|filtered| filtered.out.flush())
     }
 }
 

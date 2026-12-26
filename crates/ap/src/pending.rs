@@ -1160,14 +1160,20 @@ impl<'a> Held<'a> {
         }
         held
     }
+
+    /// Prints what it holds.
+    fn print(&mut self) -> io::Result<()> {
+        self.prints += 1;
+        self.out.write_all(&self.text)?;
+        self.text.clear();
+        Ok(())
+    }
 }
 
 impl Write for Held<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.text.len() + bytes.len() > HELD {
-            self.prints += 1;
-            self.out.write_all(&self.text)?;
-            self.text.clear();
+            self.print()?;
         }
         match bytes.len() > HELD {
             true => self.out.write_all(bytes)?,
@@ -1177,9 +1183,7 @@ impl Write for Held<'_> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.prints += 1;
-        self.out.write_all(&self.text)?;
-        self.text.clear();
+        self.print()?;
         self.out.flush()
     }
 }

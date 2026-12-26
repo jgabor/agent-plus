@@ -875,8 +875,9 @@ struct State {
     layout: u32,
     /// Whether the window has your keyboard.
     focused: bool,
-    /// Whether the seat's pointer and keyboard are bound.
-    seated: bool,
+    /// The seat's pointer and its keyboard, while it has them.
+    pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
 }
 
 /// What a window has yet to send its desktop.
@@ -897,6 +898,11 @@ impl State {
     /// Lets go of each key and button the desktop has heard held, so none
     /// stays down there.
     fn let_go(&mut self) {
+        self.let_go_of_buttons();
+        self.let_go_of_keys();
+    }
+
+    fn let_go_of_buttons(&mut self) {
         for button in mem::take(&mut self.buttons) {
             let event = InputEvent {
                 kind: EV_KEY,
@@ -905,6 +911,9 @@ impl State {
             };
             self.events(Kind::Pointer, vec![event]);
         }
+    }
+
+    fn let_go_of_keys(&mut self) {
         for key in mem::take(&mut self.pressed) {
             let event = InputEvent {
                 kind: EV_KEY,
@@ -1002,8 +1011,9 @@ impl Shown {
                 }
             })
             .map_err(io::Error::other)?;
-        // A session with no seat gets a window that takes no input.
-        let _ = connection.bind_singleton_with_cb(1..=5, seat);
+        // A session with no seat gets a window that takes no input. From
+        // version 3, the window can give up a pointer or a keyboard.
+        let _ = connection.bind_singleton_with_cb(3..=5, seat);
         let surface = compositor.create_surface(&mut connection);
         let xdg_surface = wm_base.get_xdg_surface_with_cb(&mut connection, surface, |ctx| {
             if let xdg_surface::Event::Configure(serial) = ctx.event {
@@ -1204,20 +1214,38 @@ impl Shown {
     }
 }
 
-/// Binds the seat's pointer and keyboard, once it says it has them.
+/// Asks for the seat's pointer and keyboard each time the seat gains one,
+/// and gives up one that the seat loses, because Wayland sends nothing more
+/// to it, even once the seat has one again.
 fn seat(ctx: EventCtx<State, WlSeat>) {
     let wl_seat::Event::Capabilities(capabilities) = ctx.event else {
         return;
     };
-    if ctx.state.seated {
-        return;
+    let state = ctx.state;
+    let has = capabilities.contains(wl_seat::Capability::Pointer);
+    match state.pointer {
+        None if has => {
+            state.pointer = Some(ctx.proxy.get_pointer_with_cb(ctx.conn, pointer));
+        }
+        Some(lost) if !has => {
+            lost.release(ctx.conn);
+            state.pointer = None;
+            state.let_go_of_buttons();
+        }
+        _ => {}
     }
-    ctx.state.seated = true;
-    if capabilities.contains(wl_seat::Capability::Pointer) {
-        ctx.proxy.get_pointer_with_cb(ctx.conn, pointer);
-    }
-    if capabilities.contains(wl_seat::Capability::Keyboard) {
-        ctx.proxy.get_keyboard_with_cb(ctx.conn, keyboard);
+    let has = capabilities.contains(wl_seat::Capability::Keyboard);
+    match state.keyboard {
+        None if has => {
+            state.keyboard = Some(ctx.proxy.get_keyboard_with_cb(ctx.conn, keyboard));
+        }
+        Some(lost) if !has => {
+            lost.release(ctx.conn);
+            state.keyboard = None;
+            state.focused = false;
+            state.let_go_of_keys();
+        }
+        _ => {}
     }
 }
 

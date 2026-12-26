@@ -619,22 +619,31 @@ fn an_unfinished_http2_frame_takes_little_memory() {
 }
 
 /// Ordinary headers, which the client sends once and then names by their
-/// index, take the server several turns to read, and all of them pass.
+/// index, take the server several turns to read, and all of them pass but a
+/// denied one that waited behind them.
 #[test]
-fn many_http2_requests_that_reuse_their_headers_all_pass() {
+fn many_http2_requests_that_reuse_their_headers_pass_until_a_denied_one() {
     let mut fields = request("/allowed");
     fields.push(header("user-agent", "git/2.52.0"));
     fields.push(header("cookie", &"session=0123456789".repeat(50)));
-    let sent: Vec<Frame> = (0..500)
+    let mut sent: Vec<Frame> = (0..500)
         .map(|request| headers(2 * request + 1, fields.clone(), true))
         .collect();
+    let allowed = client(&sent).len();
+    fields[3] = header(":path", "/denied");
+    sent.push(headers(1001, fields, true));
     let input = client(&sent);
+    sent.pop();
     assert!(input.len() < FRAME, "{}", input.len());
     for piece in [input.len(), 100] {
-        let passed = fed(&input, piece);
+        let passed = fed(&input[..allowed], piece);
         assert_eq!(passed.fed, Ok(()));
         assert!(!passed.holding);
         assert_eq!(passed.asked.len(), sent.len());
+        assert!(passed.frames[1..] == sent, "in pieces of {piece}");
+        let passed = fed(&input, piece);
+        assert_eq!(passed.fed, Err(Refused));
+        assert_eq!(passed.asked.last().unwrap(), "/denied");
         assert!(passed.frames[1..] == sent, "in pieces of {piece}");
     }
 }

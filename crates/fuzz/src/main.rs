@@ -1581,7 +1581,7 @@ const TARGETS: [Target; 54] = [
             "\x04\0\0\0\0\u{ff}\x04\x1f\x03",
             "\x05\x01\0\x01\0\u{fe}\u{ff}\x03\0",
             "\x06ctrl+shift+Return",
-            "\x07Hello, world!\n",
+            "\x07Hello, you!\n",
         ],
         words: &[
             "\0", "\u{ff}", "\x01", "\x02", "\x03", "\x05", "\x20\x03", "\x1f\x03", "+", "ctrl",

@@ -2161,13 +2161,21 @@ fn send_answer(
     Some(sent)
 }
 
+/// The most presses and releases that the host types a text with, which are
+/// those of 15 keys. The guest's kernel takes each from the keyboard at once,
+/// with the `SYN_REPORT` after it, and keeps 64 events for the compositor to
+/// read. It drops them all when that many wait, and the host can't tell when
+/// the compositor reads some.
+pub const MAX_TYPED: usize = 30;
+
 /// Why the host doesn't carry out a computer-use tool.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unfit {
     /// It can't be carried out, for this reason.
     Refused(String),
-    /// The text to type has a character that the host has no key for, as
-    /// [`ToGuest::NoKey`] says.
+    /// The text to type has a character that the host has no key for, or
+    /// takes more than [`MAX_TYPED`], so the guest's compositor types it, as
+    /// [`ToGuest::NoKey`] asks it to.
     NoKey,
 }
 
@@ -2180,8 +2188,8 @@ impl From<String> for Unfit {
 /// The reports that carry out a computer-use tool other than a screenshot,
 /// each for the keyboard or the pointer, with the keys of `layout`, or why
 /// the host doesn't carry it out: a point outside the screen, a click's count
-/// other than 1, 2, or 3, or a key name or a character with no key. A
-/// screenshot has none.
+/// other than 1, 2, or 3, a key name or a character with no key, or a text
+/// that takes too many. A screenshot has none.
 pub fn computer_reports(
     request: &Computer,
     layout: &Layout,
@@ -2246,7 +2254,12 @@ pub fn computer_reports(
             [moved].into_iter().chain(turned).collect()
         }
         Computer::Key(keys) => each_key(layout.key_events(keys)?),
-        Computer::Type(text) => each_key(layout.type_events(text).ok_or(Unfit::NoKey)?),
+        Computer::Type(text) => {
+            let events = (layout.type_events(text))
+                .filter(|events| events.len() <= MAX_TYPED)
+                .ok_or(Unfit::NoKey)?;
+            each_key(events)
+        }
     })
 }
 
@@ -4584,15 +4597,23 @@ mod tests {
         assert_eq!(answer, (outside, true));
     }
 
+    /// Fills the keyboard's queue with a window's keys, which its driver,
+    /// not started yet, leaves there.
+    fn fill_keyboard(input: &Input, driver: &mut Driver) {
+        // Each press and each release is a report of two events.
+        for value in [1, 0].repeat(MAX_QUEUED / 4) {
+            input.send_events(Kind::Keyboard, &[pressed(KEY_B, value)]);
+            driver.woken();
+        }
+    }
+
     #[test]
     fn a_tool_waits_for_room_in_its_device_and_holds_back_the_next() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
-        // Each character is a press and a release, each a report of two
-        // events, which is more than the keyboard holds.
-        let text = "a".repeat(MAX_QUEUED / 4 + 1);
-        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        fill_keyboard(&input, &mut driver);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type("a".to_owned()));
         assert_eq!(answer, (Vec::new(), false));
         let answer = ask(&mut driver, MORE_COMPUTING, Computer::Screenshot);
         assert_eq!(answer, (Vec::new(), false));
@@ -4627,8 +4648,8 @@ mod tests {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
-        let text = "a".repeat(MAX_QUEUED / 4 + 1);
-        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        fill_keyboard(&input, &mut driver);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type("a".to_owned()));
         assert_eq!(answer, (Vec::new(), false));
         input.send_events(Kind::Keyboard, &[pressed(KEY_B, 1)]);
         driver.woken();
@@ -4866,15 +4887,20 @@ mod tests {
     }
 
     // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
+    // spec(OS): The compositor also types a text that would take more than 15 key presses, counting each press of Shift or AltGr, because the guest can lose virtual keys that come faster than the compositor reads them.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);
         let typed = |text: &str| {
             let request = Computer::Type(text.to_owned());
             let reports = computer_reports(&request, &input.layout())?;
-            Ok::<_, Unfit>(reports.into_iter().flat_map(|(_, events)| events).collect())
+            Ok::<Vec<_>, Unfit>(reports.into_iter().flat_map(|(_, events)| events).collect())
         };
         assert_eq!(*input.layout(), Layout::default());
+        // The compositor types a text of more presses than the guest is sure
+        // to keep, Shift's too.
+        assert_eq!(typed("AAAAAAAa").map(|events| events.len()), Ok(30));
+        assert_eq!(typed("AAAAAAAA"), Err(Unfit::NoKey));
         // A keymap whose only key, A on a US keyboard, gives q.
         let keymap = "xkb_keymap { xkb_keycodes { <AC01> = 38; }; \
             xkb_symbols { key <AC01> { [ 0x71 ] }; }; };";
@@ -4886,6 +4912,11 @@ mod tests {
         };
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
         assert_eq!(typed("a"), Err(Unfit::NoKey));
+        assert_eq!(
+            typed(&"q".repeat(15)),
+            Ok([pressed(1), pressed(0)].repeat(15))
+        );
+        assert_eq!(typed(&"q".repeat(16)), Err(Unfit::NoKey));
         // A keymap too large to send changes nothing.
         assert!(input.keymap(&vec![b' '; MAX_KEYMAP + 1]).is_err());
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));

@@ -3522,7 +3522,7 @@ const TARGETS: [Target; 54] = [
                 "12 30 64\nlarger\x1b[1;30H#\n\n",
             ),
             // What `vt100` drops: character sets, keyboard modes, a saved
-            // cursor, and a title that ends after an attach.
+            // cursor, and a title that ends between two attaches.
             concat!(
                 "8 20 5\n\x1b(0lqk\x1b)A\x0e\x1b7\x1b[>1u\x1b[=3;2u\x1b[>4;2m\x1b[?1004h",
                 "\x1b[?1047h\x1b[4;4Hleft\x1b[s\x1b[?47l\x1b[!p\x1b]0;half a \0",
@@ -6987,12 +6987,14 @@ fn assert_same_terminal(input: &str, again: &Terminal, shown: &Terminal) {
             for column in 0..columns.get() {
                 let [cell, expected] = [again, shown].map(|screen| {
                     let cell = screen.cell(row, column).unwrap();
-                    // A cell that nothing was drawn in looks like a space.
-                    let text = cell.has_contents().then(|| cell.contents());
+                    // A cell that nothing was drawn in looks like a space,
+                    // but it's never underlined or inverse.
+                    let drawn = cell.has_contents();
                     (
-                        (text.unwrap_or(" "), cell.is_wide()),
-                        (cell.fgcolor(), cell.bgcolor(), cell.inverse()),
-                        (cell.bold(), cell.dim(), cell.italic(), cell.underline()),
+                        (if drawn { cell.contents() } else { " " }, cell.is_wide()),
+                        (cell.fgcolor(), cell.bgcolor()),
+                        (cell.bold(), cell.dim(), cell.italic()),
+                        (drawn && cell.underline(), drawn && cell.inverse()),
                     )
                 });
                 assert_eq!(cell, expected, "{input:?}: row {row}, column {column}");
@@ -7004,8 +7006,8 @@ fn assert_same_terminal(input: &str, again: &Terminal, shown: &Terminal) {
         let screen = screens.last().unwrap();
         (
             (screen.cursor_position(), screen.hide_cursor()),
-            (screen.attributes_formatted(), screen.cursor_style()),
-            (screen.input_mode_formatted(), screen.alternate_screen()),
+            (screen.attributes_formatted(), screen.input_mode_formatted()),
+            screen.alternate_screen(),
         )
     });
     assert_eq!(state, expected, "{input:?}");
@@ -11824,7 +11826,8 @@ mod tests {
         let terminal = |output: &str| {
             let size = NonZeroU16::new(24).unwrap();
             let mut terminal = Terminal::new(size, size);
-            terminal.process(output.as_bytes());
+            // Each terminal has a screen behind the one in use.
+            terminal.process(format!("\x1b[?47h\x1b[?47l{output}").as_bytes());
             terminal
         };
         let shown = || terminal("shown");

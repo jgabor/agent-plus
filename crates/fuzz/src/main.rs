@@ -138,7 +138,7 @@ const TARGETS: [Target; 54] = [
     Target {
         name: "agentfile",
         check: |input| {
-            let _ = agentfile::parse(input);
+            let _ = agentfile_input(input);
         },
         corpus: &[
             "",
@@ -217,6 +217,11 @@ const TARGETS: [Target; 54] = [
             "\\\"",
             "\\\\",
             " rw",
+            // What Claude Code's adapter keeps.
+            "\nENV DISABLE_AUTOUPDATER 0\n",
+            "\nSECRET ANTHROPIC_API_KEY\n",
+            "\nSEAL KEY @api.anthropic.com\n",
+            "\nNETWORK +https://api.anthropic.com/\n",
         ],
     },
     Target {
@@ -3645,6 +3650,12 @@ const PLUGIN_FILES: [(&str, &str); 14] = [
 
 /// The TLS client hello in the name check's corpus.
 const HELLO: &str = "\x16\x03\x01\x00\x57\x01\x00\x00\x53\x03\x03\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x00\x00\x02\x13\x01\x01\x00\x00\x28\x00\x00\x00\x15\x00\x13\x00\x00\x10\x68\x6f\x73\x74\x2e\x61\x70\x2e\x69\x6e\x74\x65\x72\x6e\x61\x6c\x00\x0d\x00\x04\x00\x02\x04\x03\x00\x2b\x00\x03\x02\x03\x04";
+
+/// Reads `input` as an Agentfile, and checks it against what its harness's
+/// adapter keeps, as `ap build` does.
+fn agentfile_input(input: &str) -> Result<Vec<agentfile::Instruction>, Vec<agentfile::Error>> {
+    agentfile::parse_for(input, ap::adapter::reserved)
+}
 
 /// Feeds `input` through the allowed-tool splitter and the per-harness MCP
 /// tool-reference checker across all harnesses, registered sets, and `ap`
@@ -10071,14 +10082,23 @@ mod tests {
         let target = TARGETS.iter().find(|t| t.name == "agentfile").unwrap();
         let mut used = BTreeSet::new();
         for input in target.corpus.iter().filter(|input| !input.is_empty()) {
-            let parsed = agentfile::parse(input);
-            let instructions = parsed.unwrap_or_else(|errors| panic!("{input:?}: {errors:?}"));
+            let instructions =
+                agentfile_input(input).unwrap_or_else(|errors| panic!("{input:?}: {errors:?}"));
             used.extend(instructions.into_iter().map(|instruction| instruction.name));
         }
         for definition in agentfile::INSTRUCTIONS {
             let name = definition.name;
             assert!(target.words.contains(&name), "no word is {name}");
             assert!(used.contains(name), "no corpus entry has {name}");
+        }
+    }
+
+    #[test]
+    fn the_agentfile_target_refuses_an_env_key_that_the_adapter_sets() {
+        for key in ap::adapter::claude::SET {
+            let input = format!("AGENT claude\nENV {key} 0\n");
+            assert!(agentfile::parse(&input).is_ok(), "{input:?}");
+            assert!(agentfile_input(&input).is_err(), "{input:?}");
         }
     }
 

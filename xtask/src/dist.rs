@@ -631,6 +631,19 @@ mod tests {
     }
 
     #[test]
+    fn each_crate_in_seal_has_a_text_and_cookie_factorys_is_its_own() {
+        let root = workspace::root().unwrap();
+        let crates = crates_in(&root, "seal", LINUX).unwrap();
+        let notices = Notices::of(&root, &crates, "Ours.").unwrap();
+        let notices = notices.expect("each crate has a text").0;
+        let covers = "cookie-factory 0.3.3 (LICENSE in its repository)";
+        let kept = notices.iter().find(|(covered, _)| *covered == [covers]);
+        let (_, text) = kept.expect("cookie-factory has a text of its own");
+        assert!(text.starts_with("Copyright (c) 2017-2023 Geoffroy Couprie\n\nPermission is "));
+        assert!(text.ends_with("DEALINGS IN THE SOFTWARE."), "{text}");
+    }
+
+    #[test]
     fn the_compositors_notices_have_each_crate_in_it_and_no_musl() {
         let root = workspace::root().unwrap();
         for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {

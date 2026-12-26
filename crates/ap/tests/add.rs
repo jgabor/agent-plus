@@ -423,6 +423,10 @@ fn a_symlinked_gitignore_and_one_inside_git_are_not_read() {
         ]
     );
 
+    // It isn't even opened, so one over the limit is no error.
+    let (data, host) = (add("./data", None), s.host("./data"));
+    Layer::read_limited(&data, &host, "/home/agent/data", Some(1)).unwrap();
+
     // Nor is it read when the `.git` is what `ADD` names.
     let image = s.read("./data/.git", "/home/agent/git").image().unwrap();
     assert_eq!(

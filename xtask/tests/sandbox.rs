@@ -905,13 +905,17 @@ fn after_a_fallback_later_commands_run_here_at_once_for_thirty_minutes() {
     );
 }
 
-/// The system's `timeout`, saying what uutils' `timeout` 0.10, which Ubuntu
-/// 26.04 has, says of a command that `-s KILL` stopped: 124, where GNU's says
-/// 137.
-const UUTILS_TIMEOUT: &str = r#"#!/bin/sh
-"$(PATH="${PATH#*:}" command -v timeout)" "$@"
+/// The system's `timeout`, called as `timeout -s KILL LIMIT <command>`, which
+/// gives the command 1 second in place of `LIMIT`, so that only a fork's
+/// delete has a short limit. It ends with `KILLED` for a command that ran out
+/// of time: GNU's `timeout` says 137, and uutils' 0.10, which Ubuntu 26.04
+/// has, says 124.
+const TIMEOUT: &str = r#"#!/bin/sh
+if [ "$1 $2 $3" != "-s KILL LIMIT" ]; then exit 125; fi
+shift 3
+"$(PATH="${PATH#*:}" command -v timeout)" -s KILL 1 "$@"
 status=$?
-if [ "$status" = 137 ]; then exit 124; fi
+if [ "$status" = 137 ]; then exit KILLED; fi
 exit "$status"
 "#;
 
@@ -952,19 +956,23 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
     common::each(&cases, |&(name, hold, limit_env, created)| {
         let repo = Repo::new(&format!("hung-{name}"));
         common::fifo(&repo.bin.join(hold));
+        let mut limit = "1".to_string();
         if name == "fork" {
             repo.answer("fork", "{\"event\":\"created\",\"id\":\"bx_fork\"}\n");
         }
-        if name == "delete-124" {
-            common::write_tool(&repo.bin.join("timeout"), UUTILS_TIMEOUT);
-        }
         if name.starts_with("delete") {
+            // The calls before the fork have this limit too, so it only
+            // guards against a hang, and `TIMEOUT` shortens the delete's.
+            limit = common::LIMIT.as_secs().to_string();
+            let killed = if name == "delete-124" { "124" } else { "137" };
+            let timeout = TIMEOUT.replace("LIMIT", &limit).replace("KILLED", killed);
+            common::write_tool(&repo.bin.join("timeout"), &timeout);
             repo.answer("exec", &format!("{PRINTED}{LOST}"));
             repo.answer("exec.status", "1\n");
         }
         let output = repo
             .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-            .env(limit_env, "1")
+            .env(limit_env, &limit)
             .output()
             .unwrap();
         let said = stderr(&output);
@@ -981,11 +989,8 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
             );
         }
         if name.starts_with("delete") {
-            // The limit is also that of the calls before the fork, so on a
-            // slow machine one of them can run out first, and nothing forks.
-            let forked = repo.calls().iter().any(|call| call.starts_with("1 fork "));
-            let why = "`boat delete bx_fork` timed out after 1 seconds";
-            assert!(!forked || said.contains(why), "{said}");
+            let why = format!("`boat delete bx_fork` timed out after {limit} seconds");
+            assert!(said.contains(&why), "{said}");
         } else {
             assert!(said.contains("timed out"), "{said}");
             assert!(!said.contains("try 2"), "{said}");

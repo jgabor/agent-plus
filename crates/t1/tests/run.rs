@@ -1011,19 +1011,36 @@ impl Interactive {
 
     /// Whether `ap` is blocked in a write to the terminal: its main thread,
     /// which writes the run's output, sleeps in `write` to standard output.
-    /// Once nothing reads the terminal, it stays so.
+    /// Once nothing reads the terminal, it stays so, because only a read
+    /// wakes it.
     fn write_blocked(&self) -> bool {
         let call = fs::read_to_string(format!("/proc/{}/syscall", self.run.0.id())).unwrap();
         call.starts_with(&format!("{} 0x1 ", libc::SYS_write))
+    }
+
+    /// Waits until `ap` is blocked in a write to the terminal, which nothing
+    /// reads, and calls `more` until then, to have more written.
+    #[track_caller]
+    fn wait_blocked(&self, more: impl Fn()) {
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        while !self.write_blocked() {
+            assert!(Instant::now() < deadline, "the terminal never filled up");
+            more();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Sends `ap` this signal while it is blocked in a write to the
     /// terminal, and fails unless it ends by the signal, and puts the
     /// terminal's modes back.
     #[track_caller]
-    fn ends_blocked(mut self, name: &str, number: c_int) {
+    fn ends_blocked(mut self, sent: &str, number: c_int) {
         assert!(self.raw() && self.write_blocked());
-        signal(name, self.run.0.id());
+        signal(sent, self.run.0.id());
         let status = self.exit_status();
         assert_eq!(status.signal(), Some(number), "{status:?}");
         assert!(!self.raw());
@@ -1091,20 +1108,6 @@ impl Interactive {
         (&self.controller)
             .write_all(format!("{line}\r").as_bytes())
             .unwrap();
-    }
-
-    /// Types long lines, which the harness repeats, until `done`.
-    fn type_until(&self, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + SHOWN_WITHIN;
-        while !done() {
-            assert!(Instant::now() < deadline, "never {what}");
-            self.type_line(&"x".repeat(1000));
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -1247,7 +1250,7 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
     run.wait_for("echoed");
 }
 
-// spec(Run): **Signals.** A signal such as `SIGTERM`, `SIGINT`, or `SIGHUP` ends an interactive `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw mode, even while the terminal takes no output, and the terminal's modes are put back.
+// spec(Run): **Signals.** `SIGTERM`, `SIGINT`, `SIGQUIT`, or `SIGHUP` ends an interactive `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw mode, even while the terminal takes no output, and the terminal's modes are put back.
 // spec(ap attach): If a signal ends `ap attach` and its terminal takes no output for a second, what the harness turned on there stays on.
 #[test]
 fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
@@ -1258,15 +1261,18 @@ fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
     run.wait_for_report();
     let name = only_run(&scratch);
 
-    // The harness turns bracketed paste on, and then writes more than the
-    // terminal holds.
+    // The harness repeats each line, and so writes more than a terminal
+    // holds, after it has turned bracketed paste on.
+    let long = "x".repeat(1000);
     let mut attached = Interactive::attach(&scratch, &name, screen);
     run.type_line("\x1b[?2004h");
     attached.wait_for("typed \x1b[?2004h");
     attached.stop_reading();
-    run.type_until("the attached terminal is full", || attached.write_blocked());
+    attached.wait_blocked(|| run.type_line(&long));
     let mut left = attached.controller.try_clone().unwrap();
+    let signaled = Instant::now();
     attached.ends_blocked("-TERM", libc::SIGTERM);
+    assert!(signaled.elapsed() >= Duration::from_secs(1));
     // The other side has closed, so this ends with what the terminal held.
     let mut held = Vec::new();
     let _ = left.read_to_end(&mut held);
@@ -1274,16 +1280,18 @@ fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
     assert!(held.contains("typed "), "{held:?}");
     assert!(!held.contains("2004l"), "{held:?}");
 
-    let mut exec = Interactive::spawn(&scratch, &["exec", &name, "yes"], screen, &[]);
-    exec.wait_for("y\r\ny\r\n");
-    exec.stop_reading();
-    exec.wait_until("nothing more", |_| exec.write_blocked());
-    exec.ends_blocked("-INT", libc::SIGINT);
+    for (sent, number) in [("-INT", libc::SIGINT), ("-QUIT", libc::SIGQUIT)] {
+        let mut exec = Interactive::spawn(&scratch, &["exec", &name, "yes"], screen, &[]);
+        exec.wait_for("y\r\ny\r\n");
+        exec.stop_reading();
+        exec.wait_blocked(|| ());
+        exec.ends_blocked(sent, number);
+    }
 
-    // Neither ended the run.
+    // None of them ended the run.
     assert_eq!(only_run(&scratch), name);
     run.stop_reading();
-    run.type_until("your terminal is full", || run.write_blocked());
+    run.wait_blocked(|| run.type_line(&long));
     run.ends_blocked("-HUP", libc::SIGHUP);
 }
 

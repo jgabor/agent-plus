@@ -580,10 +580,10 @@ directory) and writes an image into the local store.
 - **Suspended.** While job control suspends `ap run`, the whole run is
   paused: the harness and its VM, its shares, and its network. When
   `ap run` resumes, the run goes on from where it was.
-- **Signals.** A signal such as `SIGTERM`, `SIGINT`, or `SIGHUP` ends an
-  interactive `ap run`, or an `ap attach` or `ap exec` that has put your
-  terminal in raw mode, even while the terminal takes no output, and the
-  terminal's modes are put back.
+- **Signals.** `SIGTERM`, `SIGINT`, `SIGQUIT`, or `SIGHUP` ends an interactive
+  `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw
+  mode, even while the terminal takes no output, and the terminal's modes are
+  put back.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
 - **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were

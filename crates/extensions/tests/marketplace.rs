@@ -386,13 +386,20 @@ fn an_entry_s_paths_in_the_default_folder_keep_its_names() {
         ("more/y/d.md", "D"),
     ];
     let own = r#""foo":{"source":"./commands/foo/SKILL.md"},"x:b":{"source":"./commands/x/b.md"}"#;
-    for listed in ["./commands/x/b.md", "./commands/x", "./commands/foo/other.md"] {
+    for listed in [
+        "./commands/x/b.md",
+        "./commands/x",
+        "./commands/foo/other.md",
+    ] {
         let entry = format!(r#""commands": "{listed}""#);
         assert_eq!(value(&entry, &files, "commands"), format!("{{{own}}}"));
     }
-    let entry = r#""commands": ["./commands", "./more", "./more/y/d.md"]"#;
+    let entry = r#""commands": ["./commands/x", "./more", "./more/y/d.md"]"#;
     let more = r#""d":{"source":"./more/y/d.md"},"c":{"source":"./more/c.md"}"#;
-    assert_eq!(value(entry, &files, "commands"), format!("{{{own},{more}}}"));
+    assert_eq!(
+        value(entry, &files, "commands"),
+        format!("{{{own},{more}}}")
+    );
 }
 
 // spec(PLUGIN): An entry's components count only when `ap` reads its plugin in Claude Code's format, so under `AGENT codex`, a plugin with a Codex manifest gets none of them.

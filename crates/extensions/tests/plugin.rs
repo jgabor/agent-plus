@@ -1170,10 +1170,11 @@ fn a_file_is_read_as_one_component_at_most() {
 /// `files`, each with its file.
 fn commands(keys: &str, files: &[&str]) -> Vec<(String, String)> {
     let manifest = format!(r#"{{"name": "p"{keys}}}"#);
-    let source = files.iter().fold(
-        Source::new(&[(CLAUDE_CODE, &manifest)]),
-        |source, file| source.with(file, ""),
-    );
+    let source = files
+        .iter()
+        .fold(Source::new(&[(CLAUDE_CODE, &manifest)]), |source, file| {
+            source.with(file, "")
+        });
     let commands = source.plugin(Harness::Claude).commands;
     (commands.iter())
         .map(|command| (command.name.clone(), command.file().to_string()))
@@ -1202,7 +1203,10 @@ fn a_manifest_s_commands_are_read_from_its_files_and_then_its_folders() {
         r#"["./commands/x/b.md", "./commands"]"#,
         r#"["./commands", "./commands/x/b.md", "./commands/", "./commands/x/b.md"]"#,
     ] {
-        assert_eq!(commands(&format!(r#", "commands": {listed}"#), &files), read);
+        assert_eq!(
+            commands(&format!(r#", "commands": {listed}"#), &files),
+            read
+        );
     }
 
     let files = ["more/one.md", "more/sub/two.md"];
@@ -1247,7 +1251,10 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     let one = r#", "commands": "./commands/foo""#;
     assert_eq!(commands(one, &files), pairs(&[foo]));
     assert_eq!(
-        commands("", &["commands/SKILL.md", "commands/x.md", "commands/y/z.md"]),
+        commands(
+            "",
+            &["commands/SKILL.md", "commands/x.md", "commands/y/z.md"]
+        ),
         pairs(&[("commands", "commands/SKILL.md")])
     );
     // What the folder leaves out can be listed too.

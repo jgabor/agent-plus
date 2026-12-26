@@ -153,7 +153,7 @@ pub struct Copies {
 }
 
 impl Copies {
-    /// Knows an entry from before `start`, when the run started, as a copy.
+    /// An entry from before `start`, when the run started, is a copy.
     pub fn since(start: SystemTime) -> Copies {
         let since = start.duration_since(UNIX_EPOCH).unwrap_or_default();
         Copies {
@@ -162,8 +162,9 @@ impl Copies {
         }
     }
 
-    /// Whether `entry` is a copy. Notes that the run had it.
-    fn hold(&self, entry: &Value) -> bool {
+    /// Whether `entry` is a copy. It notes the `uuid`, so that the same entry
+    /// is a copy when it comes again.
+    fn is_copy(&self, entry: &Value) -> bool {
         let written = string(entry, "timestamp").and_then(parse_rfc3339_utc);
         let uuid = string(entry, "uuid")
             .filter(|uuid| is_uuid(uuid.as_bytes()))
@@ -225,7 +226,7 @@ impl crate::transcript::Reader for Reader {
         let Some(kind) = string(&entry, "type") else {
             return vec![Event::LeftOut];
         };
-        if is_true(&entry, "isSidechain") || self.copies.hold(&entry) {
+        if is_true(&entry, "isSidechain") || self.copies.is_copy(&entry) {
             return Vec::new();
         }
         match kind {

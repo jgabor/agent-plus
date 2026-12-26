@@ -1400,9 +1400,9 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
 /// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, the
 /// command that finds it, and absolute paths to preserve across each pass, the
-/// last two each ended by an empty string), and the prompt if there is one. Every string ends with a NUL. A start in a
-/// terminal has its own tag, and the terminal's rows and columns, each a
-/// little-endian `u16`, before the payload.
+/// last two each ended by an empty string), and the prompt if there is one.
+/// Every string ends with a NUL. A start in a terminal has its own tag, and the
+/// terminal's rows and columns, each a little-endian `u16`, before the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
     let valid_replay = |replay: &Replay| {
         !replay.argv.is_empty()
@@ -1410,7 +1410,8 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             && (replay.auth_method.as_deref()).is_none_or(|method| is_name(method.as_bytes()))
             && (replay.resumed_session.as_deref()).is_none_or(|id| is_name(id.as_bytes()))
             && (replay.resumed_session.is_none() || replay.resume)
-            && (replay.find_resumed.is_empty() || replay.resume)
+            && (replay.find_resumed.is_empty()
+                || (replay.resume && replay.resumed_session.is_none()))
             && !replay.find_resumed.iter().any(Vec::is_empty)
             && replay
                 .preserve_files
@@ -1676,7 +1677,8 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
                 argument => find_resumed.push(argument),
             }
         }
-        if (resumed_session.is_some() || !find_resumed.is_empty()) && !resume {
+        let (is_known, is_found) = (resumed_session.is_some(), !find_resumed.is_empty());
+        if (is_known || is_found) && !resume || is_known && is_found {
             return Err(ProtocolError::Malformed);
         }
         let mut preserve_files = Vec::new();

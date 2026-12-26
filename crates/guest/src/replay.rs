@@ -430,7 +430,7 @@ fn drive<R: Reader>(
     stop: impl Fn() -> bool,
     mut emit: impl FnMut(Vec<u8>) -> bool,
 ) -> Option<R> {
-    if stop() {
+    if stop() || timeout.is_zero() {
         return None;
     }
     let preserved = PreservedFiles::capture(preserve_files);
@@ -793,17 +793,26 @@ impl Replayer {
         if kind == Some("user_message_chunk") {
             self.see_prompt(message_id(&value));
         }
-        self.left_out |= self.is_added;
+        self.leave_out_if_added();
     }
 
     /// Counts an update that can't be read, not even for whether it is a
-    /// prompt. It is the run's own if the session had fewer of them before.
+    /// prompt.
     fn unread_update(&mut self) {
         self.seen.updates += 1;
         self.seen.unread += 1;
+        self.leave_out_if_added();
+    }
+
+    /// Marks `left_out` if the run added the update just counted, which the
+    /// transcript can't hold. Without a new prompt before it, it is the run's
+    /// own if the session had fewer updates before, or fewer that can't be read.
+    fn leave_out_if_added(&mut self) {
         if let Mode::Replay { snapshot } = &self.mode {
-            let before = snapshot.resumed.as_ref().map_or(0, |before| before.unread);
-            self.left_out |= self.is_added || self.seen.unread > before;
+            let (updates, unread) = (snapshot.resumed.as_ref())
+                .map_or((0, 0), |before| (before.updates, before.unread));
+            self.left_out |=
+                self.is_added || self.seen.updates > updates || self.seen.unread > unread;
         }
     }
 

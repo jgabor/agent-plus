@@ -1199,6 +1199,11 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
         "/home/agent/project",
         "/home/agent/project/",
         "/home/agent/project/a\u{0}b.rs",
+        "/home/agent/project/src/",
+        "/home/agent/project/src//",
+        "/home/agent/project/src/./",
+        "/home/agent/project/src/../",
+        "/etc/",
     ];
     let locations: Vec<Json> = (guest_paths.iter().zip(1..))
         .map(|(path, line)| json!({"path": path, "line": line}))
@@ -1208,16 +1213,20 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
         json!({"type": "diff", "path": "/etc/hosts", "newText": "1.2.3.4 bank.example"}),
         json!({"type": "content", "content": {"type": "text", "text": "/etc/hosts"}}),
         json!({"type": "diff", "path": "/data/notes.txt", "newText": "n"}),
+        json!({"type": "diff", "path": "/home/agent/project/new/", "newText": ""}),
     ];
     let host_locations = json!([
         {"path": "/home/me/project/src/main.rs", "line": 1},
         {"path": "/home/me/notes.txt", "line": 10},
         {"path": "/home/me/project", "line": 11},
+        {"path": "/home/me/project/", "line": 12},
+        {"path": "/home/me/project/src/", "line": 14},
     ]);
     let host_diffs = json!([
         {"type": "diff", "path": "/home/me/project/a.rs", "oldText": "a", "newText": "b"},
         {"type": "content", "content": {"type": "text", "text": "/etc/hosts"}},
         {"type": "diff", "path": "/home/me/notes.txt", "newText": "n"},
+        {"type": "diff", "path": "/home/me/project/new/", "newText": ""},
     ]);
     let call = json!({
         "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Edit", "kind": "edit",

@@ -2171,6 +2171,7 @@ mod tests {
             "/data/notes.txt",
             "/home/agent/work",
             "/home/agent/work/a\0b.rs",
+            "/home/agent/work/src/",
         ];
         let locations: Vec<Location> = guest_paths
             .iter()
@@ -2271,6 +2272,10 @@ mod tests {
                 Location {
                     path: "/host/work".to_owned(),
                     line: Some(9),
+                },
+                Location {
+                    path: "/host/work/src/".to_owned(),
+                    line: Some(11),
                 },
             ]
         );

@@ -257,6 +257,11 @@ impl View {
         Ok(stat)
     }
 
+    /// Whether this is your file that `fd` has open.
+    fn shows(&self, fd: &OwnedFd) -> Result<bool, i32> {
+        Ok(self.entry.is_none() && is_file(fd.as_fd(), &self.stat()?)?)
+    }
+
     fn is_dir(&self) -> Result<bool, i32> {
         Ok(is(self.stat()?.st_mode, libc::S_IFDIR))
     }
@@ -1712,14 +1717,16 @@ impl Cow {
     /// name up again, and gets the node of what is there now.
     fn current_path(&self, node: u64) -> Result<Vec<u8>, i32> {
         let path = self.path(node)?;
-        let replaced = match self.view(&path) {
-            Ok(view) => self.is_replaced(node, &view)?,
-            Err(_) => false,
-        };
-        match replaced || self.paths.get(&path) != Some(&node) {
-            true => Err(libc::ESTALE),
-            false => Ok(path),
+        if self.paths.get(&path) != Some(&node) {
+            return Err(libc::ESTALE);
         }
+        if let Some(fd) = self.reading(node)
+            && let Ok(view) = self.view(&path)
+            && !view.shows(fd)?
+        {
+            return Err(libc::ESTALE);
+        }
+        Ok(path)
     }
 
     /// Each handle the guest has open on the file `node`.
@@ -1737,15 +1744,6 @@ impl Cow {
             } => Some(fd),
             _ => None,
         })
-    }
-
-    /// Whether the guest has a file of yours open as `node` that isn't the
-    /// one `view` shows at the node's path.
-    fn is_replaced(&self, node: u64, view: &View) -> Result<bool, i32> {
-        match self.reading(node) {
-            Some(fd) => Ok(view.entry.is_some() || !is_file(fd.as_fd(), &view.stat()?)?),
-            None => Ok(false),
-        }
     }
 
     /// The path of a directory node.
@@ -2141,10 +2139,12 @@ impl Cow {
     /// Gives the guest a node for `path`, and answers with its entry.
     fn remember(&mut self, path: Vec<u8>) -> Answer {
         let view = self.view(&path)?;
-        let known = match self.paths.get(&path) {
-            Some(&node) if !self.is_replaced(node, &view)? => Some(node),
-            _ => None,
-        };
+        let mut known = self.paths.get(&path).copied();
+        if let Some(fd) = known.and_then(|node| self.reading(node))
+            && !view.shows(fd)?
+        {
+            known = None;
+        }
         let node = match known {
             Some(node) => {
                 let found = self.nodes.get_mut(&node).ok_or(libc::EIO)?;

@@ -442,13 +442,14 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
         });
         assert!(!waits.exited());
     }
-    fs::write(other.join("data"), "changed").unwrap();
     for args in [
         &["build", "./other"][..],
         &["build", "--replace", "./other"],
         &["reset", "other"],
         &["rm", "other"],
     ] {
+        // So that each build has a layer to record.
+        fs::write(other.join("data"), args.join(" ")).unwrap();
         let mut command = scratch.spawn(args);
         wait_until(&args.join(" "), || command.exited());
         let output = command.output();

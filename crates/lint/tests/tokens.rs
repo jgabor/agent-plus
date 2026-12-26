@@ -2,9 +2,8 @@
 //! `bpe-openai`'s `o200k_base` encoding on the repository's Markdown files and
 //! extension fixtures.
 //!
-//! Its tests read `AGENTS.md`, `HARNESS.md`, `README.md`, `SPEC.md`, `docs/`,
-//! `harness/tasks/`, `crates/ap/tests/golden/`, and
-//! `crates/extensions/tests/`.
+//! Its tests read `HARNESS.md`, `README.md`, `SPEC.md`, `docs/`,
+//! `crates/ap/tests/golden/`, and `crates/extensions/tests/`.
 
 use std::env;
 use std::fs;
@@ -43,14 +42,16 @@ fn collect(dir: &Path, root: &Path, extension: &str, out: &mut Vec<String>) {
 }
 
 /// The repository's tracked Markdown files and extension fixtures under
-/// `crates/`, paired with whether each is a Markdown file.
+/// `crates/`, paired with whether each is a Markdown file. It leaves out
+/// `AGENTS.md` and `harness/tasks/`, because a proof of a change to them runs
+/// no test.
 fn corpus(root: &Path) -> Vec<(String, bool)> {
     let mut md = Vec::new();
-    for top in ["AGENTS.md", "HARNESS.md", "README.md", "SPEC.md"] {
+    for top in ["HARNESS.md", "README.md", "SPEC.md"] {
         assert!(root.join(top).is_file(), "missing {top}");
         md.push(top.to_string());
     }
-    for dir in ["docs", "harness/tasks", "crates/ap/tests/golden"] {
+    for dir in ["docs", "crates/ap/tests/golden"] {
         collect(&root.join(dir), root, "md", &mut md);
     }
     md.sort();

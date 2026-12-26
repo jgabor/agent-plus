@@ -1355,10 +1355,14 @@ const FIELD: &str = "data:text/html,<title>Ready</title>\
 
 /// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`FIELD`]: it
 /// clicks the field, types into it, selects all of that with a shortcut,
-/// and types over it. It prints the page's title after each. On a busy
-/// machine `launch` may stop waiting before the window opens, so the first
-/// wait goes on for a minute.
+/// and types over it. Then it does the same with Caps Lock on, and presses a
+/// letter's key and types again, before and after it turns Caps Lock off.
+/// Meanwhile it turns the keyboard's Caps Lock LED off once, as the guest's
+/// kernel can, which counts that key's presses by itself. It prints the page's
+/// title after each. On a busy machine `launch` may stop waiting before the
+/// window opens, so the first wait goes on for a minute.
 const WRITE: &str = r#"
+import { readdirSync, writeFileSync } from "node:fs";
 const ready = "Ready - Chromium";
 let first;
 for (let waits = 0; waits < 3 && first !== ready; waits++) first = await title(1, ready);
@@ -1371,11 +1375,29 @@ console.log(`title ${await title(1, "漢字 😀 ok - Chromium")}`);
 await call("key", { keys: "ctrl+a" });
 await call("type", { text: "a👩‍💻" });
 console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
+await call("key", { keys: "Caps_Lock" });
+await call("key", { keys: "ctrl+a" });
+await call("type", { text: "Hello" });
+console.log(`title ${await title(1, "Hello - Chromium")}`);
+// Two `struct input_event`s: `EV_LED`, `LED_CAPSL`, and 0, then a report.
+const off = Buffer.alloc(48);
+off.writeUInt16LE(0x11, 16);
+off.writeUInt16LE(1, 18);
+for (const name of readdirSync("/dev/input")) writeFileSync(`/dev/input/${name}`, off);
+await call("key", { keys: "b" });
+await call("type", { text: "yE" });
+console.log(`title ${await title(1, "HelloByE - Chromium")}`);
+await call("key", { keys: "Caps_Lock" });
+await call("key", { keys: "b" });
+await call("type", { text: "yE" });
+console.log(`title ${await title(1, "HelloByEbyE - Chromium")}`);
 "#;
 
 // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
+// spec(OS): While Caps Lock is on, the compositor types every text, so each letter keeps the case it was given, and Caps Lock stays on.
+// spec(OS): `key` presses the same keys whether Caps Lock is on or off, as a person does, so while it is on, a letter that `key` presses comes in the other case.
 #[test]
-fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
+fn chromium_s_text_field_gets_an_emoji_and_with_caps_lock_on_each_letter_as_typed() {
     let (stdout, stderr) = browse("writer", WRITE, FIELD);
     let titles: Vec<&str> = (stdout.lines())
         .filter_map(|line| line.strip_prefix("title "))
@@ -1387,6 +1409,9 @@ fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
             "Focused - Chromium",
             "漢字 😀 ok - Chromium",
             "a👩‍💻 - Chromium",
+            "Hello - Chromium",
+            "HelloByE - Chromium",
+            "HelloByEbyE - Chromium",
         ],
         "{stdout}{stderr}"
     );

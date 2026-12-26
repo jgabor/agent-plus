@@ -2040,12 +2040,15 @@ and not the virtual keyboard, types a text with a character that isn't printable
 ASCII, a newline, or a tab, or that the layout has no keys for. The compositor
 also types a text that would take more than 15 key presses, counting each press
 of Shift or AltGr, because the guest can lose virtual keys that come faster than
-the compositor reads them. `type` types a line feed, a carriage return, and the
-two together as one newline each, and refuses a text with any other control
-character but a tab. A space, a tab, or a newline is never pressed with Shift.
-An X11 app that reads a text's keys late, but before the next input or change of
-layout, still gets each character of a text with at most 96 different
-characters, besides spaces, tabs, and newlines.
+the compositor reads them. While Caps Lock is on, the compositor types every
+text, so each letter keeps the case it was given, and Caps Lock stays on. `key`
+presses the same keys whether Caps Lock is on or off, as a person does, so while
+it is on, a letter that `key` presses comes in the other case. `type` types a
+line feed, a carriage return, and the two together as one newline each, and
+refuses a text with any other control character but a tab. A space, a tab, or a
+newline is never pressed with Shift. An X11 app that reads a text's keys late,
+but before the next input or change of layout, still gets each character of a
+text with at most 96 different characters, besides spaces, tabs, and newlines.
 
 **Settled results.** An action returns once the screen has stopped changing,
 which is when the compositor has drawn nothing new for 250 milliseconds. If the

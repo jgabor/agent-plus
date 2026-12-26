@@ -122,9 +122,7 @@ impl Ran {
     /// What the tools told the model, errors included. The fake model then
     /// answers.
     fn told(&self) -> Vec<Value> {
-        (self.requests.iter())
-            .flat_map(|request| function_responses(request))
-            .collect()
+        told(&self.requests)
     }
 
     /// Checks that the result of the tool's call, or its error, reached the
@@ -146,6 +144,13 @@ impl Ran {
             "{what}: {self:?}"
         );
     }
+}
+
+/// What the tools told the model in `requests`, errors included.
+fn told(requests: &[String]) -> Vec<Value> {
+    (requests.iter())
+        .flat_map(|request| function_responses(request))
+        .collect()
 }
 
 /// Each `functionResponse` in `request`, a whole request to the fake Gemini
@@ -1094,6 +1099,13 @@ fn noted(ran: &Ran) -> String {
     noted_in(&ran.requests).unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
 }
 
+/// Checks that `ap`'s `list_agents` told the model in `requests` of the agent
+/// `callable`, which no error names.
+fn assert_agents_listed(requests: &[String], callable: &str, what: &str) {
+    let told = json::text(&Value::Array(told(requests)), Layout::Compact);
+    assert!(told.contains(callable), "{what}: {told}");
+}
+
 /// `call_mcp_tool` call JSON for `server` and `tool`.
 fn mcp_tool_call(server: &str, tool: &str) -> String {
     format!(
@@ -1541,12 +1553,14 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     }
   }
 }"#;
-    // An agent for each mode, which has the same servers.
+    // An agent for each mode, which has the same servers, and may call one of
+    // the others, so that `list_agents` has a name to answer with.
+    let callable = "agy-mcp-edit";
     for mode in ["full", "read", "ask", "edit"] {
         let name = format!("agy-mcp-{mode}");
         write_mcp_fixture(&scratch.root.join(&name).join("mcp"), manifest);
         let extra = format!(
-            "MODE {mode}\nPOLICY +helper\nNETWORK +mcp.example.com\n\
+            "MODE {mode}\nPOLICY +{callable}\nNETWORK +mcp.example.com\n\
              ENV NOTES_ROOT /home/agent/notes\n\
              SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n"
         );
@@ -1567,6 +1581,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
     let ran = headless(&scratch, &upstream, "agy-mcp-full");
     ran.assert_answered("ap full");
+    assert_agents_listed(&ran.requests, callable, "ap full");
 
     // 2. Headless MODE read, ask, edit: `ap:list_agents` is denied (exits 0, empty stdout).
     for mode in ["read", "ask", "edit"] {
@@ -1620,8 +1635,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
             .any(|k| k == "session/request_permission"),
         "MODE ask session must ask before calling ap MCP tool: {events:?}"
     );
-    let reqs = requests(&upstream).concat();
-    assert!(reqs.contains("\"functionResponse\""), "{reqs}");
+    assert_agents_listed(&requests(&upstream), callable, "ap ask session");
     client.hang_up();
 
     // 3c. MODE read session: `ap:list_agents` is refused in driver, never reaches client.

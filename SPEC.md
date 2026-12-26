@@ -1739,6 +1739,7 @@ it, and stay commands.
   `path`, is its host path, when the file is inside a share. A guest path
   outside every share is never given as either, because a client would open
   your host's file of that name.
+- Such a path that ends with `/`, as a directory's can, keeps that `/`.
 
 #### Questions
 

@@ -1169,6 +1169,7 @@ fn a_run_has_at_most_16_questions_open_and_the_rest_are_cancelled() {
 
 // spec(Turns): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path, when the file is inside a share.
 // spec(Turns): A guest path outside every share is never given as either, because a client would open your host's file of that name.
+// spec(Turns): Such a path that ends with `/`, as a directory's can, keeps that `/`.
 #[test]
 fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
     let share = |guest: &str, host: &str| Share {

@@ -4873,6 +4873,10 @@ the Codex version it locks again.
   `args` and `env`, the plugin's directory in the guest in place of
   `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that
   Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+- Under `AGENT codex`, `PERSIST home` keeps what a plugin's hooks and MCP
+  servers write in the plugin's data directory, in `~/.codex/plugins/data`,
+  through a rebuild too, and the plugin itself comes from the image on every
+  run.
 - Codex starts a plugin's stdio server only by a bare command or a path in
   the plugin. A server rendered for Codex with another command produces a
   build warning that names it, and isn't installed. One with a `${VAR}`

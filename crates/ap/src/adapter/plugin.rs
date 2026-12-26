@@ -1828,7 +1828,7 @@ fn join(root: &str, path: &str) -> String {
 fn codex_places(name: &str) -> [String; 2] {
     [
         format!("{}/{}", codex::PLUGINS, codex::plugin_dir(name)),
-        format!("{}/data/{name}-{}", codex::PLUGIN_STATE, codex::MARKETPLACE),
+        format!("{}/{name}-{}", codex::PLUGIN_DATA, codex::MARKETPLACE),
     ]
 }
 

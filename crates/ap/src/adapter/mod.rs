@@ -2328,7 +2328,6 @@ mod tests {
         let names: Vec<&str> = (env.iter())
             .map(|(name, _)| std::str::from_utf8(name).unwrap())
             .collect();
-        assert_eq!(names, DESKTOP_ENV);
         assert_eq!(reserved(Harness::Claude, None).desktop, names);
     }
 

@@ -422,6 +422,13 @@ fn a_symlinked_gitignore_and_one_inside_git_are_not_read() {
             "data/sub/a.txt",
         ]
     );
+
+    // Nor is it read when the `.git` is what `ADD` names.
+    let image = s.read("./data/.git", "/home/agent/git").image().unwrap();
+    assert_eq!(
+        under_home(&image).into_keys().collect::<Vec<_>>(),
+        ["git", "git/.gitignore", "git/config"]
+    );
 }
 
 // spec(ADD): A `.gitignore` never applies to a `.git` or to what is in it, but an ignored directory is skipped with the `.git` in it.
@@ -453,6 +460,7 @@ fn a_gitignore_never_applies_to_git() {
 }
 
 /// In a linked worktree, `.git` is a file.
+// spec(ADD): A `.gitignore` never applies to a `.git` or to what is in it, but an ignored directory is skipped with the `.git` in it.
 #[test]
 fn a_gitignore_that_matches_everything_leaves_git() {
     let s = Scratch::new("ignored-all-but-git");

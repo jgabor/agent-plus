@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 /// `SIGTERM` on, and exits soon after.
 const GRACE: Duration = Duration::from_secs(15);
 
-/// How long [`Stop::new`] waits: a guard against a hang, far past the
-/// slowest stop seen.
-const STOPS_WITHIN: Duration = Duration::from_secs(180);
+/// How long [`wait_until`] waits: a guard against a hang, far past the
+/// slowest wait seen.
+const HANGS_AFTER: Duration = Duration::from_secs(180);
 
 /// A process a test started, stopped and reaped when it's dropped.
 ///
@@ -62,18 +62,7 @@ impl Stop {
     pub fn new(pid: u32) -> Stop {
         send(pid, libc::SIGSTOP).unwrap();
         let stop = Stop(pid);
-        let deadline = Instant::now() + STOPS_WITHIN;
-        while !stopped(pid) {
-            assert!(
-                Instant::now() < deadline,
-                "process {pid} didn't stop or end"
-            );
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_stopped_or_ended(pid);
         stop
     }
 }
@@ -95,13 +84,31 @@ fn send(pid: u32, signal: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// Waits until every thread of process `pid` has stopped or ended.
+pub fn wait_stopped_or_ended(pid: u32) {
+    wait_until(
+        || stopped(pid),
+        &format!("process {pid} didn't stop or end"),
+    );
+}
+
+/// Waits until `met` holds, or fails with `failure`.
+pub fn wait_until(met: impl Fn() -> bool, failure: &str) {
+    let deadline = Instant::now() + HANGS_AFTER;
+    while !met() {
+        assert!(Instant::now() < deadline, "{failure}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Whether every thread of process `pid` is stopped, as `SIGSTOP` or Ctrl-Z
 /// stops it. One that has ended, or that waits to be reaped, has stopped too.
 pub fn stopped(pid: u32) -> bool {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten();
-    (tasks.flatten()).all(|task| matches!(state(&task.path()), None | Some('T' | 'Z')))
+    entries(&format!("/proc/{pid}/task")).all(|task| matches!(state(&task), None | Some('T' | 'Z')))
 }
 
 /// Whether process `pid` is still there, and every thread of it stopped, as
@@ -118,15 +125,22 @@ fn state(dir: &Path) -> Option<char> {
     after.chars().next()
 }
 
+/// What the directory `dir` holds, or nothing once it has gone.
+fn entries(dir: &str) -> impl Iterator<Item = PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten();
+    entries.flatten().map(|entry| entry.path())
+}
+
 /// The processes that process `pid` started, from each of its threads, and
 /// that are still unreaped.
 pub fn children(pid: u32) -> Vec<u32> {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten();
-    (tasks.flatten())
+    children_among(entries(&format!("/proc/{pid}/task")), pid)
+}
+
+fn children_among(tasks: impl Iterator<Item = PathBuf>, _pid: u32) -> Vec<u32> {
+    tasks
         .flat_map(|task| {
-            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            let children = fs::read_to_string(task.join("children")).unwrap_or_default();
             let children = children
                 .split_whitespace()
                 .map(|child| child.parse().unwrap());
@@ -137,7 +151,41 @@ pub fn children(pid: u32) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// Linux gives a child to another thread of its process when the thread
+    /// that started it ends, which here is after the walk has read one entry
+    /// and before it reads the next.
+    #[test]
+    fn a_child_whose_starting_thread_ends_during_the_walk_is_found() {
+        let (tell, told) = mpsc::channel();
+        let (end, ends) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            let sleeper = Started(Command::new("sleep").arg("600").spawn().unwrap());
+            let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self").unwrap());
+            tell.send((sleeper, thread)).unwrap();
+            let _ = ends.recv();
+        });
+        let (sleeper, thread) = told.recv().unwrap();
+
+        let mut end = Some(end);
+        let walk = entries(&format!("/proc/{}/task", process::id()))
+            .enumerate()
+            .map(|(read, entry)| {
+                if read == 1 {
+                    drop(end.take());
+                    wait_until(|| !thread.exists(), "the starting thread didn't end");
+                }
+                entry
+            });
+        let found = children_among(walk, process::id());
+
+        assert!(!thread.exists(), "the walk ended before the thread did");
+        assert!(found.contains(&sleeper.0.id()), "{found:?}");
+    }
 
     /// A process a test stopped, as `SIGSTOP` or Ctrl-Z would, stops as
     /// soon as its guard drops, not only after [`GRACE`].

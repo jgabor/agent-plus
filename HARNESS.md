@@ -694,11 +694,15 @@ makes no request for it. A local server proves `ap`'s downloader on every gate.
 The t1 tests that download from a real release are ignored, and only the
 nightly job runs them.
 
-**OS layer.** T1 fetches the `OS minimal` layer that `guest/os/pin.toml` pins
-into a store in `target/guest` once, and its tests start their stores from it.
-A gate in a tree that holds it makes no request for it. One ignored t1 test
-has `ap build` download the layer from its real release, and only the nightly
-job runs it.
+**OS layer.** T1 fetches each OS layer that `guest/os/pin.toml` pins into a
+store of its own in `target/guest` once, and its tests start their stores from
+those. The gate keeps one copy of each layer in the shared git directory, which
+a new pin replaces: `minimal` at `xtask/os`, and each layer above it at
+`xtask/os-<name>`. It gives each one to a tree that lacks it, so a fresh tree
+doesn't fetch it again. Only a layer whose digest matches its pin moves either
+way. A gate in a tree that holds a layer makes no request for it. One ignored
+t1 test has `ap build` download the `OS minimal` layer from its real release,
+and only the nightly job runs it.
 
 **Harness versions.** `crates/t2/harnesses.lock` pins the Claude Code and
 the Codex that a proof tests, each as the line `ap build` writes for it in

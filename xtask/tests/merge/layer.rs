@@ -72,34 +72,28 @@ fn in_guest(repo: &Repo, args: &[&str]) -> String {
     stdout(&output).trim().to_string()
 }
 
-/// A branch that changes the compositor and pins its own layer, `13-ap.2`,
-/// and then pins `13-ap.3` in a commit of its own, as a worker does once
-/// `main` has moved. Meanwhile `main` gained another change to the
-/// compositor, and its layer, `13-ap.4`. The guest's repository has them all,
-/// and the settings that send git there.
-fn racing(name: &str) -> (Repo, [(String, String); 3]) {
-    let base = record(0, 1, "");
+/// `main` holds a compositor and its layer, `13-ap.1`, and the PR's branch
+/// adds `on_branch`.
+fn pinned(name: &str, on_branch: &[(&str, &str)]) -> Repo {
     let erofs = common::manifest("erofs");
     let first = pin("13-ap.1", "a1", "aa00ff");
-    let ours = pin("13-ap.2", "a2", "aa00cc");
-    let again = pin("13-ap.3", "a3", "aa00cc");
-    let repo = Repo::with(
+    changing(
         name,
         &[
-            ("harness/ledger/3.toml", base.as_str()),
             ("crates/erofs/Cargo.toml", erofs.as_str()),
             ("crates/erofs/src/lib.rs", "pub fn f() {}\n"),
             ("crates/erofs/tests/round_trip.rs", PIN_CHECK),
             ("compositor.txt", "aa\n00\nff\n"),
             ("guest/os/pin.toml", first.as_str()),
         ],
-        &[
-            ("compositor.txt", "aa\n00\ncc\n"),
-            ("guest/os/pin.toml", ours.as_str()),
-        ],
-    );
-    repo.change_branch("guest/os/pin.toml", &again);
-    // Another PR that changed the compositor merged first, with its own layer.
+        on_branch,
+    )
+}
+
+/// Another PR that changed the compositor merges, with its own layer,
+/// `13-ap.4`. The guest's repository has every layer up to it. Gives the
+/// settings that send git there.
+fn replace_the_layer(repo: &Repo) -> [(String, String); 3] {
     repo.git(&["checkout", "-q", "main"]);
     repo.write("compositor.txt", "bb\n00\nff\n");
     repo.write("guest/os/pin.toml", &pin("13-ap.4", "a4", "bb00ff"));
@@ -107,7 +101,26 @@ fn racing(name: &str) -> (Repo, [(String, String); 3]) {
     repo.git(&["push", "-q", "origin", "main"]);
     repo.git(&["checkout", "-q", BRANCH]);
     repo.forget_calls();
-    let settings = guest(&repo, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"]);
+    guest(repo, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"])
+}
+
+/// A branch that changes the compositor and pins its own layer, `13-ap.2`,
+/// and then pins `13-ap.3` in a commit of its own, as a worker does once
+/// `main` has moved. Meanwhile `main` gained another change to the
+/// compositor, and its layer, `13-ap.4`. The guest's repository has them all,
+/// and the settings that send git there.
+fn racing(name: &str) -> (Repo, [(String, String); 3]) {
+    let ours = pin("13-ap.2", "a2", "aa00cc");
+    let again = pin("13-ap.3", "a3", "aa00cc");
+    let repo = pinned(
+        name,
+        &[
+            ("compositor.txt", "aa\n00\ncc\n"),
+            ("guest/os/pin.toml", ours.as_str()),
+        ],
+    );
+    repo.change_branch("guest/os/pin.toml", &again);
+    let settings = replace_the_layer(&repo);
     (repo, settings)
 }
 
@@ -232,4 +245,64 @@ fn a_pin_that_conflicts_still_fails_early_and_publishes_nothing() {
     assert!(!repo.calls().contains("ls-remote"), "{}", repo.calls());
     let tags = in_guest(&repo, &["tag", "--list"]);
     assert!(!tags.contains("13-ap.5"), "{tags}");
+}
+
+/// A merge waits for the slot behind another, and its PR changes the
+/// compositor, whose layer `main` replaced meanwhile. So the top of their batch
+/// pins a layer that needs a new build, and the batch splits before its proof.
+/// The merge in the slot proves its own PR alone, and publishes nothing. The
+/// other's own run then publishes the layer, from its PR rebased onto the
+/// first one's squash, and proves that PR alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it() {
+    let repo = pinned("layer-batch", &[(JOURNEY_READS, "x\n")]);
+    let ours = pin("13-ap.2", "a2", "aa00cc");
+    repo.other_pr_with(
+        10,
+        "8-y",
+        &Pr {
+            closes: &[10],
+            ..Pr::default()
+        },
+        &[
+            ("compositor.txt", "aa\n00\ncc\n"),
+            ("guest/os/pin.toml", &ours),
+        ],
+    );
+    repo.set_issue_of(10, &["auto:merge"], None);
+    let settings = replace_the_layer(&repo);
+    let before = repo.origin(&["rev-parse", "refs/heads/main"]);
+    let xtask = || {
+        let mut command = standing_in(&repo);
+        command.envs(settings.clone());
+        command
+    };
+    let (first, then) = during_with(&repo, &xtask, &["merge", "9"], &[&["merge", "10"]], || {});
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    let split = "merge: PR 9's batch splits, because the compositor's layer needs a new build";
+    assert!(stderr(&first).contains(split), "{}", stderr(&first));
+    assert_eq!(then[0].status.code(), Some(0), "{}", stderr(&then[0]));
+
+    // Each PR's own proof, and none of the batch.
+    assert_eq!(proofs(&repo), 2, "{}", repo.calls());
+    assert_eq!(squashed(&repo, &before), ["Squash PR 9", "Squash PR 10"]);
+    for (branch, issue) in [(BRANCH, 7), ("8-y", 10)] {
+        let record = record_on(&repo, branch, issue);
+        assert!(!record.contains("batch ="), "{record}");
+    }
+
+    // One layer was published, from a commit on top of PR 9's squash, so PR
+    // 10's own run published it, and pinned it above that commit.
+    let tags = in_guest(&repo, &["tag", "--list", "--sort=version:refname"]);
+    let published: Vec<&str> = tags.lines().skip(4).collect();
+    assert_eq!(published, ["os-compositor-13-ap.5"], "{tags}");
+    let source = in_guest(&repo, &["show", "os-compositor-13-ap.5:os/source.txt"]);
+    let (_, built) = source.split_once("commit = ").unwrap();
+    let below = repo.origin(&["rev-parse", &format!("{built}~1")]);
+    assert_eq!(below, repo.origin(&["rev-parse", "refs/heads/main~1"]));
+    let head = repo.head_of("8-y");
+    assert_eq!(repo.origin(&["rev-parse", &format!("{head}~2")]), built);
+    let pinned = repo.origin(&["show", &format!("{head}:guest/os/pin.toml")]);
+    assert_eq!(pinned, pin("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
 }

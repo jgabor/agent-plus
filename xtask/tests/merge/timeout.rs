@@ -307,6 +307,70 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     assert_merged(&repo, &output);
 }
 
+/// A batch that splits has used part of the timeout, and the merge in the slot
+/// then proves its own PR alone with all of it. The clock moves past half the
+/// timeout in the batch's format check, which then fails, and again in the
+/// next one, so the two proofs use more than a whole timeout in all, and the
+/// PR still merges. The test keeps the turnstile between them, as a bench
+/// does, so the merge waits for the activity lock with what the split left.
+#[test]
+fn a_pr_proven_alone_after_its_batch_splits_gets_the_whole_timeout() {
+    let repo = Repo::new("timeout-split");
+    let queued = Pr {
+        closes: &[10],
+        ..Pr::default()
+    };
+    repo.other_pr(10, "8-y", &queued);
+    repo.set_issue_of(10, &["auto:merge"], None);
+    let mut clock = Clock::new(&repo);
+    let (ready, go, wait) = fifo_pause(&repo);
+    let format = format!(
+        "{wait}; if [ ! -e '{failed}' ]; then : > '{failed}'; rm '{ran}'; exit 1; fi",
+        failed = repo.bin.join("failed").display(),
+        ran = repo.bin.join("ran").display()
+    );
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
+            .args(["--batch", "10"])
+            .env("RUN_ON", "cargo fmt --all")
+            .env("RUN_COMMAND", format),
+    );
+    clock.connect();
+    common::meet(&ready, false);
+    let reply = clock.advance(0);
+    let Some(('s', whole)) = reply else {
+        merge.fail(&format!(
+            "expected supervisor to count timeout in the batch's proof, got {reply:?}"
+        ));
+    };
+    let more_than_half = whole / 2 + 2;
+    let left = Some(('s', whole - more_than_half));
+    assert_eq!(clock.advance(more_than_half), left);
+    let turnstile = repo.hold("turnstile.lock");
+    common::meet(&go, true);
+    let waiting = "pending Waiting: the activity lock";
+    merge.wait_until("the merge never waited for the activity lock", |_| {
+        latest_post(&repo).as_deref() == Some(waiting)
+    });
+    let kept = assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the activity lock",
+    );
+    assert_eq!(kept, whole, "the split didn't start the timeout again");
+    turnstile.unlock().unwrap();
+    common::meet(&ready, false);
+    assert_eq!(clock.advance(0), Some(('s', whole)));
+    assert_eq!(clock.advance(more_than_half), left);
+    common::meet(&go, true);
+    let output = merge.end(&repo);
+    assert_merged(&repo, &output);
+    let split = "merge: PR 9's batch splits, because its proof failed: format";
+    assert!(stderr(&output).contains(split), "{}", stderr(&output));
+    assert!(!repo.bin.join("merged-10").exists(), "{}", repo.calls());
+}
+
 /// The timeout starts again once the merge has a place, so a merge that waits
 /// for one longer than the timeout still merges.
 #[test]

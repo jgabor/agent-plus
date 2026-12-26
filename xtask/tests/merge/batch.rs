@@ -9,35 +9,11 @@ fn xtask(repo: &Repo) -> impl Fn() -> Command + '_ {
     move || standing_in(repo)
 }
 
-/// How many proofs ran. Each runs the format check once.
-fn proofs(repo: &Repo) -> usize {
-    repo.calls().matches("cargo fmt --all").count()
-}
-
 /// Each commit on the origin's `main` after `before`, oldest first.
 fn squashes(repo: &Repo, before: &str) -> Vec<String> {
     let range = format!("{before}..refs/heads/main");
     let listed = repo.origin(&["rev-list", "--reverse", &range]);
     listed.lines().map(String::from).collect()
-}
-
-/// What each commit on `main` after `before` says, as `Squash PR 9`.
-fn squashed(repo: &Repo, before: &str) -> Vec<String> {
-    let range = format!("{before}..refs/heads/main");
-    let listed = repo.origin(&["log", "--reverse", "--format=%s", &range]);
-    listed.lines().map(String::from).collect()
-}
-
-/// The record that the head of `branch` adds, for `issue`.
-fn record_on(repo: &Repo, branch: &str, issue: u64) -> String {
-    let head = repo.head_of(branch);
-    let path = format!("harness/ledger/{issue}.toml");
-    let added = repo.origin(&["diff-tree", "--no-commit-id", "--name-only", "-r", &head]);
-    assert_eq!(
-        added, path,
-        "the head of {branch} adds more than its record"
-    );
-    repo.origin(&["show", &format!("{head}:{path}")])
 }
 
 /// What was posted on `commit`, in order.

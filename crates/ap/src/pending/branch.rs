@@ -93,7 +93,7 @@ impl<'a> Agent<'a> {
             written: Repository::at(share.dir.join("tree").join(".git"))
                 .with_limit(MAX_OBJECT)
                 .with_total(MAX_OBJECTS),
-            yours: Repository::at(share.root.join(".git")),
+            yours: Repository::at(share.root.join(".git")).with_alternates(),
             made: RefCell::default(),
             replacing: Replacing::default(),
             read: Cell::new((0, 0)),

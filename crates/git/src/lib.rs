@@ -555,6 +555,11 @@ impl Repository {
         Repository { total, ..self }
     }
 
+    /// A stub, which finds none of them yet.
+    pub fn with_alternates(self) -> Repository {
+        self
+    }
+
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
         let object = match self.loose_object(id)? {

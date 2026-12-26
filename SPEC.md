@@ -2563,17 +2563,18 @@ a skill inside a skill read before belongs to it, so the order of a Claude
 Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the
 skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 
-`ap` finds and names the `commands` of a Claude Code manifest as Claude Code
-does.
+`ap` names the commands of a Claude Code plugin as Claude Code does, except
+for one inside two folders that its manifest lists.
 
 - A file that the key names is read before each folder that it names, so
   `["./commands", "./commands/x/b.md"]` gives the command `b`, and not `x:b`.
 - In an object, a `source` can be a folder, whose commands take their names
   from their files and folders, and nothing else in the object.
-- A folder with a `SKILL.md` gives one command, which has the folder's name,
-  such as `foo` for `commands/foo/SKILL.md`, and the other files in it and
-  below it give none.
-- A `SKILL.md` that the key names itself is the command `SKILL`.
+- A folder with a `SKILL.md`, with `SKILL` in any case, gives one command,
+  which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and
+  the other files in it and below it give none.
+- A `SKILL.md` that the key names itself is the command `SKILL`, unless an
+  object gives it another name.
 
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. That model is then rendered for

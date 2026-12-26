@@ -260,28 +260,34 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut names = BTreeMap::new();
         // Each command's file, with its name if a folder gives it. Claude Code
         // loads the default folder first, and a folder that either lists after
-        // each file that either names.
+        // each file that either names. What it passes over in the default
+        // folder, it doesn't load from a path either.
         let mut files = Vec::new();
-        let named = |(name, file)| (file, Some(name));
         if is_default {
-            let default = self.command_files(&["commands".to_string()]);
-            files.extend(default.into_iter().map(named));
+            files.extend(self.take_commands(&["commands".to_string()]));
         }
         let mut folders = Vec::new();
-        let mut add = |raw| -> Result<(), Error> {
+        // Whether what `raw` names is a folder.
+        let mut add = |raw| -> Result<bool, Error> {
             let path = path(raw, false).map_err(at)?;
-            if self.is_dir(&path) {
+            let is_dir = self.is_dir(&path);
+            if is_dir {
                 folders.push(path);
             } else if self.taken.insert(path.clone()) {
-                files.push((path, None));
+                files.push((None, path));
             }
-            Ok(())
+            Ok(is_dir)
         };
-        for value in [has, &added] {
+        let own = Some(has).filter(|_| !is_default);
+        for value in own.into_iter().chain([&added]) {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {
                     if let Some(raw) = command.get("source").and_then(Value::as_str) {
-                        add(raw)?;
+                        // The reader takes no command with both, and what a
+                        // folder's entry says is lost here.
+                        if add(raw)? && command.get("content").is_some() {
+                            return Err(at(Problem::Command(name.clone())));
+                        }
                     }
                     let place = *names.entry(name).or_insert(said.len());
                     match said.get_mut(place) {
@@ -295,7 +301,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 add(raw)?;
             }
         }
-        files.extend(self.command_files(&folders).into_iter().map(named));
+        files.extend(self.take_commands(&folders));
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {
@@ -307,7 +313,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 None => inline.push((CLAUDE_CODE.to_string(), (name, command))),
             }
         }
-        let files = files.into_iter().map(|(file, name)| {
+        let files = files.into_iter().map(|(name, file)| {
             let said = by_file.remove(&file).filter(|_| name.is_none());
             let plain = || {
                 let source = vec![("source".to_string(), dotted(&file))];
@@ -333,6 +339,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             all.push((name, command));
         }
         Ok(Value::Object(all))
+    }
+
+    /// The commands in `folders` that no path or folder gave before, each with
+    /// its name. The files that Claude Code passes over count as given too.
+    fn take_commands(&mut self, folders: &[String]) -> Vec<(Option<String>, String)> {
+        let mut found = self.command_files(folders);
+        found.retain(|(name, file)| self.taken.insert(file.clone()) && name.is_some());
+        found
     }
 
     /// The hooks in `value`, an entry's, and, with a manifest, the plugin's

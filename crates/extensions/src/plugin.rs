@@ -677,7 +677,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
         for (name, file) in self.command_files(&folders) {
-            self.push_command(Command::plain(name, file))?;
+            let Some(name) = name else {
+                continue;
+            };
+            if self.taken.insert(file.clone()) {
+                self.push_command(Command::plain(name, file))?;
+            }
         }
 
         match key("agents") {
@@ -1015,10 +1020,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// files relative to `dir`: by `skill::codex_find` for [`Scan::Deep`],
     /// and by `skill::find` for the others.
     fn find(&mut self, dir: &str, inside: Vec<&str>, scan: Scan) -> Result<(), Error> {
-        let name = match dir.rsplit_once('/') {
-            Some((_, last)) => last,
-            None if dir.is_empty() => self.directory,
-            None => dir,
+        let name = match dir {
+            "" => self.directory,
+            dir => last(dir),
         };
         let open = &mut self.open;
         let open = |path: &str| open(&join(dir, path));
@@ -1113,52 +1117,55 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         Ok(file.filter(|file| self.taken.insert(file.clone())))
     }
 
-    /// The name and the file of each command in `folders` that wasn't read
-    /// before, as Claude Code 2.1.323 finds them. A command is named by its
-    /// path from its folder, with `:` between the parts. A folder with a
-    /// `SKILL.md`, in any case, is one command itself, and nothing below it is
-    /// looked at.
-    fn command_files(&mut self, folders: &[String]) -> Vec<(String, String)> {
+    /// The name and the file of each command in `folders`, as Claude Code
+    /// 2.1.323 finds them. A command is named by its path from its folder, with
+    /// `:` between the parts. A folder with a `SKILL.md`, in any case, is one
+    /// command itself: a file beside it comes without a name, because Claude
+    /// Code passes over it, and nothing further below is looked at.
+    ///
+    /// Each file is looked at once, however many nested folders a manifest
+    /// names, and counts for the first of them.
+    fn command_files(&self, folders: &[String]) -> Vec<(Option<String>, String)> {
+        let mut listed = BTreeMap::new();
+        for (at, folder) in folders.iter().enumerate() {
+            listed.entry(folder.as_str()).or_insert(at);
+        }
         let files = self.files.iter().copied();
-        // Each file found leaves it, so that however many nested folders a
-        // manifest names, each file is listed for one of them.
-        let mut markdown: BTreeSet<&str> = files.filter(|path| path.ends_with(".md")).collect();
+        let markdown = files.filter(|path| path.ends_with(".md"));
         let mut skills = BTreeMap::new();
-        for file in markdown.iter().copied() {
+        for file in markdown.clone() {
             if stem(file).eq_ignore_ascii_case("SKILL") {
                 skills.entry(parent(file)).or_insert(file);
             }
         }
-        let mut listed = BTreeSet::new();
         let mut found = Vec::new();
-        for folder in folders {
-            if !listed.insert(folder) {
+        for file in markdown {
+            let parent = parent(file);
+            let mut first: Option<usize> = None;
+            for dir in skill::ancestors(parent).chain([parent]) {
+                if dir != parent && skills.contains_key(dir) {
+                    first = None;
+                } else if let Some(&at) = listed.get(dir) {
+                    first = Some(first.map_or(at, |first| first.min(at)));
+                }
+            }
+            let Some(at) = first else {
                 continue;
-            }
-            let prefix = prefix(folder);
-            let inside: Vec<&str> = from(&markdown, &prefix)
-                .take_while(|file| file.starts_with(&prefix))
-                .collect();
-            for file in inside {
-                let parent = parent(file);
-                let mut above = skill::ancestors(parent).filter(|dir| dir.len() >= folder.len());
-                if above.any(|dir| skills.contains_key(dir)) {
-                    continue;
-                }
-                markdown.remove(file);
-                if !self.taken.insert(file.to_string()) {
-                    continue;
-                }
-                let named = match skills.get(parent) {
-                    Some(skill) if *skill != file => continue,
-                    Some(_) => parent,
-                    None => file.strip_suffix(".md").unwrap_or(file),
-                };
+            };
+            let named = match skills.get(parent) {
+                Some(skill) if *skill != file => None,
+                Some(_) => Some(parent),
+                None => file.strip_suffix(".md"),
+            };
+            let prefix = prefix(&folders[at]);
+            let name = named.map(|named| {
                 let name = named.strip_prefix(&prefix).unwrap_or(last(named));
-                found.push((name.replace('/', ":"), file.to_string()));
-            }
+                name.replace('/', ":")
+            });
+            found.push((at, (name, file.to_string())));
         }
-        found
+        found.sort_by_key(|(at, _)| *at);
+        found.into_iter().map(|(_, command)| command).collect()
     }
 
     /// Adds `command`, with what its text sets.

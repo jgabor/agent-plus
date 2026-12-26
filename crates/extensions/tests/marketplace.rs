@@ -366,6 +366,9 @@ fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
     let plain = r#"{"x":{"source":"./c/x.md"},"y":{"source":"./c/y.md"}}"#;
     assert_eq!(own(r#"["./c"]"#, folder), plain);
     assert_eq!(own(r#"["./c/x.md"]"#, folder), plain);
+    let both = r#""commands": {"go": {"source": "./c", "content": "T"}}"#;
+    let error = merge("./p", both, &files).unwrap_err().to_string();
+    assert!(error.contains("`go`"), "{error}");
     let twice = r#""commands": {"a": {"source": "./other.md"}}"#;
     let error = merge("./p", twice, &files).unwrap_err().to_string();
     assert!(error.contains("two components are named `a`"), "{error}");

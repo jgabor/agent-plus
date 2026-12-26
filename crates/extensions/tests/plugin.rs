@@ -1191,7 +1191,7 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 // Claude Code 2.1.323 lists these names in its `system/init` message, with
 // `--plugin-dir`.
 //
-// spec(PLUGIN): `ap` finds and names the `commands` of a Claude Code manifest as Claude Code does.
+// spec(PLUGIN): `ap` names the commands of a Claude Code plugin as Claude Code does, except for one inside two folders that its manifest lists.
 // spec(PLUGIN): A file that the key names is read before each folder that it names, so `["./commands", "./commands/x/b.md"]` gives the command `b`, and not `x:b`.
 // spec(PLUGIN): In an object, a `source` can be a folder, whose commands take their names from their files and folders, and nothing else in the object.
 #[test]
@@ -1215,6 +1215,12 @@ fn a_manifest_s_commands_are_read_from_its_files_and_then_its_folders() {
         commands(&format!(r#", "commands": {{{folder}}}"#), &files),
         pairs(&[("one", "more/one.md"), ("sub:two", "more/sub/two.md")])
     );
+    let manifest = format!(r#"{{"name": "p", "commands": {{{folder}}}}}"#);
+    let source = Source::new(&[(CLAUDE_CODE, &manifest), (files[0], "")]);
+    let commands_read = source.plugin(Harness::Claude).commands;
+    assert_eq!(commands_read.len(), 1);
+    assert_eq!(commands_read[0].description, None);
+    assert!(commands_read[0].fields.is_empty());
     let named = r#""named": {"source": "./more/sub/two.md"}"#;
     assert_eq!(
         commands(&format!(r#", "commands": {{{folder}, {named}}}"#), &files),
@@ -1224,8 +1230,8 @@ fn a_manifest_s_commands_are_read_from_its_files_and_then_its_folders() {
 
 // Claude Code 2.1.323 lists these names too.
 //
-// spec(PLUGIN): A folder with a `SKILL.md` gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.
-// spec(PLUGIN): A `SKILL.md` that the key names itself is the command `SKILL`.
+// spec(PLUGIN): A folder with a `SKILL.md`, with `SKILL` in any case, gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.
+// spec(PLUGIN): A `SKILL.md` that the key names itself is the command `SKILL`, unless an object gives it another name.
 #[test]
 fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     let files = [
@@ -1233,6 +1239,7 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
         "commands/foo/SKILL.md",
         "commands/foo/deep/z.md",
         "commands/foo/other.md",
+        "commands/low/other.md",
         "commands/low/skill.md",
         "commands/plain.md",
     ];
@@ -1273,6 +1280,22 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
         commands(itself, &files),
         pairs(&[("SKILL", "commands/foo/SKILL.md")])
     );
+    let named = r#", "commands": {"custom": {"source": "./commands/foo/SKILL.md"}}"#;
+    assert_eq!(
+        commands(named, &files),
+        pairs(&[("custom", "commands/foo/SKILL.md")])
+    );
+
+    // What the folder leaves out can be a subagent.
+    let manifest = r#"{"name": "p", "agents": "./commands/foo/other.md"}"#;
+    let source = Source::new(&[
+        (CLAUDE_CODE, manifest),
+        ("commands/foo/SKILL.md", ""),
+        ("commands/foo/other.md", ""),
+    ]);
+    let read = names(&source.plugin(Harness::Claude));
+    assert_eq!(read["commands"], ["foo"]);
+    assert_eq!(read["agents"], ["other"]);
 }
 
 #[test]

@@ -2616,6 +2616,25 @@ mod tests {
         an_attach_between("\x1b[5;10r\x1b[?6h\x1bcnew", "\x1b[24;1H\nmore");
     }
 
+    /// The cursor waits past the last column of a line that was erased, which
+    /// shows no underline there, and isn't inverse.
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_no_underline_in_the_last_column_of_an_erased_line() {
+        let full = "x".repeat(80);
+        let drawn = drawn_after(&format!("\x1b[5;10r\x1b[10;1H\x1b[4;7;41m{full}\x1b[2K"));
+        let mut terminal = vt100::Parser::default();
+        terminal.process(drawn.as_bytes());
+        let screen = terminal.screen();
+        let last = screen.cell(9, 79).unwrap();
+        assert!(!last.underline() && !last.inverse(), "{drawn:?}");
+        assert_eq!(last.bgcolor(), vt100::Color::Idx(1), "{drawn:?}");
+        // What the harness draws next still has both.
+        assert!(screen.underline() && screen.inverse(), "{drawn:?}");
+        assert_eq!(screen.cursor_position(), (9, 80), "{drawn:?}");
+    }
+
     /// The model keeps 32 parameters of a sequence, and uses them.
     #[cfg(target_os = "linux")]
     #[test]

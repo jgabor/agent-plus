@@ -1651,11 +1651,13 @@ struct Keys {
     /// The start of a UTF-8 character: its first byte, and how many more it
     /// takes.
     character: Option<(u8, u8)>,
-    /// What has come of an escape sequence, up to [`Self::MAX_SEQUENCE`].
+    /// What has come of an escape sequence, but for the text of a string. A
+    /// CSI's is cut at [`Self::MAX_SEQUENCE`].
     sequence: Vec<u8>,
-    /// Where in this read the sequence starts, or `None` if it started in an
-    /// earlier one.
-    start: Option<usize>,
+    /// Where in this read the sequence starts, or 0 if it started before.
+    start: usize,
+    /// Whether it started since the last question opened.
+    since_asked: bool,
     /// Whether the sequence started with an 8-bit control.
     eight_bit: bool,
     /// What this read holds.
@@ -1682,7 +1684,8 @@ enum Reading {
         string: bool,
     },
     Csi,
-    /// After what starts an OSC, a DCS, or an APC.
+    /// After what starts an OSC, a DCS, or an APC, until [`reply_starts`]
+    /// tells whether it is a reply.
     Introducer,
     /// In one of those.
     String {
@@ -1700,7 +1703,7 @@ impl Keys {
     /// Reads the next bytes from your terminal.
     fn read(&mut self, bytes: &[u8]) -> Typed {
         self.typed = Typed::default();
-        self.start = None;
+        self.start = 0;
         for (at, &byte) in bytes.iter().enumerate() {
             if byte == LEAVE {
                 self.typed.leave.get_or_insert(at);
@@ -1738,6 +1741,10 @@ impl Keys {
                 }
                 let more = match byte {
                     0xc2..=0xdf => 1,
+                    // A mouse report has none this long, so it isn't UTF-8.
+                    0xe0..=0xf4 if matches!(self.reading, Reading::Mouse(_)) => {
+                        return self.byte(byte, at);
+                    }
                     0xe0..=0xef => 2,
                     0xf0..=0xf4 => 3,
                     0x80..=0x9f if self.takes_controls() => return self.control(byte, at),
@@ -1777,7 +1784,8 @@ impl Keys {
             };
             self.sequence.clear();
             self.sequence.push(ESC);
-            self.start = Some(at);
+            self.start = at;
+            self.since_asked = true;
             self.eight_bit = false;
             return;
         }
@@ -1794,19 +1802,17 @@ impl Keys {
             }
             Reading::Csi => self.csi(byte),
             Reading::Introducer => {
-                // How each reply starts. An OSC has a number, a DCS has
-                // parameters or a mark, and an APC is kitty's, about graphics.
-                let osc = self.sequence.ends_with(b"]");
-                let reply = match self.sequence.last() {
-                    Some(b']') => byte.is_ascii_digit(),
-                    Some(b'P') => matches!(byte, 0x20..=0x3f),
-                    _ => byte == b'G',
-                };
-                if !reply {
-                    return self.key_after(byte);
+                self.sequence.push(byte);
+                match reply_starts(&self.sequence[1..]) {
+                    Some(true) => {
+                        self.reading = Reading::String {
+                            osc: self.sequence[1] == b']',
+                            eight_bit: self.eight_bit,
+                        };
+                    }
+                    Some(false) => self.key_after(byte),
+                    None => {}
                 }
-                let eight_bit = self.eight_bit;
-                self.reading = Reading::String { osc, eight_bit };
             }
             Reading::String { osc, .. } => {
                 if osc && byte == BEL {
@@ -1846,7 +1852,7 @@ impl Keys {
                 self.key(ESC);
                 self.sequence.push(byte);
                 if is_leave(&self.sequence) {
-                    self.typed.leave.get_or_insert(self.start.unwrap_or(0));
+                    self.typed.leave.get_or_insert(self.start);
                 }
             }
             _ => self.key_after(byte),
@@ -1858,19 +1864,43 @@ impl Keys {
     }
 
     /// Ends a sequence that no reply goes on from as `byte` does, so it was a
-    /// key, and `byte` is another, unless one read has both, as Alt sends.
+    /// key, and `byte` is another.
     fn key_after(&mut self, byte: u8) {
         self.end_key();
         self.reading = Reading::Ground;
         self.key(byte);
     }
 
-    /// Counts what [`Self::may_be_key`] as one, if this read has it.
+    /// Counts what [`Self::may_be_key`] as one, unless you typed it before
+    /// the question.
     fn end_key(&mut self) {
-        if self.may_be_key() && self.start.is_some() {
+        if self.may_be_key() && self.since_asked {
             self.key(ESC);
         }
     }
+}
+
+/// Whether `string`, from the character that says what it is, starts as a
+/// reply does, or `None` until that is known. You can type the same characters
+/// after Esc, so it takes more than one of them. A reply is an OSC with a
+/// number and a `;`, a DCS that names what it reports after its parameters, or
+/// an APC of the kitty graphics protocol, about an image's ID or number.
+fn reply_starts(string: &[u8]) -> Option<bool> {
+    let (&kind, text) = string.split_first()?;
+    let ends: &[&[u8]] = match kind {
+        b']' => &[b";"],
+        b'P' => &[b">|", b"!|", b"!~", b"!u", b"+r", b"$r", b"$s", b"$u"],
+        _ => &[b"Gi=", b"GI=", b"G,"],
+    };
+    let parameters = (text.iter())
+        .take_while(|byte| byte.is_ascii_digit() || (kind == b'P' && **byte == b';'))
+        .count();
+    let end = &text[parameters..];
+    if ends.contains(&end) {
+        return Some(true);
+    }
+    let goes_on = ends.iter().any(|whole| whole.starts_with(end));
+    (!goes_on).then_some(false)
 }
 
 /// Whether a whole `sequence` is `Ctrl-]`, pressed or repeated, whatever
@@ -2347,6 +2377,7 @@ impl<O: Write, E: Write> Asked<O, E> {
     /// row of a terminal of `size`.
     fn show_question(&mut self, question: &str, size: Size) {
         self.row = size.rows;
+        self.keys.since_asked = false;
         let line = bottom_line(size.rows, question, size.columns);
         self.write(false, line.as_bytes());
     }
@@ -5624,6 +5655,7 @@ mod tests {
         b"\x1b[M \x9by",
         b"\x1b[M \xc2\x9by",
         b"\x1b[M \x7fy",
+        b"\x1b[M \xe0\x80",
     ];
 
     // spec(Run): What your terminal sends on its own, such as the reply to a guest's query or a report of the focus or the mouse, doesn't answer the question, and is dropped while it is open.
@@ -5683,7 +5715,7 @@ mod tests {
         };
         // What starts a sequence is also a key: Esc, or Alt with a
         // character.
-        let before: [&[&[u8]]; 12] = [
+        let before: [&[&[u8]]; 17] = [
             &[],
             &[b"\x1b"],
             &[b"\x1bO"],
@@ -5694,6 +5726,12 @@ mod tests {
             &[b"\x1by"],
             &[b"\x1b[A"],
             &[b"\x1b", b"P"],
+            // In a harness with vim's keys.
+            &[b"\x1b", b"P", b"$", b"a"],
+            &[b"\x1b", b"P", b"1", b"."],
+            &[b"\x1b", b"P", b" "],
+            &[b"\x1b", b"]", b"0"],
+            &[b"\x1b", b"_", b"G"],
             &[b"\x1b[200~pasted\x1b[201~"],
             &["w ś 웛".as_bytes()],
         ];
@@ -5730,6 +5768,16 @@ mod tests {
                     "{before:?} {no:?}"
                 );
             }
+            // Alt with `y`, which the connection split.
+            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let run = Arc::default();
+            for read in before {
+                assert!(!asking.answer(read));
+            }
+            asking.ask_called(called_question(&run), SIZE);
+            assert!(asking.answer(b"\x1b"));
+            assert!(asking.answer(b"y"));
+            assert_eq!(run.answered().as_deref(), Some("reject_once"), "{before:?}");
         }
     }
 

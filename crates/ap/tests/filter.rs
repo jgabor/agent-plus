@@ -686,6 +686,24 @@ fn enq_is_removed_wherever_it_is() {
     assert_filters(b"\xe2\x98\x05", "\u{fffd}".as_bytes());
 }
 
+// spec(Run): `ESC SP G` and DECSCL are removed, because the 8-bit controls that they make your terminal send could hide a reply from `ap`, which could then answer that question.
+#[test]
+fn what_makes_a_terminal_send_8_bit_controls_is_removed() {
+    for sequence in [
+        "\x1b G",
+        "\x1b \0G",
+        "\x1b[62\"p",
+        "\x1b[62;0\"p",
+        "\x1b[62;1\"\0p",
+    ] {
+        assert_filters(format!("a{sequence}b").as_bytes(), b"ab");
+    }
+    // 7-bit controls, and other sequences that look like these.
+    for sequence in ["\x1b F", "\x1b[!p", "\x1b[?1$p", "\x1b[1\"q", "\x1b(G"] {
+        assert_passes(format!("a{sequence}b").as_bytes());
+    }
+}
+
 #[test]
 fn a_query_for_the_locale_ends_the_string_only_at_st() {
     let removed = b"\x1b]52;c;aGk=\x07";

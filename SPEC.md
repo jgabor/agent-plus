@@ -729,7 +729,9 @@ directory) and writes an image into the local store.
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
   xterm could make the question about a URL unreadable. ENQ (0x05) is removed,
   because PuTTY replies to it with text that looks typed, which could answer
-  that question.
+  that question. `ESC SP G` and DECSCL are removed, because the 8-bit controls
+  that they make your terminal send could hide a reply from `ap`, which could
+  then answer that question.
   Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with
   text that the guest chose, such as a command for your shell.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`

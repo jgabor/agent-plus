@@ -15,7 +15,8 @@
 //! take a locale from it. It removes every OSC 50 but such a query too, because
 //! xterm takes a font from it, which could hide a question of `ap`'s. It removes
 //! ENQ, which PuTTY replies to with text that no sequence frames, so that it
-//! looks typed.
+//! looks typed, and `ESC SP G` and DECSCL, which can make a terminal reply with
+//! 8-bit controls, which look like the coordinates in a mouse report.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -49,7 +50,8 @@ const MAX_HELD: usize = 256;
 enum State {
     Ground,
     Escape,
-    /// After `ESC %`, until the byte that says which coding system it selects.
+    /// After `ESC %` or `ESC SP`, until the byte that says which coding system
+    /// it selects, or which controls your terminal sends.
     Coding,
     Csi,
     Osc,
@@ -238,7 +240,7 @@ impl Filter {
         }
         self.held.push(byte);
         match byte {
-            b'%' => self.state = State::Coding,
+            b'%' | b' ' => self.state = State::Coding,
             b'[' => self.state = State::Csi,
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
@@ -246,13 +248,18 @@ impl Filter {
         }
     }
 
-    /// Passes only `ESC % G`, which selects UTF-8.
+    /// Passes only `ESC % G`, which selects UTF-8, and any `ESC SP` sequence
+    /// but `ESC SP G`, which selects 8-bit controls.
     fn coding(&mut self, byte: u8, out: &mut Vec<u8>) {
         if is_ignored_inside(byte) || is_intermediate(byte) {
             if !self.hold(byte) {
                 self.discard();
             }
-        } else if byte == b'G' && intermediates(&self.held) == b"%" {
+        } else if match &intermediates(&self.held)[..] {
+            b"%" => byte == b'G',
+            b" " => byte != b'G',
+            _ => false,
+        } {
             self.held.push(byte);
             self.pass(out);
         } else {
@@ -265,7 +272,7 @@ impl Filter {
         match byte {
             0x40..=0x7e => {
                 self.held.push(byte);
-                if self.overflowed || is_title_report(&self.held) {
+                if self.overflowed || is_title_report(&self.held) || is_level(&self.held) {
                     self.close_string(out);
                     self.discard();
                 } else {
@@ -522,6 +529,11 @@ fn is_title_report(held: &[u8]) -> bool {
         .collect();
     let first = params.split(|byte| matches!(byte, b';' | b':')).next();
     matches!(first.map(trim_zeros), Some(b"20" | b"21"))
+}
+
+/// DECSCL, which also says whether your terminal sends 8-bit controls.
+fn is_level(held: &[u8]) -> bool {
+    held.ends_with(b"p") && intermediates(held) == b"\""
 }
 
 fn is_intermediate(byte: u8) -> bool {

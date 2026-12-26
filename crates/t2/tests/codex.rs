@@ -1571,22 +1571,14 @@ fn build_late(scratch: &Scratch, upstream: &Path, proxy: SocketAddr) {
     build_with_key(scratch, upstream, proxy, lines);
 }
 
-/// What the fake upstream in `upstream` kept of each request to the model that
-/// holds no tool's output yet, which is a turn's first. Fails if there is none.
-fn first_requests(upstream: &Path) -> String {
-    let first: String = (requests(upstream).into_iter())
-        .filter(|text| text.contains("/responses") && !text.contains("_call_output\""))
-        .collect();
-    assert!(!first.is_empty(), "no request to the model");
-    first
-}
-
 /// Checks that the first request to the model, which had its answer `waited`
 /// after a time before Codex started, names the late server of
 /// [`build_late`], and not the one that held it for the whole limit. Codex
 /// names a server there, and not each of its tools.
 fn saw_late_server(upstream: &Path, waited: Duration) {
-    let first = first_requests(upstream);
+    let first: String = (requests(upstream).into_iter())
+        .filter(|text| text.contains("/responses") && !text.contains("_call_output\""))
+        .collect();
     assert!(first.contains("mcp__notes"), "{first}");
     assert!(!first.contains("mcp__stuck"), "{first}");
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
@@ -1631,16 +1623,18 @@ fn a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start() {
     prompt_end_turn(&mut client, &session, "Run the tool.");
     saw_late_server(&upstream, opened.elapsed());
 
-    // A project's own value, which is less than the server needs, wins.
-    let hurried = scratch.root.join("hurried");
-    fs::create_dir_all(hurried.join(".codex")).unwrap();
-    let own = "mcp_optional_startup_grace_ms = 1000\n";
-    fs::write(hurried.join(".codex/config.toml"), own).unwrap();
-    forget_requests(&upstream);
-    let session = client.new_session("codex", &hurried);
+    // A project's own value wins. It is a longer one, because a busy machine
+    // can't make a wait shorter than its limit.
+    let patient = scratch.root.join("patient");
+    fs::create_dir_all(patient.join(".codex")).unwrap();
+    let limit = 2 * guest::session::SERVERS_WITHIN;
+    let own = format!("mcp_optional_startup_grace_ms = {}\n", limit.as_millis());
+    fs::write(patient.join(".codex/config.toml"), own).unwrap();
+    let opened = Instant::now();
+    let session = client.new_session("codex", &patient);
     prompt_end_turn(&mut client, &session, "Run the tool.");
-    let first = first_requests(&upstream);
-    assert!(!first.contains("mcp__notes"), "{first}");
+    let waited = opened.elapsed();
+    assert!(waited >= limit, "{waited:?}");
     client.hang_up();
 }
 

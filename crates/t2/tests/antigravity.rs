@@ -18,7 +18,7 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, LATER, MCP_SERVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds,
+    Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds,
     forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text,
     prompt_end_turn, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
@@ -1970,7 +1970,7 @@ fn held_manifest(hold: u32, stuck: bool) -> String {
     };
     let mut servers = vec![server("notes", hold)];
     if stuck {
-        servers.push(server("stuck", 100_000));
+        servers.push(server("stuck", NEVER));
     }
     format!(
         r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{{}}}}}"#,

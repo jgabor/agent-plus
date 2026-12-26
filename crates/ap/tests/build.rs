@@ -15039,6 +15039,8 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     // `ANTHROPIC_API_KEY` with `AUTH key`, `CLAUDE_CONFIG_DIR` with `AUTH login`,
     // `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER` get no warning; without
     // `AUTH key` / `AUTH login`, `ANTHROPIC_API_KEY` / `CLAUDE_CONFIG_DIR` warn.
+    // `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` warns too, because a server from `MCP`
+    // has the adapter leave it out.
     let claude_key = scratch.project(
         "claude-key",
         "AGENT claude\nOS minimal\nAUTH key\nMCP ./servers\n",
@@ -15062,16 +15064,19 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
         ".mcp.json",
         r#"{"mcpServers": {"srv": {
           "command": "server",
-          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CONFIG_DIR}"]
+          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CONFIG_DIR}", "${CLAUDE_CODE_MCP_STARTUP_WAIT_MS}"]
         }}}"#,
     );
     let output = scratch.ap(&claude_no_key, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let warnings = stderr(&output);
-    assert!(
-        warnings.contains("ANTHROPIC_API_KEY") && warnings.contains("CLAUDE_CONFIG_DIR"),
-        "{warnings}"
-    );
+    for name in [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_MCP_STARTUP_WAIT_MS",
+    ] {
+        assert!(warnings.contains(name), "no {name} in {warnings}");
+    }
 }
 
 // spec(MCP): A server that the harness doesn't register, such as an `sse` server on Codex, gets no such warning.

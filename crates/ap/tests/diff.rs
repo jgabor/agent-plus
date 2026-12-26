@@ -710,6 +710,35 @@ fn the_first_line_says_how_many_commits_the_branch_would_carry() {
     assert!(shown.ends_with("+++ b/c\n@@ -0,0 +1 @@\n+c\n"), "{shown}");
 }
 
+/// From #1878: your home is a symlink, so the path of the store goes through
+/// one.
+// spec(SHARE): For a share whose root holds a `.git` directory, the first line says how many commits the branch would carry.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_line_counts_commits_when_the_store_is_reached_through_a_symlink() {
+    let mut scratch = Scratch::new("store-symlink");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    repo::commit(&guest, "a", "a\n", "one");
+    repo::land(&guest, share, &pending);
+    let home = scratch.root.join("link");
+    symlink(&scratch.home, &home).unwrap();
+    scratch.home = home;
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!("branch ap/notes/{run} would carry 1 commit\n")
+    );
+}
+
 /// A file the agent wrote in place of a directory its `HEAD` holds with a
 /// git-ignored file in it, which `ap apply` skips, gets a line instead of
 /// a diff. The file it deleted beside the ignored one is shown deleted, as

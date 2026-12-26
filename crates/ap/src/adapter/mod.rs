@@ -2322,6 +2322,17 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_tier_keeps_the_variables_the_guest_names_the_display_with() {
+        let mut env = Vec::new();
+        guest::agent::name_display(&mut env);
+        let names: Vec<&str> = (env.iter())
+            .map(|(name, _)| std::str::from_utf8(name).unwrap())
+            .collect();
+        assert_eq!(names, DESKTOP_ENV);
+        assert_eq!(reserved(Harness::Claude, None).desktop, names);
+    }
+
+    #[test]
     fn guest_env_matches_spec_tiers_and_references_parses_defaults() {
         let base = [
             "HOME",

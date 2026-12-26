@@ -822,15 +822,10 @@ fn each_adapter_keeps_its_variables() {
 }
 
 #[test]
-fn each_adapter_keeps_the_variables_the_guest_sets() {
+fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     let mut env = Vec::new();
     guest::agent::name_bundle(&mut env);
     assert!(!env.is_empty());
-    let mut display = Vec::new();
-    guest::agent::name_display(&mut display);
-    let display: Vec<&str> = (display.iter())
-        .map(|(name, _)| std::str::from_utf8(name).unwrap())
-        .collect();
     for harness in [
         agentfile::Harness::Claude,
         agentfile::Harness::Codex,
@@ -842,7 +837,6 @@ fn each_adapter_keeps_the_variables_the_guest_sets() {
             let name = std::str::from_utf8(name).unwrap();
             assert!(reserved.set.contains(&name), "{harness:?}: {name}");
         }
-        assert_eq!(reserved.desktop, display, "{harness:?}");
     }
 }
 

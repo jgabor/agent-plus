@@ -1,6 +1,8 @@
 //! `ap`'s window module opens a window on our compositor, which runs
 //! headless in this process. Smithay's protocol checks judge the client,
-//! because the module's author didn't write them.
+//! because the module's author didn't write them. Our compositor always has
+//! its pointer and its keyboard, so a [`Session`] of this file's own stands
+//! in for one that loses them and gets them back.
 //!
 //! The module finds the socket through the environment, as it will in
 //! `ap run`, so each test starts this program again with the environment it
@@ -16,16 +18,36 @@ use compositor::input::{
     ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
 };
 use guest::protocol::Window as Listed;
+use smithay::backend::input::{ButtonState, KeyState};
+use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::pointer::{ButtonEvent, MotionEvent};
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::reexports::rustix::event::{PollFd, PollFlags, Timespec, poll};
+use smithay::reexports::wayland_server::backend::{ClientData, InvalidId};
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, Display};
+use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
+};
+use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::{delegate_compositor, delegate_seat, delegate_shm, delegate_xdg_shell};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
-use std::{env, fs, io};
+use std::{env, fs, io, thread};
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::input::{Event as InputEvent, Kind};
 
@@ -274,6 +296,314 @@ fn a_second_window_never_takes_the_descriptor_that_wayland_socket_numbered() {
     compositor.stop();
 }
 
+#[test]
+fn a_pointer_and_a_keyboard_work_again_each_time_the_session_gets_them_back() {
+    if let Some(role) = role() {
+        return play(&role);
+    }
+    let (mut session, mut window) = Session::open(
+        "a_pointer_and_a_keyboard_work_again_each_time_the_session_gets_them_back",
+        &[Kind::Pointer, Kind::Keyboard],
+    );
+    assert_eq!(window.next(), "keymap English (US)");
+    assert_eq!(window.next(), "open display");
+    assert_eq!(window.next(), "open");
+    assert_eq!(session.asked_for(), Ok([1, 1]));
+    session.hold_both(&mut window);
+    for _ in 0..2 {
+        // The window gives up each as it goes. The desktop hears what was
+        // held on that one let go of, and not what is held on the other.
+        session.unplug(Kind::Pointer);
+        assert_eq!(session.asked_for(), Ok([0, 1]));
+        assert_eq!(window.next(), "Pointer 1 272 0");
+        session.unplug(Kind::Keyboard);
+        assert_eq!(session.asked_for(), Ok([0, 0]));
+        assert_eq!(window.next(), "Keyboard 1 30 0");
+        // It asks for a new one each time.
+        session.plug(Kind::Pointer);
+        assert_eq!(session.asked_for(), Ok([1, 0]));
+        session.plug(Kind::Keyboard);
+        assert_eq!(session.asked_for(), Ok([1, 1]));
+        session.hold_both(&mut window);
+    }
+    session.close(window);
+}
+
+#[test]
+fn a_pointer_and_a_keyboard_work_once_a_session_with_neither_gets_them() {
+    if let Some(role) = role() {
+        return play(&role);
+    }
+    let (mut session, mut window) = Session::open(
+        "a_pointer_and_a_keyboard_work_once_a_session_with_neither_gets_them",
+        &[],
+    );
+    assert_eq!(window.next(), "open display");
+    assert_eq!(window.next(), "open");
+    assert_eq!(session.asked_for(), Ok([0, 0]));
+    session.plug(Kind::Pointer);
+    assert_eq!(session.asked_for(), Ok([1, 0]));
+    session.plug(Kind::Keyboard);
+    assert_eq!(session.asked_for(), Ok([1, 1]));
+    // The first keymap reaches the desktop at once.
+    assert_eq!(window.next(), "keymap English (US)");
+    session.hold_both(&mut window);
+    session.close(window);
+}
+
+/// A session with one window, whose seat loses its pointer and its keyboard
+/// and gets them back. As the protocol asks, Smithay's seat sends nothing to
+/// a pointer or a keyboard from before it lost its own. This thread serves
+/// the window, only while it waits for something.
+struct Session {
+    display: Display<Served>,
+    client: Client,
+    served: Served,
+}
+
+/// What the session keeps for the window.
+struct Served {
+    compositor: CompositorState,
+    shm: ShmState,
+    xdg_shell: XdgShellState,
+    seat_state: SeatState<Self>,
+    seat: Seat<Self>,
+    shell: Option<ShellClient>,
+    toplevel: Option<ToplevelSurface>,
+    /// Whether the window has drawn.
+    drawn: bool,
+    /// Whether the window has yet to answer a ping.
+    pinged: bool,
+}
+
+impl Session {
+    /// Starts this program again to open a window in the test `name`, on a
+    /// session whose seat has `devices`, and returns once the window is open.
+    fn open(name: &str, devices: &[Kind]) -> (Self, Started) {
+        let display: Display<Served> = Display::new().unwrap();
+        let mut handle = display.handle();
+        let mut seat_state = SeatState::new();
+        let served = Served {
+            compositor: CompositorState::new::<Served>(&handle),
+            shm: ShmState::new::<Served>(&handle, []),
+            xdg_shell: XdgShellState::new::<Served>(&handle),
+            seat: seat_state.new_wl_seat(&handle, "seat0"),
+            seat_state,
+            shell: None,
+            toplevel: None,
+            drawn: false,
+            pinged: false,
+        };
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let client = (handle.insert_client(ours, Arc::new(ClientState::default()))).unwrap();
+        let mut session = Self {
+            display,
+            client,
+            served,
+        };
+        for device in devices {
+            session.add(*device);
+        }
+        let window = Started::new(name, "wait", |command| {
+            command
+                .env("WAYLAND_SOCKET", "0")
+                .stdin(OwnedFd::from(theirs));
+        });
+        session.serve_until(|session| session.served.drawn);
+        // The window answers only once it is open.
+        session.caught_up();
+        (session, window)
+    }
+
+    /// Serves the window until `done`.
+    fn serve_until(&mut self, done: impl Fn(&Self) -> bool) {
+        let hang = Timespec {
+            tv_sec: HANG.as_secs() as i64,
+            tv_nsec: 0,
+        };
+        loop {
+            self.display.flush_clients().unwrap();
+            if done(self) {
+                return;
+            }
+            assert!(self.asked_for().is_ok(), "the window hung up");
+            let backend = self.display.backend();
+            let mut polled = [PollFd::from_borrowed_fd(backend.poll_fd(), PollFlags::IN)];
+            assert_ne!(poll(&mut polled, Some(&hang)), Ok(0), "the window hangs");
+            self.display.dispatch_clients(&mut self.served).unwrap();
+        }
+    }
+
+    /// Returns once the window has handled what it was sent, and the session
+    /// what it asked for then.
+    fn caught_up(&mut self) {
+        let shell = self.served.shell.as_ref().unwrap();
+        shell.send_ping(SERIAL_COUNTER.next_serial()).unwrap();
+        self.served.pinged = true;
+        self.serve_until(|session| !session.served.pinged);
+    }
+
+    fn add(&mut self, device: Kind) {
+        let seat = &mut self.served.seat;
+        match device {
+            Kind::Pointer => drop(seat.add_pointer()),
+            Kind::Keyboard => drop(seat.add_keyboard(XkbConfig::default(), 600, 25).unwrap()),
+        }
+    }
+
+    /// Gives the seat a `device` that it doesn't have.
+    fn plug(&mut self, device: Kind) {
+        self.add(device);
+        self.caught_up();
+    }
+
+    /// Takes the seat's `device` away.
+    fn unplug(&mut self, device: Kind) {
+        match device {
+            Kind::Pointer => self.served.seat.remove_pointer(),
+            Kind::Keyboard => self.served.seat.remove_keyboard(),
+        }
+        self.caught_up();
+    }
+
+    /// How many pointers, and how many keyboards, the window has asked for
+    /// and not given up. An error once the window has hung up.
+    fn asked_for(&self) -> Result<[usize; 2], InvalidId> {
+        let mut asked = [0; 2];
+        let backend = self.display.handle().backend_handle();
+        backend.with_all_objects_for(self.client.id(), |object| match object.interface().name {
+            "wl_pointer" => asked[0] += 1,
+            "wl_keyboard" => asked[1] += 1,
+            _ => {}
+        })?;
+        Ok(asked)
+    }
+
+    /// Gives the window the keyboard, moves the pointer over it, and presses
+    /// a button and a key, and asserts that the desktop hears each.
+    fn hold_both(&mut self, window: &mut Started) {
+        let served = &mut self.served;
+        let serial = || SERIAL_COUNTER.next_serial();
+        let surface = served.toplevel.as_ref().unwrap().wl_surface().clone();
+        let keyboard = served.seat.get_keyboard().unwrap();
+        let pointer = served.seat.get_pointer().unwrap();
+        keyboard.set_focus(served, Some(surface.clone()), serial());
+        for location in [(640.0, 400.0), (100.0, 50.0)] {
+            let motion = MotionEvent {
+                location: location.into(),
+                serial: serial(),
+                time: 0,
+            };
+            pointer.motion(served, Some((surface.clone(), (0.0, 0.0).into())), &motion);
+        }
+        let press = ButtonEvent {
+            serial: serial(),
+            time: 0,
+            button: BTN_LEFT.into(),
+            state: ButtonState::Pressed,
+        };
+        pointer.button(served, &press);
+        // XKB counts keys from 8.
+        let key = (u32::from(KEY_A) + 8).into();
+        keyboard.input::<(), _>(served, key, KeyState::Pressed, serial(), 0, |_, _, _| {
+            FilterResult::Forward
+        });
+        self.caught_up();
+        window.uses_layout("English (US)");
+        assert_eq!(window.next(), "Pointer 3 0 640, 3 1 400");
+        assert_eq!(window.next(), "Pointer 3 0 100, 3 1 50");
+        window.uses_layout("English (US)");
+        assert_eq!(window.next(), "Pointer 1 272 1");
+        assert_eq!(window.next(), "Keyboard 1 30 1");
+    }
+
+    /// Closes the window, as you would, with a button and a key held.
+    fn close(mut self, mut window: Started) {
+        self.served.toplevel.as_ref().unwrap().send_close();
+        self.serve_until(|session| session.asked_for().is_err());
+        assert_eq!(window.next(), "Pointer 1 272 0");
+        assert_eq!(window.next(), "Keyboard 1 30 0");
+        assert_eq!(window.next(), "closed");
+        window.finish();
+    }
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {}
+
+impl CompositorHandler for Served {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor
+    }
+
+    /// The window draws once it has the configure that its first commit
+    /// asks for.
+    fn commit(&mut self, _: &WlSurface) {
+        let toplevel = self.toplevel.as_ref().unwrap();
+        self.drawn = toplevel.is_initial_configure_sent();
+        if !self.drawn {
+            toplevel.send_configure();
+        }
+    }
+}
+
+impl BufferHandler for Served {
+    fn buffer_destroyed(&mut self, _: &WlBuffer) {}
+}
+
+impl ShmHandler for Served {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+
+impl XdgShellHandler for Served {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell
+    }
+
+    fn new_client(&mut self, shell: ShellClient) {
+        self.shell = Some(shell);
+    }
+
+    fn client_pong(&mut self, _: ShellClient) {
+        self.pinged = false;
+    }
+
+    fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
+        self.toplevel = Some(toplevel);
+    }
+
+    fn new_popup(&mut self, _: PopupSurface, _: PositionerState) {}
+
+    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+
+    fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+}
+
+impl SeatHandler for Served {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+}
+
+delegate_compositor!(Served);
+delegate_seat!(Served);
+delegate_shm!(Served);
+delegate_xdg_shell!(Served);
+
 /// An X server, as far as a client can tell before it speaks, which
 /// `display` names.
 struct X11 {
@@ -360,6 +690,10 @@ fn play(role: &str) {
     }
     let window = Window::open(TITLE, &screen, Said).unwrap();
     say("open");
+    if role == "wait" {
+        window.wait().unwrap();
+        return say("closed");
+    }
     wait();
     sharing.file.write_all_at(&placed(), 0).unwrap();
     let mut damage = &sharing.damage;
@@ -412,7 +746,8 @@ fn descriptors() -> BTreeMap<PathBuf, Option<PathBuf>> {
 /// This program, started again to play a role in the test `name`.
 struct Started {
     child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
+    /// What it says, as a thread reads it.
+    said: Receiver<String>,
 }
 
 impl Started {
@@ -427,17 +762,27 @@ impl Started {
         environment(&mut command);
         let mut child = command.spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { child, lines }
+        let (says, said) = mpsc::channel();
+        thread::spawn(move || {
+            // Skips what the test harness writes.
+            for line in lines {
+                if let Some(line) = line.unwrap().strip_prefix(SAYS) {
+                    let _ = says.send(line.to_owned());
+                }
+            }
+        });
+        Self { child, said }
     }
 
-    /// The next thing it says, skipping what the test harness writes.
+    /// The next thing it says.
     fn next(&mut self) -> String {
-        for line in &mut self.lines {
-            if let Some(said) = line.unwrap().strip_prefix(SAYS) {
-                return said.to_string();
+        match self.said.recv_timeout(HANG) {
+            Ok(said) => said,
+            Err(RecvTimeoutError::Timeout) => panic!("it says nothing more"),
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("it ended with {}", self.child.wait().unwrap())
             }
         }
-        panic!("it ended with {}", self.child.wait().unwrap());
     }
 
     /// Reads that the window has the desktop use the keymap `named`, in its

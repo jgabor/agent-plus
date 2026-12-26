@@ -103,7 +103,7 @@ const RENAME_NOREPLACE: c_uint = 1;
 const CLONE_NEWNET: c_long = 0x4000_0000;
 
 pub use numbers::O_NOFOLLOW;
-use numbers::{INOTIFY_ADD_WATCH, INOTIFY_INIT1, RENAMEAT2, UNSHARE};
+use numbers::{INOTIFY_ADD_WATCH, INOTIFY_INIT1, RENAMEAT2, SETFSGID, SETFSUID, UNSHARE};
 
 /// The open flag and the system call numbers that differ between x86_64 and
 /// arm64, on x86_64.
@@ -116,6 +116,8 @@ mod numbers {
     pub const INOTIFY_ADD_WATCH: c_long = 254;
     pub const INOTIFY_INIT1: c_long = 294;
     pub const RENAMEAT2: c_long = 316;
+    pub const SETFSGID: c_long = 123;
+    pub const SETFSUID: c_long = 122;
     pub const UNSHARE: c_long = 272;
 }
 
@@ -129,6 +131,8 @@ mod numbers {
     pub const INOTIFY_ADD_WATCH: c_long = 27;
     pub const INOTIFY_INIT1: c_long = 26;
     pub const RENAMEAT2: c_long = 276;
+    pub const SETFSGID: c_long = 123;
+    pub const SETFSUID: c_long = 122;
     pub const UNSHARE: c_long = 97;
 }
 
@@ -978,9 +982,8 @@ pub fn leave_network() -> io::Result<()> {
 /// of which the init has none, and its user, so no process of `id`'s can
 /// signal it. A thread that isn't root stays as it is.
 pub fn open_files_as(id: u32) -> io::Result<()> {
-    // Their numbers on x86_64. macOS has neither to link, as `unshare` above.
-    const SETFSUID: c_long = 122;
-    const SETFSGID: c_long = 123;
+    // macOS has neither call to link, as `unshare` above.
+    //
     // Each returns the ID from before, and never an error, so a second call,
     // with an ID that no user has, tells whether the first one worked.
     let set = |call: c_long, id: u32| {
@@ -989,7 +992,7 @@ pub fn open_files_as(id: u32) -> io::Result<()> {
     };
     match set(SETFSUID, u32::MAX) {
         0 => {}
-        // The number is another call's, as on arm64.
+        // The kernel refused the call, so this thread may still be root.
         ..0 => return Err(io::Error::last_os_error()),
         _ => return Ok(()),
     }
@@ -1262,6 +1265,8 @@ mod oracle {
         assert!(INOTIFY_ADD_WATCH == libc::SYS_inotify_add_watch);
         assert!(INOTIFY_INIT1 == libc::SYS_inotify_init1);
         assert!(RENAMEAT2 == libc::SYS_renameat2);
+        assert!(SETFSGID == libc::SYS_setfsgid);
+        assert!(SETFSUID == libc::SYS_setfsuid);
         assert!(UNSHARE == libc::SYS_unshare);
         assert!(HOST_CID == libc::VMADDR_CID_HOST);
         assert!(crate::MS_NOSUID == MS_NOSUID && crate::MS_NODEV == MS_NODEV);

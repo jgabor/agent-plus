@@ -408,6 +408,30 @@ echo answered
     assert_eq!(stdout, "answered\n", "{tried:?}");
 }
 
+// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+#[test]
+fn a_called_run_whose_agent_isn_t_signed_in_ends_with_the_harness_s_error() {
+    let scratch = scratch("signed-out");
+    scratch.build("boss", &agentfile("POLICY +helper\n"));
+    scratch.build("helper", &agentfile("AUTH login\n"));
+    let mut client = editor_of_boss(&scratch);
+    let boss = first_run(&scratch, &mut client);
+
+    let unsigned = r#"{"agent":"helper","prompt":"signed-in"}"#;
+    let why = refused(&scratch, &boss, "start_agent", unsigned);
+    // The harness's own error, as the fake says it the way Claude Code does.
+    let run = (why.strip_prefix("the turn of run "))
+        .and_then(|rest| rest.strip_suffix(" failed: Not logged in · Please run /login"))
+        .unwrap_or_else(|| panic!("{why}"));
+    // The run has ended by the time its caller has the error.
+    assert_eq!(runs_of(&scratch, "helper"), Vec::<String>::new());
+    assert_eq!(ended(&scratch, run)[0], "exited");
+    assert_eq!(runs_of(&scratch, "boss"), [boss]);
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
 /// Why `message_agent` from the run `from` to the run `run` is an error,
 /// once `run` is one that `from` started. `ap ps` lists a run from just
 /// before its start returns.

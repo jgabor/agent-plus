@@ -6,8 +6,8 @@ mod fake;
 
 use acp::{AgentInfo, OptionKind, Outcome, PermissionOption};
 use agentfile::{Policy, Sign};
-use control::Start;
-use control::calls::{self, First, Question};
+use control::calls::{self, Caller, Effect, First, Question, To};
+use control::{Host, Start};
 use fake::{Client, Fake, FakeRun, PATIENCE, result, said, update};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
@@ -38,6 +38,16 @@ fn store(agents: &[(&str, &[&str])]) -> Arc<Fake> {
     Arc::new(fake)
 }
 
+/// The first run of a chain, a run of `boss` whose `POLICY` allows the
+/// agents in `allowed`.
+fn first(allowed: &[&str]) -> First {
+    First {
+        name: "first".into(),
+        agent: "boss".into(),
+        policy: policy(allowed),
+    }
+}
+
 /// A chain served on a thread of its own, the answers to its first run's
 /// calls, and the questions of the runs it called, which the test answers
 /// for whoever started the first run.
@@ -50,14 +60,10 @@ struct Chain {
 }
 
 impl Chain {
-    /// The chain of `first`, a run of `boss` whose `POLICY` allows the
-    /// agents in `allowed`.
+    /// The chain of [`first`], whose `POLICY` allows the agents in
+    /// `allowed`.
     fn serve(fake: &Arc<Fake>, allowed: &[&str]) -> Chain {
-        let first = First {
-            name: "first".into(),
-            agent: "boss".into(),
-            policy: policy(allowed),
-        };
+        let first = first(allowed);
         let (calls, received) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
         let (ask, questions) = mpsc::channel();
@@ -552,6 +558,74 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
     chain.end();
 }
 
+// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
+#[test]
+fn a_called_run_that_isn_t_signed_in_ends_and_leaves_room_for_one_more() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    for n in 0..7 {
+        started(&mut chain, &fake, n, "helper", n as usize);
+    }
+    // The last run that the chain has room for.
+    chain.call(7, start("helper", "go"));
+    let (_, helper) = fake.run(7);
+    let (prompt, _) = prompted(&helper, 0);
+    // ACP's error for a harness that isn't signed in.
+    let failed = json!({"code": -32000, "message": "Not logged in"});
+    helper.guest(json!({"jsonrpc": "2.0", "id": prompt, "error": failed}));
+    helper.wait_stopped();
+    // The call is answered once the run has ended, with what the harness
+    // said, so its caller can start another at once.
+    let why = "the turn of run helper8 failed: Not logged in";
+    assert_eq!(chain.answer(7), refused(why));
+    started(&mut chain, &fake, 8, "helper", 8);
+    chain.end();
+}
+
+/// Once a run's agent said that it isn't signed in, the run's end is what
+/// ends its turn, and what its guest sends until then does nothing.
+#[test]
+fn a_run_that_isn_t_signed_in_can_t_end_its_turn_before_it_ends() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    // The test carries out the chain's effects, so nothing ends the run
+    // before its guest has sent the rest.
+    let mut chain = calls::Chain::new(first(&["helper"]));
+    let agents = ["helper".to_owned()];
+    let effects = chain.call(Caller::First, 1, start("helper", "go"), &agents);
+    let [Effect::Start(token, start)] = &effects[..] else {
+        panic!("the call starts a run");
+    };
+    let effects = chain.started(*token, fake.start(start));
+    let sent = effects.iter().find_map(|effect| match effect {
+        Effect::Send(_, line) => Some(serde_json::from_str::<Json>(line).unwrap()),
+        _ => None,
+    });
+    let prompt = sent.unwrap()["id"].as_i64().unwrap();
+    let mut guest = |message: &Json| chain.from_run("helper1", message.to_string().as_bytes());
+
+    let failed = |code: i32, message: &str| {
+        let error = json!({"code": code, "message": message});
+        json!({"jsonrpc": "2.0", "id": prompt, "error": error})
+    };
+    let effects = guest(&failed(-32000, "Not logged in"));
+    assert!(matches!(&effects[..], [Effect::Stop(_)]));
+    for late in [
+        result(prompt, json!({"stopReason": "end_turn"})),
+        failed(-32603, "the model is gone"),
+        failed(-32000, "something else"),
+        asked("helper1", "q1", "Run `make`", &offered()),
+    ] {
+        assert!(guest(&late).is_empty(), "{late}");
+    }
+
+    let effects = chain.ended("helper1", "the harness exited with status 143");
+    let [Effect::Answer(To::First, 1, frames)] = &effects[..] else {
+        panic!("the run's end answers the call");
+    };
+    let why = "the turn of run helper1 failed: Not logged in";
+    assert_eq!(fake::read_frames(frames), refused(why));
+}
+
 // spec(Agents calling agents): `text` holds the last 64 KiB of what the agent wrote, cut where a character starts.
 #[test]
 fn a_turn_s_text_is_its_last_64_kib_cut_where_a_character_starts() {
@@ -600,21 +674,26 @@ fn offered() -> Vec<PermissionOption> {
 /// The run's guest asks a question whose ID is `id`, about `title`, with
 /// `options`.
 fn ask(run: &FakeRun, id: &str, title: &str, options: &[PermissionOption]) {
+    run.guest(asked(run.name(), id, title, options));
+}
+
+/// The message in which the run `run` asks the question that [`ask`] does.
+fn asked(run: &str, id: &str, title: &str, options: &[PermissionOption]) -> Json {
     let options: Vec<Json> = (options.iter())
         .map(|option| {
             json!({"optionId": option.id, "name": option.name, "kind": option.kind.name()})
         })
         .collect();
-    run.guest(json!({
+    json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/request_permission",
         "params": {
-            "sessionId": run.name(),
+            "sessionId": run,
             "toolCall": {"toolCallId": "c1", "title": title},
             "options": options,
         },
-    }));
+    })
 }
 
 /// The answer to the question with this ID, with the option `chosen`.

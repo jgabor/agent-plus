@@ -3303,7 +3303,8 @@ those can run commands.
     gets to it, `ap diff` reads the share again at least once before it fails.
   - It holds at most 16 MiB of the diff in memory, and prints a longer one as
     it reads the share. If it reads the share again after that, it shows only
-    what it hasn't shown yet.
+    what it hasn't shown yet. When it can't read a share, it prints nothing if
+    none of the diff is out yet, and otherwise ends after a whole change.
   - When your version of a text file and the agent's hold more than 4,000,000
     lines in all, the diff shows one change, from the first line that differs
     to the last.

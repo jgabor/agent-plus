@@ -200,6 +200,39 @@ mod tests {
         whole
     }
 
+    /// Takes no first write, and says why only then.
+    #[derive(Default)]
+    struct Full {
+        writes: usize,
+        text: Vec<u8>,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            match self.writes {
+                1 => Err(io::ErrorKind::StorageFull.into()),
+                _ => self.text.write(bytes),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_the_last_and_the_one_reported() {
+        let mut out = Filtered::new(Full::default());
+        let mut held = Held::new(&mut out);
+        held.write_all(b"a\n").unwrap();
+        assert!(held.flush().is_err());
+        assert!(held.flush().is_err());
+        let failed = out.failed.unwrap();
+        assert_eq!(failed.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(out.out.text, b"");
+    }
+
     #[test]
     fn filter_removes_sequences_per_line_and_keeps_line_breaks() {
         assert_eq!(

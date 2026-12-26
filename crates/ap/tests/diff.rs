@@ -1455,6 +1455,7 @@ fn diff_once_printing(scratch: &Scratch, change: impl FnOnce(&Path)) -> (String,
 }
 
 /// The new name comes before `a`, which is out already.
+// spec(SHARE): It holds at most 16 MiB of the diff in memory, and prints a longer one as it reads the share.
 // spec(SHARE): If it reads the share again after that, it shows only what it hasn't shown yet.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1472,6 +1473,7 @@ fn a_share_read_again_while_its_diff_prints_shows_each_change_once() {
     assert_eq!(rest.as_bytes(), added("0", "1", b"y\n"));
 }
 
+// spec(SHARE): When it can't read a share, it prints nothing if none of the diff is out yet, and otherwise ends after a whole change.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_diff_that_fails_once_it_prints_ends_after_a_whole_file() {
@@ -1487,7 +1489,7 @@ fn a_diff_that_fails_once_it_prints_ends_after_a_whole_file() {
     assert!(stderr(&output).contains(why), "{}", stderr(&output));
 }
 
-/// A diff that is held whole prints nothing when a later file can't be read.
+// spec(SHARE): When it can't read a share, it prints nothing if none of the diff is out yet, and otherwise ends after a whole change.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_short_diff_that_fails_prints_nothing() {

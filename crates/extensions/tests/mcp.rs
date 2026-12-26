@@ -663,7 +663,7 @@ fn a_key_given_twice_is_an_error() {
     );
 }
 
-// spec(PLUGIN): A manifest, a hooks file, or an MCP file, a plugin's or an `MCP` source's, with a key twice in any one object, even one that `ap` doesn't read, is an error that names the file and the key.
+// spec(PLUGIN): A key twice in any one object of a plugin's manifest, hooks file, or MCP file, or of the file that an `MCP` source is read from, is an error that names the file and the key, even in an object that `ap` doesn't read.
 #[test]
 fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
     let twice = r#"{"a": [{"b": 1, "b": 2}]}"#;

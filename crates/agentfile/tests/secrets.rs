@@ -538,7 +538,7 @@ fn a_bound_host_is_a_name_a_host_rule_takes() {
     }
 }
 
-// spec(SECRET): Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
+// spec(SECRET): Any other bound host, such as `@.`, `@a..com`, `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
 #[test]
 fn a_bound_host_no_host_rule_takes_is_an_error() {
     let label = "a".repeat(64);

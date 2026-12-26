@@ -4527,9 +4527,7 @@ fn update_rewrites_the_lockfile_in_the_directory_it_names() {
 #[test]
 fn update_takes_the_flags_that_build_takes() {
     let scratch = Scratch::new("update-flags");
-    let one = scratch.project("one", "AGENT claude:2.1.3\nOS minimal\nADD ./data\n");
-    fs::create_dir(one.join("data")).unwrap();
-    let _socket = bind(&one.join("data/socket"));
+    let one = scratch.project("one", &with_repo("EFFORT xhigh\n"));
     let two = scratch.project("two", &with_repo(""));
 
     // Without a terminal, only `--approve` approves the grants.
@@ -4542,11 +4540,11 @@ fn update_takes_the_flags_that_build_takes() {
     let message = stderr(&output);
     assert!(message.contains("`--approve=<file>`"), "{message}");
 
-    // `Scratch::ap` passes `--approve` to each of these. The socket is a
-    // warning in `one`, and the name is taken when `two` asks for it.
+    // `Scratch::ap` passes `--approve` to each of these. The effort in `one`
+    // is a warning, and the name is taken when `two` asks for it.
     for (args, status, says, owner) in [
-        (&["--strict", "-t", "agent", "one"][..], 1, "socket", None),
-        (&["-t", "agent", "one"], 0, "socket", Some(&one)),
+        (&["--strict", "-t", "agent", "one"][..], 1, "xhigh", None),
+        (&["-t", "agent", "one"], 0, "xhigh", Some(&one)),
         (&["-t", "agent", "two"], 1, "--replace", Some(&one)),
         (&["--replace", "-t", "agent", "two"], 0, "", Some(&two)),
     ] {

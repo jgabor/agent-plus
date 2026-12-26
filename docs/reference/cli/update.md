@@ -3,7 +3,7 @@ title: ap update
 description: Resolve an agent's versions and sources again, and rebuild it.
 weight: 4
 params:
-  spec: [sources, build, ap-update, agent, os, model]
+  spec: [sources, grants, build, ap-update, agent, os, model]
 ---
 
 `ap update` builds an agent as [`ap build`](build.md) does, but resolves
@@ -27,7 +27,7 @@ An agent's name isn't an argument. To update an agent that you built with
 
 ## Options
 
-[`ap build`](build.md#options) says what each option does.
+[`ap build`](build.md) says more about each option.
 
 | Option | Meaning |
 |---|---|

@@ -86,6 +86,26 @@ impl Scratch {
         self.command(args).env("PATH", path).output().unwrap()
     }
 
+    /// Runs `ap` in a mount namespace of its own, where the directory
+    /// `from` is at `to` too.
+    fn ap_bound(&self, args: &[&str], from: &Path, to: &Path) -> Output {
+        let bind = r#"mount --bind "$1" "$2" && shift 2 && exec "$@""#;
+        let ap = self.command(args);
+        Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["sh", "-c", bind, "sh"])
+            .args([from, to])
+            .arg(ap.get_program())
+            .args(ap.get_args())
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
     /// Runs `ap` with `args`, which must succeed, and returns `strace`'s
     /// output of each program it ran and each rename, removal, and sync.
     fn traced(&self, args: &[&str]) -> String {
@@ -878,6 +898,49 @@ fn a_directory_s_name_matches_as_a_bare_repository_s_entries_do() {
     assert_eq!(scratch.names(""), ["lib"]);
     assert_eq!(scratch.names("lib"), ["y"]);
     assert_eq!(scratch.read("lib/y/refs/a"), "a\n");
+}
+
+/// Mounting vfat takes root, so a bind mount gives one directory two names,
+/// as a long name and its short one are there.
+// spec(SHARE): Where your filesystem takes two other names for one directory, as vfat does a long name and its short one, `ap apply` skips each file that would complete a bare repository there.
+// spec(SHARE): `ap diff` can't tell before anything lands, and shows that file as a change.
+#[test]
+fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
+    let scratch = Scratch::new("bare-joined");
+    let [long, short] = ["long name", "LONGNA~1"].map(|name| scratch.share.join(name));
+    fs::create_dir(&long).unwrap();
+    fs::create_dir(&short).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    write(&pending, "LONGNA~1/a/HEAD", 0o644, b"ref: refs/heads/main\n");
+    write(&pending, "LONGNA~1/a/config", 0o644, b"[core]\n");
+    write(&pending, "long name/a/objects/a", 0o644, b"a\n");
+    write(&pending, "long name/a/refs/a", 0o644, b"0000\n");
+    // Only its last entry completes this one.
+    write(&pending, "LONGNA~1/b/HEAD", 0o644, b"ref: refs/heads/main\n");
+    write(&pending, "LONGNA~1/b/objects/a", 0o644, b"a\n");
+    write(&pending, "long name/b/config", 0o644, b"[core]\n");
+    write(&pending, "long name/b/refs/a", 0o644, b"0000\n");
+
+    let diff = scratch.ap_bound(&["diff", &run], &long, &short);
+    let output = scratch.ap_bound(&["apply", &run], &long, &short);
+
+    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    let diff = stdout(&diff);
+    assert!(!diff.contains("skipped"), "{diff}");
+    assert!(diff.contains("+++ b/long name/a/objects/a"), "{diff}");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "skipped long name/a/objects/a: it is in a bare repository\n",
+            "skipped long name/a/refs/a: it is in a bare repository\n",
+            "skipped long name/b/refs/a: it is in a bare repository\n",
+        )
+    );
+    assert_eq!(scratch.names("long name/a"), ["HEAD", "config"]);
+    assert_eq!(scratch.names("long name/b"), ["HEAD", "config", "objects"]);
+    // Left out on purpose, so none of it stays pending.
+    assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
 // spec(SHARE): That counts the names along the share's own path on your host, so nothing is applied to your files in a share at or beneath a `.git` directory.

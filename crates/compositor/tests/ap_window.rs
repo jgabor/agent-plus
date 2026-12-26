@@ -37,16 +37,17 @@ use smithay::wayland::shell::xdg::{
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::{delegate_compositor, delegate_seat, delegate_shm, delegate_xdg_shell};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
-use std::{env, fs, io};
+use std::{env, fs, io, thread};
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::input::{Event as InputEvent, Kind};
 
@@ -425,6 +426,7 @@ impl Session {
             if done(self) {
                 return;
             }
+            assert!(self.asked_for().is_ok(), "the window hung up");
             let backend = self.display.backend();
             let mut polled = [PollFd::from_borrowed_fd(backend.poll_fd(), PollFlags::IN)];
             assert_ne!(poll(&mut polled, Some(&hang)), Ok(0), "the window hangs");
@@ -744,7 +746,8 @@ fn descriptors() -> BTreeMap<PathBuf, Option<PathBuf>> {
 /// This program, started again to play a role in the test `name`.
 struct Started {
     child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
+    /// What it says, as a thread reads it.
+    said: Receiver<String>,
 }
 
 impl Started {
@@ -759,17 +762,27 @@ impl Started {
         environment(&mut command);
         let mut child = command.spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { child, lines }
+        let (says, said) = mpsc::channel();
+        thread::spawn(move || {
+            // Skips what the test harness writes.
+            for line in lines {
+                if let Some(line) = line.unwrap().strip_prefix(SAYS) {
+                    let _ = says.send(line.to_owned());
+                }
+            }
+        });
+        Self { child, said }
     }
 
-    /// The next thing it says, skipping what the test harness writes.
+    /// The next thing it says.
     fn next(&mut self) -> String {
-        for line in &mut self.lines {
-            if let Some(said) = line.unwrap().strip_prefix(SAYS) {
-                return said.to_string();
+        match self.said.recv_timeout(HANG) {
+            Ok(said) => said,
+            Err(RecvTimeoutError::Timeout) => panic!("it says nothing more"),
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("it ended with {}", self.child.wait().unwrap())
             }
         }
-        panic!("it ended with {}", self.child.wait().unwrap());
     }
 
     /// Reads that the window has the desktop use the keymap `named`, in its

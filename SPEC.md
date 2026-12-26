@@ -5263,6 +5263,7 @@ the other hosts that OpenCode's own sign-in to that provider needs.
 - Under OpenCode, `AUTH key` with a provider outside the table is a build
   error. The error says to write a `SECRET` line for the provider's key,
   bound to its host, and a `NETWORK` rule for that host, in its place.
+  <!-- waived: vendor -->
 - The `opencode` and `opencode-go` providers send the key for a model in
   Google's format, such as a Gemini model, only in `x-goog-api-key`. That
   header is on the adapter's allowlist (see [SECRET](#secret)), so `AUTH key`

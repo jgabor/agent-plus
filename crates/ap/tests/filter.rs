@@ -646,6 +646,36 @@ fn a_font_that_could_hide_a_question_is_removed() {
     assert_passes(b"\x1b]501;cursor\x07");
 }
 
+// spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, and a newline in that text can run a command in your shell.
+#[test]
+fn kittys_color_control_is_removed() {
+    for body in [
+        &b"nonsense=?"[..],
+        b"\ntouch x\n=?",
+        // kitty reads a number with Python's `int`, and answers with the key
+        // as it came, so a color it knows can carry newlines too.
+        b"\n1\n=?",
+        b"transparent_background_color\n1\n=?",
+        b"foreground=?;nonsense=?",
+        b"foreground=?",
+        b"foreground=red",
+        b"",
+    ] {
+        for (start, end) in [
+            (&b"\x1b]21;"[..], &b"\x07"[..]),
+            (b"\x1b]21;", b"\x1b\\"),
+            (b"\x9d21;", b"\x9c"),
+            (b"\xc2\x9d21;", b"\xc2\x9c"),
+        ] {
+            assert_filters(&[b"a", start, body, end, b"b"].concat(), b"ab");
+        }
+    }
+    assert_filters(b"a\x1b]21\x07b", b"ab");
+    // Only the code 21 is kitty's.
+    assert_passes(b"\x1b]2;1\x07");
+    assert_passes(b"\x1b]210;nonsense=?\x07");
+}
+
 #[test]
 fn a_query_for_the_locale_ends_the_string_only_at_st() {
     let removed = b"\x1b]52;c;aGk=\x07";

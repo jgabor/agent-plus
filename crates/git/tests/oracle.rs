@@ -1349,6 +1349,44 @@ fn an_object_is_looked_for_again_once_an_index_is_gone() {
     }
 }
 
+/// From #2719: git can write a loose object to a pack, and remove its file,
+/// once the packs are found. An object that was never there, which is looked
+/// for first, doesn't use up the one time that they are found again.
+#[test]
+fn an_object_git_packs_since_the_packs_were_found_still_reads() {
+    let root = init("packed-since");
+    let absent = id(&"a".repeat(40));
+    let pack = |contents: &[u8]| {
+        commit(&root, "a", contents);
+        let head = id(&text(&root, &["rev-parse", "HEAD"]));
+        let loose = Repository::at(root.join(".git")).loose_object(&head);
+        run(&root, &["repack", "-d"]);
+        assert_all_packed(&root);
+        (head, loose.unwrap().unwrap())
+    };
+    let (first, object) = pack(b"one\n");
+    let found = || {
+        let repo = Repository::at(root.join(".git"));
+        assert_eq!(repo.object(&first).unwrap().as_ref(), Some(&object));
+        assert!(repo.object(&absent).unwrap().is_none());
+        assert!(!repo.contains(&absent).unwrap());
+        repo
+    };
+    let repos = [found(), found(), found()];
+    let (second, object) = pack(b"two\n");
+    assert_eq!(repos[0].object(&second).unwrap().as_ref(), Some(&object));
+    assert_eq!(repos[1].kind(&second).unwrap(), Some(Kind::Commit));
+    assert!(repos[2].contains(&second).unwrap());
+    // They are found again only once, so an agent that keeps writing packs
+    // can't keep the read going.
+    let (third, _) = pack(b"three\n");
+    for repo in &repos {
+        assert!(repo.object(&absent).unwrap().is_none());
+        assert!(repo.object(&third).unwrap().is_none());
+        assert_eq!(repo.object(&second).unwrap().as_ref(), Some(&object));
+    }
+}
+
 /// Reads by path, and has git pack everything again, in a pack of another
 /// name, right after each of the first `races` lists of the packs.
 struct Racing {

@@ -36,7 +36,7 @@ pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
 
 /// The variables SPEC.md's `Guest environment` lists for runs in the
-/// `desktop` tier.
+/// `desktop` tier, which the guest sets after `ENV`.
 const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 
 /// The variables SPEC.md's `Guest environment` (including each harness's own
@@ -101,10 +101,11 @@ pub fn name(harness: Harness) -> &'static str {
 
 /// What the adapter for `harness` keeps for itself: the variables `ap` and
 /// it set, which include the ones the guest points at the run's certificate
-/// authority, the ones the harness reads for sign-in, the one `AUTH key`
-/// reads, and the harness's own hosts. `provider` is the one that `MODEL`
-/// names, as [`agentfile::Settings::provider`] gives it. It decides OpenCode's
-/// key and hosts, so without one that the adapter knows, OpenCode has none.
+/// authority, the ones that name the display in the `desktop` tier, the ones
+/// the harness reads for sign-in, the one `AUTH key` reads, and the harness's
+/// own hosts. `provider` is the one that `MODEL` names, as
+/// [`agentfile::Settings::provider`] gives it. It decides OpenCode's key and
+/// hosts, so without one that the adapter knows, OpenCode has none.
 pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
     let mut providers = Vec::new();
     let (set, sign_in, key, hosts): (_, &[&str], _, &[&str]) = match harness {
@@ -137,6 +138,7 @@ pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
             .chain(set)
             .copied()
             .collect(),
+        desktop: &DESKTOP_ENV,
         sign_in,
         key,
         hosts,
@@ -2317,6 +2319,16 @@ mod tests {
             "shared adapter code reaches into a harness's own file:\n{}",
             violations.join("\n")
         );
+    }
+
+    #[test]
+    fn the_desktop_tier_keeps_the_variables_the_guest_names_the_display_with() {
+        let mut env = Vec::new();
+        guest::agent::name_display(&mut env);
+        let names: Vec<&str> = (env.iter())
+            .map(|(name, _)| std::str::from_utf8(name).unwrap())
+            .collect();
+        assert_eq!(reserved(Harness::Claude, None).desktop, names);
     }
 
     #[test]

@@ -1040,6 +1040,32 @@ fn a_secret_that_uses_a_set_name_fails() {
 }
 
 #[test]
+fn a_name_set_in_the_desktop_tier_fails_only_there() {
+    let lists = Reserved {
+        harness: "Harness",
+        desktop: &["SET_IN_DESKTOP"],
+        ..Reserved::default()
+    };
+    // With no `OS`, the tier is `desktop`.
+    for (os, expected) in [
+        ("OS desktop", &[4][..]),
+        ("", &[4]),
+        ("OS standard", &[]),
+        ("OS minimal", &[]),
+    ] {
+        for line in [
+            "ENV SET_IN_DESKTOP x",
+            "SECRET SET_IN_DESKTOP visible",
+            "SEAL SET_IN_DESKTOP visible",
+        ] {
+            let source = format!("AGENT claude\n{os}\nENV OTHER x\n{line}\n");
+            let errors = reserved(&parse(&source).unwrap(), &lists);
+            assert_eq!(lines_of(&errors), expected, "{source:?}: {errors:?}");
+        }
+    }
+}
+
+#[test]
 fn names_and_hosts_no_list_holds_pass() {
     let errors = reserved_errors(
         "ENV set_by_adapter 1\n\

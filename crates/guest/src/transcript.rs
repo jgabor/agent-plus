@@ -16,8 +16,8 @@
 //! another run made on a share. So the guest also watches where Codex makes a
 //! lock for each session that it starts, which says which sessions are this
 //! run's. While it knows of one with no file yet, it looks for new directories
-//! whenever Codex writes in `~/.codex`, as it does after each write to a
-//! session's file, and once more as the run ends.
+//! whenever Codex writes in `~/.codex`, as an interactive one does with each
+//! prompt that it takes, and once more as the run ends.
 //!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
@@ -964,6 +964,9 @@ mod tests {
 
     /// The name of the lock that Codex makes for the session in [`ROLLOUT`].
     const LOCK: &str = "thread-writer-locks/01a29d8f-a657-7a42-bf1e-b1ed5ff646c5.lock";
+    /// The file that an interactive Codex writes each prompt to, just before
+    /// the session's. It writes nothing else beside its sessions then.
+    const HISTORY: &str = "history.jsonl";
     /// The session file of another run.
     const OTHER: &str =
         "rollout-2026-12-22T11-42-47-01a29d8f-a657-7a42-bf1e-b1ed5ff646c6.acp.jsonl";
@@ -986,7 +989,7 @@ mod tests {
     fn a_session_in_a_directory_that_another_run_made_is_followed() {
         // Codex writes a session's file once it is prompted, which can be long
         // after it made the lock. The other run makes the directory before the
-        // lock, or between the two. In the last case, the guest looks only
+        // lock, or between the two. The guest looks after each step, or only
         // once all of it is there.
         for (before_lock, looks) in [(true, true), (false, true), (true, false)] {
             let case = format!("before the lock: {before_lock}, looks: {looks}");
@@ -1002,27 +1005,33 @@ mod tests {
             if !before_lock {
                 another_run_starts(&sessions, &mut follower);
             }
+            home.add(HISTORY, "x");
+            if looks {
+                assert_eq!(sent(&mut follower), [], "{case}");
+            }
             let session = format!("2026/12/22/{ROLLOUT}");
             sessions.add(&session, format!("{PROMPT}\n"));
-            home.add("state_5.sqlite-wal", "x");
             assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
             sessions.add(&session, format!("{ANSWER}\n"));
             assert_eq!(sent(&mut follower), [acp(ANSWER)], "{case}");
         }
     }
 
+    // spec(ap trace under Codex): Until the run ends, `ap trace` can leave out turns of its own session there.
     #[test]
     fn a_session_that_another_run_s_directory_got_last_is_read_as_the_run_ends() {
         let (sessions, home) = Sessions::of_codex("shared-end");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
         home.add(LOCK, "");
         assert_eq!(sent(&mut follower), []);
-        // Nothing that the kernel tells of comes after the lock.
+        // Nothing that the kernel tells of comes after the lock, as in a
+        // headless run.
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
         for (name, text) in [(ROLLOUT, PROMPT), (OTHER, SAID)] {
             sessions.add(&format!("2026/12/22/{name}"), format!("{text}\n"));
         }
         follower.watch.changes().unwrap();
+        assert_eq!(sent(&mut follower), []);
         let (ended, running) = io::pipe().unwrap();
         let (send, received) = channel();
         follower.follow(ended, move |message| send.send(message).is_ok());
@@ -1049,7 +1058,7 @@ mod tests {
         another_run_starts(&sessions, &mut follower);
         // Whether the guest wakes for a write to a file beside the sessions.
         let wakes = |follower: &mut Follower| {
-            home.add("state_5.sqlite-wal", "x");
+            home.add(HISTORY, "x");
             let changes = follower.watch.changes().unwrap();
             let woken = !changes.names.is_empty();
             let send = |message| panic!("{message:?}");

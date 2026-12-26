@@ -130,6 +130,7 @@ impl<'a> Agent<'a> {
 
     /// The commit the agent's `HEAD` names, or if it names none, the last
     /// file looked for that isn't there: the ref it names, or `HEAD` itself.
+    /// A ref in reftable has no file, so that can be empty.
     fn head(&self) -> Result<Result<Id, String>, git::Error> {
         let missing = RefCell::default();
         let files = |path: &str| {

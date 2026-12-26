@@ -3887,6 +3887,36 @@ mod tests {
     }
 
     #[test]
+    fn a_fenced_line_neither_ends_a_section_nor_starts_one() {
+        for (body, scored) in [
+            (
+                "## Change\nRun:\n\n```sh\n# build\nap build\n```\n\n## Decisions\nD.\n",
+                "## Change\nRun:\n\n```sh\n# build\nap build\n```\n\n## Score\nS\n\n## Decisions\nD.\n",
+            ),
+            (
+                "## Change\nC.\n\n<details>\n\n```\n## Score\nold\n```\n\n</details>\n",
+                "## Change\nC.\n\n## Score\nS\n\n<details>\n\n```\n## Score\nold\n```\n\n</details>\n",
+            ),
+            (
+                "## Score\nold\n~~~\nHill: none, x.\n~~~\n\nCloses #7.\n",
+                "## Score\nS\n\nCloses #7.\n",
+            ),
+            // Nothing closes these, so their lines count as they are.
+            (
+                "## Change\n```\nC.\n\n## Score\nold\n\n## Decisions\nD.\n",
+                "## Change\n```\nC.\n\n## Score\nS\n\n## Decisions\nD.\n",
+            ),
+            (
+                "## Change\n```ap``` runs.\nCloses #7.\n",
+                "## Change\n```ap``` runs.\n\n## Score\nS\n\nCloses #7.\n",
+            ),
+        ] {
+            assert_eq!(with_score(body, "S"), scored, "{body:?}");
+            assert_eq!(with_score(scored, "S"), scored, "{scored:?}");
+        }
+    }
+
+    #[test]
     fn the_clock_lists_each_wait_then_each_phase_in_the_order_it_began() {
         let mut clock = Clock::default();
         for (name, seconds) in [

@@ -14,9 +14,10 @@
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
 //! take a locale from it. It removes every OSC 50 but such a query too, because
 //! xterm takes a font from it, which could hide a question of `ap`'s. It removes
-//! ENQ, which PuTTY replies to with text that no sequence frames, so that it
-//! looks typed, and `ESC SP G` and DECSCL, which can make a terminal reply with
-//! 8-bit controls, which look like the coordinates in a mouse report.
+//! ENQ and CSI 1337 n, which PuTTY and iTerm2 reply to with text that no
+//! sequence frames, so that it looks typed, and `ESC SP G` and DECSCL, which
+//! can make a terminal reply with 8-bit controls, which look like the
+//! coordinates in a mouse report.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -272,7 +273,7 @@ impl Filter {
         match byte {
             0x40..=0x7e => {
                 self.held.push(byte);
-                if self.overflowed || is_title_report(&self.held) || is_level(&self.held) {
+                if self.overflowed || is_removed(&self.held) {
                     self.close_string(out);
                     self.discard();
                 } else {
@@ -517,23 +518,24 @@ fn iterm2_key(held: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-fn is_title_report(held: &[u8]) -> bool {
+/// Whether a whole CSI is a title report, iTerm2's query for its version, or
+/// DECSCL, which also says whether your terminal sends 8-bit controls.
+fn is_removed(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
-    if *final_byte != b't' || !intermediates(body).is_empty() {
-        return false;
-    }
-    let params: Vec<u8> = body
+    let parameters: Vec<u8> = body
         .iter()
         .copied()
         .filter(|byte| (0x30..=0x3f).contains(byte))
         .collect();
-    let first = params.split(|byte| matches!(byte, b';' | b':')).next();
-    matches!(first.map(trim_zeros), Some(b"20" | b"21"))
-}
-
-/// DECSCL, which also says whether your terminal sends 8-bit controls.
-fn is_level(held: &[u8]) -> bool {
-    held.ends_with(b"p") && intermediates(held) == b"\""
+    let mut parameters = parameters
+        .split(|byte| matches!(byte, b';' | b':'))
+        .map(trim_zeros);
+    match (final_byte, &intermediates(body)[..]) {
+        (b't', b"") => matches!(parameters.next(), Some(b"20" | b"21")),
+        (b'n', b"") => parameters.any(|parameter| parameter == b"1337"),
+        (b'p', b"\"") => true,
+        _ => false,
+    }
 }
 
 fn is_intermediate(byte: u8) -> bool {

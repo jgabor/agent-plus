@@ -676,9 +676,14 @@ fn kittys_color_control_is_removed() {
     assert_passes(b"\x1b]210;nonsense=?\x07");
 }
 
-// spec(Run): ENQ (0x05) is removed, because PuTTY replies to it with text that looks typed, which could answer that question.
+// spec(Run): ENQ (0x05) and `CSI 1337 n` are removed, because PuTTY and iTerm2 reply to them with text that looks typed, which could answer that question.
 #[test]
-fn enq_is_removed_wherever_it_is() {
+fn a_query_whose_reply_looks_typed_is_removed_wherever_it_is() {
+    assert_filters(b"a\x1b[1337nb", b"ab");
+    assert_filters(b"a\x9b01337\0nb", b"ab");
+    assert_filters(b"a\x1b[6;1337nb", b"ab");
+    assert_passes(b"\x1b[?1337n\x1b[13;37n\x1b[1337m");
+
     assert_filters(b"a\x05\x05b", b"ab");
     // PuTTY replies to one inside a sequence, or after a cut character, too.
     assert_filters(b"\x1b\x05[3\x051m", b"\x1b[31m");

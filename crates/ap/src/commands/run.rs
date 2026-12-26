@@ -1651,8 +1651,8 @@ struct Keys {
     /// The start of a UTF-8 character: its first byte, and how many more it
     /// takes.
     character: Option<(u8, u8)>,
-    /// What has come of an escape sequence, but for the text of a string. A
-    /// CSI's is cut at [`Self::MAX_SEQUENCE`].
+    /// What has come of an escape sequence, but for the text of a string, up
+    /// to [`Self::MAX_SEQUENCE`].
     sequence: Vec<u8>,
     /// Where in this read the sequence starts, or 0 if it started before.
     start: usize,
@@ -1805,14 +1805,14 @@ impl Keys {
             Reading::Introducer => {
                 self.sequence.push(byte);
                 match reply_starts(&self.sequence[1..]) {
-                    Some(true) => {
+                    Some(false) => self.key_after(byte),
+                    None if self.sequence.len() < Self::MAX_SEQUENCE => self.since_asked = true,
+                    _ => {
                         self.reading = Reading::String {
                             osc: self.sequence[1] == b']',
                             eight_bit: self.eight_bit,
                         };
                     }
-                    Some(false) => self.key_after(byte),
-                    None => self.since_asked = true,
                 }
             }
             Reading::String { osc, .. } => {
@@ -1833,6 +1833,9 @@ impl Keys {
         let bare = self.sequence.len() == 2;
         match byte {
             b'M' if bare => self.reading = Reading::Mouse(3),
+            // What xterm sends at the end of its highlight tracking.
+            b't' if bare => self.reading = Reading::Mouse(2),
+            b'T' if bare => self.reading = Reading::Mouse(6),
             b'I' | b'O' if bare => self.reading = Reading::Ground,
             0x20..=0x3f => {
                 if self.sequence.len() < Self::MAX_SEQUENCE {
@@ -5663,6 +5666,9 @@ mod tests {
         b"\x1b[M \xc2\x9by",
         b"\x1b[M \x7fy",
         b"\x1b[M \xe0\x80",
+        // At the end of xterm's highlight tracking.
+        b"\x1b[tYy",
+        b"\x1b[TyyyyyY",
     ];
 
     // spec(Run): What your terminal sends on its own, such as the reply to a guest's query or a report of the focus or the mouse, doesn't answer the question, and is dropped while it is open.

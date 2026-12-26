@@ -1715,7 +1715,8 @@ it, and stay commands.
 
 - A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`,
   `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends
-  no other kind.
+  no other kind but `available_commands_update`, which lists the harness's
+  commands.
 - A turn ends with the answer to `session/prompt`, which holds ACP's stop
   reason.
 - That answer's `_meta` holds only `ap/usage`, the turn's tokens as a

@@ -61,12 +61,16 @@ claude> {"type":"control_request","request_id":"r8","request":{"subtype":"elicit
   to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r8","response":{"action":"decline"}}}
 claude> {"type":"control_request","request_id":"r9","request":{"subtype":"elicitation","mcp_server_name":"notes","message":"Sign in","mode":"url","url":"https://notes.example.com/sign-in","elicitation_id":"e1"}}
   to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r9","response":{"action":"decline"}}}
-# A question whose answer would nest too deep to write: the host is asked
-# without its input, and Claude Code is told it was refused.
+# A question that would nest too deep to write is denied, and the host is not
+# asked.
 claude> {"type":"control_request","request_id":"r11","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"true","deep":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},"tool_use_id":"toolu_11"}}
-  to host: {"jsonrpc":"2.0","id":6,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"toolu_11","title":"true","kind":"execute","content":[],"locations":[]},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
-host> {"jsonrpc":"2.0","id":6,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
   to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r11","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}}
+# So is one whose suggested rules would nest too deep in the answer, once the
+# host answers it.
+claude> {"type":"control_request","request_id":"r12","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"true"},"permission_suggestions":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"tool_use_id":"toolu_12"}}
+  to host: {"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"toolu_12","title":"true","kind":"execute","content":[],"locations":[],"rawInput":{"command":"true"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"allow_always","name":"Always allow","kind":"allow_always"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
+host> {"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"allow_always"}}}
+  to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r12","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}}
 # Claude Code's other requests get an error.
 claude> {"type":"control_request","request_id":"r10","request":{"subtype":"hook_callback","callback_id":"h1","input":{}}}
   to claude: {"type":"control_response","response":{"subtype":"error","request_id":"r10","error":"ap doesn't answer hook_callback"}}

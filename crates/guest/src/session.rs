@@ -1277,8 +1277,8 @@ pub(crate) fn options(always: bool) -> Vec<PermissionOption> {
 }
 
 /// The request `id` that asks the host about the tool call `call`, or
-/// nothing if it is too long for a message. The harness then gets a no,
-/// because nobody can answer for a call without seeing all of it.
+/// nothing if it is too long for a message, or nests too deep for one. The
+/// harness then gets a no, because the client can't see what it would allow.
 pub(crate) fn ask(id: i64, call: ToolCallUpdate, options: Vec<PermissionOption>) -> Option<Out> {
     to_host(&Message::Request {
         id: Id::Number(id),

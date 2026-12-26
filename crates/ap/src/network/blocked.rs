@@ -709,6 +709,48 @@ mod tests {
         );
     }
 
+    // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_refused_at_your_host_s_own_address_names_a_local_address() {
+        let (mine, theirs) = super::super::link().unwrap();
+        let args: Vec<OsString> = ["--", "-", "+own.test", "+https://url.test/latest"]
+            .map(OsString::from)
+            .to_vec();
+        let (network, _) = super::super::rules(&args).unwrap();
+        let reporter = Reporter::new(
+            std::os::fd::AsRawFd::as_raw_fd(&theirs),
+            network,
+            Vec::new(),
+        );
+        // A public address, which is local only because it is your host's.
+        for name in ["own.test", "url.test"] {
+            reporter.blocked(&net::Connection {
+                name: Some(name),
+                address: "93.184.215.14".parse().unwrap(),
+                port: 443,
+                request: None,
+                on_your_host: true,
+            });
+        }
+        drop(theirs);
+        let mine = std::os::unix::net::UnixDatagram::from(mine);
+        let mut reports = Reports::default();
+        let mut buffer = [0; 512];
+        while let Ok(len @ 1..) = mine.recv(&mut buffer) {
+            reports.take(&buffer[..len]);
+        }
+        let text = report(&args, &reports).unwrap();
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "  own.test  a local address, which only an IP rule reaches",
+                "  url.test  a local address, which only an IP rule reaches",
+            ]
+        );
+    }
+
     #[test]
     fn each_host_is_taken_once() {
         let mut reports = Reports::default();

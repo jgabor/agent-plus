@@ -30,7 +30,8 @@ const ARGS: &str = "AP_SHARE_CONFINED_ARGS";
 /// call it opens with, a path from the descriptor to a file, and the calls
 /// it tries on that file, `fchmod`, `futimens`, or both, and `raise` first
 /// to take up every capability it holds. With `mknodat` as the call, it
-/// tries to make a FIFO at the path instead, and nothing more.
+/// tries to make a FIFO at the path instead, and with `truncate`, to empty
+/// the file as it opens it to read, and nothing more.
 const AIM: &str = "AP_SHARE_CONFINED_AIM";
 /// The number of the descriptor the server keeps, which its process tries
 /// to unlock once it has served, as if its own code were turned against it.
@@ -95,7 +96,8 @@ fn serve(args: String) -> u8 {
 /// from `directory`, with `openat2` or `openat` and no rule to stay beneath
 /// it, and change its mode, its times, or both, as `mode` and `times` say,
 /// through what it opened. Access mode 3 asks for neither reading nor
-/// writing. If `call` is `mknodat`, it makes a FIFO at `path` instead.
+/// writing. If `call` is `mknodat`, it makes a FIFO at `path` instead, and if
+/// it is `truncate`, it empties the file as it opens it to read.
 fn turn(directory: &OwnedFd, call: &str, path: &CStr, [mode, times, raise]: [bool; 3]) {
     #[repr(C)]
     struct How {
@@ -120,6 +122,12 @@ fn turn(directory: &OwnedFd, call: &str, path: &CStr, [mode, times, raise]: [boo
     if call == "mknodat" {
         // SAFETY: `path` is NUL-terminated and outlives the call.
         unsafe { libc::mknodat(directory.as_raw_fd(), path.as_ptr(), S_IFIFO | 0o600, 0) };
+        return;
+    }
+    if call == "truncate" {
+        let flags = libc::O_RDONLY | libc::O_TRUNC | libc::O_CLOEXEC;
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        unsafe { libc::openat(directory.as_raw_fd(), path.as_ptr(), flags) };
         return;
     }
     for flags in [libc::O_RDONLY, libc::O_PATH, libc::O_ACCMODE] {
@@ -532,6 +540,26 @@ fn a_confined_ro_server_refuses_every_write_and_still_locks() {
     drop(guest);
     assert!(server.wait().unwrap().success());
     assert_eq!(fs::read(tree.root.join("dir/moved.txt")).unwrap(), INSIDE);
+}
+
+// #3413: Landlock lets an open for reading empty the file before Linux 6.2,
+// so the filter refuses it, whatever the kernel.
+#[test]
+fn a_confined_server_can_t_empty_your_file_as_it_opens_it_to_read() {
+    for mode in ["ro", "cow"] {
+        let tree = Tree::new(&format!("confined-turned-truncate-{mode}"));
+        let pending = tree.base.join("pending");
+        fs::create_dir(&pending).unwrap();
+        let mut roots = vec![(mode, tree.root.as_path())];
+        if mode == "cow" {
+            roots.push(("", &pending));
+        }
+        let (mut server, socket) = start(&roots, Some((0, "truncate\nhello.txt\n\n")));
+        drop(socket);
+        let status = server.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGSYS), "{mode} {status}");
+        assert_eq!(fs::read(tree.root.join("hello.txt")).unwrap(), INSIDE);
+    }
 }
 
 #[test]

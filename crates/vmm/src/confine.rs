@@ -62,6 +62,7 @@ const F_OFD_SETLK: u32 = 37;
 const MAP_ANONYMOUS: u32 = 0x20;
 const PROT_EXEC: u32 = 4;
 const O_ACCMODE: u32 = 3;
+const O_TRUNC: u32 = 0o1000;
 
 // x86_64 system call numbers.
 const READ: u32 = 0;
@@ -275,10 +276,10 @@ pub enum Changes {
 /// `socket` alone. It opens a file only relative to a descriptor it holds,
 /// one name at a time, and the opening code follows no symlink. A filter
 /// can't read a name, so Landlock holds the server to the roots too, where
-/// the kernel has it. Landlock checks an open only for reading or writing,
-/// so the filter refuses access mode 3, which asks for neither, and
-/// `openat2`, whose flags it can't read. A descriptor opened with `O_PATH`
-/// takes neither `fchmod` nor `futimens`. It takes and checks locks on the
+/// the kernel has it. The filter refuses an open that Landlock may not
+/// check, as [`open_rule`] says, and `openat2`, whose flags it can't read.
+/// A descriptor opened with `O_PATH` takes neither `fchmod` nor
+/// `futimens`. It takes and checks locks on the
 /// files it holds. As `changes` says, it also changes files: through a
 /// descriptor it holds, or by one name in a directory it holds, which
 /// Landlock holds to the roots it may change. Landlock doesn't cover a
@@ -302,13 +303,13 @@ fn share_server_rules(
     times: &[RawFd],
     kept: Option<RawFd>,
 ) -> Vec<Rule> {
-    use Rule::{Allow, AllowIf, AllowIfNull, AllowUnless, AllowUnlessEither, AllowUnlessOrAllSet};
+    use Rule::{Allow, AllowIf, AllowIfNull, AllowUnless, AllowUnlessEither};
     let times: Vec<u32> = times.iter().map(|fd| *fd as u32).collect();
     let read = [vec![socket as u32], times.clone()].concat();
     let mut rules = vec![
         AllowIf(READ, 0, read),
         AllowIf(WRITE, 0, vec![socket as u32, STDERR]),
-        AllowUnlessOrAllSet(OPENAT, (0, AT_FDCWD), (2, O_ACCMODE)),
+        open_rule(),
         AllowUnless(READLINKAT, 0, AT_FDCWD),
         AllowUnless(NEWFSTATAT, 0, AT_FDCWD),
         Allow(PREAD64),
@@ -376,14 +377,14 @@ fn share_server_rules(
 /// its answer there. It opens a file beneath the tree, the directory it
 /// holds, one name at a time, and changes nothing but a time, through a
 /// descriptor. Landlock holds it to the tree for reading, and as for the
-/// share server, the filter refuses access mode 3 and `openat2`, and a
-/// descriptor opened with `O_PATH` takes no `futimens`.
+/// share server, the filter keeps to [`open_rule`] and refuses `openat2`,
+/// and a descriptor opened with `O_PATH` takes no `futimens`.
 fn share_times_rules(socket: RawFd) -> Vec<Rule> {
-    use Rule::{Allow, AllowIf, AllowIfNull, AllowUnlessOrAllSet};
+    use Rule::{Allow, AllowIf, AllowIfNull};
     vec![
         AllowIf(RECVMSG, 0, vec![socket as u32]),
         AllowIf(WRITE, 0, vec![socket as u32]),
-        AllowUnlessOrAllSet(OPENAT, (0, AT_FDCWD), (2, O_ACCMODE)),
+        open_rule(),
         AllowIfNull(UTIMENSAT, 1),
         Allow(FSTAT),
         Allow(CLOSE),
@@ -391,6 +392,17 @@ fn share_times_rules(socket: RawFd) -> Vec<Rule> {
         Allow(EXIT),
         Allow(EXIT_GROUP),
     ]
+}
+
+/// How the share server and its times process open a file: from a
+/// descriptor, and never with flags that Landlock may not check. Access
+/// mode 3 asks for neither reading nor writing, so Landlock checks nothing.
+/// Before Linux 6.2, it takes an open with `O_TRUNC` that only reads for a
+/// read, though the open empties the file. The server truncates through a
+/// descriptor that it may write.
+fn open_rule() -> Rule {
+    let open = Rule::AllowUnlessOrAllSet(OPENAT, (0, AT_FDCWD), (2, O_ACCMODE));
+    Rule::UnlessSet(2, O_TRUNC, Box::new(open))
 }
 
 /// The calls the network process makes while it passes the guest's frames
@@ -1102,14 +1114,15 @@ mod tests {
                 RET_KILL_PROCESS
             );
         }
-        // Not from the working directory, and never with access mode 3,
-        // which Landlock doesn't check, or with `openat2`, whose flags the
-        // filter can't read.
+        // Not from the working directory, and never with access mode 3 or
+        // `O_TRUNC`, which Landlock may not check, or with `openat2`, whose
+        // flags the filter can't read.
         let cwd = u64::from(AT_FDCWD);
         for args in [
             [cwd, 0, 0, 0, 0, 0],
             [4, 0, 3, 0, 0, 0],
             [4, 0, 0o1000_0003, 0, 0, 0],
+            [4, 0, u64::from(O_TRUNC), 0, 0, 0],
         ] {
             assert_eq!(times_call(OPENAT, args), RET_KILL_PROCESS, "{args:?}");
         }
@@ -1147,7 +1160,7 @@ mod tests {
         }
         assert_eq!(share_call(FCNTL, [4, F_GETFD, 0, 0, 0, 0]), RET_ALLOW);
         // Reading, writing, or `O_PATH`, which Landlock holds to the roots
-        // or which changes nothing, with any other flag.
+        // or which changes nothing, with any other flag but `O_TRUNC`.
         let o_path = 0o1000_0000;
         for flags in [0, 1, 2, o_path, o_path | 1, 0o2_0000_0000 | 0o404_0000 | 2] {
             let args = [4, 0, flags, 0, 0, 0];
@@ -1158,6 +1171,27 @@ mod tests {
         assert_eq!(share_call(READ, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [STDERR, 0, 0, 0, 0, 0]), RET_ALLOW);
+    }
+
+    // #3413: before Linux 6.2, Landlock lets an open for reading alone empty
+    // the file.
+    #[test]
+    fn no_share_server_empties_a_file_as_it_opens_it() {
+        for changes in [
+            Changes::Nothing,
+            Changes::Files,
+            Changes::FilesModesAndTimes,
+        ] {
+            let rules = share_server_rules(SOCKET as RawFd, changes, &[], None);
+            for access in [0, 1, 2] {
+                let open = |flags| {
+                    let args = [4, 0, access | flags, 0, 0, 0];
+                    run_rules(&rules, AUDIT_ARCH_X86_64, OPENAT, args)
+                };
+                assert_eq!(open(O_TRUNC), RET_KILL_PROCESS, "{changes:?} {access}");
+                assert_eq!(open(0), RET_ALLOW, "{changes:?} {access}");
+            }
+        }
     }
 
     #[test]

@@ -438,40 +438,53 @@ pub fn address_rule(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option
 /// The most specific URL or host rule of `rules` that matches a connection
 /// to `host` on `port`, by the evaluation under NETWORK in SPEC.md. `host`
 /// is [`crate::normal_host`]. A URL rule needs the request's scheme and its path, with
-/// unreserved characters unescaped, and matches nothing without them.
+/// unreserved characters unescaped, and matches nothing without them. A `-`
+/// URL rule compares the paths with every escape decoded, as many servers
+/// read them. Of two rules for the same path, one that matches without that
+/// is more specific.
 pub fn name_rule<'a>(
     rules: &'a [NetworkRule],
     host: &str,
     port: u16,
     request: Option<(Scheme, &str)>,
 ) -> Option<&'a NetworkRule> {
+    let request = request.map(|(scheme, path)| (scheme, path, unescape(path)));
     most_specific(rules.iter().filter_map(|rule| {
         let key = match &rule.destination {
             Destination::Host { name, port: only } => ((host == name || under(host, name))
                 && only.is_none_or(|only| only == port))
-            .then(|| (false, name.split('.').count(), only.is_some())),
+            .then(|| (false, name.split('.').count(), true, only.is_some())),
             Destination::Url {
                 scheme: only,
                 host: name,
                 port: only_port,
                 path: prefix,
             } => {
-                let (scheme, path) = request?;
-                if host != name || *only != scheme || only_port.unwrap_or(scheme.port()) != port {
+                let (scheme, path, decoded) = request.as_ref()?;
+                if host != name || only != scheme || only_port.unwrap_or(scheme.port()) != port {
                     return None;
                 }
                 // Only escapes, so a rule's dots never move it elsewhere.
                 let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
-                let below = path == prefix
-                    || path
-                        .strip_prefix(prefix.as_str())
-                        .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
-                below.then(|| (true, prefix.len(), only_port.is_some()))
+                let as_written = below(path.as_bytes(), prefix.as_bytes());
+                let prefix = unescape(&prefix);
+                (as_written || rule.sign == Sign::Deny && below(decoded, &prefix)).then_some((
+                    true,
+                    prefix.len(),
+                    as_written,
+                    only_port.is_some(),
+                ))
             }
             Destination::Address { .. } => None,
         };
         key.map(|key| (key, rule))
     }))
+}
+
+/// Whether `path` is `prefix`, or under it at a segment boundary.
+fn below(path: &[u8], prefix: &[u8]) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || prefix.ends_with(b"/") || rest.starts_with(b"/"))
 }
 
 /// Whether the name `host` is a subdomain of `name`. Both are
@@ -1074,28 +1087,52 @@ fn path_is_written_right(path: &str) -> bool {
 
 /// `path` with each escape of an unreserved character decoded, and every
 /// other escape in uppercase, by RFC 3986 section 6.2.2. The proxy matches
-/// request paths and URL rule paths in this form. `None` when a `%` doesn't
-/// start an escape of two hex digits.
+/// request paths and URL rule paths in this form, and a `-` rule's also with
+/// [`unescape`]. `None` when a `%` doesn't start an escape of two hex digits.
 pub fn unescape_unreserved(path: &str) -> Option<String> {
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
     while let Some(at) = rest.find('%') {
         out.push_str(&rest[..at]);
-        let hex = rest.get(at + 1..at + 3)?;
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let byte = u8::from_str_radix(hex, 16).ok()?;
+        let byte = escaped(&rest[at + 1..])?;
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             out.push(char::from(byte));
         } else {
-            out.push('%');
-            out.push_str(&hex.to_ascii_uppercase());
+            out.push_str(&rest[at..at + 3].to_ascii_uppercase());
         }
         rest = &rest[at + 3..];
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// `text` with each `%` and two hex digits after it decoded to the byte they
+/// name. A `%` without them stays as it is.
+pub fn unescape(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        bytes.extend_from_slice(&rest.as_bytes()[..at]);
+        let (byte, end) = match escaped(&rest[at + 1..]) {
+            Some(byte) => (byte, at + 3),
+            None => (b'%', at + 1),
+        };
+        bytes.push(byte);
+        rest = &rest[end..];
+    }
+    bytes.extend_from_slice(rest.as_bytes());
+    bytes
+}
+
+/// The byte that an escape names, where `rest` is what follows its `%`.
+/// `None` when `rest` doesn't start with two hex digits.
+pub(crate) fn escaped(rest: &str) -> Option<u8> {
+    let hex = rest.get(..2)?;
+    // `from_str_radix` would take a sign too.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u8::from_str_radix(hex, 16).ok()
 }
 
 /// Reads an agent name, by the rule under `ap build` in SPEC.md: 1 to 63

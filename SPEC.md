@@ -3743,7 +3743,14 @@ Matching follows boundaries:
   because `agent-plus.git` is a different path segment. Downloads that
   redirect to another host, such as GitHub release assets, need a rule for
   that host too.
-- Request paths are normalized (RFC 3986) before matching.
+- Request paths are normalized (RFC 3986) before matching. A `-` URL rule
+  compares the paths with every escape decoded, because many servers decode
+  them all. So `-https://example.com/@private` denies `/%40private/x`. A `+`
+  URL rule matches only the normalized path, so `+https://example.com/@public`
+  doesn't allow `/%40public`. An escape counts as one byte of a path's length,
+  so escaping a path never makes a rule longer. When the normalized paths of a
+  `-` and a `+` URL rule differ only in what they escape, the `+` rule wins
+  for each request that it matches.
 
 What happens to a path with each of these shapes:
 
@@ -3797,7 +3804,8 @@ NETWORK +https://codeberg.org/forgejo/forgejo
 
 **Command line.** `ap run --network=<rule>` adds rules for a single run. A
 bare rule on the command line replaces the Agentfile's default, and
-command-line rules win ties against Agentfile rules. The checks that
+command-line rules win ties against Agentfile rules. An Agentfile rule that
+loses a tie this way decides nothing in that run. The checks that
 `ap build` runs on `NETWORK` and `SECRET` rules run again on the merged
 rules, and a failure fails the run.
 

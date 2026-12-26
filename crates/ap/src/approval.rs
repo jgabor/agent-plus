@@ -433,9 +433,9 @@ pub fn callback(url: &str) -> Option<u16> {
     let (_, query) = before_fragment.split_once('?')?;
     let value = query.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (decoded(name) == b"redirect_uri").then_some(value)
+        (agentfile::unescape(name) == b"redirect_uri").then_some(value)
     })?;
-    let redirect = decoded(value);
+    let redirect = agentfile::unescape(value);
     let (scheme, rest) = redirect.split_at_checked(7)?;
     if !scheme.eq_ignore_ascii_case(b"http://") {
         return None;
@@ -451,32 +451,6 @@ pub fn callback(url: &str) -> Option<u16> {
     }
     let port: u16 = std::str::from_utf8(port).ok()?.parse().ok()?;
     (port != 0).then_some(port)
-}
-
-/// `text` with each `%` and two hex digits after it decoded to the byte they
-/// name. A `%` without them stays as it is.
-fn decoded(text: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.as_bytes();
-    while let [first, after @ ..] = rest {
-        let hex = after
-            .get(..2)
-            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit));
-        let escaped = hex
-            .filter(|_| *first == b'%')
-            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-        match escaped {
-            Some(byte) => {
-                bytes.push(byte);
-                rest = &after[2..];
-            }
-            None => {
-                bytes.push(*first);
-                rest = after;
-            }
-        }
-    }
-    bytes
 }
 
 /// Opens `url`, which you said yes to. When it names a local callback, as

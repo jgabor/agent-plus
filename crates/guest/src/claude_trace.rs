@@ -19,14 +19,18 @@
 //! answer.
 
 use crate::claude::{Blocks, input_tokens};
+use crate::replay::parse_rfc3339_utc;
 use crate::session::string;
 use crate::transcript::{Event, answered, asked, updated};
 use acp::{
     Content, Cost, Error, Id, MAX_MESSAGE, SessionUpdate, StopReason, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The longest name of a [`session_directory`] that Claude Code keeps whole.
 pub const SESSION_DIRECTORY: usize = 200;
@@ -135,10 +139,47 @@ const IGNORED_TYPES: &[&str] = &[
     "worktree-state",
 ];
 
+/// What tells an entry that Claude Code copied from another session from one
+/// that the run added. The readers of a run's files share it.
+///
+/// `/branch` names where each entry came from. `--fork-session` doesn't, but
+/// either keeps the entry's `uuid` and `timestamp`.
+#[derive(Clone, Default)]
+pub struct Copies {
+    /// When the run started, in seconds and nanoseconds since 1970.
+    start: (i64, u32),
+    /// The `uuid` of each entry that the run's files had so far.
+    had: Arc<Mutex<HashSet<u128>>>,
+}
+
+impl Copies {
+    /// Knows an entry from before `start`, when the run started, as a copy.
+    pub fn since(start: SystemTime) -> Copies {
+        let since = start.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Copies {
+            start: (since.as_secs().cast_signed(), since.subsec_nanos()),
+            had: Arc::default(),
+        }
+    }
+
+    /// Whether `entry` is a copy. Notes that the run had it.
+    fn hold(&self, entry: &Value) -> bool {
+        let written = string(entry, "timestamp").and_then(parse_rfc3339_utc);
+        let uuid = string(entry, "uuid")
+            .filter(|uuid| is_uuid(uuid.as_bytes()))
+            .and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok());
+        let mut had = self.had.lock().unwrap_or_else(PoisonError::into_inner);
+        entry.get("forkedFrom").is_some()
+            || written.is_some_and(|written| written < self.start)
+            || uuid.is_some_and(|uuid| !had.insert(uuid))
+    }
+}
+
 /// Stateful line-by-line translator for one Claude Code `<session-id>.jsonl`
 /// file.
 #[derive(Default)]
 pub struct Reader {
+    copies: Copies,
     blocks: Blocks,
     turn: Option<Turn>,
     context_used: u64,
@@ -152,6 +193,16 @@ struct Turn {
     model: Option<String>,
     pending_stop: Option<StopReason>,
     api_error: Option<Error>,
+}
+
+impl Reader {
+    /// The reader of a file of the run whose copied entries `copies` tells.
+    pub fn new(copies: Copies) -> Reader {
+        Reader {
+            copies,
+            ..Reader::default()
+        }
+    }
 }
 
 impl Turn {
@@ -174,9 +225,7 @@ impl crate::transcript::Reader for Reader {
         let Some(kind) = string(&entry, "type") else {
             return vec![Event::LeftOut];
         };
-        // `/branch` copies the conversation so far into the file of a new
-        // session, and names where each entry came from.
-        if is_true(&entry, "isSidechain") || entry.get("forkedFrom").is_some() {
+        if is_true(&entry, "isSidechain") || self.copies.hold(&entry) {
             return Vec::new();
         }
         match kind {

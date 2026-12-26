@@ -1513,7 +1513,7 @@ fn compare_updated_at(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
 }
 
 /// Parses an RFC 3339 timestamp into `(utc_epoch_seconds, nanoseconds)`.
-fn parse_rfc3339_utc(input: &str) -> Option<(i64, u32)> {
+pub(crate) fn parse_rfc3339_utc(input: &str) -> Option<(i64, u32)> {
     let bytes = input.as_bytes();
     if bytes.len() < 20
         || bytes[4] != b'-'

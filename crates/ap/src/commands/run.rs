@@ -1656,7 +1656,7 @@ struct Keys {
     sequence: Vec<u8>,
     /// Where in this read the sequence starts, or 0 if it started before.
     start: usize,
-    /// Whether it started since the last question opened.
+    /// Whether any of it came since the last question opened.
     since_asked: bool,
     /// Whether the sequence started with an 8-bit control.
     eight_bit: bool,
@@ -1785,8 +1785,8 @@ impl Keys {
             self.sequence.clear();
             self.sequence.push(ESC);
             self.start = at;
-            self.since_asked = true;
             self.eight_bit = false;
+            self.since_asked = true;
             return;
         }
         match self.reading {
@@ -1799,6 +1799,7 @@ impl Keys {
                     _ => return self.key_after(byte),
                 };
                 self.sequence.push(byte);
+                self.since_asked = true;
             }
             Reading::Csi => self.csi(byte),
             Reading::Introducer => {
@@ -1811,7 +1812,7 @@ impl Keys {
                         };
                     }
                     Some(false) => self.key_after(byte),
-                    None => {}
+                    None => self.since_asked = true,
                 }
             }
             Reading::String { osc, .. } => {
@@ -1895,8 +1896,8 @@ fn reply_starts(string: &[u8]) -> Option<bool> {
         (b'P', _) => (text.iter())
             .find(|byte| !matches!(byte, b'0'..=b'9' | b';'))
             .map(|mark| matches!(mark, b'!' | b'$' | b'+' | b'<'..=b'?')),
-        // No reply has a key `y`, so it can be your answer.
-        (_, [b'G', key]) if key.is_ascii_alphabetic() && !b"yY".contains(key) => None,
+        // No reply has a key `y` or `n`, so it can be your answer.
+        (_, [b'G', key]) if key.is_ascii_alphabetic() && !b"yYnN".contains(key) => None,
         (_, [b'G', key]) => Some(b",;".contains(key)),
         (_, [b'G', _, value]) => Some(*value == b'='),
         (_, [] | [b'G']) => None,
@@ -5756,7 +5757,10 @@ mod tests {
                 b"\x03",
                 b"\x7f",
                 "é".as_bytes(),
-                "ny".as_bytes(),
+                b"ny",
+                b"1y",
+                b"Py",
+                b"iy",
                 // Esc twice, then Alt with a character, and keys that are
                 // sequences.
                 b"\x1b\x1b",

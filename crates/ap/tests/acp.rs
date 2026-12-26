@@ -83,7 +83,9 @@ impl Scratch {
     }
 }
 
-// spec(ap acp): If the store has no such agent, `ap acp` says so on standard error and exits with status 125, before it reads a message.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap acp` and `ap mcp` do so before they read a message.
 #[test]
 fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
     let scratch = Scratch::new("missing");
@@ -112,7 +114,7 @@ fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
     }
 }
 
-// spec(ap acp): When `ap acp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
 #[test]
 fn an_ap_acp_that_can_t_serve_says_why_and_fails_with_status_125() {
     let scratch = Scratch::new("no-store");
@@ -162,8 +164,8 @@ fn lines(
     (Lines::new(outgoing, incoming.map(Ok)), reader)
 }
 
-// spec(ap acp): It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's transport on standard input and output says, and writes nothing else to standard output.
-// spec(ap acp): It writes its own messages, such as a warning, to standard error.
+// spec(Commands): `ap acp` and `ap mcp` read and write one JSON-RPC message per line, in UTF-8, as their protocol's transport on standard input and output says, and write nothing else to standard output.
+// spec(Commands): They write their own messages, such as a warning, to standard error.
 // spec(ap acp): A `session/new` whose `_meta` names another agent is an error.
 // spec(ap acp): After its standard input closes, `ap acp` exits 0.
 #[test]

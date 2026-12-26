@@ -88,7 +88,7 @@ fn a_home_that_isnt_absolute_stops_lint_as_it_stops_build() {
     }
 }
 
-// spec(ap lint): `dir` defaults to the current directory.
+// spec(Commands): Where a command takes `[dir]`, it defaults to the current directory.
 #[test]
 fn lint_defaults_to_the_current_directory() {
     let scratch = Scratch::new("current");

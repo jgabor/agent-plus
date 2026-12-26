@@ -354,7 +354,7 @@ fn a_second_ap_api_fails_with_status_125_and_names_the_first() {
     first.connect();
 }
 
-// spec(The socket): When `ap api` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
 #[test]
 fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
     let scratch = Scratch::new("no-store", true);
@@ -409,7 +409,6 @@ fn ap_api_with_no_session_starts_no_vm() {
     }
 }
 
-// spec(The socket): No run name has a `-`, so no run's socket has that name.
 // spec(Messages): `_ap/agents` answers with `agents`, an array with an object for each agent in your store, sorted by name, whose fields are `name` and `harness`, the harness that its `AGENT` names.
 // spec(Messages): `_ap/runs` answers with `runs`, an array with an object for each active run, newest first, as `ap ps` lists them.
 // spec(Messages): Its fields are `run`, the run's name, `agent`, its agent's name, `started`, the time it started in RFC 3339 format, and `caller`, the name of the run that called it, or `null`.
@@ -460,7 +459,7 @@ fn ap_api_lists_the_agents_in_your_store_and_the_active_runs() {
     );
 }
 
-// spec(Messages): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `_ap/agents` skips it, warns on standard error, and still returns the remaining readable agents.
+// spec(ap ls): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `ap ls` and `_ap/agents` (see [Messages](#messages)) skip it, warn on standard error, and still list the remaining readable agents.
 #[test]
 fn ap_api_isolates_unreadable_and_unsupported_records() {
     let scratch = Scratch::new("isolate-agents", true);

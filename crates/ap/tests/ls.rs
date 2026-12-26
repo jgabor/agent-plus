@@ -125,7 +125,7 @@ fn usage_lists_ls() {
     assert!(stderr(&output).contains("ap ls\n"), "{}", stderr(&output));
 }
 
-// spec(ap ls): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `ap ls` skips it, warns on standard error, and still lists the remaining readable agents.
+// spec(ap ls): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `ap ls` and `_ap/agents` (see [Messages](#messages)) skip it, warn on standard error, and still list the remaining readable agents.
 #[test]
 fn ls_isolates_unreadable_and_unsupported_records() {
     let scratch = Scratch::new("isolate");

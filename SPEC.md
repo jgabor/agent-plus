@@ -779,11 +779,33 @@ directory) and writes an image into the local store.
 This section lists every `ap` command. <!-- waived: intro -->Where another
 section specifies a command, its entry points there.
 
-If `ap ls`, `ap inspect`, `ap ps`, `ap secret`, or `ap --version` can't write
-its standard output, it says so on standard error and exits with status 1, or
-125 for `ap inspect --network`. If what reads that output goes away, as `head`
-does once it has its lines, the command says nothing about it and exits as if
-it had written it all.
+Where a command takes `[dir]`, it defaults to the current directory.
+
+When the agent or the run that a command acts on doesn't exist, the command
+says so on standard error. It exits with status 125 if it is `ap run`,
+`ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with
+status 1 if it is any other. `ap acp` and `ap mcp` do so before they read a
+message. `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has
+finished. `ap logs` does the same for a log that was deleted, and `ap trace` for
+a transcript that was deleted.
+
+If `ap ls`, `ap inspect`, `ap logs`, `ap ps`, `ap secret`, or `ap --version`
+can't write its standard output, or `ap logs` its standard error, it says so on
+standard error and exits with status 1, or 125 for `ap inspect --network`. If
+what reads that output goes away, as `head` does once it has its lines, the
+command says nothing about it and exits as if it had written it all.
+
+If what reads the standard output or standard error of `ap attach` or `ap exec`
+goes away, the command exits with status 141 when the run, or the command that
+`ap exec` runs, next writes there.
+
+`ap acp` and `ap mcp` read and write one JSON-RPC message per line, in UTF-8, as
+their protocol's transport on standard input and output says, and write nothing
+else to standard output. They write their own messages, such as a warning, to
+standard error.
+
+When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says
+why on standard error and exits with status 125.
 
 ### ap init
 
@@ -836,15 +858,13 @@ standalone executable.
 [Build](#build) specifies `ap update`.
 
 `ap update [dir]` updates the agent whose Agentfile is in `dir`, and rewrites
-`Agentfile.lock` there. `dir` defaults to the current directory. `ap update`
-takes `-t <name>`, `--strict`, `--replace`, and `--approve=<file>`, as
-`ap build` does.
+`Agentfile.lock` there. `ap update` takes `-t <name>`, `--strict`, `--replace`,
+and `--approve=<file>`, as `ap build` does.
 
 ### ap fmt
 
-`ap fmt [dir]` rewrites the Agentfile in `dir` in place. `dir` defaults to
-the current directory. `ap fmt --check` writes nothing, and exits 1 if the
-file would change.
+`ap fmt [dir]` rewrites the Agentfile in `dir` in place. `ap fmt --check`
+writes nothing, and exits 1 if the file would change.
 
 Formatting makes these changes:
 
@@ -869,8 +889,7 @@ names, as approval prompts do.
 
 `ap lint [--strict] [--cost] [dir]` reads the Agentfile in `dir`, its
 instructions, and its extensions, without building the agent, and flags what
-wastes the agent's context or contradicts itself. `dir` defaults to the
-current directory.
+wastes the agent's context or contradicts itself.
 
 ```
 $ ap lint
@@ -1077,8 +1096,9 @@ It runs three parts, in this order:
 ### ap ls
 
 `ap ls` lists the built agents. If a stored agent record is unreadable or uses
-an unsupported Agentfile edition, `ap ls` skips it, warns on standard error,
-and still lists the remaining readable agents.
+an unsupported Agentfile edition, `ap ls` and `_ap/agents` (see
+[Messages](#messages)) skip it, warn on standard error, and still list the
+remaining readable agents.
 
 ### ap inspect
 
@@ -1109,15 +1129,12 @@ $ ap inspect myagent --network=https://gist.github.com/x
 - It starts no VM, resolves no name, and connects nowhere.
 - A destination without a port meets only the rules for every port. A URL
   without a port has its scheme's port.
-- For a URL on a host with URL rules, it treats the path as the proxy does,
-  so a path the proxy denies for its form is denied here too.
-- For an address, it gives what the IP rules and your host's loopback say.
 - For a name, it gives the decision by name. When that is `+`, it says on
   standard error that a run can still deny the connection: by an IP rule,
   your host's loopback, or cloud metadata, for the address the name resolves
   to, or by the name check.
-- If the agent doesn't exist, or has no approved grants, it says so on
-  standard error and exits with status 125.
+- If the agent has no approved grants, it says so on standard error and exits
+  with status 125.
 
 ### ap rm
 
@@ -1126,8 +1143,8 @@ state. <!-- waived: pointer -->[Build](#build) says which layers it frees, and
 [SHARE](#share) says when it refuses. When it refuses, it lists the runs with
 pending changes, newest first. `ap rm --force` keeps an active run's pending
 changes, as it keeps the run's log. While a run of the agent is active, `ap rm`
-keeps the agent's persisted state, as it keeps the run's log, and a later
-`ap rm <agent>` removes it.
+keeps the agent's persisted state, as it keeps the run's log. Once that run has
+ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 
 ### ap run
 
@@ -1146,10 +1163,9 @@ when a run it lists forwards one.
 `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever
 `XDG_RUNTIME_DIR` it started with.
 
-A session (see [ap api](#ap-api)) is listed as any run is. A run that another
-agent called shows the name of the run that called it, in a column `CALLER`
-before `PORTS`, which appears only when a run it lists was called. A run that
-no agent called shows `-` there.
+A run that another agent called shows the name of the run that called it, in a
+column `CALLER` before `PORTS`, which appears only when a run it lists was
+called. A run that no agent called shows `-` there.
 
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
 run's status: `running`, or `exited` and the run's exit status. A run that
@@ -1201,10 +1217,6 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   open, and keys from `ap attach` reach the harness while it does.
 - If `ap attach` falls too far behind the run's output, it says so on
   standard error and exits with status 125, and the run goes on.
-- If what reads `ap attach`'s standard output or standard error goes away,
-  `ap attach` exits with status 141 when the run next writes there.
-- If the run has finished or doesn't exist, `ap attach` says so on
-  standard error and exits with status 125.
 - With `--gui`, `ap attach` also opens the run's desktop in a window, as
   `ap run --gui` does (see [Run](#run)), and fails with status 125 where
   `ap run --gui` does.
@@ -1237,11 +1249,8 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   line of its own.
 - A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>`
   deletes it.
-- If the run doesn't exist, or its log was deleted, `ap logs` says so on
-  standard error and exits 1.
-- If what reads `ap logs`'s standard output or standard error goes away, as
-  `head` does once it has its lines, `ap logs` stops there and exits 0. On
-  any other failed write, it says so on standard error and exits 1.
+- If what reads its standard output or standard error goes away, `ap logs`
+  stops writing to both.
 - It prints the run's network decisions after its output, on standard
   error. Each line has the time, `allow` or `deny`, the destination, and
   the rule that decided.
@@ -1310,8 +1319,6 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   inside a message.
 - It prints a run's transcript from its start, for an active run up to that
   moment, and exits 0.
-- If the run doesn't exist, or its transcript was deleted, `ap trace` says
-  so on standard error and exits 1.
 - Where the adapter's reader left out something that the harness kept,
   because it doesn't know what it is, `ap trace` says so on standard error.
 - In a headless or an interactive run, where a `PERMISSIONS` rule denies
@@ -1413,14 +1420,9 @@ and exits with the command's status.
 - Its output isn't part of the run's log.
 - If the command isn't found, `ap exec` exits with status 127, and if it
   can't be run, with status 126.
-- If the run has finished or doesn't exist, `ap exec` says so on standard
-  error and exits with status 125.
 - If the run ends while the command runs, `ap exec` exits with status 125.
-- If what reads `ap exec`'s standard output or standard error goes away, as
-  `head` does once it has its lines, `ap exec` exits with status 141 when the
-  command next writes there. Nothing reads the command's output from then on,
-  so `SIGPIPE` soon ends a command that goes on writing, unless it handles
-  that.
+- Once what reads `ap exec`'s output has gone away, `SIGPIPE` soon ends a
+  command that goes on writing, unless it handles that.
 
 ### ap stop
 
@@ -1444,9 +1446,7 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 - If the harness exits after `SIGTERM`, the run's `ap run` exits with the
   harness's status. If `ap stop` powers the VM off, `ap run` exits with
   status 137.
-- The stopped run's log is kept.
 - On a finished run, `ap stop` does nothing and exits 0.
-- If the run doesn't exist, `ap stop` says so on standard error and exits 1.
 
 ### ap diff
 
@@ -1470,7 +1470,6 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 specifies `ap reset <digest>`.
 
 - On success, `ap reset <agent>` prints nothing and exits 0.
-- If the store has no such agent, it says so on standard error and exits 1.
 - While a run of the agent is active, it refuses, even with `--force`. It
   names each active run on standard error and exits 1.
 - Without `--force`, while the agent has pending changes, it lists the runs
@@ -1503,7 +1502,6 @@ ap secret set GITHUB_TOKEN --command 'pass show github/token'
 - `ap secret rm <name>` removes the name and its command.
 - For a name that has no command, `ap secret show <name>` and
   `ap secret rm <name>` say so on standard error and exit 1.
-- v0.1.0 has no secret store on any host.
 - `ap secret set <name>` without `--command` says that v0.1.0 has no secret
   store, names `--command` beside the environment variable that
   [SECRET](#secret) reads first, and exits 1. It reads no value.
@@ -1521,46 +1519,23 @@ It is the server of [`ap api`](#ap-api), on its standard input and output,
 with `<agent>` fixed, so an editor that speaks ACP starts it as it starts any
 ACP agent.
 
-- It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's
-  transport on standard input and output says, and writes nothing else to
-  standard output.
-- It writes its own messages, such as a warning, to standard error.
-- Each session that the editor opens is a new run of `<agent>`.
 - A `session/new` whose `_meta` names another agent is an error.
-- When its standard input closes, `ap acp` ends, and every run it started
-  ends with it.
 - After its standard input closes, `ap acp` exits 0.
 - A signal ends `ap acp` at once, as that signal would. Each run it started
   then ends as `ap stop` would end it, even if the signal reached each
   process of its job, as a Ctrl-C at your terminal does.
 - A signal that reaches a `SECRET`'s command in a session acts on it as it
   would in your shell.
-- If the store has no such agent, `ap acp` says so on standard error and
-  exits with status 125, before it reads a message.
-- When `ap acp` can't serve for any other reason, it says why on standard
-  error and exits with status 125.
-
-In a session (see [Sessions](#sessions)), the adapter drives its harness
-through the harness's own structured mode, and translates what the harness
-writes into ACP's messages, unless the harness speaks ACP itself.
 
 Each harness reports the agent's text, a tool call's start, and its result.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-- The adapter turns on no harness's plan tool.
-- Each entry of a plan has the `priority` `medium`, because no harness gives
-  one.
-- A file that a shell command changes, such as with `sed -i`, is in no
-  `diff`.
 - When the harness ends a turn with an error and goes on running,
   `session/prompt` answers with an error that holds the harness's message, and
   the session takes the next prompt. <!-- waived: pointer -->Under OpenCode,
   this differs, as [Sessions under OpenCode](#sessions-under-opencode) says.
-- When a client answers a harness's question with `reject_once`, the
-  harness refuses that one tool call, and the turn goes on, except with
-  Antigravity or OpenCode, whose turn ends there.
 - A harness's question that wants an answer other than yes or no is
   declined, because `ap` asks a client for a yes or a no and nothing else,
   unless the harness writes it as text in the turn.
@@ -1578,7 +1553,7 @@ it, and stay commands.
 
 - `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds
   the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the
-  store. No run name has a `-`, so no run's socket has that name.
+  store.
 - Only you can read and write the socket.
 - It prints the socket's path on standard output, and runs in the foreground
   until you end it.
@@ -1592,8 +1567,6 @@ it, and stay commands.
 - Any process of yours can connect, as any can start `ap run`.
 - While one `ap api` runs, a second one fails with status 125, and names the
   first one's process ID.
-- When `ap api` can't serve for any other reason, it says why on standard
-  error and exits with status 125.
 - A socket that no running `ap api` holds, as after a crash, is replaced.
 - `ap api` with no session starts no VM.
 
@@ -1634,9 +1607,7 @@ it, and stay commands.
   dropped.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
-  harness that its `AGENT` names. If a stored agent record is unreadable or
-  uses an unsupported Agentfile edition, `_ap/agents` skips it, warns on
-  standard error, and still returns the remaining readable agents.
+  harness that its `AGENT` names.
 - `_ap/runs` answers with `runs`, an array with an object for each active
   run, newest first, as `ap ps` lists them. Its fields are `run`, the run's
   name, `agent`, its agent's name, `started`, the time it started in RFC 3339
@@ -1699,8 +1670,6 @@ it, and stay commands.
   `ap api` ends, or when the standard input of `ap acp` closes, so a client
   that dies leaves no VM running.
 - A session that is slow to start holds up nothing else on its connection.
-- A session also ends with `session/close`, with `ap stop`, and after the 24
-  hours of [Run](#run), as any run does.
 - When the agent isn't signed in, its run ends with the harness's error, and
   `session/prompt` answers with an error that says so, except under OpenCode
   with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
@@ -1779,9 +1748,7 @@ An agent's files and commands stay in its VM.
 - `ap` never sends ACP's requests to read a file, write a file, start a
   terminal, or ask you for input, whatever the client offers.
 - It offers no session loading, no session modes, no configuration options,
-  and no sign-in method. `session/load`, `session/resume`, `session/set_mode`,
-  `session/set_config_option`, and `authenticate` are answered with ACP's
-  `Method not found` error.
+  and no sign-in method.
 
 ### ap push
 
@@ -1801,25 +1768,16 @@ its standard input and output, so the app starts it as it starts any local
 MCP server.
 
 - It attaches to a run that is already going, and never starts or stops a VM.
-- It reads and writes one JSON-RPC message per line, in UTF-8, as MCP's
-  transport on standard input and output says, and writes nothing else to
-  standard output.
-- It writes its own messages to standard error.
 - It offers the computer-use tools that the guest's built-in MCP server gives
   the agent, the ones that [OS](#os) lists, with the same arguments and
   results.
 - It offers none of the tools that call agents.
-- If the run has finished or doesn't exist, `ap mcp` says so on standard
-  error and exits with status 125, before it reads a message.
 - If the run's agent has any tier but `desktop`, `ap mcp` names that tier on
   standard error and exits with status 125, before it reads a message.
 - If the run ends while the app is connected, `ap mcp` says so on standard
   error and exits with status 125.
-- When `ap mcp` can't serve for any other reason, it says why on standard
-  error and exits with status 125.
 - When its standard input closes, `ap mcp` answers each request it has read
   that the app hasn't cancelled, and exits 0.
-- Ending `ap mcp` leaves the run running.
 - More than one `ap mcp` can be attached to a run at once.
 
 `ap mcp` speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`.
@@ -1842,8 +1800,7 @@ In each version, `ap mcp` advertises MCP's `tools` capability, and no other
 capability or extension.
 
 The agent and each app attached to its run share one desktop, so each sees
-what the others do there. The pixel-level tools run one at a time for all of
-them, so one's pixel-level call waits while another's runs.
+what the others do there.
 
 Starting `ap mcp` is your approval, so it needs no grant, and `ap` asks
 nothing before an app connects. What the guest shows reaches the app, in
@@ -4335,6 +4292,12 @@ What else a turn in `ap acp` reports differs by harness:
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 
+- The adapter turns on no harness's plan tool.
+- Each entry of a plan has the `priority` `medium`, because no harness gives
+  one.
+- When a client answers a harness's question with `reject_once`, the
+  harness refuses that one tool call, and the turn goes on, except with
+  Antigravity or OpenCode, whose turn ends there.
 - Questions that `ap acp` declines because they want an answer other than yes
   or no include those of Claude Code's `AskUserQuestion` tool and Codex's
   `request_user_input` tool, and an MCP server's form with fields to fill in,

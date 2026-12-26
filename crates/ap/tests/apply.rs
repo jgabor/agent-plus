@@ -1510,6 +1510,8 @@ fn a_store_that_never_had_pending_changes_has_nothing_to_lock() {
 
 // spec(SHARE): `ap diff`, `ap apply`, and `ap discard` take an agent or a run.
 // spec(SHARE): If several runs have pending changes, each command lists them and exits 1, without a prompt.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn apply_takes_an_agent_or_a_run_and_lists_several() {
     let scratch = Scratch::new("names");
@@ -1540,9 +1542,11 @@ fn apply_takes_an_agent_or_a_run_and_lists_several() {
     let output = scratch.ap(&["apply", "notes"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "");
-    let output = scratch.ap(&["apply", "nobody"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr(&output), "ap: no agent or run is named nobody\n");
+    for command in ["apply", "discard"] {
+        let output = scratch.ap(&[command, "nobody"]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert_eq!(stderr(&output), "ap: no agent or run is named nobody\n");
+    }
 }
 
 /// A run of `notes` on a repository: your repository in the share, with a

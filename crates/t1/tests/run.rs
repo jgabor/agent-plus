@@ -2732,7 +2732,8 @@ fn all_started_as(ap_run: u32, program: &[u8]) -> Vec<u32> {
 // spec(ap stop): On success, it prints nothing and exits 0.
 // spec(ap stop): If the harness exits after `SIGTERM`, the run's `ap run` exits with the harness's status.
 // spec(ap stop): On a finished run, `ap stop` does nothing and exits 0.
-// spec(ap stop): If the run doesn't exist, `ap stop` says so on standard error and exits 1.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
     let scratch = scratch("stop");
@@ -3524,10 +3525,10 @@ fn the_guest_s_clock_agrees_with_the_host_s_when_a_run_starts() {
 }
 
 // spec(ap exec): If the command isn't found, `ap exec` exits with status 127, and if it can't be run, with status 126.
-// spec(ap exec): If the run has finished or doesn't exist, `ap exec` says so on standard error and exits with status 125.
+// spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 // spec(ap exec): If the run ends while the command runs, `ap exec` exits with status 125.
-// spec(ap exec): If what reads `ap exec`'s standard output or standard error goes away, as `head` does once it has its lines, `ap exec` exits with status 141 when the command next writes there.
-// spec(ap exec): Nothing reads the command's output from then on, so `SIGPIPE` soon ends a command that goes on writing, unless it handles that.
+// spec(Commands): If what reads the standard output or standard error of `ap attach` or `ap exec` goes away, the command exits with status 141 when the run, or the command that `ap exec` runs, next writes there.
+// spec(ap exec): Once what reads `ap exec`'s output has gone away, `SIGPIPE` soon ends a command that goes on writing, unless it handles that.
 // spec(Host requirements): The guest's CPU architecture always matches the host's.
 #[test]
 fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
@@ -3922,10 +3923,11 @@ fn no_log(output: &Output, name: &str) {
 // spec(ap logs): It prints the run's output from its start, for an active run up to that moment, and exits 0.
 // spec(ap logs): A headless run's log keeps standard output and standard error apart, and `ap logs` writes each to the same stream.
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
-// spec(ap logs): If the run doesn't exist, or its log was deleted, `ap logs` says so on standard error and exits 1.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap logs` does the same for a log that was deleted, and `ap trace` for a transcript that was deleted.
 // spec(ap ps): `ap ps -a` also lists the finished runs whose logs are kept.
 // spec(ap ps): It adds each run's status: `running`, or `exited` and the run's exit status.
-// spec(ap stop): The stopped run's log is kept.
 #[test]
 fn a_run_keeps_its_log_until_its_agent_is_removed() {
     let scratch = scratch("logs");

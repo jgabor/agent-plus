@@ -480,7 +480,6 @@ fn a_run_binds_its_declarations_again_each_time() {
 // spec(Run): A run without a prompt opens the harness's interactive interface in your terminal.
 // spec(Run): `ap run -i` forces interactive and submits the prompt as the first message.
 // spec(Run): **Headless or interactive.** A run is headless when it has a non-empty prompt, either `PROMPT` or `-p`/`--prompt` on the command line.
-// spec(PROMPT): An empty prompt clears `PROMPT` for that run.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {

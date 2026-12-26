@@ -905,11 +905,13 @@ fn trace_fails_when_it_cannot_write() {
                     "ap: can't print the transcript of run {run}: No space left on device (os error 28)\n"
                 )
             );
-        }
 
-        // A failed write to standard error leaves nowhere to say so.
-        let output = scratch.ap_writing_to(&["trace", &run], Stdio::piped(), full());
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+            // A failed write to standard error leaves nowhere to say so.
+            let notices = stderr(&scratch.ap(args));
+            let output = scratch.ap_writing_to(args, Stdio::piped(), full());
+            let failed = i32::from(!notices.is_empty());
+            assert_eq!(output.status.code(), Some(failed), "{args:?}: {output:?}");
+        }
     }
 }
 

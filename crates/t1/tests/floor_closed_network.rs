@@ -43,8 +43,9 @@ const CONFINE_VARIABLE: &str = "AP_FLOOR_CONFINE";
 const TARGET_VARIABLE: &str = "AP_FLOOR_TARGET";
 const LINK_VARIABLE: &str = "AP_FLOOR_LINK";
 const TARGET_CONTENTS: &str = "a host file the network process doesn't need";
-/// How long the check waits for a confined process to say something.
-const QUIET: Duration = Duration::from_secs(3);
+/// How long the check waits for a confined process to say something: a
+/// guard against a hang, far past the slowest run seen.
+const QUIET: Duration = Duration::from_secs(120);
 
 unsafe extern "C" {
     fn fork() -> c_int;
@@ -462,8 +463,13 @@ extern "C" fn confined_network_process() {
 
 /// Makes one attempt in its own process, and returns how that process
 /// ended, and what it said on its link, with `answered ARP` once it answers
-/// the request this side sends after its outcome.
-fn attempt(directory: &Path, attempt: Attempt, confine: bool) -> (ExitStatus, Vec<String>) {
+/// the request this side sends after its outcome. A process that stays quiet
+/// for [`QUIET`] is an error.
+fn attempt(
+    directory: &Path,
+    attempt: Attempt,
+    confine: bool,
+) -> Result<(ExitStatus, Vec<String>), String> {
     let (mine, theirs) = link();
     mine.set_read_timeout(Some(QUIET)).unwrap();
     let target = directory.join("unrelated");
@@ -482,9 +488,23 @@ fn attempt(directory: &Path, attempt: Attempt, confine: bool) -> (ExitStatus, Ve
     drop(copy);
     let mut said = Vec::new();
     let mut buffer = [0; 2048];
-    // A read of nothing is the end of the link: the process has died.
-    while let Ok(len @ 1..) = mine.recv(&mut buffer) {
-        let message = &buffer[..len];
+    loop {
+        let message = match mine.recv(&mut buffer) {
+            Ok(len @ 1..) => &buffer[..len],
+            // A stop and a resume end a read that has a timeout, and `xtask`
+            // pauses this program so while a bench runs.
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{}: the wait for the process ran out after {QUIET:?}, said {said:?}",
+                    attempt.name()
+                ));
+            }
+            // A read of nothing is the end of the link: the process has died.
+            _ => break,
+        };
         if message.get(12..14) == Some(&[0x08, 0x06]) {
             said.push("answered ARP".to_owned());
             break;
@@ -497,7 +517,7 @@ fn attempt(directory: &Path, attempt: Attempt, confine: bool) -> (ExitStatus, Ve
     }
     // Without its link, the process ends.
     drop(mine);
-    (child.wait().unwrap(), said)
+    Ok((child.wait().unwrap(), said))
 }
 
 /// Decides one attempt from how its process ended and what it said.
@@ -532,11 +552,11 @@ fn check(label: &str, confine: bool) -> Result<(), String> {
     fs::create_dir_all(&directory).unwrap();
     let mut failures = Vec::new();
     for each in ATTEMPTS {
-        let (exit, said) = attempt(&directory, each, confine);
-        println!("{}: {exit:?}, {said:?}", each.name());
-        if let Err(failure) = judge(each, exit, &said) {
-            failures.push(failure);
-        }
+        let judged = attempt(&directory, each, confine).and_then(|(exit, said)| {
+            println!("{}: {exit:?}, {said:?}", each.name());
+            judge(each, exit, &said)
+        });
+        failures.extend(judged.err());
     }
     let _ = fs::remove_dir_all(&directory);
     match failures.is_empty() {

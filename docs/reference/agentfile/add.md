@@ -42,7 +42,9 @@ the directory to `/opt/prompts`.
   copies symlinks as symlinks, and never follows them. It skips devices,
   sockets, and FIFOs, with a warning.
 - When `<src>` is a directory, `ap` skips the files that the `.gitignore`
-  files inside it ignore. A file you name as `<src>` is always copied.
+  files inside it ignore. Like git, it never applies them to a `.git`, so
+  the copy of a repository keeps its branches and tags. A file you name as
+  `<src>` is always copied.
 
 `ADD` can put any file in the image, but never use it for a credential.
 Use [`SECRET`](secret.md), which keeps the value out of the agent's

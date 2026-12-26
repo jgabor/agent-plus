@@ -1848,7 +1848,10 @@ impl Walk<'_> {
         let stat = stat_at(dir, name).map_err(|error| self.error(rel, error))?;
         let kind = stat.st_mode & libc::S_IFMT;
         let is_dir = kind == libc::S_IFDIR;
-        if let Some(ignore) = &self.ignore
+        // Git ignores nothing in a `.git`, whatever a pattern matches.
+        let in_git = in_git || name.to_bytes() == b".git";
+        if !in_git
+            && let Some(ignore) = &self.ignore
             && ignore.is_ignored(Path::new(OsStr::from_bytes(rel)), is_dir)
         {
             return Ok(None);
@@ -1858,7 +1861,6 @@ impl Walk<'_> {
                 let child = open_at(dir, name, libc::O_DIRECTORY)
                     .and_then(|child| Ok((same(&child, &stat)?, child)));
                 let (stat, child) = child.map_err(|error| self.error(rel, error))?;
-                let in_git = in_git || name.to_bytes() == b".git";
                 self.dir(&child, permissions(&stat), rel, in_git).map(Some)
             }
             libc::S_IFREG => {

@@ -764,9 +764,21 @@ fn sized(issue: usize, sizes: [usize; 3]) -> Recorded<'static> {
     }
 }
 
+/// Checks the `size` that `report --json` gives.
+fn assert_json_size(repo: &Repo, size: &str) {
+    let output = repo.xtask(&["report", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let json = stdout(&output);
+    assert!(
+        json.contains(&format!(",\"size\":{size},\"left_out\":")),
+        "{json}"
+    );
+}
+
 /// The sizes come from the newest record that has them, and each change is
 /// since the newest record from before the last 7 days. The room under the target lasts as
-/// long as the week's growth of the general contract says.
+/// long as the week's growth of the general contract says. The JSON gives the same sizes
+/// and target.
 #[test]
 fn the_report_gives_the_spec_size_and_its_room() {
     let repo = Repo::new("spec-size");
@@ -783,10 +795,14 @@ fn the_report_gives_the_spec_size_and_its_room() {
         ),
         "{report}"
     );
+    assert_json_size(
+        &repo,
+        r#"{"spec_promises":{"now":1912,"change":148},"spec_general":{"now":1640,"change":96,"target":2000},"spec_unproven":{"now":398,"change":-18}}"#,
+    );
 }
 
 /// With no record from before the week, each change is since the oldest in
-/// it. With no target there is no line for one. A general contract that
+/// it. With no target there is no line for one, and the JSON's is null. A general contract that
 /// didn't grow gives its room and no days.
 #[test]
 fn the_room_needs_a_target_and_its_days_need_growth() {
@@ -803,6 +819,10 @@ fn the_room_needs_a_target_and_its_days_need_growth() {
             "budgets 1 of 1\nspec 1,800 promises (+36), 1,544 general (+0), 420 unproven (+4)\n\nJourney steps"
         ),
         "{report}"
+    );
+    assert_json_size(
+        &repo,
+        r#"{"spec_promises":{"now":1800,"change":36},"spec_general":{"now":1544,"change":0,"target":null},"spec_unproven":{"now":420,"change":4}}"#,
     );
     repo.write("harness/budgets.toml", &general_target("2000.0"));
     repo.commit("Give general a target", 1);
@@ -888,7 +908,7 @@ fn the_report_as_json() {
     assert_eq!(
         stdout(&output),
         format!(
-            "{{\"commit\":\"{head}\",\"scores\":{{\"spec\":{{\"proven\":1,\"promises\":7}},\"journey\":{{\"passing\":1,\"steps\":4}},\"budgets\":{{\"met\":1,\"targets\":1}}}},\"left_out\":2,\"merged\":[{{\"commit\":\"{merged}\",\"subject\":\"The \\\"new\\\" one (#9)\",\"issue\":5,\"pr\":9}}],\"regressed\":[{{\"commit\":\"{merged}\",\"issue\":5,\"pr\":9,\"what\":\"spec fell from 2 to 1\"}}],\"unrecorded\":[{{\"commit\":\"{head}\",\"subject\":\"By hand\"}}],\"waiting\":[{{\"issue\":30,\"title\":\"Promises that end in a colon\"}}],\"spec_changes\":[],\"rule_changes\":[]}}\n"
+            "{{\"commit\":\"{head}\",\"scores\":{{\"spec\":{{\"proven\":1,\"promises\":7}},\"journey\":{{\"passing\":1,\"steps\":4}},\"budgets\":{{\"met\":1,\"targets\":1}}}},\"size\":null,\"left_out\":2,\"merged\":[{{\"commit\":\"{merged}\",\"subject\":\"The \\\"new\\\" one (#9)\",\"issue\":5,\"pr\":9}}],\"regressed\":[{{\"commit\":\"{merged}\",\"issue\":5,\"pr\":9,\"what\":\"spec fell from 2 to 1\"}}],\"unrecorded\":[{{\"commit\":\"{head}\",\"subject\":\"By hand\"}}],\"waiting\":[{{\"issue\":30,\"title\":\"Promises that end in a colon\"}}],\"spec_changes\":[],\"rule_changes\":[]}}\n"
         )
     );
 }

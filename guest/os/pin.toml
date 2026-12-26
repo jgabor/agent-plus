@@ -12,15 +12,15 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-a
 sha256 = "64a77f9ff0856a5e81002f099b7787ce0becbca3b177c27de19cd585896f52e0"
 
 [standard]
-version = "13-ap.3"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.3/standard.erofs"
+version = "13-ap.5"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.5/standard.erofs"
 sha256 = "9a1629d6db13fb05d467fa62e894ccd33857bab9d087c1b05e6ba11608215ca7"
 
 # `crates/vmm/src/us.xkb` is the US keymap of this layer's `xkb-data`, so write
 # it again when that changes.
 [desktop]
-version = "13-ap.5"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.5/desktop.erofs"
+version = "13-ap.7"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.7/desktop.erofs"
 sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 
 # The SHA-256 of the scripts that built each layer, which its release holds, as
@@ -29,14 +29,14 @@ sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 [scripts]
 minimal = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
 minimal_arm64 = "8e7fc94f814b9450dc83237bcaaafabc4171f7389a24ccd5c26bfce94751c43b"
-standard = "b623ec8addea7f90c470c63fde54fb12bd297df65c2e2f73b3a29cfd4beb4e94"
-desktop = "b623ec8addea7f90c470c63fde54fb12bd297df65c2e2f73b3a29cfd4beb4e94"
-compositor = "78e53b5937f3476e62f25d9a72d9c52666e1b484609496b1a3a99d16c7c403c7"
+standard = "cb7e5944c10526526f1ab74af1ee676edcaf868bffb4121015b9b2c3d4a059ef"
+desktop = "cb7e5944c10526526f1ab74af1ee676edcaf868bffb4121015b9b2c3d4a059ef"
+compositor = "d2abeb192c0c36b81df3985e573829cac29af6e068e4670403baa32c5ae8997f"
 
 [compositor]
-version = "13-ap.211"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.211/compositor.erofs"
+version = "13-ap.213"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.213/compositor.erofs"
 sha256 = "2e7af525ee511ea5b6b683dea1c3fbde2766986099244a4f735b9bb361fa43ad"
 # The SHA-256 of what the compositor is built from, at the Agent+ commit that
 # the release's source.txt names, as crates/erofs/tests/round_trip.rs reads it.
-sources = "d8dcb1ada0b4a607586f91ae837a480fd33c7ac666bc1c36725276a250801f4f"
+sources = "9d176e4927eb79bcd07d4f9aad22f2a3e77af29efe8a6ee46a086a4a2f4a2bf7"

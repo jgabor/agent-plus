@@ -1045,9 +1045,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         // between moves the rest when it runs again. `ap apply` and the
         // others that change pending changes wait, as this waits for them.
         let runs = ::store::Runs::new(root);
-        let _held = match args.replace {
-            true => super::rm::hold(&runs)?,
-            false => None,
+        let (_held, agent_lock) = match args.replace {
+            true => super::rm::hold(&runs, &agents, &name)?,
+            false => (None, agents.lock(&name).map_err(|e| format!("ap: {e}"))?),
         };
         let moving = |old: &Path| {
             let new = Path::new(directory);
@@ -1061,7 +1061,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     ))
                 })
         };
-        match agents.record_moving(&agent, args.replace, Some(held), moving) {
+        match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), moving) {
             Ok(()) => break (lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {

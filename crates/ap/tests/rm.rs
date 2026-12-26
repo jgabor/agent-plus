@@ -21,11 +21,12 @@ mod common;
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use common::{mkfifo, open_once_read, stderr, stdout, wait_until, waits_for_a_lock};
-use store::{Agents, Approvals, Runs};
+use store::{Agents, Approvals, Repositories, Runs};
 
 /// A test's own directory, with a home directory in it.
 struct Scratch {
@@ -64,7 +65,8 @@ impl Scratch {
         self.ap_in(&self.root, args)
     }
 
-    /// Starts `ap` as [`Scratch::ap`] runs it, with its output piped.
+    /// Starts `ap` as [`Scratch::ap`] runs it, with its output piped, in a
+    /// process group of its own, as a shell starts a job.
     fn spawn(&self, args: &[&str]) -> Started {
         let child = Command::new(env!("CARGO_BIN_EXE_ap"))
             .args(args)
@@ -74,6 +76,7 @@ impl Scratch {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .unwrap();
         Started(Some(child))
@@ -400,16 +403,134 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     }
 }
 
+// spec(Run): While a run is suspended as it starts, `ap build`, `ap rm`, and `ap reset` of another agent don't wait for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
+    let scratch = Scratch::new("suspended");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let other = scratch.project("other", SIMPLE, "other");
+    scratch.build(&other, SIMPLE_GRANTS);
+    // It keeps the layers that every agent here shares, whichever command on
+    // `notes` goes first.
+    let kept = scratch.project("kept", SIMPLE, "kept");
+    scratch.build(&kept, SIMPLE_GRANTS);
+    let digests = scratch.digests("notes");
+    let runs = Runs::new(scratch.store());
+    // Pending changes have a lock of their own once the store has a place
+    // for them.
+    run_sharing(&scratch, "other", 1);
+    // The run can't open its first layer, whose uncompressed copy is a FIFO,
+    // until the test opens it to write.
+    let plain = scratch.store().join("plain-layers");
+    fs::create_dir_all(&plain).unwrap();
+    let gate = plain.join(&digests[0]);
+    mkfifo(&gate);
+    let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
+    wait_until("the run's start", || {
+        let listed = runs.list().unwrap();
+        run.exited() || listed.iter().any(|run| runs.active(&run.name).unwrap())
+    });
+
+    // As Ctrl-Z does.
+    signal_job(&run, libc::SIGTSTP);
+    wait_until("the run to stop", || run.exited() || stopped(run.id()));
+    // What waits for the run, because it names its agent, holds up no other
+    // agent either.
+    let mut rm = scratch.spawn(&["rm", "notes"]);
+    let mut replace = scratch.spawn(&["build", "--replace", "-t", "notes", "./kept"]);
+    let locked = scratch.store().join("agents/.notes.lock");
+    for waits in [&mut rm, &mut replace] {
+        wait_until("a command on the run's agent", || {
+            waits.exited() || waits_for_a_lock(waits.id(), Some(&locked))
+        });
+        assert!(!waits.exited());
+    }
+    for args in [
+        &["build", "./other"][..],
+        &["build", "--replace", "./other"],
+        &["reset", "other"],
+        &["rm", "other"],
+    ] {
+        // So that each build has a layer to record.
+        fs::write(other.join("data"), args.join(" ")).unwrap();
+        let mut command = scratch.spawn(args);
+        wait_until(&args.join(" "), || command.exited());
+        let output = command.output();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+    assert!(stopped(run.id()));
+    assert!(!rm.exited() && !replace.exited());
+
+    // As `fg` does. The run still has every layer, so it gets as far as its
+    // boot, which a dynamically linked `ap` refuses.
+    signal_job(&run, libc::SIGCONT);
+    drop(open_once_read("the run's first layer", &gate, || {
+        run.exited()
+    }));
+    let run = run.output();
+    assert!(
+        stderr(&run).contains("dynamically linked"),
+        "{}",
+        stderr(&run)
+    );
+    for waited in [rm, replace] {
+        let output = waited.output();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+}
+
+// A run that starts settles the agent's home, and writes which layers it
+// needs, so one that ends doesn't write over that.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_ends_frees_its_home_s_layers_once_no_run_is_starting() {
+    let scratch = Scratch::new("ends-while-starting");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let store = scratch.store();
+    let state = store::state(&store, "notes");
+    fs::create_dir_all(&state).unwrap();
+    let left = store::Layers::new(&store).put(b"left", 3).unwrap();
+    let mut kept = Repositories::default();
+    kept.left.insert(left.clone());
+    kept.write(&state).unwrap();
+    let agents = Agents::new(&store);
+    let starting = agents.hold_layers("notes", &[]).unwrap().unwrap();
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| agents.free_left("notes"));
+        let locked = store.join("agents/.notes.lock");
+        wait_until("the run that ends", || {
+            ending.is_finished() || waits_for_a_lock(std::process::id(), Some(&locked))
+        });
+        assert_eq!(Repositories::read(&state).unwrap(), kept);
+        assert!(scratch.has_layer(&left));
+        drop(starting);
+        ending.join().unwrap().unwrap();
+    });
+
+    assert!(Repositories::read(&state).unwrap().left.is_empty());
+    assert!(!scratch.has_layer(&left));
+}
+
+/// Sends `signal` to each process in the job of `ap`, as a terminal does.
+fn signal_job(ap: &Started, signal: i32) {
+    // SAFETY: this call takes plain integers, and `ap`, which this test
+    // hasn't reaped, leads a process group of its own.
+    assert_eq!(unsafe { libc::kill(-(ap.id() as i32), signal) }, 0);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     let scratch = Scratch::new("removed-while-starting");
     let dir = scratch.project("notes", SIMPLE, "notes");
     scratch.build(&dir, SIMPLE_GRANTS);
-    // The test stands in for an `ap rm` that holds the lock on the store's
-    // agents, which writers take.
-    let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
-    lock.lock().unwrap();
+    // The test stands in for an `ap rm` that holds the agent's lock, which
+    // writers take.
+    let lock = Agents::new(scratch.store()).lock("notes").unwrap();
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
         run.exited() || waits_for_a_lock(run.id(), None)
@@ -437,15 +558,13 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
     scratch.build(&dir, SIMPLE_GRANTS);
     // An earlier run's sessions.
     ap::store::sessions(&scratch.store(), "notes", "claude", None).unwrap();
-    // The test stands in for an `ap rm` that holds the lock on the store's
-    // agents, and for a rebuild after it that records the same layers, so
-    // the agent stays.
-    let agents = scratch.store().join("agents/.lock");
-    let lock = File::open(&agents).unwrap();
-    lock.lock().unwrap();
+    // The test stands in for an `ap rm` that holds the agent's lock, and for
+    // a rebuild after it that records the same layers, so the agent stays.
+    let lock = Agents::new(scratch.store()).lock("notes").unwrap();
+    let locked = scratch.store().join("agents/.notes.lock");
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
+        run.exited() || waits_for_a_lock(run.id(), Some(&locked))
     });
     // No run of the agent is active yet, so `ap rm` removes its state.
     assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());
@@ -642,10 +761,10 @@ fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
     // Held as an `ap apply` of the run holds it.
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
     let pending_lock = scratch.store().join("pending");
-    // Held as a run that is starting holds it.
+    // Held as an `ap build` of any agent holds it.
     let agents = scratch.store().join("agents/.lock");
-    let starting = File::open(&agents).unwrap();
-    starting.lock_shared().unwrap();
+    let writing = File::open(&agents).unwrap();
+    writing.lock().unwrap();
     let mut rm = scratch.spawn(&["rm", "--force", "notes"]);
     wait_until("ap rm", || {
         rm.exited() || waits_for_a_lock(rm.id(), Some(&pending_lock))
@@ -664,7 +783,7 @@ fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
         Err(TryLockError::WouldBlock)
     ));
     assert!(runs.has_pending(&run).unwrap());
-    drop(starting);
+    drop(writing);
 
     let rm = rm.output();
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));

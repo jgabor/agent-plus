@@ -29,9 +29,14 @@
 //! A record names only layers that are synced. Writers hold a lock on the
 //! store's agents while they change one, and free a layer only when no
 //! record still names it, and no repository in a persisted home depends on
-//! it, as [`Repositories`] says. A run that is starting holds the lock
-//! shared, from finding its agent and layers still in the store until it has
-//! opened the layers, so that none is freed before it has it open.
+//! it, as [`Repositories`] says.
+//!
+//! Each agent has a lock too, which its writers take first. A run of the
+//! agent that is starting holds it shared, from finding its agent and layers
+//! still in the store until it has opened the layers. The record names the
+//! layers all that time, so none is freed before the run has it open, and
+//! only writers of that agent wait for the run, however long it takes, as
+//! when job control suspends it.
 //!
 //! A build holds the layers, as [`Layers::hold`] says, from before it puts one
 //! until it has recorded its agent. A layer that no record names, as a failed
@@ -41,15 +46,17 @@
 //! again.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
-use crate::layers::{create_partial, create_private_dir, is_digest, remove_if_there, sync_up_from};
-use crate::{Layers, Repositories};
+use crate::layers::{
+    create_partial, create_private_dir, is_digest, lock_named, open_lock, remove_if_there,
+    sync_up_from,
+};
+use crate::{FileLock, Layers, Repositories};
 
 /// The default Agentfile edition for records written before editions were
 /// recorded, and the initial Agentfile language edition.
@@ -163,6 +170,15 @@ impl Agent {
     }
 }
 
+/// The lock on the image that a name names, as [`names_image`] says, which
+/// [`Agents::lock`] takes. No run of an agent starts until its lock drops. A
+/// run of an image by its digest waits for the lock on the store's agents
+/// instead, as [`Agents::hold_layers`] says.
+pub struct AgentLock {
+    name: String,
+    _file: FileLock,
+}
+
 /// The agents in a store. Creating one touches nothing.
 pub struct Agents {
     root: PathBuf,
@@ -185,26 +201,33 @@ impl Agents {
     /// the error is `NotFound`. A record under the same name from another
     /// directory is an `AlreadyExists` error, unless `replace` is set.
     pub fn record(&self, agent: &Agent, replace: bool) -> io::Result<()> {
-        self.record_moving(agent, replace, None, |_| Ok(()))
+        self.record_moving(&self.lock(&agent.name)?, agent, replace, None, |_| Ok(()))
     }
 
-    /// Records `agent`, as [`Agents::record`] does. If the record it replaces
-    /// is from another directory, it first calls `moving` with that directory
-    /// and the lock held, so that no run of the agent starts meanwhile. The
-    /// record names the old directory until `moving` succeeds, so a build
-    /// after one that was killed or failed calls it again.
+    /// Records `agent`, whose lock is `lock`, as [`Agents::record`] does. If
+    /// the record it replaces is from another directory, it first calls
+    /// `moving` with that directory. The record names the old directory until
+    /// `moving` succeeds, so a build after one that was killed or failed calls
+    /// it again.
     ///
     /// `held` is the build's hold on the layers, from [`Layers::hold`]. It
     /// ends once the record names them, before any layer is freed.
     pub fn record_moving(
         &self,
+        lock: &AgentLock,
         agent: &Agent,
         replace: bool,
         held: Option<File>,
         moving: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let text = record_text(agent)?;
-        let _lock = self.lock()?;
+        if lock.name != agent.name {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("the lock on {} isn't on {}", lock.name, agent.name),
+            ));
+        }
+        let _lock = self.lock_all()?;
         let old = self.read(&agent.name)?;
         if let Some(old) = &old
             && old.directory != agent.directory
@@ -274,7 +297,7 @@ impl Agents {
         for entry in entries {
             let name = entry?.file_name();
             let Some(name) = name.to_str().filter(|name| valid_name(name)) else {
-                // The lock, and unfinished records, start with a dot.
+                // The locks, and unfinished records, start with a dot.
                 if name.as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
@@ -307,21 +330,21 @@ impl Agents {
     /// Removes the agent with this name, and frees the layers no other agent
     /// uses. It returns whether there was one.
     pub fn remove(&self, name: &str) -> io::Result<bool> {
-        self.remove_then(name, || Ok(()))
+        self.remove_then(&self.lock(name)?, || Ok(()))
             .map(|(removed, ())| removed)
     }
 
-    /// Removes the agent with this name, as [`Agents::remove`] does, and
-    /// calls `then` before it lets go of the lock, so that no run of the
-    /// agent starts until `then` returns. If `then` removes the agent's
-    /// persisted state, the layers that only its home needed are freed too.
+    /// Removes the agent that `lock` is on, as [`Agents::remove`] does, and
+    /// calls `then`. If `then` removes the agent's persisted state, the
+    /// layers that only its home needed are freed too.
     pub fn remove_then<T>(
         &self,
-        name: &str,
+        lock: &AgentLock,
         then: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<(bool, T)> {
+        let name = &lock.name;
         check_name(name)?;
-        let _lock = self.lock()?;
+        let _lock = self.lock_all()?;
         let agent = self.read(name)?;
         if agent.is_some() {
             fs::remove_file(self.dir.join(name))?;
@@ -350,14 +373,17 @@ impl Agents {
     }
 
     /// Frees each layer that the home of the image that `name` names, as
-    /// [`names_image`] says, no longer needs, unless something else does.
+    /// [`names_image`] says, no longer needs, unless something else does. It
+    /// takes the image's lock, so no run that is starting settles the home
+    /// meanwhile.
     pub fn free_left(&self, name: &str) -> io::Result<()> {
         check_image(name)?;
         let state = crate::state(&self.root, name);
         if Repositories::read(&state)?.left.is_empty() {
             return Ok(());
         }
-        let _lock = self.lock()?;
+        let _starting = self.lock(name)?;
+        let _lock = self.lock_all()?;
         // `ap reset` may have removed it before this held the lock.
         let mut kept = Repositories::read(&state)?;
         if kept.left.is_empty() {
@@ -370,37 +396,49 @@ impl Agents {
         Ok(())
     }
 
-    /// Calls `then` with the lock on the store's agents held, as
-    /// [`Agents::remove_then`] does, but keeps the agent. It returns `None`,
-    /// and doesn't call `then`, if the store has no agent with this name.
-    /// `name` can be an image's digest too, which no record names, so then it
-    /// always calls `then`. It frees the layers that only the home needed as
-    /// that does.
+    /// Calls `then`, as [`Agents::remove_then`] does, but keeps the agent. It
+    /// returns `None`, and doesn't call `then`, if the store has no such
+    /// agent. `lock` can be on an image's digest too, which no record names,
+    /// so then it always calls `then`. It frees the layers that only the home
+    /// needed as that does.
     pub fn keep_then<T>(
         &self,
-        name: &str,
+        lock: &AgentLock,
         then: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<Option<T>> {
-        check_image(name)?;
-        let _lock = self.lock()?;
+        let name = &lock.name;
+        let _lock = self.lock_all()?;
         match is_digest(name) || self.has(name)? {
             true => (self.freeing_kept(name, std::iter::empty(), then)).map(Some),
             false => Ok(None),
         }
     }
 
-    /// Takes the lock on the store's agents shared, for a run of the image
-    /// that `name` names, as [`names_image`] says, that reads these layers,
-    /// and returns it if the store still has the agent, if it is one, and
-    /// each layer. No writer frees a layer until the returned file closes, so
+    /// Takes a lock shared for a run of the image that `name` names, as
+    /// [`names_image`] says, that reads these layers: the agent's, or the one
+    /// on the store's agents for an image by its digest. It returns the lock
+    /// if the store still has each layer, and the agent, if it is one, still
+    /// names it. No writer frees a layer until the returned file closes, so
     /// the run can open its layers first.
     pub fn hold_layers(&self, name: &str, digests: &[&str]) -> io::Result<Option<File>> {
-        check_image(name)?;
-        let file = self.lock_file()?;
-        file.lock_shared()?;
-        if !is_digest(name) && !self.has(name)? {
-            return Ok(None);
-        }
+        let path = self.lock_path(name)?;
+        let file = if is_digest(name) {
+            // No record names an image's layers, so only the lock on the
+            // store's agents keeps them, and the image's writers take it too.
+            let file = self.lock_file()?;
+            file.lock_shared()?;
+            file
+        } else {
+            let file = lock_named(&path, File::lock_shared)?;
+            let Some(agent) = self.read(name)? else {
+                return Ok(None);
+            };
+            let named = |digest: &&str| agent.layers.iter().any(|layer| layer.digest == *digest);
+            if !digests.iter().all(named) {
+                return Ok(None);
+            }
+            file
+        };
         for digest in digests {
             if !is_digest(digest) || !self.layers.path(digest).try_exists()? {
                 return Ok(None);
@@ -473,9 +511,45 @@ impl Agents {
         Ok(kept)
     }
 
+    /// Takes the lock on the image that `name` names, as [`names_image`]
+    /// says, once each run of the agent that is starting has opened its
+    /// layers. A run that job control suspends can take forever, so the caller
+    /// holds no other lock that another agent's commands wait for.
+    pub fn lock(&self, name: &str) -> io::Result<AgentLock> {
+        self.lock_with(name, File::lock)
+    }
+
+    /// Takes the lock as [`Agents::lock`] does, or returns `None` if it would
+    /// have to wait.
+    pub fn try_lock(&self, name: &str) -> io::Result<Option<AgentLock>> {
+        match self.lock_with(name, |file| Ok(file.try_lock()?)) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lock_with(
+        &self,
+        name: &str,
+        lock: impl Fn(&File) -> io::Result<()>,
+    ) -> io::Result<AgentLock> {
+        Ok(AgentLock {
+            _file: FileLock::take(self.lock_path(name)?, lock)?,
+            name: name.to_owned(),
+        })
+    }
+
+    /// The file that holds the lock on the image that `name` names.
+    fn lock_path(&self, name: &str) -> io::Result<PathBuf> {
+        check_image(name)?;
+        create_private_dir(&self.dir)?;
+        Ok(self.dir.join(format!(".{name}.lock")))
+    }
+
     /// Takes the lock on the store's agents, which lasts until the file
     /// closes.
-    fn lock(&self) -> io::Result<File> {
+    fn lock_all(&self) -> io::Result<File> {
         let file = self.lock_file()?;
         file.lock()?;
         Ok(file)
@@ -483,12 +557,7 @@ impl Agents {
 
     fn lock_file(&self) -> io::Result<File> {
         create_private_dir(&self.dir)?;
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(self.dir.join(".lock"))
+        open_lock(&self.dir.join(".lock"))
     }
 
     /// Reads the record with this name, which the caller has checked.

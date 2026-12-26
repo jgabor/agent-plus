@@ -918,10 +918,10 @@ fn replace_waits_for_an_apply_that_is_landing_the_changes() {
     let runs = Runs::new(scratch.store());
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
     let pending_lock = scratch.store().join("pending");
-    // Held as a run that is starting holds it.
+    // Held as an `ap build` of any agent holds it.
     let agents = scratch.store().join("agents/.lock");
-    let starting = fs::File::open(&agents).unwrap();
-    starting.lock_shared().unwrap();
+    let writing = fs::File::open(&agents).unwrap();
+    writing.lock().unwrap();
     let args = ["build", "--replace", "-t", "agent"];
     let mut build = scratch.command(&moved, &args, &[], "");
     build.stdout(std::process::Stdio::piped());
@@ -943,7 +943,7 @@ fn replace_waits_for_an_apply_that_is_landing_the_changes() {
         Err(fs::TryLockError::WouldBlock)
     ));
     assert_eq!(runs.pending_shares(&run).unwrap()[0].root, old);
-    drop(starting);
+    drop(writing);
 
     let build = build.wait_with_output().unwrap();
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));

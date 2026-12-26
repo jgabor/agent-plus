@@ -10,12 +10,11 @@
 //! no approval.
 //!
 //! It refuses while a run of the agent is active, even with `--force`,
-//! because the run reads and writes the state. It holds the lock on the
-//! store's agents from before it looks at the runs until it has deleted
-//! them, so no run of the agent becomes active meanwhile, and a run that
-//! held the lock first is active by then. A run makes and opens the agent's
-//! state only once it holds the lock, so it never serves state that
-//! `ap reset` deleted.
+//! because the run reads and writes the state. It holds the agent's lock
+//! from before it looks at the runs until it has deleted them, so no run of
+//! the agent becomes active meanwhile, and a run that held the lock first is
+//! active by then. A run makes and opens the agent's state only once it holds
+//! the lock, so it never serves state that `ap reset` deleted.
 //!
 //! It first waits for any `ap apply` or `ap discard`, as `ap rm` does.
 
@@ -33,15 +32,16 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
         return Err(rm::unknown(name));
     }
     let runs = ::store::Runs::new(&root);
-    let _held = rm::hold(&runs)?;
+    let agents = ::store::Agents::new(&root);
+    let (_held, lock) = rm::hold(&runs, &agents, name)?;
     let read = |error: std::io::Error| {
         std::io::Error::new(
             error.kind(),
             format!("can't read the runs of {name}: {error}"),
         )
     };
-    let reset = ::store::Agents::new(&root)
-        .keep_then(name, || {
+    let reset = agents
+        .keep_then(&lock, || {
             let active = rm::runs_where(&runs, name, |run| runs.active(run)).map_err(read)?;
             if !active.is_empty() {
                 return Ok(Err(format!(

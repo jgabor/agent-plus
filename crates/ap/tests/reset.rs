@@ -371,10 +371,10 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     // Held as an `ap apply` of the run holds it.
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
     let pending_lock = scratch.store().join("pending");
-    // Held as a run that is starting holds it.
+    // Held as an `ap build` of any agent holds it.
     let agents = scratch.store().join("agents/.lock");
-    let starting = File::open(&agents).unwrap();
-    starting.lock_shared().unwrap();
+    let writing = File::open(&agents).unwrap();
+    writing.lock().unwrap();
     let mut reset = scratch.spawn(&["reset", "--force", "notes"]);
     wait_until("ap reset", || {
         reset.exited() || waits_for_a_lock(reset.id(), Some(&pending_lock))
@@ -393,7 +393,7 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
         Err(TryLockError::WouldBlock)
     ));
     assert!(runs.has_pending(&run).unwrap());
-    drop(starting);
+    drop(writing);
 
     let reset = reset.output();
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
@@ -451,10 +451,12 @@ fn reset_finds_a_run_that_started_before_it_took_the_lock() {
     scratch.build("notes");
     scratch.keep_state("notes");
     let runs = Runs::new(scratch.store());
-    // A run that is starting holds the lock on the store's agents until it
-    // is active, so `ap reset` waits for it.
-    let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
-    lock.lock_shared().unwrap();
+    // A run that is starting holds its agent's lock until it is active, so
+    // `ap reset` waits for it.
+    let lock = Agents::new(scratch.store())
+        .hold_layers("notes", &[])
+        .unwrap()
+        .unwrap();
     let mut reset = scratch.spawn(&["reset", "--force", "notes"]);
     wait_until("ap reset", || {
         reset.exited() || waits_for_a_lock(reset.id(), None)
@@ -480,15 +482,14 @@ fn a_run_that_starts_while_reset_deletes_the_state_keeps_its_sign_in_in_the_stor
     let scratch = Scratch::new("signing-in");
     scratch.build("notes");
     scratch.keep_state("notes");
-    // The test stands in for an `ap reset` that holds the lock on the
-    // store's agents, because a real one and the run, both waiting for the
-    // lock, would take it in no fixed order.
-    let agents = scratch.store().join("agents/.lock");
-    let lock = File::open(&agents).unwrap();
-    lock.lock().unwrap();
+    // The test stands in for an `ap reset` that holds the agent's lock,
+    // because a real one and the run, both waiting for the lock, would take
+    // it in no fixed order.
+    let lock = Agents::new(scratch.store()).lock("notes").unwrap();
+    let locked = scratch.store().join("agents/.notes.lock");
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
+        run.exited() || waits_for_a_lock(run.id(), Some(&locked))
     });
     // No run of the agent is active yet, so `ap reset` deletes its state.
     assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());

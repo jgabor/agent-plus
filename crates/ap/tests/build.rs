@@ -3788,11 +3788,20 @@ impl Released {
 
     /// Serves the release as its publisher does, without the file at `lacks`.
     fn serve(&self, lacks: Option<&str>) -> common::Server {
+        self.serve_listing(lacks, None)
+    }
+
+    /// Serves the release as [`Released::serve`] does, and lists the file at
+    /// `bare` with no digest.
+    fn serve_listing(&self, lacks: Option<&str>, bare: Option<&str>) -> common::Server {
         let files: Vec<&'static str> = (self.x86_64.iter().chain(self.arm64).copied())
             .filter(|path| Some(*path) != lacks)
             .collect();
         let entries = files.iter().map(|path| {
-            let digest = Released::digest(path);
+            let digest = match bare == Some(*path) {
+                true => String::new(),
+                false => Released::digest(path),
+            };
             let mut names = path.rsplit('/');
             let name = names.next().unwrap();
             match self.harness {
@@ -4029,6 +4038,34 @@ fn a_publisher_that_cant_be_asked_stops_only_a_build_that_needs_its_answer() {
     }
 }
 
+/// A publisher can list a file and not its digest. The lockfile then ends the
+/// architecture's digests there, and a later build finds nothing to write.
+// spec(Build): When a build can't get the other architecture's digest, it goes on without it, and prints nothing about it.
+#[test]
+fn a_file_listed_without_a_digest_changes_the_lockfile_once() {
+    for release in &RELEASED {
+        for (arch, other) in GUESTS {
+            for (place, bare) in release.files(other).iter().enumerate() {
+                let server = release.serve_listing(None, Some(bare));
+                let settling = release.settling("arches-bare", arch, None);
+                assert!(settling.settle(&server).unwrap());
+                let both = Arch::ALL.map(|each| {
+                    let fields = release.recorded(each, None);
+                    // The architecture's name, and the digests before `bare`'s.
+                    let kept = if place == 0 { 0 } else { 1 + place };
+                    match each == other {
+                        true => fields.split(' ').take(kept).collect::<Vec<_>>().join(" "),
+                        false => fields,
+                    }
+                });
+                let fields = both.join(" ");
+                assert_eq!(settling.lockfile().unwrap(), release.lock(fields.trim()));
+                assert!(!settling.settle(&server).unwrap(), "{bare}");
+            }
+        }
+    }
+}
+
 // spec(Build): The other architecture's digests are part of no layer's key.
 #[test]
 fn a_digest_for_the_other_architecture_builds_no_layer_again() {
@@ -4064,6 +4101,7 @@ fn a_digest_for_the_other_architecture_builds_no_layer_again() {
 // spec(Build): For each file that the harness is installed from, and for each layer of the OS image, the lockfile records a digest for x86_64 and one for arm64, whichever your host is.
 // spec(Build): A lockfile that has a digest for only one architecture gets the other's at the next build, for the version it records, and keeps the one it has.
 // spec(Build): When a build can't get the other architecture's digest, it goes on without it, and prints nothing about it.
+// spec(Build): `ap build` downloads the harness and the OS image for its own architecture only.
 #[test]
 fn a_lock_with_one_architectures_os_image_gets_the_other_ones_that_ap_pins() {
     let scratch = Scratch::new("arches-os");

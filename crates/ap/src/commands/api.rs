@@ -314,7 +314,10 @@ impl Host for Api {
     fn warn(&self, warning: &str) {
         match &self.stderr {
             // As with standard error, a write that fails changes nothing.
-            Some(mut stderr) => drop(stderr.write_all(format!("ap: {warning}\n").as_bytes())),
+            Some(stderr) => {
+                let mut stderr: &PipeWriter = stderr;
+                let _ = stderr.write_all(format!("ap: {warning}\n").as_bytes());
+            }
             None => output::eprintln(format_args!("ap: {warning}")),
         }
     }

@@ -916,8 +916,7 @@ pub fn linked_files(message: &Message, read_link: ReadLink) -> LinkedFiles {
             return None;
         };
         let path = file_path(uri)?;
-        let named = plain(path.strip_suffix('/').unwrap_or(&path))?;
-        let mut real = real_path(named, read_link)?;
+        let mut real = real_path(plain(&path)?, read_link)?;
         // The path of a directory that ends with `/` keeps it.
         if path.ends_with('/') {
             real.push("");
@@ -1017,19 +1016,14 @@ pub fn file_path(uri: &str) -> Option<String> {
     agentfile::percent_decoded(path)
 }
 
-/// The guest path of `path`, a host path, as [`across`] gives it. The path
-/// of a directory that ends with `/` keeps it.
+/// The guest path of `path`, a host path, as [`across`] gives it.
 fn guest_path(path: &Path, shares: &[Share]) -> Option<String> {
-    let guest = across(path, shares, |share| (&share.host, &share.guest))?;
-    match path.as_os_str().as_encoded_bytes().ends_with(b"/") {
-        true => Some(guest + "/"),
-        false => Some(guest),
-    }
+    across(path, shares, |share| (&share.host, &share.guest))
 }
 
 /// `update`, with each file's guest path made its host path, and with no file
 /// outside every share.
-fn on_host(update: SessionUpdate, shares: &[Share]) -> SessionUpdate {
+pub fn on_host(update: SessionUpdate, shares: &[Share]) -> SessionUpdate {
     match update {
         SessionUpdate::ToolCall(mut call) => {
             call.locations = locations(call.locations, shares);
@@ -1083,15 +1077,16 @@ fn host_path(path: &str, shares: &[Share]) -> Option<String> {
 }
 
 /// `path`, if it is absolute, and has no `.`, `..`, or empty name in it, nor
-/// a NUL.
+/// a NUL. One `/` can end it, as a directory's path can.
 fn plain(path: &str) -> Option<&Path> {
-    let mut names = path.strip_prefix('/')?.split('/');
+    let names = path.strip_prefix('/')?;
+    let mut names = names.strip_suffix('/').unwrap_or(names).split('/');
     let plain = !names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0'));
     plain.then_some(Path::new(path))
 }
 
 /// `path`, on the side of a share that `sides` gives first, at its place on
-/// the other side, if it is inside a share.
+/// the other side, if it is inside a share. A `/` that ends it is kept.
 fn across(
     path: &Path,
     shares: &[Share],
@@ -1100,10 +1095,14 @@ fn across(
     shares.iter().find_map(|share| {
         let (from, to) = sides(share);
         let inside = path.strip_prefix(from).ok()?;
-        let across = match inside.as_os_str().is_empty() {
+        let mut across = match inside.as_os_str().is_empty() {
             true => to.clone(),
             false => to.join(inside),
         };
+        if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+            // An empty name adds a `/`, unless one is there.
+            across.push("");
+        }
         across.into_os_string().into_string().ok()
     })
 }

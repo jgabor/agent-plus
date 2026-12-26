@@ -40,9 +40,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use acp::{
-    Answer, Content, Error, Id, Location, Message, Method, Notification, OptionKind, Outcome,
+    Answer, Content, Error, Id, Message, Method, Notification, OptionKind, Outcome,
     PermissionOption, Request, RequestPermission, Resource, SessionUpdate, StopReason,
-    ToolCallUpdate, ToolContent, ToolStatus, TranscriptMeta, TurnUsage,
+    ToolCallUpdate, ToolStatus, TranscriptMeta, TurnUsage,
 };
 use agentfile::{Grants, Harness, Network, Policy, Sign};
 use control::{Received, Run, Share, Start, Started};
@@ -946,7 +946,7 @@ impl<W: Write> SessionTranscript<W> {
         if matches!(update, SessionUpdate::UserMessage(_)) {
             return;
         }
-        let update = update_on_host(update, &self.shares);
+        let update = control::on_host(update, &self.shares);
         let stored = Message::Notification(Notification::Update {
             session_id: self.session_id.clone(),
             update,
@@ -1094,73 +1094,10 @@ fn rfc3339_utc(now: SystemTime) -> String {
     )
 }
 
-/// Rewrites guest paths in `update` (`locations` and `ToolContent::Diff`) to
-/// their host paths when inside a share, and strips guest paths outside every
-/// share.
-fn update_on_host(update: SessionUpdate, shares: &[Share]) -> SessionUpdate {
-    match update {
-        SessionUpdate::ToolCall(mut call) => {
-            call.locations = locations_on_host(call.locations, shares);
-            call.content = contents_on_host(call.content, shares);
-            SessionUpdate::ToolCall(call)
-        }
-        SessionUpdate::ToolCallUpdate(mut call) => {
-            call.locations = call.locations.map(|found| locations_on_host(found, shares));
-            call.content = call.content.map(|found| contents_on_host(found, shares));
-            SessionUpdate::ToolCallUpdate(call)
-        }
-        other => other,
-    }
-}
-
-fn locations_on_host(locations: Vec<Location>, shares: &[Share]) -> Vec<Location> {
-    locations
-        .into_iter()
-        .filter_map(|location| {
-            let path = host_path(&location.path, shares)?;
-            Some(Location { path, ..location })
-        })
-        .collect()
-}
-
-fn contents_on_host(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
-    content
-        .into_iter()
-        .filter_map(|item| match item {
-            ToolContent::Diff {
-                path,
-                old_text,
-                new_text,
-            } => Some(ToolContent::Diff {
-                path: host_path(&path, shares)?,
-                old_text,
-                new_text,
-            }),
-            other => Some(other),
-        })
-        .collect()
-}
-
-/// The host path of `path`, a guest path, if it is absolute, has no `.`, `..`,
-/// empty segment, or NUL, and lies inside one of `shares`.
-fn host_path(path: &str, shares: &[Share]) -> Option<String> {
-    let mut names = path.strip_prefix('/')?.split('/');
-    if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
-        return None;
-    }
-    shares.iter().find_map(|share| {
-        let inside = Path::new(path).strip_prefix(&share.guest).ok()?;
-        let across = match inside.as_os_str().is_empty() {
-            true => share.host.clone(),
-            false => share.host.join(inside),
-        };
-        across.into_os_string().into_string().ok()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acp::{Location, ToolContent};
 
     fn prompt(text: &str) -> Vec<u8> {
         let prompt = Message::Request {
@@ -2140,6 +2077,7 @@ mod tests {
 
     // spec(Turns): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path, when the file is inside a share.
     // spec(Turns): A guest path outside every share is never given as either, because a client would open your host's file of that name.
+    // spec(Turns): Such a path that ends with `/`, as a directory's can, keeps that `/`.
     #[test]
     fn session_transcript_maps_share_paths_and_strips_guest_paths_outside_shares() {
         let buf = Buffer::default();

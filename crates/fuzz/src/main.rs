@@ -1871,7 +1871,7 @@ const TARGETS: [Target; 54] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run1","prompt":[{"type":"text","text":"hi"},{"type":"resource_link","uri":"file:///srv/work/a%20b/caf%C3%A9.md","name":"a"},{"type":"resource_link","uri":"file:///srv/work/","name":"b"},{"type":"resource_link","uri":"file:///srv/work/%2e%2e/c","name":"c"},{"type":"resource_link","uri":"https://example.com/d","name":"d"}]}}"#,
                 "\n>",
-                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","locations":[{"path":"/home/agent/work/a.rs"},{"path":"/etc/passwd"}],"content":[{"type":"diff","path":"/home/agent/work/../b","newText":"b"}]}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","locations":[{"path":"/home/agent/work/a.rs"},{"path":"/home/agent/work/a/"},{"path":"/etc/passwd"}],"content":[{"type":"diff","path":"/home/agent/work/../b","newText":"b"}]}}}"#,
                 "\n>",
                 r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"x","toolCall":{"toolCallId":"c","locations":[{"path":"/home/agent/work"}]},"options":[{"optionId":"y","name":"Yes","kind":"allow_once"}]}}"#,
                 "\n",
@@ -4752,9 +4752,7 @@ impl Connected {
                 ..
             } => {
                 for uri in links(&prompt).filter(|uri| !self.links.contains(*uri)) {
-                    // A link to a directory may end with `/`.
-                    let path = uri.strip_suffix('/').unwrap_or(uri);
-                    assert!(in_share(path, "/home/agent/work"), "{uri} in {written}");
+                    assert!(in_share(uri, "/home/agent/work"), "{uri} in {written}");
                     self.rewritten += 1;
                 }
             }
@@ -4812,8 +4810,9 @@ fn on_host(
 }
 
 /// Whether `path` is `share` or a path inside it, with no `.`, `..`, or
-/// empty name.
+/// empty name. One `/` can end it, as a directory's path can.
 fn in_share(path: &str, share: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
     path.strip_prefix(share).is_some_and(|rest| {
         rest.is_empty()
             || rest

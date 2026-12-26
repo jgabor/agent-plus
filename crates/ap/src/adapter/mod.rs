@@ -488,7 +488,7 @@ pub fn persisted(
             &[
                 codex::INSTRUCTIONS,
                 codex::CONFIGURATION,
-                codex::PLUGIN_STATE,
+                codex::PLUGINS,
                 codex::SKILLS,
             ],
             Some(codex::SESSIONS),

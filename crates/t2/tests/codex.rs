@@ -798,7 +798,7 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     // The Antigravity plugin's hook ran in its plugin, not in a share.
     let native = scratch.ap(&["exec", &name, "cat", NATIVE_HOOKED]);
     let plugin = format!("{}/native/local", ap::adapter::codex::PLUGINS);
-    let data = format!("{}/data/native-ap", ap::adapter::codex::PLUGIN_STATE);
+    let data = format!("{}/native-ap", ap::adapter::codex::PLUGIN_DATA);
     assert_eq!(
         String::from_utf8_lossy(&native.stdout),
         format!("{plugin}\n{plugin}\n{data}\n"),

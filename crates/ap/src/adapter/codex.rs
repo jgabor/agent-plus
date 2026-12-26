@@ -117,12 +117,13 @@ pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
 /// 0.172.0 reads it. It is outside the agent's home, so a rebuild's servers
 /// reach a persisted home.
 pub const MCP_CONFIG: &str = "/etc/codex/config.toml";
-/// Where Codex keeps the plugins it installed and their data, in
-/// [`super::CODEX_HOME_DIRECTORY`].
-pub const PLUGIN_STATE: &str = "/home/agent/.codex/plugins";
+/// The directory that holds each plugin's data directory. The adapter names
+/// one and manages none, so a persisted home keeps them.
+pub const PLUGIN_DATA: &str = "/home/agent/.codex/plugins/data";
 /// The directory that holds the plugins from `PLUGIN`, each in a directory
 /// of its own: where Codex 0.171.0 finds the plugins it installed from the
-/// marketplace [`MARKETPLACE`], in `plugins/cache` of its home.
+/// marketplace [`MARKETPLACE`], in `plugins/cache` of its home. It is all that
+/// the adapter writes in `plugins`, so the rest is Codex's own.
 pub const PLUGINS: &str = "/home/agent/.codex/plugins/cache/ap";
 /// The marketplace that Codex's configuration names the plugins in
 /// [`PLUGINS`] by. `ap` adds no marketplace by that name, so Codex never

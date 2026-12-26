@@ -190,7 +190,11 @@ fn logs_fails_when_it_cannot_write() {
 #[test]
 fn logs_is_done_when_its_reader_goes_away() {
     let scratch = Scratch::new("unread");
-    let run = scratch.logged_run(both_streams);
+    // Each stream has output after the other's.
+    let run = scratch.logged_run(|log| {
+        both_streams(log);
+        runs::write_log(log, false, b"more\n").unwrap();
+    });
 
     let output = scratch.ap_writing_to(&["logs", &run], unread(), Stdio::piped());
     assert_eq!(output.status.code(), Some(0), "{output:?}");

@@ -3233,6 +3233,9 @@ In `rw` shares, the files your host acts on are read-only to the agent.
 - On vfat, a new name counts as the short name that vfat could give it, such
   as `co nfig`, which opens as `config` too when vfat is mounted with
   `nonumtail`.
+- On vfat, `İ`, `ı`, and each run of bytes that aren't UTF-8 count as an `i` in
+  a new name, because in some of vfat's character sets a name with one of them
+  opens with an `i` too.
 - A file with more than one hard link can't be changed in place in an `rw`
   share, because another of its names may be one of these.
 - A change these rules refuse fails with an `Operation not permitted`

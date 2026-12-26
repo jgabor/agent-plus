@@ -3192,6 +3192,14 @@ How it works:
 - In a copy-on-write share, when you replace a file that the agent has
   open for reading, the agent keeps reading the file it opened, and its
   locks stay on that file.
+- In a copy-on-write share, when you remove a file that the agent has open
+  for reading, the agent keeps reading the file it opened.
+- In a copy-on-write share, `fstat` on a file that the agent has open for
+  reading, and hasn't written, describes the file it opened, after you
+  replace or remove that file.
+- In a copy-on-write share, once you replace or remove a file that the agent
+  has open for reading, and hasn't written, changing its mode or times
+  through the open file fails.
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
   once the name the agent last reached the file by is removed, if the file
   has another hard link.

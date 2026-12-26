@@ -353,7 +353,7 @@ fn alternates_are_found_where_git_finds_them() {
     assert_eq!(found, 31);
 
     // One that names the next, which ends where git stops following them.
-    // Each names the ones before it too, which are followed only once.
+    // Each names the first too, which is followed only once.
     let chain: Vec<_> = (0..8)
         .map(|n| {
             let store = root.join("chain").join(n.to_string());

@@ -586,7 +586,7 @@ impl Repository {
     /// The same repository, with the objects of its alternates too, as git
     /// finds them. An alternate can be anywhere on the host, so this is only
     /// for a repository that no agent wrote. The alternates are found once,
-    /// and each is read as its own objects are, within the same limits.
+    /// and [`Repository::with_limit`] limits the pack indexes of each apart.
     pub fn with_alternates(self) -> Repository {
         Repository {
             alternates: Some(OnceLock::new()),

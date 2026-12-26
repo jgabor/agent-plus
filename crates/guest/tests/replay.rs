@@ -659,6 +659,11 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
     let (messages, left_out) = replay(&[&kept[..], &with_image].concat());
     assert!(left_out, "{messages:?}");
     assert_eq!(messages.len(), 3, "{messages:?}");
+
+    // So is one that follows every earlier update, without a new prompt.
+    let unread = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {}});
+    let longer = [&kept[..], &undone, &undone_too, &[update_msg(sid, unread)]].concat();
+    assert_eq!(replay(&longer), (Vec::new(), true));
 }
 
 #[test]

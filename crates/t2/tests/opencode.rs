@@ -2057,6 +2057,7 @@ fn a_sign_in_and_each_session_last_in_opencode_s_database() {
     stop(&scratch, &name);
     drop(run);
     let ran = scratch.ap(&["ps", "-a"]);
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     let ran = String::from_utf8(ran.stdout).unwrap();
     let mut seen: Vec<String> = (ran.lines().skip(1))
         .filter_map(|line| line.split_whitespace().next().map(str::to_owned))

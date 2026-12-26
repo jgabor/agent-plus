@@ -2059,7 +2059,7 @@ fn replay_round_trips_and_validates() {
         assert_eq!(to_guest(wire_of(message.clone())).unwrap(), Some(message));
     }
 
-    let finds = |resume, argument: &[u8]| {
+    let finds = |resume, session: Option<&str>, argument: &[u8]| {
         ToGuest::Start(Start {
             replay: Some(Replay {
                 argv: vec![b"h".to_vec()],
@@ -2068,7 +2068,7 @@ fn replay_round_trips_and_validates() {
                 read_model: false,
                 resume,
                 has_prior_sessions: false,
-                resumed_session: None,
+                resumed_session: session.map(str::to_owned),
                 find_resumed: vec![argument.to_vec()],
                 preserve_files: Vec::new(),
             }),
@@ -2077,8 +2077,8 @@ fn replay_round_trips_and_validates() {
     };
     // `session_files` and `replay` together are refused, as is `replay` on a session,
     // empty replay argv, bad env key, NUL bytes, `resumed_session` or `find_resumed`
-    // without `resume`, an empty argument in `find_resumed`, or a relative preserve
-    // path.
+    // without `resume`, both of them, an empty argument in `find_resumed`, or a
+    // relative preserve path.
     let invalid = [
         ToGuest::Start(Start {
             session_files: Some(SessionFiles {
@@ -2158,8 +2158,9 @@ fn replay_round_trips_and_validates() {
             }),
             ..base.clone()
         }),
-        finds(false, b"sh"),
-        finds(true, b""),
+        finds(false, None, b"sh"),
+        finds(true, Some("ses_1"), b"sh"),
+        finds(true, None, b""),
         ToGuest::Start(Start {
             replay: Some(Replay {
                 argv: vec![b"h".to_vec()],

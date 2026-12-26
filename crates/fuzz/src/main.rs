@@ -217,6 +217,11 @@ const TARGETS: [Target; 54] = [
             "\\\"",
             "\\\\",
             " rw",
+            // What Claude Code's adapter keeps.
+            "\nENV DISABLE_AUTOUPDATER 0\n",
+            "\nSECRET ANTHROPIC_API_KEY\n",
+            "\nSEAL KEY @api.anthropic.com\n",
+            "\nNETWORK +https://api.anthropic.com/\n",
         ],
     },
     Target {
@@ -3649,7 +3654,7 @@ const HELLO: &str = "\x16\x03\x01\x00\x57\x01\x00\x00\x53\x03\x03\x00\x01\x02\x0
 /// Reads `input` as an Agentfile, and checks it against what its harness's
 /// adapter keeps, as `ap build` does.
 fn agentfile_input(input: &str) -> Result<Vec<agentfile::Instruction>, Vec<agentfile::Error>> {
-    agentfile::parse(input)
+    agentfile::parse_for(input, ap::adapter::reserved)
 }
 
 /// Feeds `input` through the allowed-tool splitter and the per-harness MCP

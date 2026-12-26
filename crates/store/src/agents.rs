@@ -171,7 +171,9 @@ impl Agent {
 }
 
 /// The lock on the image that a name names, as [`names_image`] says, which
-/// [`Agents::lock`] takes. No run of it starts until this drops.
+/// [`Agents::lock`] takes. No run of an agent starts until its lock drops. A
+/// run of an image by its digest waits for the lock on the store's agents
+/// instead, as [`Agents::hold_layers`] says.
 pub struct AgentLock {
     name: String,
     _file: FileLock,
@@ -295,7 +297,7 @@ impl Agents {
         for entry in entries {
             let name = entry?.file_name();
             let Some(name) = name.to_str().filter(|name| valid_name(name)) else {
-                // The lock, and unfinished records, start with a dot.
+                // The locks, and unfinished records, start with a dot.
                 if name.as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
@@ -412,16 +414,17 @@ impl Agents {
         }
     }
 
-    /// Takes the lock on the image that `name` names, as [`names_image`]
-    /// says, shared, for a run of it that reads these layers, and returns it
+    /// Takes a lock shared for a run of the image that `name` names, as
+    /// [`names_image`] says, that reads these layers: the agent's, or the one
+    /// on the store's agents for an image by its digest. It returns the lock
     /// if the store still has each layer, and the agent, if it is one, still
     /// names it. No writer frees a layer until the returned file closes, so
     /// the run can open its layers first.
     pub fn hold_layers(&self, name: &str, digests: &[&str]) -> io::Result<Option<File>> {
         let path = self.lock_path(name)?;
         let file = if is_digest(name) {
-            // No record names an image's layers, so only the lock on every
-            // agent keeps them. Its writers wait here too.
+            // No record names an image's layers, so only the lock on the
+            // store's agents keeps them, and the image's writers take it too.
             let file = self.lock_file()?;
             file.lock_shared()?;
             file
@@ -509,9 +512,9 @@ impl Agents {
     }
 
     /// Takes the lock on the image that `name` names, as [`names_image`]
-    /// says, once each run of it that is starting has opened its layers. A
-    /// run that job control suspends can take forever, so the caller holds
-    /// no other lock that another agent's commands wait for.
+    /// says, once each run of the agent that is starting has opened its
+    /// layers. A run that job control suspends can take forever, so the caller
+    /// holds no other lock that another agent's commands wait for.
     pub fn lock(&self, name: &str) -> io::Result<AgentLock> {
         self.lock_with(name, File::lock)
     }

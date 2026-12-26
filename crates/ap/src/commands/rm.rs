@@ -103,8 +103,8 @@ pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
 
 /// Takes the store's lock on pending changes, which `ap apply` and
 /// `ap discard` hold until they finish, and the lock on `name`, an agent or
-/// an image's digest, which a run of it holds while it starts. It holds
-/// neither while it waits for the other.
+/// an image's digest. A run of an agent holds its lock while it starts. This
+/// holds neither lock while it waits for the other.
 pub fn hold(
     runs: &::store::Runs,
     agents: &::store::Agents,

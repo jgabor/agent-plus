@@ -1551,14 +1551,20 @@ const PROJECT: &str = "/home/agent/project";
 fn prompt(scratch: &Scratch, run: &mut Interactive, name: &str, agent: &str, text: &str) {
     let session = format!(r#"{{"agent":"{agent}","location":{{"directory":"{PROJECT}"}}}}"#);
     let id = create_session(scratch, name, &session);
+    prompt_in(scratch, run, name, &id, text);
+}
+
+/// Gives the session `id` the prompt `text`, as [`prompt`] does.
+fn prompt_in(scratch: &Scratch, run: &mut Interactive, name: &str, id: &str, text: &str) {
+    // The server queues the prompt, and ends the turn with an `idle` message.
+    let idle = format!("/api/session/{id}/message?type=idle");
+    let before = api_list(scratch, name, &idle).len();
     let text = json::text(&Value::String(text.to_owned()), Layout::Compact);
     let path = format!("/api/session/{id}/prompt");
     let body = format!(r#"{{"text":{text}}}"#);
     ask(scratch, name, "POST", &path, &body);
-    // The server queues the prompt, and ends the turn with an `idle` message.
-    let idle = format!("/api/session/{id}/message?type=idle");
     run.wait_until("the turn to end", WITHIN, |_| {
-        first_of(scratch, name, &idle).is_some()
+        api_list(scratch, name, &idle).len() > before
     });
 }
 
@@ -1951,6 +1957,7 @@ fn stop(scratch: &Scratch, name: &str) {
 // spec(PERSIST): Without one, the run is interactive.
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 // spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 #[test]
@@ -2024,14 +2031,21 @@ fn a_sign_in_and_each_session_last_in_opencode_s_database() {
     drop(run);
 
     // Without a prompt, the run shows the session. There, the first session
-    // becomes the one that OpenCode updated last, and then the last session,
-    // once it is archived.
-    let (run, name) = interactive(&["--resume"], "words of three");
+    // gets a turn that is undone, and becomes the one that OpenCode updated
+    // last, and then the last session, once it is archived.
+    let (mut run, name) = interactive(&["--resume"], "words of three");
     let mut sessions = api_list(&scratch, &name, "/api/session?parentID=null&archived=false");
     sessions.sort_by_key(|session| millis(session.get("time").unwrap(), "created"));
     let [one, _, three] = &sessions[..] else {
         panic!("{sessions:?}");
     };
+    let id = field(one, "id");
+    prompt_in(&scratch, &mut run, &name, &id, "undone of one");
+    let prompts = format!("/api/session/{id}/message?type=user&order=desc");
+    let undone = field(&first_of(&scratch, &name, &prompts).unwrap(), "id");
+    let undo = format!(r#"{{"messageID":"{undone}"}}"#);
+    let path = format!("/api/session/{id}/revert/stage");
+    ask(&scratch, &name, "POST", &path, &undo);
     for (session, data) in [
         (one, r#"{"title":"renamed"}"#),
         (three, r#"{"archived":true}"#),
@@ -2042,8 +2056,23 @@ fn a_sign_in_and_each_session_last_in_opencode_s_database() {
     }
     stop(&scratch, &name);
     drop(run);
-    headless_with(&scratch, &upstream, &["--resume", "-p", "more of one"]);
-    assert!(!turns(&upstream, "more of one", "words of one").is_empty());
+    let ran = scratch.ap(&["ps", "-a"]);
+    let ran = String::from_utf8(ran.stdout).unwrap();
+    let mut seen: Vec<String> = (ran.lines().skip(1))
+        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+        .collect();
+    let prompt = "more of one";
+    headless_with(&scratch, &upstream, &["--resume", "-p", prompt]);
+    assert!(!turns(&upstream, prompt, "words of one").is_empty());
+    // Its transcript has the one turn that it added, though the session is no
+    // longer than before, and OpenCode's ACP server lists the archived one too.
+    let resumed = next_run(&scratch, "opencode", &mut seen);
+    assert_eq!(
+        traced(&scratch, &resumed, prompt, "anthropic/fake"),
+        [SessionUpdate::AgentMessage(Content::Text(
+            ANSWER.to_owned()
+        ))]
+    );
 
     // No session is another directory's.
     let project = scratch.root.join("project");

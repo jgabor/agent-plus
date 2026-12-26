@@ -611,11 +611,11 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
         });
         write_replay_session(&dir, sid, &header, updates);
     };
-    let [kept, undone, new] = ["kept", "undone", "new"].map(turn_of);
+    let [kept, undone, undone_too, new] = ["kept", "undone", "undone too", "new"].map(turn_of);
     // `acp` can't read an image, which came before the run.
     let old_image = user_message(sid, "kept", image.clone());
     let kept = [kept[0].clone(), old_image, kept[1].clone()];
-    write(0, &[&kept[..], &undone, &undone].concat());
+    write(0, &[&kept[..], &undone, &undone_too].concat());
     let snapshot = replay::snapshot(acp_command(&harness, &dir, &[]), &options, HANG_GUARD)
         .expect("pre-run snapshot succeeds");
 

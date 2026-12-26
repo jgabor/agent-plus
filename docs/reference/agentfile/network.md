@@ -223,9 +223,10 @@ only its harness's hosts, if it has any.
 ## Errors
 
 - two bare rules that disagree
-- a URL rule whose path has a `.` or `..` segment, even one written with
-  `%2e`, an empty segment before its end, a backslash, or a `;`, even
-  escaped
+- a URL rule whose path has an encoded slash (`%2F`), a `.` or `..`
+  segment, even one written with `%2e`, an empty segment before its end, a
+  `%` that two hex digits don't follow, a backslash or a `;`, even escaped,
+  or a `#`
 - a rule set that would decrypt a harness host's traffic, such as a URL
   rule for a harness host, or `-console.anthropic.com` under
   `+anthropic.com`, because those connections can carry your sign-in

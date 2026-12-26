@@ -2857,11 +2857,12 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 - Don't use Update branch. It adds a commit with no ledger record at the tip
   and no `xtask/gate` status, so the ruleset blocks the PR until a refresh
   proves it again, with its bench.
-- Or run `cargo xtask land <pr>`, which proves the PR and squashes it. It is
-  the right tool when no refresh will prove the PR, because its issue isn't
-  `land-needed` or its refresh failed, or when a budget needs a new bench. It
-  stops at a PR with a comment saying what merging accepts, so the owner reads
-  that and uses a merge button.
+- Or run `cargo xtask land <pr>`, which proves the PR and squashes it. The
+  refresh proves the `land-needed` PRs that you approved, and the PRs that
+  workers [handed over](#issue-and-status-comment). So `land` is the right tool
+  for a PR that is neither, for one whose refresh failed, or when a budget needs
+  a new bench. It stops at a PR with a comment saying what merging accepts, so
+  the owner reads that and uses a merge button.
 - Turn the scheduled tasks on.
 - Turn the [refresh](#refresh) on, once, on the Linux machine whose repository
   the workers' worktrees come from. Replace `<repository>` with the path of

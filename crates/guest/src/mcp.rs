@@ -775,8 +775,13 @@ pub fn carry_out(tool: &Tool, client: Client, launch: Launch) -> Result<Carried,
         Tool::Host(request) => {
             // A compositor that can't start says why itself, and the host
             // carries out the tool without it.
-            let _ = ask_compositor(&ToCompositor::Windows, || None);
-            in_turn(client, || ask_host(request))
+            // It asks in its turn, so that the Caps Lock LED, which the
+            // compositor sets before it answers, counts the keys of the
+            // call before it.
+            in_turn(client, || {
+                let _ = ask_compositor(&ToCompositor::Windows, || None);
+                ask_host(request)
+            })
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
         Tool::Call(call) => {

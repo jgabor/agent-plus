@@ -113,12 +113,18 @@ fn axes(device: &File) -> io::Result<Vec<Event>> {
 /// device, and each reader of its events, if that changes it. A device with
 /// no such LED ignores it.
 pub fn light_caps_lock(mut device: &File, on: bool) -> io::Result<()> {
-    // The LED's event, and a report, which is all zeros.
-    let mut events = [0; EVENT * 2];
-    events[16..18].copy_from_slice(&EV_LED.to_le_bytes());
-    events[18..20].copy_from_slice(&LED_CAPSL.to_le_bytes());
-    events[20..24].copy_from_slice(&i32::from(on).to_le_bytes());
-    device.write_all(&events)
+    let led = to_bytes(EV_LED, LED_CAPSL, i32::from(on));
+    device.write_all(&[led, to_bytes(EV_SYN, SYN_REPORT, 0)].concat())
+}
+
+/// An event as a `struct input_event` with no time, which the kernel gives
+/// it.
+pub fn to_bytes(kind: u16, code: u16, value: i32) -> [u8; EVENT] {
+    let mut event = [0; EVENT];
+    event[16..18].copy_from_slice(&kind.to_le_bytes());
+    event[18..20].copy_from_slice(&code.to_le_bytes());
+    event[20..].copy_from_slice(&value.to_le_bytes());
+    event
 }
 
 /// Every event that `device` has waiting.

@@ -3200,10 +3200,7 @@ mod tests {
         // What the compositor writes once it has read `events`.
         let mut answer = |state: &mut State, events: &[(u16, u16, i32)]| {
             for (kind, code, value) in events {
-                let mut event = [0; input::EVENT];
-                event[16..18].copy_from_slice(&kind.to_le_bytes());
-                event[18..20].copy_from_slice(&code.to_le_bytes());
-                event[20..].copy_from_slice(&value.to_le_bytes());
+                let event = input::to_bytes(*kind, *code, *value);
                 keyboard.write_all(&event).unwrap();
             }
             state.catch_up();

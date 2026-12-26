@@ -13,15 +13,17 @@
 //! owns over what the guest sent: the session's ID, and the host path of a
 //! file inside a share. A guest path outside every share is never given as a
 //! file's location. The other way, a prompt's link to a file inside a share
-//! reaches the run as the file's guest path. A turn that fails with ACP's
-//! error for an agent that isn't signed in stops the run, and each of its
-//! turns ends once the run has, with an error that says where you sign in.
+//! reaches the run as the file's guest path, once each symlink in the link's
+//! path is followed. A turn that fails with ACP's error for an agent that
+//! isn't signed in stops the run, and each of its turns ends once the run
+//! has, with an error that says where you sign in.
 //!
-//! [`Connection`] decides what each message does, and does no I/O. It returns
-//! [`Effect`]s, which `serve` carries out with no lock held, and it writes
-//! each message that it passes on as a line once. A message too long to
-//! write is never cut: an answer becomes an error that says so, a question
-//! is answered as cancelled, and an update is dropped. The connection has a
+//! [`Connection`] decides what each message does, and does no I/O. `serve`
+//! finds a message's [`linked_files`] for it, and carries out the
+//! [`Effect`]s that it returns, both with no lock held. It writes each
+//! message that it passes on as a line once. A message too long to write is
+//! never cut: an answer becomes an error that says so, a question is
+//! answered as cancelled, and an update is dropped. The connection has a
 //! thread that reads the client, and each session has one that starts its
 //! run, and then one that reads it.
 //!
@@ -40,7 +42,8 @@ use acp::{
 use agentfile::Policy;
 use guest::protocol::Call;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -53,6 +56,10 @@ pub const NOT_FOUND: i32 = -32002;
 /// A question past it is answered as cancelled, so a guest that asks without
 /// end holds a bounded amount of your host's memory.
 const MAX_QUESTIONS: usize = 16;
+
+/// The most symlinks that a link's path can go through, which is what Linux
+/// follows in one path. A symlink can lead back to itself.
+const MAX_SYMLINKS: usize = 40;
 
 /// What `ap` offers, in its answer to `initialize`.
 const CAPABILITIES: AgentCapabilities = AgentCapabilities {
@@ -154,6 +161,7 @@ pub struct Started<R> {
 pub struct Share {
     /// An absolute path, with no `.` or `..` in it.
     pub guest: PathBuf,
+    /// Its real path, which goes through no symlink.
     pub host: PathBuf,
 }
 
@@ -195,7 +203,10 @@ pub fn serve<H: Host>(host: &H, agent: Option<&str>, input: impl Read, output: i
         let mut input = BufReader::new(input);
         while let Some(line) = read_line(&mut input) {
             let message = line.and_then(|line| acp::read(&line));
-            let effects = lock(&server.connection).from_client(message);
+            let files = (message.as_ref())
+                .map(|sent| linked_files(sent, Path::read_link))
+                .unwrap_or_default();
+            let effects = lock(&server.connection).from_client(message, &files);
             server.perform(scope, effects);
         }
         let effects = lock(&server.connection).hang_up();
@@ -367,11 +378,15 @@ impl<'a, R> Connection<'a, R> {
         }
     }
 
-    /// What a message from the client does, or what answers one that
-    /// `acp::read` refused.
-    pub fn from_client(&mut self, message: Result<Message, Refusal>) -> Vec<Effect<R>> {
+    /// What a message from the client does, whose [`linked_files`] are
+    /// `files`, or what answers one that `acp::read` refused.
+    pub fn from_client(
+        &mut self,
+        message: Result<Message, Refusal>,
+        files: &LinkedFiles,
+    ) -> Vec<Effect<R>> {
         match message {
-            Ok(Message::Request { id, request }) => self.request(id, request),
+            Ok(Message::Request { id, request }) => self.request(id, request, files),
             Ok(Message::Notification(Notification::Cancel { session_id })) => {
                 self.cancel(&session_id)
             }
@@ -407,7 +422,7 @@ impl<'a, R> Connection<'a, R> {
         }
     }
 
-    fn request(&mut self, id: Id, request: Request) -> Vec<Effect<R>> {
+    fn request(&mut self, id: Id, request: Request, files: &LinkedFiles) -> Vec<Effect<R>> {
         let answered = match request {
             Request::Initialize { .. } => {
                 self.initialized = true;
@@ -430,7 +445,9 @@ impl<'a, R> Connection<'a, R> {
                 "a connection starts with initialize",
             )),
             Request::NewSession(new) => return self.new_session(id, new),
-            Request::Prompt { session_id, prompt } => return self.prompt(id, &session_id, prompt),
+            Request::Prompt { session_id, prompt } => {
+                return self.prompt(id, &session_id, prompt, files);
+            }
             Request::CloseSession { session_id } => return self.close(id, &session_id),
             Request::ListSessions { cwd, .. } => Ok(Answer::ListSessions {
                 sessions: (self.sessions.iter())
@@ -529,7 +546,13 @@ impl<'a, R> Connection<'a, R> {
         stop.into_iter().chain(begin).collect()
     }
 
-    fn prompt(&mut self, id: Id, session_id: &str, prompt: Vec<Content>) -> Vec<Effect<R>> {
+    fn prompt(
+        &mut self,
+        id: Id,
+        session_id: &str,
+        prompt: Vec<Content>,
+        files: &LinkedFiles,
+    ) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return vec![not_found(id, session_id)];
         };
@@ -543,7 +566,7 @@ impl<'a, R> Connection<'a, R> {
         let sent = next(&mut self.sent);
         let request = Request::Prompt {
             session_id: session_id.to_string(),
-            prompt: in_guest(prompt, &session.shares),
+            prompt: in_guest(prompt, files, &session.shares),
         };
         let Ok(line) = (Message::Request {
             id: Id::Number(sent),
@@ -866,9 +889,94 @@ fn refused(refusal: Refusal) -> String {
     }
 }
 
+/// The real path on your host of the file that each link in a message names,
+/// by the link's URI, as [`linked_files`] finds it.
+pub type LinkedFiles = BTreeMap<String, PathBuf>;
+
+/// Reads a symlink's target, as [`std::fs::read_link`] does.
+pub type ReadLink = fn(&Path) -> io::Result<PathBuf>;
+
+/// The files that the links in `message` name, when it is a prompt, each at
+/// the path that the symlinks on its way lead to, whether or not the file is
+/// there. A link has none when its URI gives no [`file_path`], when that path
+/// holds a `.`, a `..`, an empty name, or a NUL, or when your host can't say
+/// where it leads. Your host's file system can be slow to `read_link`.
+pub fn linked_files(message: &Message, read_link: ReadLink) -> LinkedFiles {
+    let Message::Request {
+        request: Request::Prompt { prompt, .. },
+        ..
+    } = message
+    else {
+        return LinkedFiles::new();
+    };
+    let real = |content: &Content| {
+        let Content::Link { uri, .. } = content else {
+            return None;
+        };
+        let path = file_path(uri)?;
+        let named = plain(path.strip_suffix('/').unwrap_or(&path))?;
+        let mut real = real_path(named, read_link)?;
+        // The path of a directory that ends with `/` keeps it.
+        if path.ends_with('/') {
+            real.push("");
+        }
+        Some((uri.clone(), real))
+    };
+    prompt.iter().filter_map(real).collect()
+}
+
+/// `path`, with each symlink in it followed, or `None` when your host can't
+/// say where it leads, or it goes through more than [`MAX_SYMLINKS`]. The file
+/// needn't be there, because an agent can make one that your host doesn't have
+/// yet.
+fn real_path(path: &Path, read_link: ReadLink) -> Option<PathBuf> {
+    let mut real = PathBuf::new();
+    // The names still to follow, the next one last.
+    let mut names: Vec<OsString> = path.iter().rev().map(OsString::from).collect();
+    let mut symlinks = 0;
+    // Nothing is below a name that isn't there, so nothing below is read.
+    let mut there = true;
+    while let Some(name) = names.pop() {
+        if name == "." {
+            continue;
+        }
+        if name == ".." {
+            if !there {
+                return None;
+            }
+            real.pop();
+            continue;
+        }
+        // An absolute target starts again at `/`.
+        real.push(name);
+        if !there {
+            continue;
+        }
+        match read_link(&real) {
+            Ok(target) => {
+                symlinks += 1;
+                if symlinks > MAX_SYMLINKS {
+                    return None;
+                }
+                real.pop();
+                let target = target.components().rev();
+                names.extend(target.map(|name| name.as_os_str().to_owned()));
+            }
+            Err(error) => match error.kind() {
+                // It is there, and is no symlink.
+                ErrorKind::InvalidInput => {}
+                ErrorKind::NotFound | ErrorKind::NotADirectory => there = false,
+                _ => return None,
+            },
+        }
+    }
+    Some(real)
+}
+
 /// `prompt`, with each link to a file inside a share at the file's guest
-/// path. A link to any other file, or to anything else, is left as it is.
-fn in_guest(prompt: Vec<Content>, shares: &[Share]) -> Vec<Content> {
+/// path, where `files` says which file each link names. A link to any other
+/// file, or to anything else, is left as it is.
+fn in_guest(prompt: Vec<Content>, files: &LinkedFiles, shares: &[Share]) -> Vec<Content> {
     let in_guest = |content| match content {
         Content::Link {
             uri,
@@ -876,7 +984,7 @@ fn in_guest(prompt: Vec<Content>, shares: &[Share]) -> Vec<Content> {
             mime_type,
             size,
         } => Content::Link {
-            uri: (file_path(&uri).and_then(|path| guest_path(&path, shares))).unwrap_or(uri),
+            uri: (files.get(&uri).and_then(|path| guest_path(path, shares))).unwrap_or(uri),
             name,
             mime_type,
             size,
@@ -909,12 +1017,12 @@ pub fn file_path(uri: &str) -> Option<String> {
 
 /// The guest path of `path`, a host path, as [`across`] gives it. The path
 /// of a directory that ends with `/` keeps it.
-fn guest_path(path: &str, shares: &[Share]) -> Option<String> {
-    let (path, slash) = match path.strip_suffix('/') {
-        Some(directory) if !directory.is_empty() => (directory, "/"),
-        _ => (path, ""),
-    };
-    across(path, shares, |share| (&share.host, &share.guest)).map(|guest| guest + slash)
+fn guest_path(path: &Path, shares: &[Share]) -> Option<String> {
+    let guest = across(path, shares, |share| (&share.host, &share.guest))?;
+    match path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        true => Some(guest + "/"),
+        false => Some(guest),
+    }
 }
 
 /// `update`, with each file's guest path made its host path, and with no file
@@ -966,26 +1074,30 @@ fn contents(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
     content.into_iter().filter_map(on_host).collect()
 }
 
-/// The host path of `path`, a guest path, as [`across`] gives it.
+/// The host path of `path`, a guest path, as [`across`] gives it, if it is
+/// [`plain`].
 fn host_path(path: &str, shares: &[Share]) -> Option<String> {
-    across(path, shares, |share| (&share.guest, &share.host))
+    across(plain(path)?, shares, |share| (&share.guest, &share.host))
+}
+
+/// `path`, if it is absolute, and has no `.`, `..`, or empty name in it, nor
+/// a NUL.
+fn plain(path: &str) -> Option<&Path> {
+    let mut names = path.strip_prefix('/')?.split('/');
+    let plain = !names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0'));
+    plain.then_some(Path::new(path))
 }
 
 /// `path`, on the side of a share that `sides` gives first, at its place on
-/// the other side, if it is absolute, has no `.`, `..`, or empty name in
-/// it, nor a NUL, and is inside a share.
+/// the other side, if it is inside a share.
 fn across(
-    path: &str,
+    path: &Path,
     shares: &[Share],
     sides: fn(&Share) -> (&PathBuf, &PathBuf),
 ) -> Option<String> {
-    let mut names = path.strip_prefix('/')?.split('/');
-    if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
-        return None;
-    }
     shares.iter().find_map(|share| {
         let (from, to) = sides(share);
-        let inside = Path::new(path).strip_prefix(from).ok()?;
+        let inside = path.strip_prefix(from).ok()?;
         let across = match inside.as_os_str().is_empty() {
             true => to.clone(),
             false => to.join(inside),

@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic;
@@ -4556,7 +4556,11 @@ fn control_input(input: &str) -> (usize, usize) {
             {
                 served.links.extend(links(prompt).cloned());
             }
-            connection.from_client(message)
+            // No path is on your host, so what is there changes nothing.
+            let files = (message.as_ref())
+                .map(|sent| control::linked_files(sent, |_| Err(ErrorKind::NotFound.into())))
+                .unwrap_or_default();
+            connection.from_client(message, &files)
         };
         served.perform(&host, &mut connection, effects);
     }

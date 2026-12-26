@@ -3,7 +3,7 @@ title: ap update
 description: Resolve an agent's versions and sources again, and rebuild it.
 weight: 4
 params:
-  spec: [sources, build, ap-update, agent, os, model]
+  spec: [sources, grants, build, ap-update, agent, os, model]
 ---
 
 `ap update` builds an agent as [`ap build`](build.md) does, but resolves
@@ -13,8 +13,28 @@ records.
 ## Synopsis
 
 ```
-ap update
+ap update [options] [dir]
 ```
+
+## Arguments
+
+| Argument | Meaning |
+|---|---|
+| `dir` | The directory that holds the Agentfile. The default is the current directory |
+
+An agent's name isn't an argument. To update an agent that you built with
+`-t`, pass its directory, and the same `-t`.
+
+## Options
+
+[`ap build`](build.md) says more about each option.
+
+| Option | Meaning |
+|---|---|
+| `-t <name>` | Name the image `<name>`, instead of after the Agentfile's directory |
+| `--replace` | Take over a name that was built from another directory |
+| `--strict` | Make every warning an error |
+| `--approve=<file>` | Approve exactly the grants listed in `<file>`, and ask nothing |
 
 ## What it does
 
@@ -52,6 +72,12 @@ now:
 
 ```sh
 ap update
+```
+
+Update an agent named `reviewer` from any directory:
+
+```sh
+ap update -t reviewer ~/agents/review
 ```
 
 `ap build` says to run `ap update` when the lockfile records an OS image

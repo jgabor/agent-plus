@@ -4424,6 +4424,7 @@ fn a_repo_keeps_one_commit_unless_it_asks_for_history() {
 
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 // spec(Build): An `AGENT` that names an exact version keeps the digest the lockfile records for it.
+// spec(ap update): `dir` defaults to the current directory.
 #[test]
 fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     let scratch = Scratch::new("repo-locked");
@@ -4496,6 +4497,69 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(source_lines(&dir).is_empty());
+}
+
+// spec(ap update): `ap update [dir]` updates the agent whose Agentfile is in `dir`, and rewrites `Agentfile.lock` there.
+#[test]
+fn update_rewrites_the_lockfile_in_the_directory_it_names() {
+    let scratch = Scratch::new("update-dir");
+    let mut remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    scratch.build(&dir, &[]);
+    let moved = remote.advance("three\n");
+
+    let elsewhere = scratch.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let output = scratch.ap(&elsewhere, &["update", dir.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let source = format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url);
+    assert_eq!(source_lines(&dir), [source]);
+    let image = layer_image(&scratch, "notes", &format!("REPO {}", remote.url));
+    check_clone(
+        &unpacked(&scratch, &image, "/home/agent/git/tools"),
+        &remote.work,
+        &moved,
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+// spec(ap update): `ap update` takes `-t <name>`, `--strict`, `--replace`, and `--approve=<file>`, as `ap build` does.
+#[test]
+fn update_takes_the_flags_that_build_takes() {
+    let scratch = Scratch::new("update-flags");
+    let one = scratch.project("one", &with_repo("EFFORT xhigh\n"));
+    let two = scratch.project("two", &with_repo(""));
+
+    // Without a terminal, only `--approve` approves the grants.
+    let output = scratch
+        .ap_command(&scratch.root)
+        .args(["update", "two"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("`--approve=<file>`"), "{message}");
+
+    // `Scratch::ap` passes `--approve` to each of these. The effort in `one`
+    // is a warning, and the name is taken when `two` asks for it.
+    for (args, status, says, owner) in [
+        (&["--strict", "-t", "agent", "one"][..], 1, "xhigh", None),
+        (&["-t", "agent", "one"], 0, "xhigh", Some(&one)),
+        (&["-t", "agent", "two"], 1, "--replace", Some(&one)),
+        (&["--replace", "-t", "agent", "two"], 0, "", Some(&two)),
+    ] {
+        let output = scratch.ap(&scratch.root, &[&["update"], args].concat());
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(status), "{args:?}: {message}");
+        assert!(message.contains(says), "{args:?}: {message}");
+        let agents = scratch.agents().list().unwrap().agents;
+        let built: Vec<_> = agents
+            .iter()
+            .map(|agent| (agent.name.as_str(), Path::new(&agent.directory)))
+            .collect();
+        let expected: Vec<_> = owner.iter().map(|dir| ("agent", dir.as_path())).collect();
+        assert_eq!(built, expected, "{args:?}");
+    }
 }
 
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.

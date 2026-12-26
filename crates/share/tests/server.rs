@@ -9,8 +9,10 @@ mod guest;
 use guest::*;
 use share::{Mode, Root, Server};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
@@ -1262,6 +1264,7 @@ fn another_name_of_a_protected_entry_is_protected_beside_it() {
 
 // spec(SHARE): An entry named `Agentfile` or `Agentfile.lock` can't be created, changed, removed, or renamed, so an agent can't change what a later build does.
 // spec(SHARE): On vfat, a new name counts as the short name that vfat could give it, such as `co nfig`, which opens as `config` too when vfat is mounted with `nonumtail`.
+// spec(SHARE): On vfat, `İ`, `ı`, and each run of bytes that aren't UTF-8 count as an `i` in a new name, because in some of vfat's character sets a name with one of them opens with an `i` too.
 #[test]
 fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
     // Mounting vfat takes root, so the server takes the filesystem beneath
@@ -1269,9 +1272,10 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
     for vfat in [true, false] {
         let tree = Tree::new(&format!("shortened-{vfat}"));
         let root = &tree.root;
-        for dir in [".git", "bare/objects", "bare/refs", "staged"] {
+        for dir in [".git", "bare/objects", "bare/refs", "headed", "staged"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
+        fs::write(root.join("headed/HEAD"), b"host").unwrap();
         let directory = OwnedFd::from(File::open(root).unwrap());
         let mut guest = Guest::made(move || {
             share::serve_as_vfat(vfat);
@@ -1281,23 +1285,41 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
         let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
         let git = guest.walk(".git").unwrap();
         for (dir, name) in [
-            (".git", "co nfig"),
-            (".git", ".config"),
-            (".git", "conf\u{131}g"),
-            (".git", "ho oks"),
-            (".git", "git dir"),
+            (".git", &b"co nfig"[..]),
+            (".git", b".config"),
+            (".git", "conf\u{131}g".as_bytes()),
+            (".git", b"ho oks"),
+            (".git", b"git dir"),
             // Mounted with `uni_xlate`, vfat reads each escape as a character.
-            (".git", "c:006fnfig"),
-            (".git", "co:0020nfig"),
-            (".git", "config:002Eworktree"),
-            (".git", "con.fig:002e"),
-            ("staged", ":002egit"),
-            ("staged", "A:0067entfile"),
-            ("staged", "Agentfile.loc:006B"),
-            ("bare", "H:0045AD"),
+            (".git", b"c:006fnfig"),
+            (".git", b"co:0020nfig"),
+            (".git", b"config:002Eworktree"),
+            (".git", b"con.fig:002e"),
+            ("staged", b":002egit"),
+            ("staged", b".g:0130t"),
+            ("staged", b"A:0067entfile"),
+            ("staged", b"Agentfile.loc:006B"),
+            ("bare", b"H:0045AD"),
+            // These two bytes are one dotless `i` in `cp949`.
+            (".git", b"conf\xa9\xa5g"),
+            // 0xDD is a dotted capital `I` in `iso8859-9`.
+            ("staged", b".g\xddt"),
+            ("staged", ".g\u{130}t".as_bytes()),
+            ("staged", ".g\u{131}t".as_bytes()),
+            ("staged", b".G\xddT."),
+            ("staged", b"Agentf\xddle"),
+            ("staged", b"Agentf\xddle.lock"),
+            (".git", b"commond\xddr"),
+            (".git", b"conf\xddg.worktree"),
+            // With a `HEAD` beside it, this completes a bare repository.
+            ("headed", b"commond\xddr"),
         ] {
-            let path = root.join(dir).join(name);
-            let name = name.as_bytes();
+            // Some filesystems hold no name that isn't UTF-8, so only the
+            // server that refuses it is asked for one.
+            if !vfat && str::from_utf8(name).is_err() {
+                continue;
+            }
+            let path = root.join(dir).join(OsStr::from_bytes(name));
             let parent = guest.walk(dir).unwrap();
             let gone = |step: &str| {
                 assert_eq!(path.symlink_metadata().is_err(), vfat, "{step} {path:?}");

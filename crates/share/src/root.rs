@@ -396,18 +396,26 @@ pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
     // vfat cuts the dots off the end before it reads the escapes.
     let end = name.iter().rposition(|&byte| byte != b'.');
     let name = vfat_unescaped(&name[..end.map_or(0, |last| last + 1)]);
-    // A bare repository protects every name that any place does.
-    let protected = |read: &str| Place::Bare.names().find(|n| n.eq_ignore_ascii_case(read));
-    if let Some(name) = fold(&name).and_then(|long| protected(&long)) {
-        return Some(name);
-    }
     // In code pages 850 and 857, the capital of a dotless `i` is `I`, and in
-    // 857, a dotted `I` in lowercase is `i`. A byte that isn't UTF-8 can be
-    // either in the filesystem's character set.
+    // 857, a dotted `I` in lowercase is `i`. Bytes that aren't UTF-8 can be
+    // either in the filesystem's character set, as 0xDD is a dotted `I` in
+    // `iso8859-9`, and 0xA9 0xA5 is one dotless `i` in `cp949`. So a run of
+    // them is one `i`, and no protected name has two together. The kernel
+    // takes them for no other ASCII letter, except in its Mac character sets,
+    // which tell no two letters apart.
     let mut long = String::with_capacity(name.len());
     for chunk in name.utf8_chunks() {
         long.push_str(&chunk.valid().replace(['\u{130}', '\u{131}'], "i"));
-        long.extend(chunk.invalid().iter().map(|_| 'i'));
+        // After the first, a chunk with no valid part goes on with a run.
+        let starts = long.is_empty() || !chunk.valid().is_empty();
+        if starts && !chunk.invalid().is_empty() {
+            long.push('i');
+        }
+    }
+    // A bare repository protects every name that any place does.
+    let protected = |read: &str| Place::Bare.names().find(|n| n.eq_ignore_ascii_case(read));
+    if let Some(name) = fold(long.as_bytes()).and_then(|long| protected(&long)) {
+        return Some(name);
     }
     let skipped = |c: char| matches!(c, ' ' | '.');
     // A name that still ends in a dot has no extension.
@@ -496,7 +504,7 @@ fn fold_undotted(name: &[u8]) -> Vec<u8> {
 
 /// A name as a case-insensitive filesystem compares it, as far as the names
 /// protected here go. `None` for a name that isn't UTF-8, which is none of
-/// them.
+/// them, except on vfat, where `vfat_name` finds it.
 pub(crate) fn fold(name: &[u8]) -> Option<String> {
     std::str::from_utf8(name).ok()?;
     String::from_utf8(fold_undotted(name)).ok()
@@ -543,10 +551,23 @@ mod tests {
             (b". .config", Some("config")),
             (b"co nfig..", Some("config")),
             // Some code pages take these letters for an `i`. In another
-            // character set, one byte that isn't UTF-8 can be such a letter.
+            // character set, bytes that aren't UTF-8 can be such a letter.
             ("conf\u{131}g".as_bytes(), Some("config")),
             ("conf\u{130}g".as_bytes(), Some("config")),
             (b"g\xfdtd\x98r", Some("gitdir")),
+            (b"conf\xa9\xa5g", Some("config")),
+            // The long name is read so too, whatever its length.
+            (b".g\xddt", Some(".git")),
+            (b".G\xa9T..", Some(".git")),
+            (".g\u{130}t".as_bytes(), Some(".git")),
+            (b"Agentf\xddle", Some("Agentfile")),
+            (b"agentf\x98le.LOCK", Some("Agentfile.lock")),
+            (b"commond\xddr", Some("commondir")),
+            (b"conf\xddg.worktree", Some("config.worktree")),
+            (b"g\xddt", None),
+            (b"Agentf\xddle2", None),
+            (b"caf\xe9", None),
+            (b"\x80config", None),
             (b"mod ules", Some("modules")),
             (b"H EAD", Some("HEAD")),
             // A dot after a name starts an extension.
@@ -568,6 +589,8 @@ mod tests {
             (b"config:002Eworktree", Some("config.worktree")),
             (b"co:0020nfig", Some("config")),
             (b"conf:0131g", Some("config")),
+            (b".g:0130t", Some(".git")),
+            (b"Agentf\xddle:002eloc:006b", Some("Agentfile.lock")),
             // Only a dot that isn't escaped is cut from the end, so this name
             // ends in a dot, and has no extension.
             (b"con.fig:002e", Some("config")),

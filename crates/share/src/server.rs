@@ -252,7 +252,8 @@ fn is_on(directory: BorrowedFd, magic: u32) -> bool {
 /// The name whose protection an entry made at `name` in `directory` gets. On
 /// vfat, that is a protected name the entry can open as. Mounted with
 /// `nonumtail`, vfat gives `co nfig` the short name `CONFIG` while no entry
-/// has it, and with `uni_xlate`, it makes `c:006fnfig` as `config`.
+/// has it. With `uni_xlate`, it makes `c:006fnfig` as `config`, and with
+/// `iocharset=iso8859-9`, it takes the byte 0xDD for an `i`.
 fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
     let on_vfat = || AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC);
     let name = name.to_bytes();

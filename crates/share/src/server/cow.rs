@@ -363,8 +363,12 @@ impl Store {
     fn sync_capture(&self) -> Result<(), i32> {
         let mut left = vec![HEAD.to_bytes().to_vec(), GIT.to_bytes().to_vec()];
         while let Some(path) = left.pop() {
-            let Some(dir) = sync_beneath(self.pending.as_fd(), &path)? else {
-                continue;
+            let dir = match sync_beneath(self.pending.as_fd(), &path) {
+                Ok(Some(dir)) => dir,
+                // What has a mode that you can't read, an import can't
+                // either.
+                Ok(None) | Err(libc::EACCES) => continue,
+                Err(error) => return Err(error),
             };
             for (name, _, _) in names(dir.as_fd())? {
                 let inner = join(&path, &name);
@@ -1002,7 +1006,8 @@ fn sync(fd: BorrowedFd, data_only: bool) -> Result<(), i32> {
 }
 
 /// Syncs the directory or the regular file at `path` in `within`, if there is
-/// one, with all that it holds. Returns it if it is a directory.
+/// one, and all of it, but not what is beneath a directory. Returns it if it
+/// is a directory.
 fn sync_beneath(within: BorrowedFd, path: &[u8]) -> Result<Option<OwnedFd>, i32> {
     let found = match sys::open_beneath(within, &c(path), READ_FLAGS).map_err(errno) {
         Ok(found) => found,

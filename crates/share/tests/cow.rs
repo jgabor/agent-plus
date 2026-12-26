@@ -1460,8 +1460,8 @@ fn a_removal_of_a_file_that_no_synced_record_names_syncs_nothing() {
 }
 
 // A branch import reads `head`, and `HEAD` and the refs in the captured
-// `.git`, so they are on disk before their names are. It reads nothing else
-// of the copy, and a symlink has nothing but its name to sync.
+// `.git`. It reads nothing else of the copy. A symlink or a special file has
+// nothing but its name to sync, so one that you can't read fails no fsync.
 #[test]
 fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     let host = Tree::new("cow-fsync-git");
@@ -1483,6 +1483,7 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     }
     std::os::unix::fs::symlink("main", git.join("refs/heads/link")).unwrap();
     make_special(&git.join("refs/heads/pipe"), S_IFIFO | 0o644);
+    make_special(&git.join("refs/heads/unreadable"), S_IFIFO | 0o200);
     let pending = pending(&host);
     let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
 
@@ -1497,12 +1498,12 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     let mut synced = log.take();
     assert_eq!(synced.pop().as_deref(), Some("sync "));
-    let captured = synced.split_off(synced.len().min(3));
+    let mut captured = synced.split_off(synced.len().min(3));
     assert_eq!(synced, ["sync tree/z", "sync tree", "sync records"]);
+    captured.sort();
     assert_eq!(
-        BTreeSet::from_iter(captured.iter().map(String::as_str)),
-        BTreeSet::from([
-            "sync head",
+        captured,
+        [
             "sync git",
             "sync git/HEAD",
             "sync git/packed-refs",
@@ -1513,7 +1514,8 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
             "sync git/refs/heads/topic/one",
             "sync git/reftable",
             "sync git/reftable/tables.list",
-        ])
+            "sync head",
+        ]
     );
 
     // The server never changes them, so they are synced once.

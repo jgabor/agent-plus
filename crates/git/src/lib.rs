@@ -19,7 +19,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -352,6 +352,8 @@ impl Store {
 
 /// What a look for the packs found.
 struct Found {
+    /// When the directory of the packs had last changed before it was listed.
+    changed: Option<(i64, i64)>,
     /// Every index that was listed, in order.
     indexes: Vec<PathBuf>,
     /// The packs, by the order of their names.
@@ -791,11 +793,24 @@ impl Repository {
 
     /// Whether `store` has an index that wasn't listed when `found` was. Most
     /// objects that aren't in one repository are in another, so a lookup that
-    /// finds nothing doesn't alone mean that git has packed anything.
+    /// finds nothing doesn't alone mean that git has packed anything. An agent
+    /// can fill the directory with files that no limit counts, so it is listed
+    /// only if it has changed.
     fn has_new_index(&self, store: &Store, found: &Found) -> Result<bool, Error> {
-        let now = self.indexes(&store.dir.join("pack"))?;
+        let dir = store.dir.join("pack");
+        if self.changed(&dir) == found.changed {
+            return Ok(false);
+        }
+        let now = self.indexes(&dir)?;
         let is_new = |index: &PathBuf| found.indexes.binary_search(index).is_err();
         Ok(now.iter().any(is_new))
+    }
+
+    /// When what is in `dir` last changed, or `None` if there is no `dir`. An
+    /// agent can't set this time, as it can the time of the last write.
+    fn changed(&self, dir: &Path) -> Option<(i64, i64)> {
+        let metadata = self.reader.open(dir).ok()?.metadata().ok()?;
+        Some((metadata.ctime(), metadata.ctime_nsec()))
     }
 
     /// Every pack with an index in `dir`. An index with no pack is left out,
@@ -806,6 +821,7 @@ impl Repository {
         let mut all: u64 = 0;
         let mut measured = Vec::new();
         let mut left_out = Vec::new();
+        let changed = self.changed(dir);
         let indexes = self.indexes(dir)?;
         for index in &indexes {
             if open(&*self.reader, &index.with_extension("pack"))?.is_some()
@@ -851,6 +867,7 @@ impl Repository {
             }
         };
         Ok(Found {
+            changed,
             indexes,
             packs,
             gone,

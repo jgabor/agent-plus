@@ -1421,6 +1421,25 @@ impl Reader for Racing {
     }
 }
 
+/// An agent can fill the directory of the packs with files that no limit
+/// counts, so a lookup that finds nothing doesn't list it if it is as it was.
+#[test]
+fn packs_that_have_not_changed_are_listed_once() {
+    let root = init("listed-once");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-d"]);
+    let reader = Arc::new(Racing {
+        root: root.clone(),
+        races: 0,
+        lists: AtomicUsize::new(0),
+    });
+    let repo = Repository::at(root.join(".git")).read_by(reader.clone());
+    for digit in ["a", "b", "c"] {
+        assert!(repo.object(&id(&digit.repeat(40))).unwrap().is_none());
+    }
+    assert_eq!(reader.lists.load(Ordering::Relaxed), 1);
+}
+
 /// A pack can be gone between the list of the packs and the read of its
 /// index. What it held is looked for once more, and never called missing.
 #[test]

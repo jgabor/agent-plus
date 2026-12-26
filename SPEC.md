@@ -2028,12 +2028,15 @@ or `Super_L` alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or
 
 `type` is the exception, because it types any text: the compositor in the guest,
 and not the virtual keyboard, types a text with a character that isn't printable
-ASCII, a newline, or a tab, or that the layout has no keys for. `type` types a
-line feed, a carriage return, and the two together as one newline each, and
-refuses a text with any other control character but a tab. A space, a tab, or a
-newline is never pressed with Shift. An X11 app that reads a text's keys late,
-but before the next input or change of layout, still gets each character of a
-text with at most 96 different characters, besides spaces, tabs, and newlines.
+ASCII, a newline, or a tab, or that the layout has no keys for. The compositor
+also types a text that would take more than 15 key presses, counting each press
+of Shift or AltGr, because the guest can lose virtual keys that come faster than
+the compositor reads them. `type` types a line feed, a carriage return, and the
+two together as one newline each, and refuses a text with any other control
+character but a tab. A space, a tab, or a newline is never pressed with Shift.
+An X11 app that reads a text's keys late, but before the next input or change of
+layout, still gets each character of a text with at most 96 different
+characters, besides spaces, tabs, and newlines.
 
 **Settled results.** An action returns once the screen has stopped changing,
 which is when the compositor has drawn nothing new for 250 milliseconds. If the

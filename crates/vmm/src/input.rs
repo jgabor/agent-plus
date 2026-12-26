@@ -39,6 +39,13 @@ pub const KEY_LEFTMETA: u16 = 125;
 /// kilobytes of them. A sequence that would take more is refused whole.
 pub const MAX_QUEUED: usize = 1024;
 
+/// The most reports of one event each that [`Layout::type_events`] gives.
+/// The guest's kernel takes events from the device at once, and keeps them
+/// for the program that reads the keyboard. It keeps 64, and drops them all
+/// when that many wait, so these and the `SYN_REPORT` after each stay under
+/// that.
+const MAX_TYPED: usize = 31;
+
 const DEVICE_ID: u32 = 18;
 const QUEUE_SIZE: u16 = 64;
 const EVENTS: usize = 0;
@@ -632,7 +639,8 @@ impl Layout {
     /// The events that type `text` in this layout, each a report of its
     /// own: for each character, the key that gives its keysym pressed and
     /// released, inside the keys it is held with. `None` if a character has
-    /// no key, or isn't printable ASCII, a newline, or a tab.
+    /// no key, or isn't printable ASCII, a newline, or a tab, or if the text
+    /// takes so many events that the guest could lose some.
     pub fn type_events(&self, text: &str) -> Option<Vec<Event>> {
         let mut events = Vec::new();
         for character in text.chars() {
@@ -642,7 +650,7 @@ impl Layout {
             events.extend([key(*code, 1), key(*code, 0)]);
             events.extend(held.iter().rev().map(|code| key(*code, 0)));
         }
-        Some(events)
+        (events.len() <= MAX_TYPED).then_some(events)
     }
 }
 

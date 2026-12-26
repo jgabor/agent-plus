@@ -758,6 +758,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): | `type` | `text` | Types the text |
 // spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
 // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
+// spec(OS): The compositor also types a text that would take more than 15 key presses, counting each press of Shift or AltGr, because the guest can lose virtual keys that come faster than the compositor reads them.
 // spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]

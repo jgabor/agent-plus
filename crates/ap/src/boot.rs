@@ -2166,8 +2166,8 @@ fn send_answer(
 pub enum Unfit {
     /// It can't be carried out, for this reason.
     Refused(String),
-    /// The text to type has a character that the host has no key for, as
-    /// [`ToGuest::NoKey`] says.
+    /// The text to type has a character that the host has no key for, or
+    /// takes too many, as [`ToGuest::NoKey`] says.
     NoKey,
 }
 
@@ -2180,8 +2180,8 @@ impl From<String> for Unfit {
 /// The reports that carry out a computer-use tool other than a screenshot,
 /// each for the keyboard or the pointer, with the keys of `layout`, or why
 /// the host doesn't carry it out: a point outside the screen, a click's count
-/// other than 1, 2, or 3, or a key name or a character with no key. A
-/// screenshot has none.
+/// other than 1, 2, or 3, a key name or a character with no key, or a text
+/// that takes too many. A screenshot has none.
 pub fn computer_reports(
     request: &Computer,
     layout: &Layout,
@@ -4874,6 +4874,7 @@ mod tests {
     }
 
     // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
+    // spec(OS): The compositor also types a text that would take more than 15 key presses, counting each press of Shift or AltGr, because the guest can lose virtual keys that come faster than the compositor reads them.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);

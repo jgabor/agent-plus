@@ -147,8 +147,18 @@ as one in `169.254.0.0/16`. Only an IP rule, or the default, can allow one,
 though a `-` host or URL rule still denies it. Under `NETWORK -`, a name you
 allow can't lead the agent to your cloud's metadata service unless an IP
 rule allows its address.
+
+Local addresses, such as those on your LAN and your host's own, work the same
+way. Under `NETWORK -`, a name you allow reaches one only when an IP rule
+allows its address, so an internal name needs a rule for its addresses too:
+
+```
+NETWORK +git.corp.example
+NETWORK +10.20.0.0/16
+```
+
 [SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#network)
-lists the addresses.
+lists the metadata and local addresses.
 
 ## How `ap` enforces the rules
 

@@ -172,6 +172,17 @@ impl Api {
         );
         client
     }
+
+    /// Sends it a SIGTERM, and waits until it ends as that signal would.
+    fn terminate(&mut self) {
+        guest::linux::terminate(self.process.id()).unwrap();
+        let mut status = None;
+        common::wait_until("ap api's end", || {
+            status = self.process.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+    }
 }
 
 impl Drop for Api {
@@ -299,9 +310,7 @@ fn ap_api_binds_its_socket_beside_the_runs_sockets_and_prints_its_path() {
         assert_eq!(api.process.try_wait().unwrap(), None);
 
         // It runs until you end it, and then takes its socket with it.
-        guest::linux::terminate(api.process.id()).unwrap();
-        let status = api.process.wait().unwrap();
-        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+        api.terminate();
         assert!(!api.socket.exists());
     }
 }
@@ -325,13 +334,7 @@ fn a_client_that_stops_reading_holds_up_no_end_of_ap_api() {
             Err(error) => panic!("{error}"),
         }
     }
-    guest::linux::terminate(api.process.id()).unwrap();
-    let mut status = None;
-    common::wait_until("ap api's end", || {
-        status = api.process.try_wait().unwrap();
-        status.is_some()
-    });
-    assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+    api.terminate();
 }
 
 // spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
@@ -360,13 +363,7 @@ fn an_ap_api_out_of_descriptors_pauses_between_accepts_and_still_ends_at_a_signa
     common::wait_until("ten pauses", || sleeps(pid) >= slept + 10);
 
     // No connection of its own can wake the loop now.
-    guest::linux::terminate(pid).unwrap();
-    let mut status = None;
-    common::wait_until("ap api's end", || {
-        status = api.process.try_wait().unwrap();
-        status.is_some()
-    });
-    assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+    api.terminate();
     assert!(!api.socket.exists());
 }
 

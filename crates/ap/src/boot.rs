@@ -2945,6 +2945,9 @@ mod tests {
     const SHUTDOWN_RECEIVE: u32 = 1;
     const SHUTDOWN_BOTH: u32 = 3;
 
+    /// How many connections the vsock device takes at a time.
+    const VSOCK_CONNECTIONS: usize = 64;
+
     /// The guest port of the init's connection.
     const INIT: u32 = 5000;
     /// The guest ports of the connections for keys.
@@ -3078,17 +3081,40 @@ mod tests {
                 ops: BTreeMap::new(),
                 room: 1 << 20,
             };
-            for queue in 0..3 {
-                driver.set(QUEUE_SELECT, u32::from(queue));
-                driver.set(QUEUE_NUM, u32::from(SIZE));
-                driver.set(QUEUE_DESC, table(queue) as u32);
-                driver.set(QUEUE_DRIVER, available(queue) as u32);
-                driver.set(QUEUE_DEVICE, used(queue) as u32);
-                driver.set(QUEUE_READY, 1);
-            }
-            driver.set(STATUS, DRIVER_OK);
-            driver.post_rx(0..SIZE);
+            driver.start_vsock();
             driver
+        }
+
+        /// Sets up the vsock device's queues, and starts it.
+        fn start_vsock(&mut self) {
+            for queue in 0..3 {
+                self.set(QUEUE_SELECT, u32::from(queue));
+                self.set(QUEUE_NUM, u32::from(SIZE));
+                self.set(QUEUE_DESC, table(queue) as u32);
+                self.set(QUEUE_DRIVER, available(queue) as u32);
+                self.set(QUEUE_DEVICE, used(queue) as u32);
+                self.set(QUEUE_READY, 1);
+            }
+            self.set(STATUS, DRIVER_OK);
+            self.post_rx(0..SIZE);
+        }
+
+        /// Resets the vsock device, and starts it again with empty queues.
+        fn reset_vsock(&mut self) {
+            self.set(STATUS, 0);
+            for ring in [available(RX), used(RX), available(TX), used(TX)] {
+                self.memory().write(ring + 2, &[0; 2]).unwrap();
+            }
+            (self.tx_published, self.rx_published, self.rx_seen) = (0, 0, 0);
+            self.start_vsock();
+        }
+
+        /// Opens as many connections to the host's `to` as the vsock device
+        /// takes at a time, from ports that no other connection uses.
+        fn connect_all(&mut self, to: u32) {
+            for port in 0..VSOCK_CONNECTIONS as u32 {
+                self.connect(6000 + port, to);
+            }
         }
 
         fn memory(&self) -> &GuestMemory {
@@ -3867,6 +3893,51 @@ mod tests {
         assert!(driver.was_reset(COMMAND));
         assert!(input.execs().is_empty());
         assert_eq!(driver.seen(), []);
+    }
+
+    #[test]
+    fn a_guest_that_resets_its_vsock_device_leaves_no_connections_for_commands_behind() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        for round in 0..4 {
+            driver.reset_vsock();
+            driver.connect_all(EXEC_PORT);
+            assert_eq!(driver.machine.spares.len(), VSOCK_CONNECTIONS, "{round}");
+        }
+    }
+
+    #[test]
+    fn a_command_gets_no_connection_that_the_guest_ended_before_it() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.connect(COMMAND, EXEC_PORT);
+        driver.packet(COMMAND, EXEC_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+        // The device takes another on the same port once the host let go.
+        driver.connect(COMMAND, EXEC_PORT);
+        driver.seen();
+        input.send_exec(7, &exec()).unwrap();
+        driver.woken();
+        assert_eq!(driver.received(COMMAND), frames(&[exec()]));
+        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
+    }
+
+    #[test]
+    fn a_command_after_a_vsock_reset_gets_a_connection_opened_after_it() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.connect(COMMAND, EXEC_PORT);
+        driver.seen();
+        driver.reset_vsock();
+        // The command waits until the guest opens another.
+        input.send_exec(7, &exec()).unwrap();
+        driver.woken();
+        assert_eq!(driver.seen(), []);
+        driver.connect(COMMAND, EXEC_PORT);
+        assert_eq!(driver.received(COMMAND), frames(&[exec()]));
+        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
     }
 
     /// Asserts that the command `7` fails for `reason` once the guest does
@@ -4668,6 +4739,23 @@ mod tests {
         let screenshot = driver.received(MORE_COMPUTING);
         assert!(screenshot.ends_with(&frames(&[ToGuest::Done])));
         assert!(driver.shut_down(MORE_COMPUTING));
+    }
+
+    #[test]
+    fn a_guest_that_resets_its_vsock_device_leaves_no_computer_use_requests_behind() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        fill_keyboard(&input, &mut driver);
+        ask(&mut driver, COMPUTING, Computer::Type("a".to_owned()));
+        for round in 0..4 {
+            driver.reset_vsock();
+            driver.connect_all(COMPUTER_PORT);
+            assert_eq!(driver.machine.waiting.len(), VSOCK_CONNECTIONS, "{round}");
+        }
+        // The text still waits for room in the keyboard.
+        let computing = &driver.machine.computing;
+        assert!(matches!(computing, Some((_, Computing::Pressing(_)))));
     }
 
     #[test]

@@ -1223,6 +1223,17 @@ mod tests {
         assert_eq!(layout.type_events("a\rb"), None);
     }
 
+    #[test]
+    fn text_has_no_events_once_the_guest_could_lose_some() {
+        let layout = Layout::default();
+        // Each event is a report of its own, so a `SYN_REPORT` follows it.
+        for (most, over) in [("a".repeat(15), "a"), (format!("{}a", "A".repeat(7)), "a")] {
+            let unread = 2 * layout.type_events(&most).unwrap().len();
+            assert_eq!(unread, 60, "{most}");
+            assert_eq!(layout.type_events(&(most + over)), None);
+        }
+    }
+
     /// A keymap as XKB text, in the forms that libxkbcommon writes, which
     /// give keysyms as numbers, and, before 1.12, by their names, and name
     /// groups and levels, with a key for each case below.

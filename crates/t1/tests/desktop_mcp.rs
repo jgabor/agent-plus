@@ -768,7 +768,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     let (wayland, rest) = frames(rest, "wayland");
     assert_eq!(
         (status, answers.len(), x11.len(), wayland.len(), rest),
-        (Some(0), 14, 1, 1, &b""[..]),
+        (Some(0), 16, 1, 1, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -798,10 +798,15 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     // `Grüße`, 96 more characters, and `x` once focus gave the keyboard back
     // to it, though the pointer wasn't over it yet, so only X's input focus
     // sent them there. The compositor gave a text's letters keys from `1`
-    // on, and `x` has its own again.
+    // on, and `x` has its own again. Last, focus gave it the keyboard once
+    // more, for the long text.
     let x11 = lines(x11[0]);
     let (before, rest) = x11.split_at(14);
-    let (many, after) = rest.split_at(rest.len() - 3);
+    let x = (rest.iter().position(|line| line == "key 45 1 x"))
+        .unwrap_or_else(|| panic!("{rest:?}\n{stderr}"));
+    let (many, after) = rest.split_at(x);
+    let (x, after) = after.split_at(2);
+    let (click, long) = after.split_last().unwrap();
     assert_eq!(
         before,
         [
@@ -823,20 +828,30 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
         "{stderr}"
     );
     assert_eq!(
-        after,
-        ["key 45 1 x", "key 45 0 x", "click 10 10"],
+        (x, click.as_str()),
+        (
+            &["key 45 1 x", "key 45 0 x"].map(str::to_owned)[..],
+            "click 10 10"
+        ),
         "{stderr}"
     );
+    // The characters of the keys pressed, but for Shift's.
+    let pressed = |lines: &[String]| -> String {
+        (lines.iter())
+            .filter_map(|line| line.strip_prefix("key ")?.split_once(" 1 "))
+            .filter(|(code, _)| *code != "42")
+            .map(|(_, character)| character)
+            .collect()
+    };
     // The client read none of the 96 until the call had pressed the last
     // one's key and settled, and still got each character, those that Shift
     // gives too.
-    let pressed: String = (many.iter())
-        .filter_map(|line| line.strip_prefix("key ")?.split_once(" 1 "))
-        .filter(|(code, _)| *code != "42")
-        .map(|(_, character)| character)
-        .collect();
     let typed: String = ('®'..='ÿ').chain('a'..='n').chain(['®']).collect();
-    assert_eq!(pressed, typed, "{stderr}");
+    assert_eq!(pressed(many), typed, "{stderr}");
+    // It got each character of a text that is far longer than what the
+    // guest's kernel keeps of the virtual keyboard's events.
+    let typed: String = (' '..='~').collect();
+    assert_eq!(pressed(long), typed.repeat(3), "{stderr}");
     // The Wayland window got `w` as it opened with the keyboard, and
     // `Grüße` and `y` once focus gave the keyboard back to it, and no key
     // while the X11 window had it, but each keymap, as every client does.

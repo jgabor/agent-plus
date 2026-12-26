@@ -70,14 +70,16 @@
 //! on window 1 again, it calls `windows`, `type` for `Grüße`, `type` for
 //! the characters from `®` to `ÿ`, those from `a` to `n`, which makes 96,
 //! and `®` again, `type` for `x`, `focus` for window 2, `type` for `Grüße`,
-//! `type` for `y`, and `click` at 710 and 310, on window 1, then at 10 and
-//! 10, on window 2. It stops `/x11-client` during each call that presses
-//! keys for window 1, so the client reads the first only once the screen has
-//! settled after the last, and then waits until the client has printed
-//! them. It prints each answer as above, then `x11`, its length, a newline,
-//! and what `/x11-client` printed after its window's ID, until it exited,
-//! then `wayland`, its length, a newline, and what `/window-client` printed
-//! after it showed, until it closed its stdout.
+//! `type` for `y`, and `focus` for window 1 again. Once X's input focus is on
+//! it, it calls `type` for the printable ASCII characters, three times over,
+//! and `click` at 710 and 310, on window 1, then at 10 and 10, on window 2.
+//! It stops `/x11-client` during each call that presses keys for window 1 but
+//! the last, so the client reads the first only once the screen has settled
+//! after the last, and then waits until the client has printed them. It
+//! prints each answer as above, then `x11`, its length, a newline, and what
+//! `/x11-client` printed after its window's ID, until it exited, then
+//! `wayland`, its length, a newline, and what `/window-client` printed after
+//! it showed, until it closed its stdout.
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -407,6 +409,8 @@ fn x11_keys() -> Vec<u8> {
         answer
     };
     let many: String = ('®'..='ÿ').chain('a'..='n').chain(['®']).collect();
+    let ascii: String = (' '..='~').collect();
+    let long = ascii.repeat(3).replace('\\', r"\\").replace('"', r#"\""#);
     let mut stdout = Vec::new();
     for answer in [
         ask(&call("move", r#"{"window":1,"x":700,"y":300}"#)),
@@ -432,6 +436,13 @@ fn x11_keys() -> Vec<u8> {
         ask(&call("focus", r#"{"window":2}"#)),
         ask(&call("type", r#"{"text":"Grüße"}"#)),
         ask(&call("type", r#"{"text":"y"}"#)),
+        ask(&call("focus", r#"{"window":1}"#)),
+        {
+            // No key comes after these, so the client can read them at its
+            // own pace, and one that is lost leaves the probe no wait.
+            focused(&display, window);
+            ask(&call("type", &format!(r#"{{"text":"{long}"}}"#)))
+        },
         ask(&call("click", r#"{"x":710,"y":310}"#)),
         ask(&call("click", r#"{"x":10,"y":10}"#)),
     ] {

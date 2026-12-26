@@ -4584,15 +4584,23 @@ mod tests {
         assert_eq!(answer, (outside, true));
     }
 
+    /// Fills the keyboard's queue with a window's keys, which its driver,
+    /// not started yet, leaves there.
+    fn fill_keyboard(input: &Input, driver: &mut Driver) {
+        // Each press and each release is a report of two events.
+        for value in [1, 0].repeat(MAX_QUEUED / 4) {
+            input.send_events(Kind::Keyboard, &[pressed(KEY_B, value)]);
+            driver.woken();
+        }
+    }
+
     #[test]
     fn a_tool_waits_for_room_in_its_device_and_holds_back_the_next() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
-        // Each character is a press and a release, each a report of two
-        // events, which is more than the keyboard holds.
-        let text = "a".repeat(MAX_QUEUED / 4 + 1);
-        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        fill_keyboard(&input, &mut driver);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type("a".to_owned()));
         assert_eq!(answer, (Vec::new(), false));
         let answer = ask(&mut driver, MORE_COMPUTING, Computer::Screenshot);
         assert_eq!(answer, (Vec::new(), false));
@@ -4627,8 +4635,8 @@ mod tests {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
-        let text = "a".repeat(MAX_QUEUED / 4 + 1);
-        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        fill_keyboard(&input, &mut driver);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type("a".to_owned()));
         assert_eq!(answer, (Vec::new(), false));
         input.send_events(Kind::Keyboard, &[pressed(KEY_B, 1)]);
         driver.woken();
@@ -4886,6 +4894,13 @@ mod tests {
         };
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
         assert_eq!(typed("a"), Err(Unfit::NoKey));
+        // The compositor types a text of more presses than the guest is sure
+        // to keep, too.
+        assert_eq!(
+            typed(&"q".repeat(15)),
+            Ok([pressed(1), pressed(0)].repeat(15))
+        );
+        assert_eq!(typed(&"q".repeat(16)), Err(Unfit::NoKey));
         // A keymap too large to send changes nothing.
         assert!(input.keymap(&vec![b' '; MAX_KEYMAP + 1]).is_err());
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));

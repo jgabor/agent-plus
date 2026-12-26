@@ -20,12 +20,16 @@ set -eu
 
 rustup=1.29.3
 rustup_sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+rustup_apache_sha256=8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
+rustup_mit_sha256=c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5
 rust=1.100.0
 rust_manifest_sha256=3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258
 go=1.27.4
 go_sha256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
 uv=0.13.9
 uv_sha256=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
+uv_apache_sha256=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+uv_mit_sha256=860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c
 python=3.14.10
 vp=1.7.0
 vp_sha256=04c79b282ad65782cc47f19e57ccecc06f8f730b03747a4340b09031786da2da
@@ -50,6 +54,17 @@ fetch() {
   fi
 }
 
+# Puts the license files of $1 where Debian has a package's. They come from its
+# repository $2 at the tag $3, because its download holds only programs. $4 and
+# $5 are their SHA-256.
+licenses() {
+  fetch "https://raw.githubusercontent.com/$2/$3/LICENSE-APACHE" "$4" "$1-apache"
+  fetch "https://raw.githubusercontent.com/$2/$3/LICENSE-MIT" "$5" "$1-mit"
+  mkdir -p "$root/usr/share/doc/$1"
+  install -m 644 "$work/$1-apache" "$root/usr/share/doc/$1/LICENSE-APACHE"
+  install -m 644 "$work/$1-mit" "$root/usr/share/doc/$1/LICENSE-MIT"
+}
+
 # Rust, with rustfmt and clippy, and none of its documentation. rustup
 # fetches the channel's manifest from the mirror made here, and checks each
 # component against it.
@@ -71,6 +86,8 @@ grep -o "https://static.rust-lang.org/dist/[^\"]*-$rust-x86_64-unknown-linux-gnu
   done
 RUSTUP_DIST_SERVER=file://$mirror "$work/rustup-init" -y --quiet \
   --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2
+licenses rustup rust-lang/rustup "$rustup" \
+  "$rustup_apache_sha256" "$rustup_mit_sha256"
 
 # Go.
 fetch "https://go.dev/dl/go$go.linux-amd64.tar.gz" "$go_sha256" go.tar.gz
@@ -82,6 +99,7 @@ fetch "https://github.com/astral-sh/uv/releases/download/$uv/uv-x86_64-unknown-l
 mkdir -p "$HOME/.local/bin"
 tar -xzf "$work/uv.tar.gz" -C "$HOME/.local/bin" --strip-components=1
 "$HOME/.local/bin/uv" python install --quiet --default "$python" >&2
+licenses uv astral-sh/uv "$uv" "$uv_apache_sha256" "$uv_mit_sha256"
 
 # vp, with Node.js, and npm and pnpm through its shims.
 fetch "https://registry.npmjs.org/@voidzero-dev/vite-plus-cli-linux-x64-gnu/-/vite-plus-cli-linux-x64-gnu-$vp.tgz" \

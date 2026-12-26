@@ -64,6 +64,7 @@ commands:
                    and the steps it needs
   bench            compare the budgets with the base build
   dist [<tag>]     build the release archive, and check that it is the tag's
+  notices          print the license texts of what is in the compositor
   report [--json]  print the nightly report
   nightly          run the slow checks on main, and post the report
   warm             build the warm sandbox, and the second machine's warm
@@ -148,6 +149,7 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["dist"] => dist::run(None),
         ["dist", tag] => dist::run(Some(tag)),
         ["dist", ..] => Err(Problem(format!("`dist` takes `[<tag>]`\n\n{USAGE}"))),
+        ["notices"] => dist::run_notices(),
         ["report"] => report::run(false),
         ["report", "--json"] => report::run(true),
         ["report", ..] => Err(Problem(format!("`report` takes only `--json`\n\n{USAGE}"))),
@@ -227,7 +229,8 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         }
         [] => Err(Problem(format!("no command given\n\n{USAGE}"))),
         [
-            command @ ("spec" | "score" | "bench" | "nightly" | "warm" | "refresh" | "remove"),
+            command @ ("spec" | "score" | "bench" | "notices" | "nightly" | "warm" | "refresh"
+            | "remove"),
             extra,
             ..,
         ] => Err(Problem(format!(

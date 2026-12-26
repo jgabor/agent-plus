@@ -377,6 +377,8 @@ fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
     let (mut driver, _) = session::start(Driver::Codex, "/work");
     driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
     driver.harness_output(b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"thr_1\"}}}\n");
+    driver.host_message(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go"}]}}"#);
+    driver.harness_output(b"{\"id\":2,\"result\":{\"turn\":{\"id\":\"turn_1\"}}}\n");
     // A `diff` holds its context in both its old and its new text, so a patch
     // that fits in a message as Codex writes it can be too long as ACP.
     let mut patch = |id: usize, context: usize| {
@@ -391,11 +393,30 @@ fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
         );
         driver.harness_output(format!("{asked}\n").as_bytes())
     };
+    // One that fits is asked with its diff.
     let sent = patch(7, acp::MAX_MESSAGE / 4);
-    assert!(matches!(&sent[..], [Out::Host(_)]), "a short one is asked");
+    let [Out::Host(asked)] = &sent[..] else {
+        panic!("{} outputs", sent.len());
+    };
+    let Message::Request {
+        request: Request::RequestPermission(asked),
+        ..
+    } = acp::read(asked).unwrap()
+    else {
+        panic!("not a question");
+    };
+    assert_eq!(asked.tool_call.content.unwrap().len(), 1);
+    // One that doesn't fit is declined, and not asked without its diff.
     let sent = patch(8, acp::MAX_MESSAGE / 4 * 3);
-    let declined = b"{\"id\":8,\"result\":{\"decision\":\"decline\"}}\n";
-    assert_eq!(sent, [Out::Harness(declined.to_vec())]);
+    let declined = "{\"id\":8,\"result\":{\"decision\":\"decline\"}}\n";
+    let sent: Vec<String> = (sent.into_iter())
+        .map(|out| match out {
+            Out::Harness(line) => String::from_utf8(line).unwrap(),
+            Out::Host(message) => format!("to host: {}", String::from_utf8(message).unwrap()),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(sent, [declined]);
 }
 
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |

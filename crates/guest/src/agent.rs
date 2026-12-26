@@ -3304,6 +3304,49 @@ mod tests {
         assert!(shown.contains("31 101"), "{shown}");
     }
 
+    // spec(ap exec): If `ap exec` ends before a command that has a terminal, the command gets `SIGHUP`, as when a terminal closes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_in_a_terminal_gets_sighup_when_the_host_hangs_up() {
+        // It reads and writes nothing, so only a signal ends it. A program
+        // that reads could see the terminal's end before the signal.
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        // SAFETY: `take_terminal` only makes system calls.
+        unsafe { command.pre_exec(linux::take_terminal) };
+        let (finished, returned) = mpsc::channel();
+        thread::spawn(move || {
+            let mut host = Host {
+                sent: io::Cursor::new(Vec::new()),
+                received: Vec::new(),
+            };
+            let size = Size {
+                rows: 24,
+                columns: 80,
+            };
+            // What the host sends is over before the command starts.
+            let ran = run_in_terminal(
+                command,
+                size,
+                &mut host,
+                Box::new(io::empty()),
+                TerminalStops::None,
+                exec_refused,
+                None,
+                None,
+                None,
+            );
+            finished.send(ran.map(|()| host.received)).unwrap();
+        });
+        let received = returned
+            .recv_timeout(HANG)
+            .expect("the command outlives its host")
+            .unwrap();
+        let status = ToHost::read(&mut received.as_slice()).unwrap();
+        // 128 and the number of `SIGHUP`.
+        assert_eq!(status, Some(ToHost::Exited(129)));
+    }
+
     #[test]
     fn a_program_with_input_reads_what_the_host_sends_until_it_ends() {
         let mut sent = Vec::new();

@@ -1723,7 +1723,7 @@ fn claude_code_saves_its_files_with_auth_login() {
         assert!(sh(&name, settings).contains(r#""local""#), "{added}");
         let asked = format!("claude --dangerously-skip-permissions -p '{edit}'");
         let edited = sh(&name, &asked);
-        assert_eq!(sh(&name, system), "Be thorough.", "{edited}");
+        assert_eq!(sh(&name, system), "Be thorough.\n", "{edited}");
         assert!(sh(&name, sessions).contains(".jsonl"), "{edited}");
         let stopped = scratch.ap(&["stop", &name]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
@@ -1733,7 +1733,7 @@ fn claude_code_saves_its_files_with_auth_login() {
         let name = listed(&scratch, &mut later);
         assert!(sh(&name, state).contains(r#""left""#), "{persist}");
         assert!(!sh(&name, settings).contains(r#""local""#), "{persist}");
-        assert_eq!(sh(&name, system), "Be careful.", "{persist}");
+        assert_eq!(sh(&name, system), "Be careful.\n", "{persist}");
         let found = sh(&name, sessions);
         assert_eq!(found.contains(".jsonl"), keeps_sessions, "{found}");
         drop(later);

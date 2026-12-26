@@ -128,12 +128,20 @@ impl<'a> Agent<'a> {
         })
     }
 
-    /// What the agent's `HEAD` points at, and the commit it names, or `None`
-    /// if it names none.
-    fn head(&self) -> Result<(Option<Target>, Option<Id>), git::Error> {
-        let files = |path: &str| self.file(path);
-        let refs = Refs::open(&files, MAX_OBJECT)?;
-        Ok((refs.find("HEAD")?, refs.resolve("HEAD")?))
+    /// The commit the agent's `HEAD` names, or if it names none, the last
+    /// file looked for that isn't there: the ref it names, or `HEAD` itself.
+    fn head(&self) -> Result<Result<Id, String>, git::Error> {
+        let missing = RefCell::default();
+        let files = |path: &str| {
+            let file = self.file(path)?;
+            // Any ref that has no file is looked for there next.
+            if file.is_none() && path != "packed-refs" {
+                missing.replace(path.to_owned());
+            }
+            Ok(file)
+        };
+        let head = Refs::open(&files, MAX_OBJECT)?.resolve("HEAD")?;
+        Ok(head.ok_or_else(|| missing.take()))
     }
 
     /// The object named `id`, from the agent's objects or yours. Its
@@ -792,20 +800,20 @@ impl Share<'_> {
     /// the records and reading its `HEAD`, which then names a ref that they
     /// lack. That ref can't be read from the tree alone, where a stopped `ap
     /// apply` can leave an old one. Git writes a ref before `HEAD` names it,
-    /// so records read after that `HEAD` have it. So a `HEAD` that names no
-    /// commit counts once it points at the same thing in the next records.
+    /// so records read after that `HEAD` have it. So a ref is missing once two
+    /// reads in a row lack it.
     pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
         let mut last = None;
         again(PATIENCE, || {
             let records = self.read()?;
-            let head = match or_why(Agent::new(self, &records).head())? {
-                Ok((target, None)) if last.as_ref() != Some(&target) => {
-                    last = Some(target);
-                    return Ok(Err(KEPT_CHANGING.to_owned()));
-                }
-                head => head.map(|(_, commit)| commit),
-            };
-            Ok(Ok((records, head)))
+            let head = or_why(Agent::new(self, &records).head())?;
+            if let Ok(Err(missing)) = &head
+                && last.as_ref() != Some(missing)
+            {
+                last = Some(missing.clone());
+                return Ok(Err(KEPT_CHANGING.to_owned()));
+            }
+            Ok(Ok((records, head.map(Result::ok))))
         })
     }
 
@@ -873,7 +881,7 @@ impl Share<'_> {
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);
-        let (_, head) = agent.head().map_err(read_failed)?;
+        let head = agent.head().map_err(read_failed)?.ok();
         // The agent's history, checked as it is walked, then the files it
         // didn't commit, as one last commit on it.
         let quarantine = Quarantine::new(self.dir)?;

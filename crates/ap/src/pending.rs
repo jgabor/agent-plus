@@ -29,8 +29,8 @@ mod branch;
 mod kept;
 mod symlinks;
 
-use branch::commits_line;
 pub use branch::{Import, land};
+use branch::{commits_line, or_why};
 pub use kept::settle;
 pub use symlinks::Symlinks;
 
@@ -410,6 +410,8 @@ impl Bare {
 /// can be held up between the two on a busy machine.
 const PATIENCE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(1);
+/// Why it fails then.
+const KEPT_CHANGING: &str = "the agent kept changing files while they were read, so try again";
 
 /// What `read` returns once it can, or why it couldn't once `patience` ends.
 /// Patience counts from the first read that fails, so another always follows
@@ -1287,38 +1289,38 @@ impl Share<'_> {
         agent: Option<&str>,
         run: &str,
     ) -> io::Result<Result<usize, String>> {
-        let records = self.read()?;
-        let landed = self.landed()?;
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;
+        let repository = !one_file && host.stat(b".git")?.is_some_and(|m| m.is_dir());
+        let (records, head) = match repository {
+            true => {
+                let (records, head) = self.read_with_head()?;
+                (records, Some(head))
+            }
+            false => (self.read()?, None),
+        };
+        let landed = self.landed()?;
         let ignore = match host.stat(b".")? {
             Some(metadata) if metadata.is_dir() && !one_file => {
                 Gitignore::load(directory, records.touched())?
             }
             _ => Gitignore::default(),
         };
-        let repository = !one_file && host.stat(b".git")?.is_some_and(|m| m.is_dir());
-        let mut commits = match repository {
-            true => match self.commits(&records) {
-                Ok(commits) => Some(Ok(commits)),
-                Err(git::Error::Io(error)) => return Err(error),
-                Err(git::Error::Corrupt(why)) => Some(Err(agentfile::printable(&why))),
-            },
-            false => None,
-        };
         // History that can't be read is said once, on the first line.
-        let replacing = match repository {
-            true => match self.replacing(&records, &ignore) {
-                Ok(replacing) => Some(replacing),
-                Err(git::Error::Io(error)) => return Err(error),
-                Err(git::Error::Corrupt(why)) => {
-                    if let Some(Ok(_)) = commits {
-                        commits = Some(Err(agentfile::printable(&why)));
+        let (commits, replacing) = match head {
+            Some(Ok(head)) => {
+                let mut commits = or_why(self.commits(&records, head))?;
+                let replacing = or_why(self.replacing(&records, &ignore, head))?;
+                let replacing = replacing.unwrap_or_else(|why| {
+                    if commits.is_ok() {
+                        commits = Err(why);
                     }
-                    Some(Replacing::default())
-                }
-            },
-            false => None,
+                    Replacing::default()
+                });
+                (Some(commits), Some(replacing))
+            }
+            Some(Err(why)) => (Some(Err(why)), Some(Replacing::default())),
+            None => (None, None),
         };
         if let Some(commits) = &commits
             && !shown.title
@@ -1404,10 +1406,7 @@ impl Share<'_> {
                             Some(libc::ENOENT | libc::EISDIR | libc::ENOTDIR)
                         ) || error.kind() == io::ErrorKind::FileTooLarge =>
                     {
-                        return Ok(Err(
-                            "the agent kept changing files while they were read, so try again"
-                                .to_owned(),
-                        ));
+                        return Ok(Err(KEPT_CHANGING.to_owned()));
                     }
                     Err(error) => return Err(error),
                 }

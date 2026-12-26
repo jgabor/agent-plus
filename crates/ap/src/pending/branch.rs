@@ -128,9 +128,21 @@ impl<'a> Agent<'a> {
         })
     }
 
-    /// The commit the agent's `HEAD` names, or `None` if it names none.
-    fn head(&self) -> Result<Option<Id>, git::Error> {
-        Refs::open(&|path| self.file(path), MAX_OBJECT)?.resolve("HEAD")
+    /// The commit the agent's `HEAD` names, or if it names none, the last
+    /// file looked for that isn't there: the ref it names, or `HEAD` itself.
+    /// A ref in reftable has no file, so that can be empty.
+    fn head(&self) -> Result<Result<Id, String>, git::Error> {
+        let missing = RefCell::default();
+        let files = |path: &str| {
+            let file = self.file(path)?;
+            // Any ref that has no file is looked for there next.
+            if file.is_none() && path != "packed-refs" {
+                missing.replace(path.to_owned());
+            }
+            Ok(file)
+        };
+        let head = Refs::open(&files, MAX_OBJECT)?.resolve("HEAD")?;
+        Ok(head.ok_or_else(|| missing.take()))
     }
 
     /// The object named `id`, from the agent's objects or yours. Its
@@ -663,6 +675,16 @@ fn read_failed(error: git::Error) -> io::Error {
     }
 }
 
+/// What was read, or why the agent's history can't be, as the first line of
+/// `ap diff` says it.
+pub(super) fn or_why<T>(read: Result<T, git::Error>) -> io::Result<Result<T, String>> {
+    match read {
+        Ok(read) => Ok(Ok(read)),
+        Err(git::Error::Io(error)) => Err(error),
+        Err(git::Error::Corrupt(why)) => Ok(Err(printable(&why))),
+    }
+}
+
 /// `git` on your repository at `root`, with nothing from the environment
 /// that would point it elsewhere, or translate what it prints, which `fsck`
 /// reads.
@@ -772,26 +794,50 @@ impl Drop for Quarantine {
 }
 
 impl Share<'_> {
+    /// The share's records, and the commit the agent's `HEAD` names, or why
+    /// it can't be read, in a share whose root holds a `.git` directory.
+    ///
+    /// While the run is active, the agent can make a branch between reading
+    /// the records and reading its `HEAD`, which then names a ref that they
+    /// lack. That ref can't be read from the tree alone, where a stopped `ap
+    /// apply` can leave an old one. Git writes a ref before `HEAD` names it,
+    /// so records read after that `HEAD` have it. So a ref is missing once two
+    /// reads in a row lack it.
+    pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
+        let mut last = None;
+        again(PATIENCE, || {
+            let records = self.read()?;
+            let head = or_why(Agent::new(self, &records).head())?;
+            if let Ok(Err(missing)) = &head
+                && last.as_ref() != Some(missing)
+            {
+                last = Some(missing.clone());
+                return Ok(Err(KEPT_CHANGING.to_owned()));
+            }
+            Ok(Ok((records, head.map(Result::ok))))
+        })
+    }
+
     /// How many commits the agent's branch would carry, in a share whose
-    /// root holds a `.git` directory: the commits its `HEAD` reaches that
+    /// root holds a `.git` directory: the commits its `head` reaches that
     /// your repository doesn't have.
-    pub(super) fn commits(&self, records: &Records) -> Result<usize, git::Error> {
-        let agent = Agent::new(self, records);
-        match agent.head()? {
-            Some(head) => agent.walk(head, &mut |_| Ok(())),
+    pub(super) fn commits(&self, records: &Records, head: Option<Id>) -> Result<usize, git::Error> {
+        match head {
+            Some(head) => Agent::new(self, records).walk(head, &mut |_| Ok(())),
             None => Ok(0),
         }
     }
 
-    /// What a branch import leaves out where the agent's `HEAD` holds
+    /// What a branch import leaves out where the agent's `head` holds
     /// git-ignored files.
     pub(super) fn replacing(
         &self,
         records: &Records,
         ignore: &Gitignore,
+        head: Option<Id>,
     ) -> Result<Replacing, git::Error> {
         let agent = Agent::new(self, records);
-        let tree = match agent.head()? {
+        let tree = match head {
             Some(head) => Some(agent.object(&head)?.commit()?.tree),
             None => None,
         };
@@ -836,7 +882,7 @@ impl Share<'_> {
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);
-        let head = agent.head().map_err(read_failed)?;
+        let head = agent.head().map_err(read_failed)?.ok();
         // The agent's history, checked as it is walked, then the files it
         // didn't commit, as one last commit on it.
         let quarantine = Quarantine::new(self.dir)?;

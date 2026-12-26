@@ -1,0 +1,41 @@
+issue = 2273
+pr = 3636
+commit = "ad4be55866f0c036826debe6bb1bbffd9aa85c03"
+base = "979e9f5f784ea49353eb53a54d1df1271c7a3015"
+batch = { top = "6c50dbecd90ced5966afc633afa9f8c9b78b6a32", prs = [3636, 3637] }
+date = "2026-12-26"
+host = "linux-x86_64"
+spec = { proven = 2303, promises = 2372, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "net", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 14250992
+boot_ms = 122.92
+desktop_idle_mib = 0.12
+idle_mib = 60.66
+kernel_bytes = 15655304
+noop_build_ms = 1.53
+os_bytes = 183574528
+run_ms = 147.66
+spec_general = 1900
+spec_general_unproven = 69
+spec_promises = 2372
+spec_unproven = 69
+version_ms = 0.28
+
+[seconds]
+slot = 0.0
+place = 178.1
+activity_lock = 0.0
+start = 26.1
+lint = 51.5
+tests = 373.5
+journey = 227.3
+bench = 30.8
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 18.6, 6 = 0.1, 7 = 0.4, 8 = 20.7, 9 = 0.9, 10 = 5.2, 11 = 2.0, 14 = 17.0, 15 = 3.1, 16 = 7.3, 17 = 14.2, 18 = 2.6, 19 = 7.9, 20 = 6.9, 22 = 24.0, 24 = 0.2, 25 = 3.0, 26 = 6.5, 27 = 27.2, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/floor_guest_host.rs", seconds = 109.5 }, { package = "t1", name = "tests/run.rs", seconds = 72.0, tests = 106, longest = { name = "git_uses_a_github_token_bound_to_github_com_and_no_other", seconds = 29.0 }, sum = 1026.3 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 55.8, tests = 9, longest = { name = "floor_auth_key", seconds = 55.8 }, sum = 206.1 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 51.9, tests = 15, longest = { name = "chromium_s_text_field_gets_an_emoji_and_with_caps_lock_on_each_letter_as_typed", seconds = 51.9 }, sum = 617.1 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 46.2, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 46.2 }, sum = 46.2 }, { package = "t1", name = "tests/share.rs", seconds = 39.0, tests = 17, longest = { name = "permissions_rules_hold_for_every_process_whichever_harness_runs", seconds = 39.0 }, sum = 305.5 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 38.6, tests = 15, longest = { name = "a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop", seconds = 38.6 }, sum = 487.3 }, { package = "t1", name = "tests/acp.rs", seconds = 38.3, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 38.3 }, sum = 63.3 }, { package = "ap", name = "tests/apply.rs", seconds = 34.6, tests = 115, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 34.6 }, sum = 241.7 }, { package = "t1", name = "tests/desktop_start.rs", seconds = 34.1, tests = 3, longest = { name = "the_init_starts_the_compositor_when_a_program_first_opens_the_display", seconds = 34.1 }, sum = 73.6 }]
+
+[downloads]
+layers = 1
+files = 8

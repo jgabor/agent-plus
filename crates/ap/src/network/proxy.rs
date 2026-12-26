@@ -394,7 +394,14 @@ impl Proxy {
                 if let (Some(reporter), Some((name, address, port))) =
                     (reporter, decrypted.not_http())
                 {
-                    reporter.refused(&Rule::NotHttp, Some(name), address, port);
+                    let connection = Connection {
+                        name: Some(name),
+                        address,
+                        port,
+                        request: None,
+                        on_your_host: yours.contains(&address),
+                    };
+                    reporter.refused(&Rule::NotHttp, &connection);
                 }
                 goes_on
             });
@@ -946,9 +953,9 @@ fn answered(
     };
     match (allowed.first(), addresses.first(), check.refused()) {
         (Some(&address), ..) => reporter.decided(true, &connection(address)),
-        (None, Some(&address), Some(rule)) => reporter.refused(&rule, name, address, port),
+        (None, Some(&address), Some(rule)) => reporter.refused(&rule, &connection(address)),
         (None, Some(&address), None) => reporter.blocked(&connection(address)),
-        (None, None, _) => reporter.refused(&Rule::Unresolved, name, destination.ip(), port),
+        (None, None, _) => reporter.refused(&Rule::Unresolved, &connection(destination.ip())),
     }
 }
 
@@ -976,13 +983,15 @@ fn refuse(stack: &mut Stack, opening: Opening, now: Instant) {
     }
 }
 
-/// Reports to `reporter`, if there is one, a connection it blocked.
+/// Reports to `reporter`, if there is one, a connection it blocked before
+/// any lookup, so `address` is the one the guest connected to.
 fn report(reporter: Option<&Reporter>, name: Option<&str>, address: IpAddr, port: u16) {
     if let Some(reporter) = reporter {
         reporter.report(Blocked::Connection {
             name: name.map(str::to_owned),
             address,
             port,
+            on_your_host: false,
         });
     }
 }

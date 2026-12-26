@@ -131,8 +131,8 @@ mod numbers {
     pub const INOTIFY_ADD_WATCH: c_long = 27;
     pub const INOTIFY_INIT1: c_long = 26;
     pub const RENAMEAT2: c_long = 276;
-    pub const SETFSGID: c_long = 123;
-    pub const SETFSUID: c_long = 122;
+    pub const SETFSGID: c_long = 152;
+    pub const SETFSUID: c_long = 151;
     pub const UNSHARE: c_long = 97;
 }
 

@@ -5841,7 +5841,7 @@ mod tests {
         let root = fs::canonicalize(&root).unwrap();
         let lockfile = root.join("Agentfile.lock");
         let sha = "a".repeat(64);
-        let base = format!("LOCK 1\nHARNESS claude 2.1.3 {sha}\n");
+        let base = format!("LOCK 1\nHARNESS claude 2.1.3 x86_64 {sha} arm64 {sha}\n");
         let acp_msg = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.to_vec();
 
         let run_relay =

@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agentfile::Os;
-use ap::fetch::Client;
+use ap::fetch::{Arch, Client};
 use graviola::hashing::sha2::Sha256Context;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -38,11 +38,13 @@ pub fn seed_os(root: &Path) {
 }
 
 /// Puts a stand-in, as [`seed_os`] does, for each layer that `ap` pins for
-/// any tier's OS image.
+/// any tier's OS image on this host.
 pub fn seed_os_layers(root: &Path) {
     // The desktop tier's image holds every layer.
     for image in ap::lock::pinned(Os::Desktop) {
-        seed_layer(root, &image.sha256);
+        if let Some(sha256) = image.sha256.get(Arch::HOST) {
+            seed_layer(root, sha256);
+        }
     }
 }
 
@@ -85,11 +87,18 @@ pub fn os_line() -> String {
 /// of `os`.
 pub fn os_lines(os: Os) -> String {
     (ap::lock::pinned(os).iter())
-        .map(|image| {
-            let name = image.layer.name();
-            format!("OS {name} {} {}\n", image.version, image.sha256)
-        })
+        .map(|image| format!("{image}\n"))
         .collect()
+}
+
+/// What a lockfile's line records for each architecture: `own` for this
+/// host's, and `other` for the other one.
+pub fn per_arch(own: &str, other: &str) -> String {
+    let fields = Arch::ALL.map(|arch| match arch == Arch::HOST {
+        true => format!("{} {own}", arch.name()),
+        false => format!("{} {other}", arch.name()),
+    });
+    fields.join(" ")
 }
 
 /// The file the tests lock as their harness. A build only stores it, so any
@@ -156,7 +165,8 @@ fn targz_file(member: &str) -> Vec<u8> {
 /// harness the Agentfile names and the version it names, or `0.0.0` for a
 /// channel, and the pinned `OS minimal` layer. Claude Code's file is
 /// [`HARNESS`], Codex's is [`codex_file`], and Antigravity's and OpenCode's
-/// are a [`targz_file`] that holds a file of the harness's name.
+/// are a [`targz_file`] that holds a file of the harness's name. The lockfile
+/// records the file for both architectures, so a build asks for no other.
 pub fn pin_harness(home: &Path, dir: &Path) {
     let source = fs::read_to_string(dir.join("Agentfile")).unwrap_or_default();
     let agent = source
@@ -180,11 +190,15 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     };
     // A Codex lock says its release publishes no code-mode host and no
     // bubblewrap.
-    let host = if harness == "codex" { " - -" } else { "" };
+    let files = match harness {
+        "codex" => format!("{sha256} - -"),
+        _ => sha256,
+    };
     fs::write(
         dir.join("Agentfile.lock"),
         format!(
-            "LOCK 1\nHARNESS {harness} {version} {sha256}{host}\n{}",
+            "LOCK 1\nHARNESS {harness} {version} {}\n{}",
+            per_arch(&files, &files),
             os_line()
         ),
     )

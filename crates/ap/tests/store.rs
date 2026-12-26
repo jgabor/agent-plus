@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use agentfile::Os;
-use ap::fetch::{self, Client, Pin};
+use ap::fetch::{self, Arch, Client, Pin};
 use ap::store::{self, Store};
 use common::{RESET, Server, ends_early, ok, redirect, tls_config, trusting_client};
 use counting_alloc::{Counting, peak};
@@ -643,22 +643,33 @@ fn the_pins_name_each_os_layer_in_pin_toml() {
     let toml = include_str!("../../../guest/os/pin.toml");
     for mut image in ap::lock::pinned(Os::Desktop) {
         let name = image.layer.name();
-        let pin = fetch::os(name);
-        // A layer that is built for arm64 has a release of its own there.
-        let own = cfg!(target_arch = "aarch64") && toml.contains(&format!("[{name}_arm64]"));
-        let arch = if own { "arm64-" } else { "" };
-        let release = |version: &str| {
+        let release = |arch: Arch, version: &str| {
+            // A layer that is built for arm64 has a release of its own there.
+            let arch = match arch {
+                Arch::X86_64 => "",
+                Arch::Arm64 => "arm64-",
+            };
             format!(
                 "https://github.com/jgabor/agent-plus-guest/releases/download/\
                  os-{name}-{arch}{version}/{name}.erofs"
             )
         };
-        assert_eq!(pin.url, release(fetch::os_version(name)));
-        assert_eq!(image.url(), pin.url);
+        for (arch, table) in [
+            (Arch::X86_64, format!("[{name}]")),
+            (Arch::Arm64, format!("[{name}_arm64]")),
+        ] {
+            let pin = fetch::os_on(arch, name);
+            assert_eq!(pin.is_some(), toml.contains(&table), "{table}");
+            let Some(pin) = pin else { continue };
+            assert_eq!(pin.url, release(arch, fetch::os_version(name)));
+            assert_eq!(image.url(arch), pin.url);
+            assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
+            assert_eq!(pin.sha256.len(), 64);
+        }
         image.version = "12-ap.34".to_string();
-        assert_eq!(image.url(), release("12-ap.34"));
-        assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
-        assert_eq!(pin.sha256.len(), 64);
+        for arch in Arch::ALL {
+            assert_eq!(image.url(arch), release(arch, "12-ap.34"));
+        }
     }
 }
 

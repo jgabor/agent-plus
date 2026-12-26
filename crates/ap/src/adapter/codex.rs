@@ -94,7 +94,7 @@ use super::{
     ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
     SessionResume, SystemLimit, Taking, version,
 };
-use crate::lock::{Companion, Locked};
+use crate::lock::Locked;
 
 /// The command name in `/usr/local/bin` that the adapter starts.
 pub const BINARY: &str = "codex";
@@ -715,11 +715,15 @@ pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
     let label = main.what.clone();
     let mut files = vec![main];
     let companions = [
-        ("the code-mode host", &locked.code_mode_host, CODE_MODE_HOST),
-        ("bubblewrap", &locked.bwrap, BWRAP),
+        (
+            "the code-mode host",
+            &locked.own().code_mode_host,
+            CODE_MODE_HOST,
+        ),
+        ("bubblewrap", &locked.own().bwrap, BWRAP),
     ];
     for (what, companion, path) in companions {
-        if let Companion::Digest(digest) = companion {
+        if let Some(digest) = companion.digest() {
             files.push(InstallFile {
                 what: format!("{what} of {label}"),
                 sha256: digest,

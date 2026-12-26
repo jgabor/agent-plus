@@ -17,7 +17,8 @@ use std::process::{Command, Output};
 use std::sync::Mutex;
 
 use agentfile::Os;
-use ap::lock::Companion;
+use ap::fetch::Arch;
+use ap::lock::{Files, Recorded};
 use common::git_server::Access;
 use store::{Agent, Agents, Declared, Layers, Runs};
 
@@ -1134,10 +1135,10 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let new = common::digest(other);
     fs::write(common::cached(&scratch.home, &new), other).unwrap();
     assert!(
-        lock.starts_with(&format!("LOCK 1\nHARNESS claude 2.1.3 {old}\n")),
+        lock.starts_with(&format!("LOCK 1\nHARNESS claude 2.1.3 {}\n", listed(&old))),
         "{lock}"
     );
-    fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
+    fs::write(&path, lock.replace(&old, &new)).unwrap();
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["AGENT claude:2.1.3"]);
 
     // A file hash, with the same size.
@@ -2108,7 +2109,7 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         for (index, image) in images.iter().enumerate() {
             let label = format!("OS {}", image.layer.name());
             assert_eq!(lines[index], ("hit".to_string(), label.clone()), "{out}");
-            assert_eq!(agent.layers[index].digest, image.sha256);
+            assert_eq!(agent.layers[index].digest, image.own());
             assert_eq!(agent.layers[index].instruction, label);
         }
         assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
@@ -2145,7 +2146,12 @@ fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
         // A rebuild frees each layer that no agent uses.
         common::seed_os_layers(&scratch.store());
         let pinned: Vec<(String, String)> = (ap::lock::pinned(os).into_iter())
-            .map(|image| (format!("OS {}", image.layer.name()), image.sha256))
+            .map(|image| {
+                (
+                    format!("OS {}", image.layer.name()),
+                    image.own().to_string(),
+                )
+            })
             .collect();
         let stored = |digest: &str| fs::read(scratch.store().join("zstd-layers").join(digest));
         let before: Vec<Vec<u8>> = (pinned.iter())
@@ -2234,23 +2240,62 @@ fn a_cached_harness_that_is_not_a_file_fails_without_waiting() {
 const RELEASES: &str = "/claude-code-releases";
 
 /// The path [`anthropic`] serves Claude Code 2.1.311's binary at.
-const CLAUDE_FILE: &str = "/claude-code-releases/2.1.311/linux-x64/claude";
+const CLAUDE_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => "/claude-code-releases/2.1.311/linux-x64/claude",
+    Arch::Arm64 => "/claude-code-releases/2.1.311/linux-arm64/claude",
+};
 
-/// A Claude Code manifest that gives `sha256` for `linux-x64`, as Anthropic's
-/// does, with a different digest for the platforms around it.
+/// The digest that the publishers in these tests list for each file but the
+/// one for this host, which their release has no such file for.
+fn other_digest() -> String {
+    "1".repeat(64)
+}
+
+/// What a lockfile's line records of a release in these tests, whose files
+/// for this host have the digests `own`, or `-` for one that it lacks. The
+/// release has the same files for the other architecture.
+fn listed(own: &str) -> String {
+    let other = own.split(' ').map(|file| match file {
+        "-" => file.to_string(),
+        _ => other_digest(),
+    });
+    common::per_arch(own, &other.collect::<Vec<_>>().join(" "))
+}
+
+/// What a lockfile's line records for this host alone.
+fn own(files: &str) -> String {
+    format!("{} {files}", Arch::HOST.name())
+}
+
+/// What Codex's releases call this host's architecture, and the other one.
+const CODEX_ARCHES: [&str; 2] = match Arch::HOST {
+    Arch::X86_64 => ["x86_64", "aarch64"],
+    Arch::Arm64 => ["aarch64", "x86_64"],
+};
+
+/// What the releases of the other harnesses call them.
+const ARCHES: [&str; 2] = match Arch::HOST {
+    Arch::X86_64 => ["x64", "arm64"],
+    Arch::Arm64 => ["arm64", "x64"],
+};
+
+/// A Claude Code manifest that gives `sha256` for this host's platform, as
+/// Anthropic's does, with a different digest for the platforms around it.
 fn manifest(version: &str, sha256: &str) -> Vec<u8> {
-    let other = "1".repeat(64);
+    let other = other_digest();
+    let [arch, other_arch] = ARCHES;
     format!(
         r#"{{
   "version": "{version}",
   "platforms": {{
     "darwin-x64": {{ "binary": "claude", "checksum": "{other}", "size": 1 }},
-    "linux-x64": {{
+    "linux-{arch}": {{
       "binary": "claude",
       "checksum": "{sha256}",
       "size": {}
     }},
-    "linux-x64-musl": {{ "binary": "claude", "checksum": "{other}", "size": 1 }}
+    "linux-{other_arch}": {{ "binary": "claude", "checksum": "{other}", "size": 1 }},
+    "linux-{arch}-musl": {{ "binary": "claude", "checksum": "{other}", "size": 1 }}
   }}
 }}
 "#,
@@ -2290,6 +2335,8 @@ struct Settling {
     scratch: Scratch,
     dir: PathBuf,
     cache: PathBuf,
+    /// The architecture of the guest that it settles for.
+    arch: Arch,
 }
 
 impl Settling {
@@ -2303,6 +2350,7 @@ impl Settling {
             scratch,
             dir,
             cache,
+            arch: Arch::HOST,
         }
     }
 
@@ -2345,6 +2393,7 @@ impl Settling {
             &agent,
             &common::trusting_client(),
             &ap::lock::Origins {
+                arch: self.arch,
                 claude: &server.url(RELEASES),
                 codex_api: &server.url(CODEX_API),
                 codex: &server.url(CODEX),
@@ -2392,7 +2441,7 @@ fn claude_stable_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2493,7 +2542,7 @@ fn claude_without_a_version_resolves_latest() {
     assert_eq!(Settling::paths(&server)[0], "/claude-code-releases/latest");
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
 }
 
@@ -2510,7 +2559,7 @@ fn an_exact_version_resolves_without_a_channel() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
 }
 
@@ -2530,7 +2579,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest)),
             "{name}"
         );
     }
@@ -2543,13 +2592,14 @@ fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
     let settling = Settling::new("settle-moves", "AGENT claude\nOS minimal\n");
     let harness = || common::locked_harness(&settling.lockfile().unwrap()).to_string();
     assert!(settling.settle(&anthropic(&digest)).unwrap());
-    let locked = format!("HARNESS claude 2.1.311 {digest}");
+    let locked = format!("HARNESS claude 2.1.311 {}", listed(&digest));
     assert_eq!(harness(), locked);
 
     // Anthropic offers a newer version, and the build keeps the locked one.
     const NEWER: &[u8] = b"#!/bin/sh\necho a newer harness\n";
     let newer = common::digest(NEWER);
     let manifests = [manifest("2.1.311", &digest), manifest("2.1.312", &newer)];
+    let newer_file: &'static str = CLAUDE_FILE.replace("2.1.311", "2.1.312").leak();
     let server = common::Server::start(move |_| {
         vec![
             ("/claude-code-releases/latest", common::ok(b"2.1.312\n")),
@@ -2561,10 +2611,7 @@ fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
                 "/claude-code-releases/2.1.312/manifest.json",
                 common::ok(&manifests[1]),
             ),
-            (
-                "/claude-code-releases/2.1.312/linux-x64/claude",
-                common::ok(NEWER),
-            ),
+            (newer_file, common::ok(NEWER)),
         ]
     });
     assert!(!settling.settle(&server).unwrap());
@@ -2575,7 +2622,10 @@ fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
 
     // `ap update` writes the lockfile again, with the newer version.
     assert!(settling.update(&server).unwrap());
-    assert_eq!(harness(), format!("HARNESS claude 2.1.312 {newer}"));
+    assert_eq!(
+        harness(),
+        format!("HARNESS claude 2.1.312 {}", listed(&newer))
+    );
     let out = settling.scratch.build(&settling.dir, &[]);
     assert!(out.contains("built AGENT claude:2.1.312\n"), "{out}");
 
@@ -2591,7 +2641,7 @@ fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
         [
             "/claude-code-releases/latest",
             "/claude-code-releases/2.1.312/manifest.json",
-            "/claude-code-releases/2.1.312/linux-x64/claude",
+            newer_file,
             "/claude-code-releases/2.1.311/manifest.json",
         ]
     );
@@ -2603,7 +2653,7 @@ fn a_locked_harness_missing_from_the_cache_is_downloaded_by_its_lock() {
     // The manifest disagrees with the lock, and the lock wins.
     let server = anthropic(&common::digest(b"another file"));
     let settling = Settling::new("settle-uncached", "AGENT claude:stable\nOS minimal\n");
-    let lock = format!("HARNESS claude 2.1.311 {digest}\n");
+    let lock = format!("HARNESS claude 2.1.311 {}\n", listed(&digest));
     fs::write(settling.dir.join("Agentfile.lock"), &lock).unwrap();
     assert!(!settling.settle(&server).unwrap());
     assert_eq!(Settling::paths(&server), [CLAUDE_FILE]);
@@ -2628,7 +2678,7 @@ fn a_harness_layer_in_the_store_is_not_downloaded_again() {
     assert!(settling.cached().is_empty());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
 }
 
@@ -2682,25 +2732,50 @@ const CODEX_API: &str = "/repos/openai/codex";
 const CODEX: &str = "/openai/codex";
 
 /// The path of Codex 0.169.0's file, under [`CODEX`].
-const CODEX_FILE: &str =
-    "/openai/codex/releases/download/rust-v0.169.0/codex-x86_64-unknown-linux-musl.zst";
+const CODEX_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/codex-x86_64-unknown-linux-musl.zst"
+    }
+    Arch::Arm64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/codex-aarch64-unknown-linux-musl.zst"
+    }
+};
 
-/// A GitHub release of Codex, as its API sends one, whose Linux x86_64
-/// asset has the digest `sha256`, with other assets around it.
+/// A GitHub release of Codex, as its API sends one, whose Linux asset for
+/// this host has the digest `sha256`, with other assets around it.
 fn release(tag: &str, sha256: &str) -> Vec<u8> {
-    let other = "1".repeat(64);
+    let [arch, other_arch] = CODEX_ARCHES;
+    let other = other_digest();
     format!(
-        r#"{{"tag_name":"{tag}","name":"0.169.0","body":"Fixes \"codex-x86_64-unknown-linux-musl.zst\"","assets":[
-{{"name":"codex-x86_64-unknown-linux-musl.tar.gz","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{other}"}},
-{{"name":"codex-x86_64-unknown-linux-musl.zst","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{sha256}"}},
-{{"name":"codex-aarch64-unknown-linux-musl.zst","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{other}"}}
+        r#"{{"tag_name":"{tag}","name":"0.169.0","body":"Fixes \"codex-{arch}-unknown-linux-musl.zst\"","assets":[
+{{"name":"codex-{arch}-unknown-linux-musl.tar.gz","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{other}"}},
+{{"name":"codex-{arch}-unknown-linux-musl.zst","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{sha256}"}},
+{{"name":"codex-{other_arch}-unknown-linux-musl.zst","uploader":{{"login":"x"}},"size":1,"digest":"sha256:{other}"}}
 ]}}"#
     )
     .into_bytes()
 }
 
+/// `release`, with the asset that `name` gives for each architecture: this
+/// host's has the digest `sha256`.
+fn with_asset(release: Vec<u8>, name: &str, sha256: &str) -> Vec<u8> {
+    let assets: String = [sha256, &other_digest()]
+        .iter()
+        .zip(CODEX_ARCHES)
+        .map(|(digest, arch)| {
+            format!(
+                r#"{{"name":"{name}-{arch}-unknown-linux-musl.zst","size":1,"digest":"sha256:{digest}"}},"#
+            )
+        })
+        .collect();
+    let release = String::from_utf8(release).unwrap();
+    release
+        .replacen("\"assets\":[\n", &format!("\"assets\":[\n{assets}\n"), 1)
+        .into_bytes()
+}
+
 /// Serves Codex 0.169.0 as GitHub does, as its latest release, with `file`
-/// as its Linux x86_64 asset and `release` as what the API says of it.
+/// as its Linux asset for this host and `release` as what the API says of it.
 fn openai_with(file: Vec<u8>, release: Vec<u8>) -> common::Server {
     common::Server::start(move |_| {
         vec![
@@ -2715,13 +2790,20 @@ fn openai_with(file: Vec<u8>, release: Vec<u8>) -> common::Server {
 }
 
 /// Serves Codex 0.169.0 as GitHub does, with [`common::codex_file`] as its
-/// Linux x86_64 asset, which the API gives the digest `sha256`.
+/// Linux asset for this host, which the API gives the digest `sha256`.
 fn openai(sha256: &str) -> common::Server {
     openai_with(common::codex_file(), release("rust-v0.169.0", sha256))
 }
 
 /// The path of Codex 0.169.0's code-mode host, under [`CODEX`].
-const HOST_FILE: &str = "/openai/codex/releases/download/rust-v0.169.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst";
+const HOST_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst"
+    }
+    Arch::Arm64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst"
+    }
+};
 
 /// The code-mode host the tests lock, and the file Codex's release ships
 /// it in: one zstd frame.
@@ -2732,13 +2814,11 @@ fn host_file() -> Vec<u8> {
 
 /// [`release`], with a code-mode host whose asset has the digest `host`.
 fn release_with_host(sha256: &str, host: &str) -> Vec<u8> {
-    let release = String::from_utf8(release("rust-v0.169.0", sha256)).unwrap();
-    let asset = format!(
-        r#"{{"name":"codex-code-mode-host-x86_64-unknown-linux-musl.zst","size":1,"digest":"sha256:{host}"}},"#
-    );
-    release
-        .replacen("\"assets\":[\n", &format!("\"assets\":[\n{asset}\n"), 1)
-        .into_bytes()
+    with_asset(
+        release("rust-v0.169.0", sha256),
+        "codex-code-mode-host",
+        host,
+    )
 }
 
 /// Serves Codex 0.169.0 as [`openai`] does, with [`host_file`] as its
@@ -2748,8 +2828,14 @@ fn openai_with_host(host: &str) -> common::Server {
 }
 
 /// The path of Codex 0.169.0's bubblewrap, under [`CODEX`].
-const BWRAP_FILE: &str =
-    "/openai/codex/releases/download/rust-v0.169.0/bwrap-x86_64-unknown-linux-musl.zst";
+const BWRAP_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/bwrap-x86_64-unknown-linux-musl.zst"
+    }
+    Arch::Arm64 => {
+        "/openai/codex/releases/download/rust-v0.169.0/bwrap-aarch64-unknown-linux-musl.zst"
+    }
+};
 
 /// The bubblewrap the tests lock, and the file Codex's release ships it in:
 /// one zstd frame.
@@ -2764,13 +2850,7 @@ fn bwrap_file() -> Vec<u8> {
 fn openai_with_companions(host: &str, bwrap: Option<&str>) -> common::Server {
     let mut release = release_with_host(&common::digest(&common::codex_file()), host);
     if let Some(bwrap) = bwrap {
-        let asset = format!(
-            r#"{{"name":"bwrap-x86_64-unknown-linux-musl.zst","size":1,"digest":"sha256:{bwrap}"}},"#
-        );
-        release = String::from_utf8(release)
-            .unwrap()
-            .replacen("\"assets\":[\n", &format!("\"assets\":[\n{asset}\n"), 1)
-            .into_bytes();
+        release = with_asset(release, "bwrap", bwrap);
     }
     let (file, host, bwrap) = (common::codex_file(), host_file(), bwrap_file());
     common::Server::start(move |_| {
@@ -2797,7 +2877,10 @@ fn a_codex_release_with_bubblewrap_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} {host} {bwrap}"))
+        )
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2847,12 +2930,18 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
     let (host, bwrap) = (common::digest(&host_file()), common::digest(&bwrap_file()));
     let server = openai_with_companions(&host, Some(&bwrap));
     let settling = Settling::new("settle-codex-old-bwrap", "AGENT codex\nOS minimal\n");
-    let old = format!("HARNESS codex 0.169.0 {digest} {host}\n");
+    let old = format!(
+        "HARNESS codex 0.169.0 {}\n",
+        own(&format!("{digest} {host}"))
+    );
     fs::write(settling.dir.join("Agentfile.lock"), &old).unwrap();
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} {host} {bwrap}"))
+        )
     );
     assert_eq!(
         Settling::paths(&server)[0],
@@ -2862,7 +2951,10 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
     // what the lock lacks.
     let settling = Settling::new("settle-codex-old-bwrap-digest", "AGENT codex\nOS minimal\n");
     let locked = common::digest(b"another codex");
-    let old = format!("HARNESS codex 0.169.0 {locked} {host}\n");
+    let old = format!(
+        "HARNESS codex 0.169.0 {}\n",
+        own(&format!("{locked} {host}"))
+    );
     fs::write(settling.dir.join("Agentfile.lock"), &old).unwrap();
     let error = settling.settle(&server).unwrap_err().to_string();
     assert!(error.contains(&locked), "{error}");
@@ -2881,7 +2973,10 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
         ("settle-codex-old-bwrap-none", "-".to_string()),
     ] {
         let settling = Settling::new(name, "AGENT codex\nOS minimal\n");
-        let old = format!("HARNESS codex 0.169.0 {digest} {recorded}\n");
+        let old = format!(
+            "HARNESS codex 0.169.0 {}\n",
+            own(&format!("{digest} {recorded}"))
+        );
         fs::write(settling.dir.join("Agentfile.lock"), &old).unwrap();
         let error = settling.settle(&server).unwrap_err().to_string();
         assert!(error.contains("its code-mode host the digest"), "{error}");
@@ -2901,7 +2996,10 @@ fn a_codex_release_with_a_code_mode_host_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} {host} -"))
+        )
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2966,12 +3064,15 @@ fn an_old_codex_lock_resolves_its_version_again_and_gets_the_host() {
     let server = openai_with_host(&host);
     // `AGENT codex` names the channel, but the lock's own version resolves.
     let settling = Settling::new("settle-codex-old", "AGENT codex\nOS minimal\n");
-    let old = format!("HARNESS codex 0.169.0 {digest}\n");
+    let old = format!("HARNESS codex 0.169.0 {}\n", own(&digest));
     fs::write(settling.dir.join("Agentfile.lock"), &old).unwrap();
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} {host} -"))
+        )
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2984,7 +3085,10 @@ fn an_old_codex_lock_resolves_its_version_again_and_gets_the_host() {
     // A lock that records the release publishes no host resolves nothing
     // again.
     let settling = Settling::new("settle-codex-none", "AGENT codex\nOS minimal\n");
-    let none = format!("HARNESS codex 0.169.0 {digest} - -\n");
+    let none = format!(
+        "HARNESS codex 0.169.0 {}\n",
+        listed(&format!("{digest} - -"))
+    );
     fs::write(settling.dir.join("Agentfile.lock"), &none).unwrap();
     let requests = server.requests();
     assert!(!settling.settle(&server).unwrap());
@@ -2998,7 +3102,7 @@ fn an_old_codex_lock_whose_digest_github_no_longer_gives_fails() {
     let server = openai_with_host(&common::digest(&host_file()));
     let settling = Settling::new("settle-codex-old-digest", "AGENT codex\nOS minimal\n");
     let locked = common::digest(b"another codex");
-    let old = format!("HARNESS codex 0.169.0 {locked}\n");
+    let old = format!("HARNESS codex 0.169.0 {}\n", own(&locked));
     fs::write(settling.dir.join("Agentfile.lock"), &old).unwrap();
     let error = settling.settle(&server).unwrap_err().to_string();
     assert!(error.contains(&locked), "{error}");
@@ -3027,52 +3131,84 @@ fn a_code_mode_host_asset_without_a_digest_writes_no_lock() {
     assert_eq!(settling.lockfile(), None);
 }
 
+/// A `HARNESS` line's digests are each architecture's, after its name, and
+/// one with no name is x86_64's, from a lockfile that held no other.
 #[test]
-fn a_lock_reads_a_code_mode_host_only_for_codex() {
-    let (digest, host) = ("a".repeat(64), "b".repeat(64));
-    let text = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host}\n");
-    let lock = ap::lock::Lock::read(&text).unwrap();
-    let locked = lock.harness.as_ref().unwrap();
-    assert_eq!(locked.code_mode_host, Companion::Digest(host.clone()));
-    assert_eq!(lock.text(), text);
-    assert_eq!(locked.bwrap, Companion::Unrecorded);
-    for (text, host) in [
+fn a_lock_reads_and_writes_the_harness_for_each_architecture() {
+    let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(64));
+    let digest = |digest: &str| Recorded::Digest(digest.to_string());
+    let codex = |program, code_mode_host, bwrap| Files {
+        program,
+        code_mode_host,
+        bwrap,
+    };
+    let other = |program| codex(program, Recorded::Unpublished, Recorded::Unpublished);
+    let (none, unsaid) = (Recorded::Unpublished, Recorded::Unrecorded);
+    let absent = codex(unsaid.clone(), unsaid.clone(), unsaid.clone());
+    for (line, x86_64, arm64, written) in [
         (
-            format!("LOCK 1\nHARNESS codex 0.169.0 {digest}\n"),
-            Companion::Unrecorded,
+            format!("codex 1.2.3 arm64 {b} - {c} x86_64 {a} {b} {c}"),
+            codex(digest(&a), digest(&b), digest(&c)),
+            codex(digest(&b), none.clone(), digest(&c)),
+            format!("codex 1.2.3 x86_64 {a} {b} {c} arm64 {b} - {c}"),
         ),
         (
-            format!("LOCK 1\nHARNESS codex 0.169.0 {digest} -\n"),
-            Companion::Unpublished,
+            format!("codex 1.2.3 {a} {b}"),
+            codex(digest(&a), digest(&b), unsaid.clone()),
+            absent.clone(),
+            format!("codex 1.2.3 x86_64 {a} {b}"),
+        ),
+        (
+            format!("codex 1.2.3 {a} arm64 -"),
+            codex(digest(&a), unsaid.clone(), unsaid.clone()),
+            codex(none.clone(), unsaid.clone(), unsaid.clone()),
+            format!("codex 1.2.3 x86_64 {a} arm64 -"),
+        ),
+        (
+            format!("claude 1.2.3 arm64 {b}"),
+            absent.clone(),
+            other(digest(&b)),
+            format!("claude 1.2.3 arm64 {b}"),
+        ),
+        (
+            format!("claude 1.2.3 {a}"),
+            other(digest(&a)),
+            absent.clone(),
+            format!("claude 1.2.3 x86_64 {a}"),
+        ),
+        (
+            format!("claude 1.2.3 x86_64 - arm64 {b}"),
+            other(none.clone()),
+            other(digest(&b)),
+            format!("claude 1.2.3 x86_64 - arm64 {b}"),
         ),
     ] {
-        let lock = ap::lock::Lock::read(&text).unwrap();
-        let locked = lock.harness.as_ref().unwrap();
-        assert_eq!(locked.code_mode_host, host, "{text}");
-        assert_eq!(locked.bwrap, Companion::Unrecorded, "{text}");
-        assert_eq!(lock.text(), text);
+        let lock = ap::lock::Lock::read(&format!("HARNESS {line}\n")).unwrap();
+        let files = &lock.harness.as_ref().unwrap().files;
+        assert_eq!((&files.x86_64, &files.arm64), (&x86_64, &arm64), "{line}");
+        assert_eq!(lock.text(), format!("LOCK 1\nHARNESS {written}\n"));
     }
-    let none = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n");
-    let lock = ap::lock::Lock::read(&none).unwrap();
-    let locked = lock.harness.as_ref().unwrap();
-    assert_eq!(locked.code_mode_host, Companion::Unpublished);
-    assert_eq!(locked.bwrap, Companion::Unpublished);
-    assert_eq!(lock.text(), none);
-    let both = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - {host}\n");
-    let lock = ap::lock::Lock::read(&both).unwrap();
-    let locked = lock.harness.as_ref().unwrap();
-    assert_eq!(locked.bwrap, Companion::Digest(host.clone()));
-    assert_eq!(lock.text(), both);
-    for text in [
-        format!("HARNESS claude 2.1.3 {digest} {host}\n"),
-        format!("HARNESS claude 2.1.3 {digest} -\n"),
-        format!("HARNESS codex 0.169.0 {digest} 00ff\n"),
-        format!("HARNESS codex 0.169.0 {digest} {host} 00ff\n"),
-        format!("HARNESS codex 0.169.0 {digest} {host} {host} {host}\n"),
-        format!("HARNESS claude 2.1.3 {digest} - -\n"),
+    for bad in [
+        "claude 1.2.3".to_string(),
+        "claude 1.2.3 -".to_string(),
+        "claude 1.2.3 x86_64".to_string(),
+        "claude 1.2.3 x86_64 - arm64 -".to_string(),
+        "codex 1.2.3 x86_64 - - -".to_string(),
+        format!("claude 1.2.3 x86_64 {a} arm64"),
+        format!("claude 1.2.3 x86_64 arm64 {a}"),
+        format!("claude 1.2.3 x86_64 {a} x86_64 {a}"),
+        format!("claude 1.2.3 {a} x86_64 {a}"),
+        format!("claude 1.2.3 riscv64 {a}"),
+        format!("claude 1.2.3 {a} {b}"),
+        format!("claude 1.2.3 {a} -"),
+        format!("claude 1.2.3 x86_64 {a} arm64 {b} -"),
+        format!("codex 1.2.3 {a} 00ff"),
+        format!("codex 1.2.3 {a} {b} 00ff"),
+        format!("codex 1.2.3 {a} {b} {c} {c}"),
+        format!("codex 1.2.3 x86_64 {a} arm64 {a} {b} {c} {c}"),
     ] {
-        let error = ap::lock::Lock::read(&text).unwrap_err();
-        assert_eq!(error.line, 1, "{text}");
+        let error = ap::lock::Lock::read(&format!("HARNESS {bad}\n")).unwrap_err();
+        assert_eq!(error.line, 1, "{bad}");
     }
 }
 
@@ -3089,7 +3225,10 @@ fn codex_latest_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        )
     );
     assert_eq!(
         Settling::paths(&server),
@@ -3122,7 +3261,10 @@ fn codex_without_a_version_resolves_latest() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        )
     );
 }
 
@@ -3155,6 +3297,7 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     let instructions = agentfile::parse(&source).unwrap();
     let agent = agentfile::Settings::read(&instructions).unwrap().agent;
     let origins = ap::lock::Origins {
+        arch: Arch::HOST,
         claude: &server.url(RELEASES),
         codex_api: &server.url(CODEX_API),
         codex: &server.url(CODEX),
@@ -3192,7 +3335,10 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     );
     assert_eq!(
         fs::read_to_string(path).unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        )
     );
 }
 
@@ -3215,7 +3361,10 @@ fn a_codex_download_that_does_not_match_the_lock_stores_nothing() {
     let server = openai_with(b"another file".to_vec(), Vec::new());
     let settling = Settling::new("settle-codex-locked", "AGENT codex:latest\nOS minimal\n");
     let digest = common::digest(&common::codex_file());
-    let lock = format!("HARNESS codex 0.169.0 {digest} - -\n");
+    let lock = format!(
+        "HARNESS codex 0.169.0 {}\n",
+        listed(&format!("{digest} - -"))
+    );
     fs::write(settling.dir.join("Agentfile.lock"), &lock).unwrap();
     let error = settling.settle(&server).unwrap_err().to_string();
     assert!(error.contains(&common::digest(b"another file")), "{error}");
@@ -3255,14 +3404,23 @@ fn an_exact_codex_version_resolves_its_own_release() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        )
     );
 }
 
 const ANTIGRAVITY_API: &str = "/repos/google-antigravity/antigravity-cli";
 const ANTIGRAVITY: &str = "/google-antigravity/antigravity-cli";
-const ANTIGRAVITY_FILE: &str =
-    "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz";
+const ANTIGRAVITY_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => {
+        "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz"
+    }
+    Arch::Arm64 => {
+        "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_arm64.tar.gz"
+    }
+};
 
 /// Builds a real `.tar.gz` archive via `tar` (the reference oracle) holding
 /// `entries`, each `(relative_path, content)`, keeping all scratch files
@@ -3299,8 +3457,9 @@ fn oracle_targz(name: &str, entries: &[(&str, &[u8])], extra_args: &[&str]) -> V
 }
 
 /// Serves the GitHub release tagged `tag`, at the paths `latest` and `exact`,
-/// and its Linux x86_64 file, `archive`, at `file`. The release lists `sha256`
-/// as that file's digest, after a musl file with another.
+/// and its Linux file for this host, `archive`, at `file`. The release lists
+/// `sha256` as that file's digest, after a musl file with another, and before
+/// the other architecture's.
 fn one_release(
     [latest, exact, file]: [&'static str; 3],
     tag: &str,
@@ -3309,11 +3468,14 @@ fn one_release(
 ) -> common::Server {
     let name = file.rsplit('/').next().unwrap();
     let musl = name.replace(".tar.gz", "_musl.tar.gz");
-    let other = "1".repeat(64);
+    let [arch, other_arch] = ARCHES;
+    let other_name = name.replace(arch, other_arch);
+    let other = other_digest();
     let release = format!(
         r#"{{"tag_name":"{tag}","assets":[
   {{"name":"{musl}","digest":"sha256:{other}"}},
-  {{"name":"{name}","digest":"sha256:{sha256}"}}
+  {{"name":"{name}","digest":"sha256:{sha256}"}},
+  {{"name":"{other_name}","digest":"sha256:{other}"}}
 ]}}"#
     );
     let (release, archive) = (common::ok(release.as_bytes()), common::ok(archive));
@@ -3346,7 +3508,7 @@ fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS antigravity 1.5.30 {digest}\n")
+        format!("LOCK 1\nHARNESS antigravity 1.5.30 {}\n", listed(&digest))
     );
     assert_eq!(
         Settling::paths(&server),
@@ -3391,10 +3553,12 @@ const OPENCODE_API: &str = "/repos/anomalyco/opencode";
 const OPENCODE: &str = "/anomalyco/opencode";
 const OPENCODE_LATEST: &str = "/repos/anomalyco/opencode/releases/latest";
 const OPENCODE_TAG: &str = "/repos/anomalyco/opencode/releases/tags/v2.5.1";
-const OPENCODE_FILE: &str =
-    "/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz";
+const OPENCODE_FILE: &str = match Arch::HOST {
+    Arch::X86_64 => "/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz",
+    Arch::Arm64 => "/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
+};
 
-/// Serves OpenCode 2.5.1, whose Linux x86_64 file is `archive`, and whose
+/// Serves OpenCode 2.5.1, whose Linux file for this host is `archive`, and whose
 /// release lists `sha256` as its digest.
 fn opencode_releases(archive: &[u8], sha256: &str) -> common::Server {
     let paths = [OPENCODE_LATEST, OPENCODE_TAG, OPENCODE_FILE];
@@ -3420,7 +3584,7 @@ fn opencode_resolves_downloads_locks_and_ships_as_it_is() {
         assert!(settling.settle(&server).unwrap());
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("LOCK 1\nHARNESS opencode 2.5.1 {digest}\n")
+            format!("LOCK 1\nHARNESS opencode 2.5.1 {}\n", listed(&digest))
         );
         assert_eq!(Settling::paths(&server), [release, OPENCODE_FILE]);
         assert_eq!(settling.cached(), [digest.as_str()]);
@@ -3549,6 +3713,443 @@ fn opencode_builds_with_system_and_each_effort_and_warns_about_none() {
     }
 }
 
+/// A release of a harness, and what its publisher publishes in it for Linux.
+struct Released {
+    harness: &'static str,
+    version: &'static str,
+    /// Where the publisher lists the files of the version, and their digests.
+    listing: &'static str,
+    /// Where it has each file that a guest of the architecture is installed
+    /// from, in the order of the lockfile.
+    x86_64: &'static [&'static str],
+    arm64: &'static [&'static str],
+}
+
+const RELEASED: [Released; 4] = [
+    Released {
+        harness: "claude",
+        version: "2.1.311",
+        listing: "/claude-code-releases/2.1.311/manifest.json",
+        x86_64: &["/claude-code-releases/2.1.311/linux-x64/claude"],
+        arm64: &["/claude-code-releases/2.1.311/linux-arm64/claude"],
+    },
+    Released {
+        harness: "codex",
+        version: "0.169.0",
+        listing: "/repos/openai/codex/releases/tags/rust-v0.169.0",
+        x86_64: &[
+            "/openai/codex/releases/download/rust-v0.169.0/codex-x86_64-unknown-linux-musl.zst",
+            "/openai/codex/releases/download/rust-v0.169.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+            "/openai/codex/releases/download/rust-v0.169.0/bwrap-x86_64-unknown-linux-musl.zst",
+        ],
+        arm64: &[
+            "/openai/codex/releases/download/rust-v0.169.0/codex-aarch64-unknown-linux-musl.zst",
+            "/openai/codex/releases/download/rust-v0.169.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+            "/openai/codex/releases/download/rust-v0.169.0/bwrap-aarch64-unknown-linux-musl.zst",
+        ],
+    },
+    Released {
+        harness: "antigravity",
+        version: "1.5.30",
+        listing: "/repos/google-antigravity/antigravity-cli/releases/tags/1.5.30",
+        x86_64: &[
+            "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz",
+        ],
+        arm64: &[
+            "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_arm64.tar.gz",
+        ],
+    },
+    Released {
+        harness: "opencode",
+        version: "2.5.1",
+        listing: "/repos/anomalyco/opencode/releases/tags/v2.5.1",
+        x86_64: &["/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz"],
+        arm64: &["/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz"],
+    },
+];
+
+impl Released {
+    fn files(&self, arch: Arch) -> &'static [&'static str] {
+        match arch {
+            Arch::X86_64 => self.x86_64,
+            Arch::Arm64 => self.arm64,
+        }
+    }
+
+    /// The digest of the file at `path`, which holds its own path.
+    fn digest(path: &str) -> String {
+        common::digest(path.as_bytes())
+    }
+
+    /// Serves the release as its publisher does, without the file at `lacks`.
+    fn serve(&self, lacks: Option<&str>) -> common::Server {
+        let files: Vec<&'static str> = (self.x86_64.iter().chain(self.arm64).copied())
+            .filter(|path| Some(*path) != lacks)
+            .collect();
+        let entries = files.iter().map(|path| {
+            let digest = Released::digest(path);
+            let mut names = path.rsplit('/');
+            let name = names.next().unwrap();
+            match self.harness {
+                "claude" => format!(r#""{}": {{"checksum": "{digest}"}}"#, names.next().unwrap()),
+                _ => format!(r#"{{"name": "{name}", "digest": "sha256:{digest}"}}"#),
+            }
+        });
+        let entries = entries.collect::<Vec<_>>().join(", ");
+        let tag = self.listing.rsplit('/').next().unwrap();
+        let listed = match self.harness {
+            "claude" => format!(r#"{{"platforms": {{{entries}}}}}"#),
+            _ => format!(r#"{{"tag_name": "{tag}", "assets": [{entries}]}}"#),
+        };
+        let listing = (self.listing, common::ok(listed.as_bytes()));
+        common::Server::start(move |_| {
+            let files = files
+                .iter()
+                .map(|path| (*path, common::ok(path.as_bytes())));
+            std::iter::once(listing).chain(files).collect()
+        })
+    }
+
+    /// What the lockfile records of the release for `arch`, which `lacks` a
+    /// file.
+    fn recorded(&self, arch: Arch, lacks: Option<&str>) -> String {
+        let files = self.files(arch).iter().map(|path| match lacks {
+            Some(lacked) if lacked == *path => "-".to_string(),
+            _ => Released::digest(path),
+        });
+        format!("{} {}", arch.name(), files.collect::<Vec<_>>().join(" "))
+    }
+
+    /// The lockfile that records `fields` of the release.
+    fn lock(&self, fields: &str) -> String {
+        format!(
+            "LOCK 1\nHARNESS {} {} {fields}\n",
+            self.harness, self.version
+        )
+    }
+
+    /// The lockfile that records the release for both architectures, which
+    /// `lacks` a file.
+    fn whole(&self, lacks: Option<&str>) -> String {
+        self.lock(&Arch::ALL.map(|arch| self.recorded(arch, lacks)).join(" "))
+    }
+
+    /// A project with the release as its harness, which settles for a guest of
+    /// `arch`, from `lock` if there is one.
+    fn settling(&self, name: &str, arch: Arch, lock: Option<&str>) -> Settling {
+        let agentfile = format!("AGENT {}:{}\nOS minimal\n", self.harness, self.version);
+        let name = format!("{name}-{}-{}", self.harness, arch.name());
+        let mut settling = Settling::new(&name, &agentfile);
+        settling.arch = arch;
+        if let Some(lock) = lock {
+            fs::write(settling.dir.join("Agentfile.lock"), lock).unwrap();
+        }
+        settling
+    }
+}
+
+/// The two architectures, each as a guest's, with the other one.
+const GUESTS: [(Arch, Arch); 2] = [(Arch::X86_64, Arch::Arm64), (Arch::Arm64, Arch::X86_64)];
+
+// spec(Build): For each file that the harness is installed from, and for each layer of the OS image, the lockfile records a digest for x86_64 and one for arm64, whichever your host is.
+// spec(Build): `ap build` downloads the harness and the OS image for its own architecture only.
+#[test]
+fn a_build_locks_every_harness_for_both_architectures_and_downloads_its_own() {
+    for release in &RELEASED {
+        for (arch, _) in GUESTS {
+            let server = release.serve(None);
+            let settling = release.settling("arches", arch, None);
+            assert!(settling.settle(&server).unwrap());
+            assert_eq!(settling.lockfile().unwrap(), release.whole(None));
+            let own = release.files(arch);
+            assert_eq!(Settling::paths(&server)[0], release.listing);
+            assert_eq!(&Settling::paths(&server)[1..], own);
+            let mut digests: Vec<String> = own.iter().map(|path| Released::digest(path)).collect();
+            digests.sort();
+            assert_eq!(settling.cached(), digests);
+            // The next build has nothing to ask for.
+            assert!(!settling.settle(&server).unwrap());
+            assert_eq!(server.requests(), 1 + own.len());
+        }
+    }
+}
+
+// spec(Build): A lockfile that has a digest for only one architecture gets the other's at the next build, for the version it records, and keeps the one it has.
+#[test]
+fn a_lock_for_one_architecture_gets_the_other_ones_digests() {
+    for release in &RELEASED {
+        for (arch, _) in GUESTS {
+            for (recorded, _) in GUESTS {
+                let one = release.recorded(recorded, None);
+                let mut locks = vec![release.lock(&one)];
+                // A lockfile from before it named an architecture held x86_64's.
+                locks.extend(one.strip_prefix("x86_64 ").map(|one| release.lock(one)));
+                for lock in locks {
+                    let server = release.serve(None);
+                    let settling = release.settling("arches-one", arch, Some(&lock));
+                    // The channel moves to no other version.
+                    let agentfile = format!("AGENT {}\nOS minimal\n", release.harness);
+                    fs::write(settling.dir.join("Agentfile"), agentfile).unwrap();
+                    assert!(settling.settle(&server).unwrap(), "{lock}");
+                    assert_eq!(settling.lockfile().unwrap(), release.whole(None), "{lock}");
+                    assert_eq!(Settling::paths(&server)[0], release.listing);
+                    assert_eq!(&Settling::paths(&server)[1..], release.files(arch));
+                }
+            }
+        }
+    }
+}
+
+/// A release whose files its publisher replaced gives a lockfile no digest,
+/// because the lockfile's two architectures would then be two builds of it.
+// spec(Build): A lockfile that has a digest for only one architecture gets the other's at the next build, for the version it records, and keeps the one it has.
+#[test]
+fn a_release_that_changed_gives_a_lock_no_digest() {
+    for release in &RELEASED {
+        for (arch, other) in GUESTS {
+            let server = release.serve(None);
+            let earlier = common::digest(b"the file before");
+            let replaced = |recorded: Arch| {
+                let now = Released::digest(release.files(recorded)[0]);
+                release.lock(&release.recorded(recorded, None).replace(&now, &earlier))
+            };
+            // The guest's own digests are enough, and the store has its layer.
+            let lock = replaced(arch);
+            let settling = release.settling("arches-replaced", arch, Some(&lock));
+            assert!(!settling.settle_with(&server, true, false).unwrap());
+            assert_eq!(settling.lockfile().unwrap(), lock);
+            assert_eq!(Settling::paths(&server), [release.listing]);
+
+            let lock = replaced(other);
+            let settling = release.settling("arches-replaced", arch, Some(&lock));
+            let error = settling.settle(&server).unwrap_err().to_string();
+            assert!(error.contains(&format!("not the {earlier} ")), "{error}");
+            assert!(error.contains(other.name()), "{error}");
+            assert_eq!(settling.lockfile().unwrap(), lock);
+            assert!(settling.cached().is_empty());
+        }
+    }
+}
+
+// spec(Build): When a build has no digest for its own architecture and can't get one, as when the harness's publisher has no file for it, the build fails, and says which file and which architecture.
+// spec(Build): When the publisher has no file for the other architecture, the lockfile records `-` in place of its digest, and later builds on this architecture don't ask for it again.
+#[test]
+fn a_file_that_one_architecture_lacks_fails_the_build_only_there() {
+    for release in &RELEASED {
+        for (arch, other) in GUESTS {
+            for lacked in release.files(arch) {
+                let server = release.serve(Some(lacked));
+                let whole = release.whole(Some(lacked));
+                let settling = release.settling("arches-lacked", arch, None);
+                let error = settling.settle(&server).unwrap_err().to_string();
+                let file = lacked.rsplit('/').next().unwrap();
+                assert!(error.contains(file), "{error}");
+                assert!(error.contains(&format!("for {}", arch.name())), "{error}");
+                assert_eq!(settling.lockfile(), None);
+                assert!(settling.cached().is_empty());
+
+                let settling = release.settling("arches-lacked", other, None);
+                assert!(settling.settle(&server).unwrap(), "{lacked}");
+                assert_eq!(settling.lockfile().unwrap(), whole);
+                let requests = server.requests();
+                assert!(!settling.settle(&server).unwrap());
+                assert_eq!(server.requests(), requests);
+
+                // That lockfile fails the build that lacks the file too, until
+                // the publisher adds it.
+                let settling = release.settling("arches-lacked", arch, Some(&whole));
+                let error = settling.settle(&server).unwrap_err().to_string();
+                assert!(error.contains(file), "{error}");
+                assert_eq!(settling.lockfile().unwrap(), whole);
+                assert!(settling.settle(&release.serve(None)).unwrap());
+                assert_eq!(settling.lockfile().unwrap(), release.whole(None));
+            }
+        }
+    }
+}
+
+// spec(Build): When a build can't get the other architecture's digest, it goes on without it, and prints nothing about it.
+// spec(Build): When a build has no digest for its own architecture and can't get one, as when the harness's publisher has no file for it, the build fails, and says which file and which architecture.
+#[test]
+fn a_publisher_that_cant_be_asked_stops_only_a_build_that_needs_its_answer() {
+    let refused = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+    let gone = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+    for release in &RELEASED {
+        for (arch, other) in GUESTS {
+            for (reply, says) in [
+                (refused.to_vec(), "status 503"),
+                (common::ok(b"not JSON"), "sent a "),
+                (gone.to_vec(), "status 404"),
+            ] {
+                let answered = reply == gone;
+                let server = common::Server::start(move |_| vec![(release.listing, reply)]);
+                let own = release.recorded(arch, None);
+                let lock = release.lock(&own);
+                let settling = release.settling("arches-unasked", arch, Some(&lock));
+                let changed = settling.settle_with(&server, true, false).unwrap();
+                assert_eq!(changed, answered, "{says}");
+                // A version that the publisher no longer has gets no other
+                // file, so no later build asks for one.
+                let none = vec!["-"; release.files(other).len()].join(" ");
+                let without = match arch {
+                    Arch::X86_64 => format!("{own} arm64 {none}"),
+                    Arch::Arm64 => format!("x86_64 {none} {own}"),
+                };
+                let expected = if answered {
+                    release.lock(&without)
+                } else {
+                    lock
+                };
+                assert_eq!(settling.lockfile().unwrap(), expected, "{says}");
+                assert!(!settling.settle_with(&server, true, false).unwrap());
+                assert_eq!(server.requests(), if answered { 1 } else { 2 }, "{says}");
+
+                let lock = release.lock(&release.recorded(other, None));
+                let settling = release.settling("arches-unasked", arch, Some(&lock));
+                let error = settling.settle(&server).unwrap_err().to_string();
+                let agent = format!("`AGENT {}:{}`", release.harness, release.version);
+                assert!(
+                    error.starts_with(&format!(
+                        "Agentfile.lock doesn't record {agent} for {}",
+                        arch.name()
+                    )),
+                    "{error}"
+                );
+                assert!(error.contains(says), "{error}");
+                assert_eq!(settling.lockfile().unwrap(), lock);
+            }
+        }
+    }
+}
+
+// spec(Build): The other architecture's digests are part of no layer's key.
+#[test]
+fn a_digest_for_the_other_architecture_builds_no_layer_again() {
+    let scratch = Scratch::new("arches-key");
+    for agent in ["claude", "codex", "antigravity", "opencode"] {
+        let agentfile = format!("AGENT {agent}\nOS minimal\nSYSTEM Be careful.\n");
+        let dir = scratch.project("notes", &agentfile);
+        let lines = layer_lines(&scratch.build(&dir, &[]));
+        let layers = scratch.agent("notes").layers;
+        let path = dir.join("Agentfile.lock");
+        let mut lock = ap::lock::Lock::read(&fs::read_to_string(&path).unwrap()).unwrap();
+        let another = common::digest(b"another file");
+        let files = &mut lock.harness.as_mut().unwrap().files;
+        let (files, sha256) = match Arch::HOST {
+            Arch::X86_64 => (&mut files.arm64, &mut lock.os[0].sha256.arm64),
+            Arch::Arm64 => (&mut files.x86_64, &mut lock.os[0].sha256.x86_64),
+        };
+        files.program = Recorded::Digest(another.clone());
+        if agent == "codex" {
+            files.code_mode_host = Recorded::Digest(another.clone());
+            files.bwrap = Recorded::Digest(another.clone());
+        }
+        *sha256 = Some(another);
+        fs::write(&path, lock.text()).unwrap();
+
+        let again = layer_lines(&scratch.build(&dir, &[]));
+        assert!(again.iter().all(|(status, _)| status == "hit"), "{again:?}");
+        assert_eq!(again.len(), lines.len());
+        assert_eq!(scratch.agent("notes").layers, layers);
+        assert_eq!(fs::read_to_string(&path).unwrap(), lock.text());
+    }
+}
+
+// spec(Build): For each file that the harness is installed from, and for each layer of the OS image, the lockfile records a digest for x86_64 and one for arm64, whichever your host is.
+// spec(Build): A lockfile that has a digest for only one architecture gets the other's at the next build, for the version it records, and keeps the one it has.
+// spec(Build): When a build can't get the other architecture's digest, it goes on without it, and prints nothing about it.
+#[test]
+fn a_lock_with_one_architectures_os_image_gets_the_other_ones_that_ap_pins() {
+    let scratch = Scratch::new("arches-os");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let harness = common::locked_harness(&lock);
+    let version = ap::fetch::os_version("minimal");
+    let [x86_64, arm64] = Arch::ALL.map(|arch| {
+        ap::fetch::os_on(arch, "minimal")
+            .unwrap()
+            .sha256
+            .to_string()
+    });
+    let whole = format!("OS minimal {version} x86_64 {x86_64} arm64 {arm64}\n");
+    assert_eq!(lock, format!("LOCK 1\n{harness}\n{whole}"));
+    for line in [
+        format!("OS minimal {version} {x86_64}\n"),
+        format!("OS minimal {version} x86_64 {x86_64}\n"),
+        format!("OS minimal {version} arm64 {arm64}\n"),
+        format!("OS minimal {version} arm64 {arm64} x86_64 {x86_64}\n"),
+    ] {
+        fs::write(&path, format!("LOCK 1\n{harness}\n{line}")).unwrap();
+        scratch.build(&dir, &[]);
+        let own = ap::fetch::os("minimal").sha256;
+        assert_eq!(scratch.agent("notes").layers[0].digest, own);
+        // The order says nothing, so it alone changes no lockfile.
+        if !(line.contains(&x86_64) && line.contains(&arm64)) {
+            assert_eq!(fs::read_to_string(&path).unwrap(), lock, "{line}");
+        }
+    }
+
+    // `ap` doesn't know the other digest of an image that it doesn't pin.
+    let another = common::digest(b"another OS image");
+    common::seed_layer(&scratch.store(), &another);
+    let one = format!("LOCK 1\n{harness}\nOS minimal 99-ap.1 {}\n", own(&another));
+    fs::write(&path, &one).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let printed = format!("{}{}", stdout(&output), stderr(&output));
+    let other = Arch::HOST.other().name();
+    for word in [other, "digest", "warning"] {
+        assert!(!printed.contains(word), "{printed}");
+    }
+    assert_eq!(scratch.agent("notes").layers[0].digest, another);
+    assert_eq!(fs::read_to_string(&path).unwrap(), one);
+}
+
+// spec(Build): When a build has no digest for its own architecture and can't get one, as when the harness's publisher has no file for it, the build fails, and says which file and which architecture.
+// spec(Build): When that file is a layer of the OS image, and `ap` pins a version with a digest for that architecture, the error says to run `ap update`.
+#[test]
+fn an_os_layer_without_a_digest_for_this_architecture_fails() {
+    let scratch = Scratch::new("arches-os-lacked");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let harness = common::locked_harness(&lock);
+    let (own, other) = (Arch::HOST.name(), Arch::HOST.other().name());
+    let digest = common::digest(b"another OS image");
+    let one = format!("LOCK 1\n{harness}\nOS minimal 99-ap.1 {other} {digest}\n");
+    fs::write(&path, &one).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "Agentfile.lock: OS minimal 99-ap.1 has no digest for {own}. \
+             Run `ap update` to lock the image `ap` pins\n"
+        )
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), one);
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+
+    // `ap update` can't help on an architecture that `ap` pins no image for.
+    for image in ap::lock::pinned(Os::Desktop) {
+        for arch in Arch::ALL {
+            let mut image = image.clone();
+            let (name, version) = (image.layer.name(), image.version.clone());
+            let pinned = ap::fetch::os_on(arch, name).is_some();
+            assert_eq!(image.unsupported(arch).is_none(), pinned);
+            image.sha256.x86_64 = None;
+            image.sha256.arm64 = None;
+            let error = image.unsupported(arch).unwrap();
+            let lacks = format!("OS {name} {version} has no digest for {}", arch.name());
+            assert!(error.starts_with(&lacks), "{error}");
+            assert_eq!(error.contains("`ap update`"), pinned, "{error}");
+        }
+    }
+}
+
 #[test]
 fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
     // GNU tar with `./antigravity` and an extra sibling file.
@@ -3569,7 +4170,7 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
     fs::write(settling.cache.join(&digest), &dot_slash).unwrap();
     fs::write(
         settling.dir.join("Agentfile.lock"),
-        format!("HARNESS antigravity 1.5.30 {digest}\n"),
+        format!("HARNESS antigravity 1.5.30 {}\n", listed(&digest)),
     )
     .unwrap();
     let out = settling.scratch.build(&settling.dir, &[]);
@@ -3600,7 +4201,7 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
         fs::write(s.cache.join(&digest), &bytes).unwrap();
         fs::write(
             s.dir.join("Agentfile.lock"),
-            format!("HARNESS antigravity 1.5.30 {digest}\n"),
+            format!("HARNESS antigravity 1.5.30 {}\n", listed(&digest)),
         )
         .unwrap();
         let output = s.scratch.ap(&s.dir, &["build"]);
@@ -3670,7 +4271,10 @@ fn a_chunked_codex_release_resolves() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
+        format!(
+            "LOCK 1\nHARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        )
     );
 }
 
@@ -3744,7 +4348,10 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
     fs::write(common::cached(&scratch.home, &digest), "not zstd\n").unwrap();
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("HARNESS codex 0.169.0 {digest} - -\n"),
+        format!(
+            "HARNESS codex 0.169.0 {}\n",
+            listed(&format!("{digest} - -"))
+        ),
     )
     .unwrap();
     let output = scratch.ap(&dir, &["build"]);
@@ -4596,8 +5203,9 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
     let locked = format!(
-        "LOCK 1\n{harness}\nOS minimal {} {older}\n",
-        ap::fetch::os_version("minimal")
+        "LOCK 1\n{harness}\nOS minimal {} {}\n",
+        ap::fetch::os_version("minimal"),
+        own(&older)
     );
     fs::write(&path, &locked).unwrap();
     let out = scratch.build(&dir, &[]);
@@ -4860,9 +5468,9 @@ fn a_lock_reads_and_writes_the_os_image() {
     assert_eq!(lock.os.len(), 4);
     for image in &lock.os {
         let pin = ap::fetch::os(image.layer.name());
-        assert_eq!(image.url(), pin.url);
-        assert_eq!(image.sha256, pin.sha256);
-        assert_eq!(image.unsupported(), None);
+        assert_eq!(image.url(Arch::HOST), pin.url);
+        assert_eq!(image.own(), pin.sha256);
+        assert_eq!(image.unsupported(Arch::HOST), None);
     }
     let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
     assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), expected);
@@ -4873,6 +5481,10 @@ fn a_lock_reads_and_writes_the_os_image() {
         format!("OS tiny 13-ap.2 {sha256}\n"),
         format!("OS minimal ../13 {sha256}\n"),
         format!("OS minimal 13-ap.2 {sha256} more\n"),
+        format!("OS minimal 13-ap.2 {sha256} {sha256}\n"),
+        format!("OS minimal 13-ap.2 x86_64 {sha256} x86_64 {sha256}\n"),
+        format!("OS minimal 13-ap.2 x86_64 {sha256} arm64 -\n"),
+        format!("OS minimal 13-ap.2 x86_64 {sha256} arm64\n"),
         format!("{text}{text}"),
         format!("OS standard 13-ap.1 {sha256}\nOS standard 13-ap.2 {sha256}\n"),
     ] {
@@ -4880,7 +5492,7 @@ fn a_lock_reads_and_writes_the_os_image() {
     }
     let old = ap::lock::Lock::read(&format!("OS compositor 13-ap.2 {sha256}\n")).unwrap();
     assert_eq!(
-        old.os[0].unsupported().unwrap(),
+        old.os[0].unsupported(Arch::X86_64).unwrap(),
         "OS compositor 13-ap.2 is older than 13-ap.3, the oldest image `ap` builds with. \
          Run `ap update` to lock the image `ap` pins"
     );
@@ -14382,13 +14994,16 @@ fn build_keeps_matching_model_line_across_harness_version_change() {
         let settling = Settling::new(name, agentfile);
         fs::write(
             settling.dir.join("Agentfile.lock"),
-            format!("HARNESS claude 2.1.3 {digest}\n{model_line}\n"),
+            format!("HARNESS claude 2.1.3 {}\n{model_line}\n", listed(&digest)),
         )
         .unwrap();
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n{model_line}\n"),
+            format!(
+                "LOCK 1\nHARNESS claude 2.1.311 {}\n{model_line}\n",
+                listed(&digest)
+            ),
             "{name}"
         );
     }
@@ -14437,7 +15052,10 @@ fn build_drops_nonmatching_model_line() {
     for (name, old_lock) in [
         (
             "drop-other-harness",
-            format!("HARNESS codex 0.169.0 {digest} - -\nMODEL opus gpt-5.5\n"),
+            format!(
+                "HARNESS codex 0.169.0 {}\nMODEL opus gpt-5.5\n",
+                listed(&format!("{digest} - -"))
+            ),
         ),
         (
             "drop-missing-harness",
@@ -14450,7 +15068,7 @@ fn build_drops_nonmatching_model_line() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest)),
             "{name}"
         );
     }
@@ -14496,13 +15114,16 @@ fn update_drops_the_model_line() {
     );
     fs::write(
         settling.dir.join("Agentfile.lock"),
-        format!("HARNESS claude 2.1.3 {digest}\nMODEL opus claude-opus-5-5\n"),
+        format!(
+            "HARNESS claude 2.1.3 {}\nMODEL opus claude-opus-5-5\n",
+            listed(&digest)
+        ),
     )
     .unwrap();
     assert!(settling.update(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
 }
 

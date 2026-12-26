@@ -74,8 +74,8 @@ use agentfile::{
     Settings, ShareMode, Source, Sources, State, Text,
 };
 use ap::add;
-use ap::fetch::{self, Client, Pin};
-use ap::lock::{self, Companion, Lock, Locked};
+use ap::fetch::{self, Arch, Client, Pin};
+use ap::lock::{self, Lock, Locked};
 use ap::network::Asked;
 use ap::output;
 use ap::paths::HostPath;
@@ -632,7 +632,7 @@ pub fn read(
     let lockfile = located.path.with_file_name("Agentfile.lock");
     let (mut lock, legacy_lock, unread) = match read_lock(&lockfile, context, &reach)? {
         ReadLock::Missing => (Lock::default(), false, None),
-        ReadLock::Read(lock, format) => (lock, format == lock::Format::Legacy, None),
+        ReadLock::Read(lock, format) => (*lock, format == lock::Format::Legacy, None),
         ReadLock::Unread(why) => (Lock::default(), false, Some(why)),
     };
     let on_disk = lock.sources.clone();
@@ -666,8 +666,14 @@ pub fn read(
         };
     }
     let model_dropped = had_model && lock.model.is_none();
-    if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
-        return Err(format!("{}: {error}", lockfile.display()));
+    for layer in &image {
+        if let Some(error) = layer.unsupported(Arch::HOST) {
+            let locks = |os: &lock::Image| (os.layer, &os.version) == (layer.layer, &layer.version);
+            return Err(match lock.os.iter().any(locks) {
+                true => format!("{}: {error}", lockfile.display()),
+                false => format!("ap: {error}"),
+            });
+        }
     }
     let mut resolved = Resolved {
         context: context.clone(),
@@ -1279,14 +1285,17 @@ fn keep_layers(
         let (status, digest) = match content {
             Made::Hit(digest) => ("hit", digest),
             Made::Fetch(image, level) => {
-                let url = image.url();
+                let url = image.url(Arch::HOST);
                 let pin = Pin {
                     url: &url,
-                    sha256: &image.sha256,
+                    sha256: image.own(),
                 };
                 let fetched = fetch::layer(layers, &client, &pin, level)
                     .map_err(|error| format!("ap: {label}: {error}"))?;
-                (if fetched { "fetched" } else { "hit" }, image.sha256)
+                (
+                    if fetched { "fetched" } else { "hit" },
+                    pin.sha256.to_string(),
+                )
             }
             Made::Written(written) => {
                 keep.push((built.len(), written));
@@ -1771,7 +1780,7 @@ struct Cached<'a> {
 /// `not checked` warning.
 enum ReadLock {
     Missing,
-    Read(Lock, lock::Format),
+    Read(Box<Lock>, lock::Format),
     Unread(String),
 }
 
@@ -1806,7 +1815,7 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
     Lock::read_with_format(&text)
-        .map(|(lock, format)| ReadLock::Read(lock, format))
+        .map(|(lock, format)| ReadLock::Read(Box::new(lock), format))
         .map_err(|error| error.format_at(shown))
 }
 
@@ -3619,14 +3628,15 @@ fn harness(
     layers: &::store::Layers,
     level: i8,
 ) -> io::Result<io::Result<::store::WrittenLayer>> {
-    let main_path = cache.join(&locked.sha256);
+    let files = ap::adapter::install(locked);
+    let main_path = cache.join(files[0].sha256);
     let shown = main_path.display();
     let mut root = erofs::Dir {
         mode: 0o755,
         entries: BTreeMap::new(),
     };
     let mut streamed = Vec::new();
-    for item in ap::adapter::install(locked) {
+    for item in files {
         let path = cache.join(item.sha256);
         let (size, content): (u64, Box<dyn Read>) = match item.format {
             ap::adapter::DownloadFormat::Binary => {
@@ -3829,30 +3839,34 @@ impl Write for Noting<'_> {
     }
 }
 
-/// The harness layer's key. Its image is a function of the harness and its
-/// files' digests.
+/// The harness layer's key. Its image is a function of the harness and the
+/// digests of the files that a guest on this host has it from.
 fn harness_key(locked: &Locked) -> String {
     let mut hash = Sha256Context::new();
     hash.update(b"harness\0");
     hash.update(locked.harness.name().as_bytes());
     hash.update(b"\0");
-    hash.update(locked.sha256.as_bytes());
-    if let Companion::Digest(host) = &locked.code_mode_host {
+    let files = locked.own();
+    if let Some(program) = files.program.digest() {
+        hash.update(program.as_bytes());
+    }
+    if let Some(host) = files.code_mode_host.digest() {
         hash.update(b"\0");
         hash.update(host.as_bytes());
     }
-    if let Companion::Digest(bwrap) = &locked.bwrap {
+    if let Some(bwrap) = files.bwrap.digest() {
         hash.update(b"\0bwrap\0");
         hash.update(bwrap.as_bytes());
     }
     ::store::hex(hash.finish())
 }
 
-/// An OS layer's key, from its name and the digest it is pinned to.
+/// An OS layer's key, from its name and the digest it is pinned to for this
+/// host.
 fn os_key(image: &lock::Image) -> String {
     let mut hash = Sha256Context::new();
     hash.update(format!("OS {}\0", image.layer.name()).as_bytes());
-    hash.update(image.sha256.as_bytes());
+    hash.update(image.own().as_bytes());
     ::store::hex(hash.finish())
 }
 
@@ -4597,16 +4611,9 @@ SKILL skillful/codex-nested@main
 
     #[test]
     fn antigravity_auto_with_auth_key_warns_at_build_time() {
-        let lock = Lock {
-            harness: Some(Locked {
-                harness: Harness::Antigravity,
-                version: "1.5.30".to_owned(),
-                sha256: "0".repeat(64),
-                code_mode_host: Companion::Unpublished,
-                bwrap: Companion::Unpublished,
-            }),
-            ..Lock::default()
-        };
+        let digest = "0".repeat(64);
+        let lock = format!("HARNESS antigravity 1.5.30 x86_64 {digest} arm64 {digest}\n");
+        let lock = Lock::read(&lock).unwrap();
         let explicit = agentfile::parse("AGENT antigravity:1.5.30\nMODE auto\nAUTH key\n").unwrap();
         let warning = mode_warning(&explicit, &lock).expect("expected fallback warning");
         assert_eq!(warning.line, 2);

@@ -266,7 +266,6 @@ fn reads_the_codex_examples() {
     }
 }
 
-// spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 #[test]
 fn reads_the_claude_code_example() {
     let source = Source::new(&[
@@ -1942,7 +1941,7 @@ fn a_broken_component_fails_the_whole_plugin_and_names_its_file() {
         (
             ".mcp.json",
             r#"{"mcpServers": {"good": {"command": "node"}, "bad": {"url": "https://a"}}}"#,
-            ".mcp.json",
+            ".mcp.json: the server `bad`",
         ),
     ];
     for (path, text, named) in broken {

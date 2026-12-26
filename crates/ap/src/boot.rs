@@ -33,7 +33,7 @@ use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
 use vmm::initramfs::{self, Entry};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
-    Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
+    Full, Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
 };
 use vmm::net::Net;
 use vmm::serial::Serial;
@@ -209,9 +209,8 @@ pub struct Input {
     sources: [RawFd; 2],
     /// The commands beside the harness, by the id `ap run` gave each.
     execs: Mutex<BTreeMap<u32, Exec>>,
-    /// Sequences of events for the desktop's devices, not yet handed to
-    /// them.
-    events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
+    /// Events for the desktop's devices, not yet handed to them.
+    events: Mutex<Waiting>,
     keymap: Mutex<Kept>,
     /// The answers to the guest's calls of agents, by the id of each call,
     /// not yet handed to the vsock device.
@@ -227,6 +226,93 @@ struct Kept {
     index: u32,
     /// That layout, which computer use types in.
     layout: Arc<Layout>,
+}
+
+/// Sequences of events that wait for the desktop's devices, in order, each
+/// with the device that reports it as one.
+#[derive(Default)]
+struct Waiting(Vec<(Kind, Vec<InputEvent>)>);
+
+impl Waiting {
+    /// How many events the devices hold for these, with a report for each
+    /// sequence.
+    fn room_taken(&self) -> usize {
+        self.0.iter().map(|(_, events)| events.len() + 1).sum()
+    }
+
+    fn has_room(&self, events: &[InputEvent]) -> bool {
+        self.room_taken() + events.len() < MAX_QUEUED
+    }
+
+    /// Adds `events` for `device`. Without room for them, positions that the
+    /// pointer has moved on from make it, the latest first, and what still
+    /// doesn't fit is dropped whole. What the guest would be wrong about from
+    /// then on is added all the same: where the pointer is, and that a key or
+    /// a button is let go of. That stays bounded, because a position takes the
+    /// place of the one before it, and a second release changes nothing.
+    fn push(&mut self, device: Kind, events: &[InputEvent]) {
+        // No device ever takes these as one.
+        if events.len() >= MAX_QUEUED {
+            return;
+        }
+        while !self.has_room(events) && self.pass_over(device, events) {}
+        if self.has_room(events) || self.is_news(device, events) {
+            self.0.push((device, events.to_vec()));
+        }
+    }
+
+    /// Takes out the latest position that another directly follows on the
+    /// pointer, once `events` for `device` come. False if there is none.
+    fn pass_over(&mut self, device: Kind, events: &[InputEvent]) -> bool {
+        let mut followed = is_position(device, events);
+        for at in (0..self.0.len()).rev() {
+            let (device, events) = &self.0[at];
+            if *device != Kind::Pointer {
+                continue;
+            }
+            let position = is_position(*device, events);
+            if position && followed {
+                self.0.remove(at);
+                return true;
+            }
+            followed = position;
+        }
+        false
+    }
+
+    /// Whether `events` for `device` are a position, or the release of a key
+    /// or a button that isn't the last thing waiting for it already.
+    fn is_news(&self, device: Kind, events: &[InputEvent]) -> bool {
+        let [release @ InputEvent { value: 0, .. }] = events else {
+            return is_position(device, events);
+        };
+        let mut waiting = (self.0.iter().rev())
+            .filter(|(kind, _)| *kind == device)
+            .flat_map(|(_, events)| events.iter().rev());
+        let last = waiting.find(|event| (event.kind, event.code) == (release.kind, release.code));
+        release.kind == EV_KEY && last != Some(release)
+    }
+}
+
+/// Whether `events` for `device` move the pointer to a position, and do
+/// nothing else.
+fn is_position(device: Kind, events: &[InputEvent]) -> bool {
+    device == Kind::Pointer
+        && matches!(
+            events,
+            [
+                InputEvent {
+                    kind: EV_ABS,
+                    code: ABS_X,
+                    ..
+                },
+                InputEvent {
+                    kind: EV_ABS,
+                    code: ABS_Y,
+                    ..
+                },
+            ]
+        )
 }
 
 /// A command beside the harness, until it ends.
@@ -251,7 +337,7 @@ impl Input {
             waker: Arc::default(),
             sources,
             execs: Mutex::new(BTreeMap::new()),
-            events: Mutex::new(Vec::new()),
+            events: Mutex::default(),
             keymap: Mutex::default(),
             answers: Mutex::default(),
         }
@@ -275,16 +361,12 @@ impl Input {
     }
 
     /// Queues `events` for the desktop's keyboard or pointer, which reports
-    /// them to the guest as one. A sequence the device has no room for, as
-    /// [`InputDevice::send`] says, is dropped whole, and so is one sent to
-    /// a machine with no desktop.
+    /// them to the guest as one. They wait while the device has no room, as
+    /// [`InputDevice::send`] says, and [`Waiting::push`] says which are
+    /// dropped once too many wait. A machine with no desktop drops them all.
     pub fn send_events(&self, device: Kind, events: &[InputEvent]) {
         let mut queued = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        // No device holds more than this, so more is dropped here.
-        let waiting: usize = queued.iter().map(|(_, events)| events.len() + 1).sum();
-        if events.len() < MAX_QUEUED - waiting.min(MAX_QUEUED) {
-            queued.push((device, events.to_vec()));
-        }
+        queued.push(device, events);
         drop(queued);
         self.waker.wake();
     }
@@ -1875,24 +1957,39 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         input.room.notify_all();
     }
 
-    /// Hands each sequence of events the host sent to its device.
+    /// Hands each sequence of events the host sent to its device, as far as
+    /// the device has room. The rest wait for the guest to take some.
     fn pass_events(&mut self) {
         let Some(input) = self.input else {
             return;
         };
-        let sent = mem::take(&mut *input.events.lock().unwrap_or_else(PoisonError::into_inner));
-        for (kind, events) in sent {
+        let mut waiting = input.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut full = Vec::new();
+        waiting.0.retain(|(kind, events)| {
             let device = self
                 .inputs
                 .iter_mut()
-                .find(|(device, _)| device.kind() == kind);
-            // A sequence with no room is dropped, as `send_events` says.
-            if let Some((device, interrupt)) = device
-                && device.send(self.memory, &events) == Ok(true)
-            {
-                interrupt.pulse();
+                .find(|(device, _)| device.kind() == *kind);
+            let Some((device, interrupt)) = device else {
+                return false;
+            };
+            // A shorter sequence might fit, but would overtake.
+            if full.contains(kind) {
+                return true;
             }
-        }
+            match device.send(self.memory, events) {
+                Ok(got) => {
+                    if got {
+                        interrupt.pulse();
+                    }
+                    false
+                }
+                Err(Full) => {
+                    full.push(*kind);
+                    true
+                }
+            }
+        });
     }
 
     fn handle_frame(&mut self, connection: Connection) {
@@ -2207,13 +2304,15 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
             if device.write(self.memory, offset, data) {
                 interrupt.pulse();
             }
-            // The device may have room now for the rest of a request.
+            // The device may have room now for the rest of a request, which
+            // has an end, and then for what waits.
             if matches!(self.computing, Some((_, Computing::Pressing(_)))) {
                 self.serve_requests();
                 if self.vsock.service(self.memory) {
                     self.interrupt.pulse();
                 }
             }
+            self.pass_events();
             return;
         }
         if slot != 0 {
@@ -2354,6 +2453,7 @@ mod tests {
     use std::time::Instant;
     use vmm::deadline::STEP;
     use vmm::gpu::QUIET;
+    use vmm::input::{EV_SYN, SYN_REPORT};
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -3071,6 +3171,50 @@ mod tests {
             next: u16,
         ) {
             self.descriptor_at(table(queue), index, (address, len), flags, next);
+        }
+
+        /// Offers the device in `slot`, which [`Driver::start_in`] started
+        /// with `table`, a buffer of an event for each of its queue's
+        /// places, after `rounds` offers like it.
+        fn offer_events(&mut self, slot: u64, table: u32, rounds: u16) {
+            let (table, available) = (u64::from(table), u64::from(table) + 0x1000);
+            for index in 0..SIZE {
+                let buffer = table + 0x3000 + u64::from(index) * 8;
+                self.descriptor_at(table, index, (buffer, 8), WRITE, 0);
+                let at = available + 4 + u64::from(index) * 2;
+                self.memory().write(at, &index.to_le_bytes()).unwrap();
+            }
+            let published = (rounds + 1) * SIZE;
+            self.memory()
+                .write(available + 2, &published.to_le_bytes())
+                .unwrap();
+            self.set_in(slot, QUEUE_NOTIFY, 0);
+        }
+
+        /// Starts the device in `slot`, and takes each event it has, until
+        /// it has no more.
+        fn take_events(&mut self, slot: u64) -> Vec<InputEvent> {
+            // Tables of its own, because each queue's counts start at 0.
+            let table = 0x40_0000 + slot as u32 * 0x1_0000;
+            self.start_in(slot, table);
+            let mut events = Vec::new();
+            for round in 0.. {
+                self.offer_events(slot, table, round);
+                let mut used = [0; 2];
+                let at = u64::from(table) + 0x2000 + 2;
+                self.memory().read(at, &mut used).unwrap();
+                let new = u16::from_le_bytes(used) - round * SIZE;
+                for index in 0..new {
+                    let mut event = [0; InputEvent::BYTES];
+                    let buffer = u64::from(table) + 0x3000 + u64::from(index) * 8;
+                    self.memory().read(buffer, &mut event).unwrap();
+                    events.push(InputEvent::from_bytes(event));
+                }
+                if new < SIZE {
+                    break;
+                }
+            }
+            events
         }
 
         /// Writes the descriptor `index` of the queue whose table is at
@@ -3843,6 +3987,157 @@ mod tests {
         assert_eq!(*driver.pulses.borrow(), [9]);
     }
 
+    /// The slots of [`desktop`]'s keyboard and pointer.
+    const KEYBOARD: u64 = 3;
+    const POINTER: u64 = 4;
+    const KEY_A: u16 = 30;
+    const KEY_B: u16 = 48;
+    const REPORT: InputEvent = InputEvent {
+        kind: EV_SYN,
+        code: SYN_REPORT,
+        value: 0,
+    };
+
+    fn pressed(code: u16, value: i32) -> InputEvent {
+        InputEvent {
+            kind: EV_KEY,
+            code,
+            value,
+        }
+    }
+
+    fn moved(x: i32, y: i32) -> [InputEvent; 2] {
+        [(ABS_X, x), (ABS_Y, y)].map(|(code, value)| InputEvent {
+            kind: EV_ABS,
+            code,
+            value,
+        })
+    }
+
+    const TURNED: InputEvent = InputEvent {
+        kind: EV_REL,
+        code: REL_WHEEL,
+        value: 1,
+    };
+
+    /// Drags with a key held, for far more steps than any queue holds, over a
+    /// desktop that takes nothing, and then lets go of both. Once the desktop
+    /// takes events, it gets both releases, with the pointer where the drag
+    /// ended. With `full`, the devices' own queues are full by then, and
+    /// without it, nothing has emptied the host's.
+    fn lets_go(full: bool) {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, desktop(), None, Some(&input));
+        let mut send = |device, events: &[InputEvent]| {
+            input.send_events(device, events);
+            if full {
+                driver.woken();
+            }
+        };
+        send(Kind::Keyboard, &[pressed(KEY_A, 1)]);
+        if full {
+            for _ in 0..MAX_QUEUED / 4 {
+                send(Kind::Keyboard, &[pressed(KEY_B, 1)]);
+                send(Kind::Keyboard, &[pressed(KEY_B, 0)]);
+            }
+        }
+        // With these two, neither queue has room for a release after as many
+        // positions as fit.
+        send(Kind::Pointer, &[pressed(BTN_LEFT, 1)]);
+        send(Kind::Pointer, &[TURNED]);
+        let last = MAX_QUEUED as i32 - 1;
+        for step in 0..=last {
+            send(Kind::Pointer, &moved(step, step / 2));
+        }
+        send(Kind::Pointer, &[pressed(BTN_LEFT, 0)]);
+        send(Kind::Keyboard, &[pressed(KEY_A, 0)]);
+        let waiting = input.events.lock().unwrap().room_taken();
+        assert!(waiting <= MAX_QUEUED, "{waiting} places");
+
+        driver.woken();
+        let (pointer, keyboard) = (driver.take_events(POINTER), driver.take_events(KEYBOARD));
+        let [x, y] = moved(last, last / 2);
+        assert_eq!(
+            (pointer.last_chunk(), keyboard.last_chunk()),
+            (
+                Some(&[x, y, REPORT, pressed(BTN_LEFT, 0), REPORT]),
+                Some(&[pressed(KEY_A, 0), REPORT])
+            )
+        );
+        let [x, y] = moved(0, 0);
+        let start = [pressed(BTN_LEFT, 1), REPORT, TURNED, REPORT, x, y, REPORT];
+        assert_eq!(pointer.first_chunk(), Some(&start), "the drag's start");
+        assert_eq!(input.events.lock().unwrap().room_taken(), 0);
+    }
+
+    // spec(Run): While the guest takes no input, what you do in the window waits for it, and once too much waits, `ap` leaves out places that your pointer passed, and then new presses and scrolling, but never a release or your pointer's last place.
+    #[test]
+    fn letting_go_reaches_a_desktop_whose_events_wait_on_the_host() {
+        lets_go(false);
+    }
+
+    // spec(Run): While the guest takes no input, what you do in the window waits for it, and once too much waits, `ap` leaves out places that your pointer passed, and then new presses and scrolling, but never a release or your pointer's last place.
+    #[test]
+    fn letting_go_reaches_a_desktop_whose_devices_are_full() {
+        lets_go(true);
+    }
+
+    // spec(Run): While the guest takes no input, what you do in the window waits for it, and once too much waits, `ap` leaves out places that your pointer passed, and then new presses and scrolling, but never a release or your pointer's last place.
+    #[test]
+    fn letting_go_waits_even_when_no_passed_place_can_make_room() {
+        let mut waiting = Waiting::default();
+        for _ in 0..MAX_QUEUED {
+            waiting.push(Kind::Pointer, &[TURNED]);
+        }
+        assert_eq!(waiting.room_taken(), MAX_QUEUED);
+        // Each lets go of what the guest heard pressed before, and moves the
+        // pointer. Nothing is added for a press that is left out.
+        for step in 0..MAX_QUEUED as i32 {
+            waiting.push(Kind::Pointer, &moved(step, step));
+            waiting.push(Kind::Pointer, &[pressed(BTN_LEFT, 0)]);
+            waiting.push(Kind::Keyboard, &[pressed(KEY_A, 0)]);
+            waiting.push(Kind::Pointer, &[pressed(BTN_LEFT, 1)]);
+            waiting.push(Kind::Keyboard, &[pressed(KEY_A, 1)]);
+            waiting.push(Kind::Pointer, &[TURNED]);
+        }
+        let last = MAX_QUEUED as i32 - 1;
+        assert_eq!(
+            waiting.0[MAX_QUEUED / 2..],
+            [
+                (Kind::Pointer, moved(0, 0).to_vec()),
+                (Kind::Pointer, vec![pressed(BTN_LEFT, 0)]),
+                (Kind::Keyboard, vec![pressed(KEY_A, 0)]),
+                (Kind::Pointer, moved(last, last).to_vec()),
+            ]
+        );
+        // More than a device ever takes as one never waits.
+        let mut waiting = Waiting::default();
+        waiting.push(Kind::Keyboard, &[pressed(KEY_A, 0); MAX_QUEUED]);
+        assert_eq!(waiting.0, []);
+    }
+
+    // spec(Run): While the guest takes no input, what you do in the window waits for it, and once too much waits, `ap` leaves out places that your pointer passed, and then new presses and scrolling, but never a release or your pointer's last place.
+    #[test]
+    fn a_place_the_pointer_passed_makes_room_for_a_press_and_scrolling() {
+        let mut waiting = Waiting::default();
+        for step in 0..MAX_QUEUED as i32 {
+            waiting.push(Kind::Pointer, &moved(step, step));
+        }
+        waiting.push(Kind::Pointer, &[pressed(BTN_LEFT, 1)]);
+        waiting.push(Kind::Pointer, &[TURNED]);
+        let last = MAX_QUEUED as i32 - 1;
+        assert_eq!(
+            waiting.0.last_chunk(),
+            Some(&[
+                (Kind::Pointer, moved(last, last).to_vec()),
+                (Kind::Pointer, vec![pressed(BTN_LEFT, 1)]),
+                (Kind::Pointer, vec![TURNED]),
+            ])
+        );
+        assert!(waiting.room_taken() <= MAX_QUEUED);
+    }
+
     #[test]
     fn without_a_network_device_its_slot_is_empty() {
         let memory = memory();
@@ -4303,26 +4598,17 @@ mod tests {
         assert_eq!(answer, (Vec::new(), false));
         assert!(!driver.was_reset(MORE_COMPUTING));
         // The keyboard's driver starts, with room for every event.
-        let (table, available, buffers): (u32, u32, u64) = (0x40_0000, 0x40_1000, 0x40_3000);
-        let size = SIZE;
+        let table = 0x40_0000;
         driver.start_in(3, table);
         let mut taken = 0;
         while driver.alarm().is_none() && taken < 64 {
-            for index in 0..size {
-                let buffer = buffers + u64::from(index) * 8;
-                driver.descriptor_at(u64::from(table), index, (buffer, 8), WRITE, 0);
-                let slot = u64::from(available) + 4 + u64::from(index) * 2;
-                memory.write(slot, &index.to_le_bytes()).unwrap();
-            }
-            taken += 1;
             // Each round comes a while after the last.
             driver
                 .hands
                 .now
                 .set(driver.now() + Duration::from_millis(1));
-            let published = (taken * size).to_le_bytes();
-            memory.write(u64::from(available) + 2, &published).unwrap();
-            driver.set_in(3, QUEUE_NOTIFY, 0);
+            driver.offer_events(3, table, taken);
+            taken += 1;
             driver.collect();
         }
         assert_eq!(driver.received(COMPUTING), [], "after {taken} rounds");
@@ -4334,6 +4620,21 @@ mod tests {
         let screenshot = driver.received(MORE_COMPUTING);
         assert!(screenshot.ends_with(&frames(&[ToGuest::Done])));
         assert!(driver.shut_down(MORE_COMPUTING));
+    }
+
+    #[test]
+    fn a_tool_that_waits_for_room_goes_before_a_window_s_keys() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let text = "a".repeat(MAX_QUEUED / 4 + 1);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        assert_eq!(answer, (Vec::new(), false));
+        input.send_events(Kind::Keyboard, &[pressed(KEY_B, 1)]);
+        driver.woken();
+        let events = driver.take_events(KEYBOARD);
+        let end = [pressed(KEY_A, 0), REPORT, pressed(KEY_B, 1), REPORT];
+        assert_eq!(events.last_chunk(), Some(&end));
     }
 
     #[test]

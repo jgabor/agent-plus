@@ -260,7 +260,7 @@ fn a_dollar_sign_outside_env_is_literal() {
     );
 }
 
-// spec(ENV): Setting the same key twice, or a key that a `SECRET` or `SEAL` also names, is an error.
+// spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
 #[test]
 fn an_env_key_can_be_set_only_once() {
     let errors = errors_after_agent("ENV A 1\nENV B 2\nENV A 3\nENV A 4\n");
@@ -268,7 +268,7 @@ fn an_env_key_can_be_set_only_once() {
     assert!(errors[0].message.contains("line 2"), "{errors:?}");
 }
 
-// spec(ENV): Setting the same key twice, or a key that a `SECRET` or `SEAL` also names, is an error.
+// spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
 #[test]
 fn an_env_key_cannot_be_a_secret_or_a_seal() {
     for lines in [
@@ -315,13 +315,13 @@ fn assert_env_cannot_read(declaration: &str, name: &str, kind: &str) {
     }
 }
 
-// spec(ENV): | The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
+// spec(ENV): An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`, or the one that [`AUTH key`](#auth) takes its key from, is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value that the other line hides.
 #[test]
 fn an_env_value_cannot_read_a_hidden_secret() {
     assert_env_cannot_read("SECRET GITHUB_TOKEN", "GITHUB_TOKEN", "SECRET");
 }
 
-// spec(ENV): | The host variable of a hidden `SEAL` | Error, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it |
+// spec(ENV): An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`, or the one that [`AUTH key`](#auth) takes its key from, is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value that the other line hides.
 #[test]
 fn an_env_value_cannot_read_a_hidden_seal() {
     assert_env_cannot_read(
@@ -331,7 +331,7 @@ fn an_env_value_cannot_read_a_hidden_seal() {
     );
 }
 
-// spec(ENV): | The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
+// spec(ENV): An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`, or the one that [`AUTH key`](#auth) takes its key from, is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value that the other line hides.
 #[test]
 fn a_run_cannot_read_a_hidden_secret_into_env() {
     // `ap run` reads a built agent's instructions with `Secrets::read`, not
@@ -365,7 +365,7 @@ fn an_env_value_that_reads_a_hidden_secret_twice_has_one_error() {
     assert!(errors[1].message.contains("`$OTHER`"), "{errors:?}");
 }
 
-// spec(ENV): | The host variable of a `visible` `SECRET` | Allowed |
+// spec(ENV): The value is either literal or uses [variables](#variables) read from the host at run time.
 #[test]
 fn an_env_value_can_read_a_visible_secret() {
     for lines in [
@@ -378,7 +378,7 @@ fn an_env_value_can_read_a_visible_secret() {
     }
 }
 
-// spec(ENV): | The host variable of a `visible` `SEAL` | Allowed |
+// spec(ENV): The value is either literal or uses [variables](#variables) read from the host at run time.
 #[test]
 fn an_env_value_can_read_a_visible_seal() {
     for lines in [
@@ -538,7 +538,7 @@ fn a_bound_host_is_a_name_a_host_rule_takes() {
     }
 }
 
-// spec(SECRET): Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
+// spec(SECRET): Any other bound host, such as `@.`, `@a..com`, `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
 #[test]
 fn a_bound_host_no_host_rule_takes_is_an_error() {
     let label = "a".repeat(64);
@@ -626,8 +626,7 @@ fn seal_takes_the_same_arguments_as_secret() {
     assert_eq!(seal.message, secret.message.replace("`SECRET`", "`SEAL`"));
 }
 
-// spec(SECRET): A name can appear on only one `SECRET` line.
-// spec(SEAL): A name can appear on only one `SEAL` line.
+// spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
 #[test]
 fn a_name_on_more_than_one_line_is_an_error() {
     for what in ["SECRET", "SEAL"] {
@@ -655,7 +654,7 @@ fn a_name_on_more_than_one_line_is_an_error() {
     }
 }
 
-// spec(SEAL): A name can't appear in both `SECRET` and `SEAL`.
+// spec(ENV): A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
 #[test]
 fn a_name_cannot_be_both_a_secret_and_a_seal() {
     for lines in [
@@ -949,7 +948,7 @@ fn reserved_errors(lines: &str) -> Vec<Error> {
     reserved(&instructions, &lists)
 }
 
-// spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
+// spec(ENV): An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`, or the one that [`AUTH key`](#auth) takes its key from, is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value that the other line hides.
 #[test]
 fn an_env_value_cannot_read_the_variable_auth_key_reads() {
     for value in [

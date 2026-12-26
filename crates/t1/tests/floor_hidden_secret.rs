@@ -398,7 +398,7 @@ fn check_auth_key(
     }
 }
 
-// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH): With **`AUTH key`**, the agent sees only a placeholder, and the adapter signs the harness in with it.
 // spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
 // spec(Guest environment under Claude Code): | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
 #[test]

@@ -293,6 +293,20 @@ resolves the objects it fetches one at a time, whatever your `git`
 configuration says. Beside the one it resolves and its base, it keeps no
 more than 96 MiB of them in memory.
 
+A subdirectory that a remote source's commit doesn't have is an error that
+names it. `ap build` does not fetch a remote source's submodules, so what it
+installs has none of their files.
+
+Past any of these limits on a remote source, or on a local one for a `REPO`,
+`ap build` fails with an error that names the source.
+
+| Limit | Rule |
+|---|---|
+| 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
+| 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
+| 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
+
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential
 helpers in your system and global git configuration. They are used on your
@@ -2450,10 +2464,6 @@ PLUGIN anthropics/claude-plugins-official context7 github
   select the plugins to install.
 - Without names, `<source>` must be a plugin. A source that is only a
   marketplace is an error that lists its plugins.
-- A subdirectory that a remote source's commit doesn't have is an error that
-  names it.
-- `ap build` does not fetch a remote source's submodules, so the plugin is
-  installed without their files.
 
 A marketplace's entry can name a plugin in another git repository.
 `ap build` fetches that repository as it fetches a remote source, and the
@@ -2496,19 +2506,15 @@ Code reads them.
 - An entry whose source is the marketplace's root, and that sets `skills`,
   gives its plugin only the skills that it lists.
 
-Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error
-that names the source.
-
-| Limit | Rule |
-|---|---|
-| 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |
-| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `PLUGIN`'s pack indexes are larger than 512 MiB in all |
-| 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too |
-| 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
-| 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
-
-For a `PLUGIN` whose names pick a plugin in another repository, the limits
-count that repository too, once `ap build` has read the marketplace.
+<!-- waived: pointer -->
+[Sources](#sources) has the limits on every remote source. `ap build` also
+fails, with an error that names the source, when a remote `PLUGIN`'s plugins'
+manifests, the marketplace's, and the files that `ap build` reads components
+from would take more than 16 MiB, where each takes its first 256 KiB at most,
+in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the
+harness takes its whole size too. For a `PLUGIN` whose names pick a plugin in
+another repository, each of these limits counts that repository too, once
+`ap build` has read the marketplace.
 
 Recognized formats:
 
@@ -2525,13 +2531,13 @@ order. A root `plugin.json` with neither the Agent Plugins 1.0 `$schema`
 nor Antigravity's, in a plugin with no other manifest, is an error that
 names the `$schema` it has, if any.
 
-The first manifest in that order is an error that names it when it is a
-symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`,
-whether or not the folder has one, because `ap` reads no manifest through a
-symlink. So is a `.codex-plugin/plugin.json` like that beside an Agent
-Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, because
-`ap` reads the two together. A root `plugin.json` that is a symlink counts
-as one with either `$schema`, because `ap` can't see which it has.
+The first manifest in that order, and a `.codex-plugin/plugin.json` beside an
+Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which
+`ap` reads together, is an error that names it when it is a symlink, or is in a
+folder that is one, such as `.antigravity-plugin -> x`, whether or not the
+folder has one, because `ap` reads no manifest through a symlink. A root
+`plugin.json` that is a symlink counts as one with either `$schema`, because
+`ap` can't see which it has.
 
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default
@@ -2548,8 +2554,7 @@ reads it, whatever the target harness.
   of its `extensions.com.openai` object or, when that object is absent, of
   `.codex-plugin/plugin.json` names any, a build warning names that key.
   Otherwise, a `hooks/hooks.json` gets the warning. A `hooks` key that is
-  `null` or empty names none. `ap` reads no hooks from that key or from
-  `hooks/hooks.json`.
+  `null` or empty names none.
 
 An Antigravity plugin's skills come from `skills/` and the folders that its
 manifest's `skills` names, its subagents from the Markdown files directly in
@@ -2559,12 +2564,15 @@ or an empty one, and a hook in `hooks.json` that sets `enabled` to false is
 left out. A subagent with no `name` in its front matter is an error that
 names its file, because Antigravity loads none without one.
 
-A plugin with a broken component, such as a skill that breaks the Agent
-Skills specification, a hooks file that isn't one, or an MCP server that
-breaks its file's format, is an error that names the component's file.
+A broken component of a plugin, such as a skill that breaks the Agent Skills
+specification, a hooks file that isn't one, or an MCP server that breaks its
+file's format, is an error that names the component's file, and the server if it
+is one. The same holds for a server that breaks the format of the file that an
+[`MCP`](#mcp) source is read from.
 
-- A manifest, a hooks file, or an MCP file with a key twice in any one
-  object is an error that names the key.
+- A key twice in any one object of a plugin's manifest, hooks file, or MCP
+  file, or of the file that an `MCP` source is read from, is an error that names
+  the file and the key, even in an object that `ap` doesn't read.
 - A manifest's `name`, or a key that `ap` reads skills, commands, subagents,
   hooks, or MCP servers from, is an error that names it when its value is
   `null` or of a kind the format doesn't take.
@@ -2582,8 +2590,7 @@ a skill inside a skill read before belongs to it, so the order of a Claude
 Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the
 skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 
-The plugin is parsed into a neutral model with these components: skills,
-commands, subagents, hooks, and MCP servers. That model is then rendered for
+`ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for
 the harness version in the lockfile, as a plugin in the harness's own
 format. <!-- waived: pointer -->Under OpenCode, this differs, as
 [PLUGIN under OpenCode](#plugin-under-opencode) says.
@@ -2593,11 +2600,12 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
 
 - A component with no equivalent in that harness, such as a command or a
   subagent for Codex, or a hook on an event the harness never fires,
-  produces a build warning that names it. `ap build --strict` makes that an
-  error.
+  produces a build warning that names it.
 - A plugin in the harness's own format gets the same warning for a component
   that the harness wouldn't load or run as written, and keeps the component,
   because `ap` installs such a plugin as it is.
+- A skill, a command, or a subagent that the harness doesn't take gets no
+  other build warning, and neither does an MCP server that it doesn't register.
 - Two components that the harness shows by the same name, from any
   combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 - A plugin's skill may share its name with one from another plugin or from
@@ -2614,7 +2622,7 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
 - A plugin rendered from another format keeps its other files, so a script
   that a server or a hook runs is still there. `ap` takes out each file and
   folder that the harness would read a component from, and puts there the
-  components of the neutral model.
+  components that it renders.
 - In a plugin in the harness's own format, which `ap` installs as it is, a
   symlink at or above a file or folder where that format keeps a component
   by default, such as `hooks -> elsewhere`, or in such a folder, such as
@@ -2640,21 +2648,17 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   Codex, this differs, as [PLUGIN under Codex](#plugin-under-codex)
   says. <!-- waived: pointer -->Under Antigravity, this differs, as
   [PLUGIN under Antigravity](#plugin-under-antigravity) says.
-- A tool that a skill, a command, or a subagent allows, written in the
-  harness's form for a tool of an MCP server, gets a build warning when it
-  names a server that no `MCP` line and no plugin registers, and that isn't
-  `ap`'s own. The warning names the component's file, the tool, and the
-  server.
-- It is a warning, and not an error, because the harness also loads the
-  servers that it finds on its own (see [MCP](#mcp)).
+- A tool that a skill, a command, or a subagent allows, in a plugin or from
+  [`SKILL`](#skill), written in the harness's form for a tool of an MCP server,
+  gets a build warning when it names a server that no `MCP` line and no plugin
+  registers, and that isn't `ap`'s own. The warning names the component's file,
+  the tool, and the server.
 - A tool of `ap`'s own server that such a component allows gets a build
   warning that names the component's file and the tool when the server
   doesn't offer it to this agent. That is a tool for calling agents when
   `POLICY` allows no agent, a computer-use tool outside the `desktop` tier,
   or a tool that the server doesn't have (see
   [Agents calling agents](#agents-calling-agents)).
-- Only a component that the harness takes gets these warnings, so a command
-  under `AGENT codex` gets only the warning that it has no equivalent there.
 
 ### SKILL
 
@@ -2678,23 +2682,13 @@ SKILL ./skills/my-skill
   skill.
 - Otherwise, `ap` installs every skill found under `<source>`, and `<name>`
   limits the set.
-- A subdirectory that the source's commit doesn't have is an error that
-  names it.
-
-Past any of these limits on a remote `SKILL`, `ap build` fails with an error
-that names the source.
-
-| Limit | Rule |
-|---|---|
-| 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
-| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `SKILL`'s pack indexes are larger than 512 MiB in all |
-| 256 skills | Fails when `ap build` would install more than 256 skills |
-| 4 GiB in the skills' layer | Fails when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
-| 4 GiB of tree read while finding skills | Fails when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
-
+- `ap build` fails, with an error that names the source, when it would install
+  more than 256 skills from a remote `SKILL`.
+  <!-- waived: pointer -->
+- [Sources](#sources) has the limits on every remote source.
 - The adapter writes skills to the harness's skills directory.
-- A tool that a skill allows gets the build warnings that [PLUGIN](#plugin)
-  gives for a tool that a plugin's skill allows.
+  <!-- waived: pointer -->
+- [PLUGIN](#plugin) says which tools that a skill allows get a build warning.
 
 ### MCP
 
@@ -2721,12 +2715,11 @@ MCP example https://mcp.example.com/mcp
 
 Rules:
 
-- MCP servers run inside the guest, never on your host. A server that has
-  to live on your host is reached over the network, as `host.ap.internal`,
-  with a `+` rule (see [NETWORK](#network)).
-- Commands like `npx` and `uvx` use the OS toolchains. Packages they
-  download at run time need `NETWORK` to allow the registry, and they are
-  not in the lockfile.
+- MCP servers run inside the guest, never on your
+  host. <!-- waived: pointer -->[NETWORK](#network) says how the guest reaches
+  a server on your host.
+- Packages that commands like `npx` and `uvx` download at run time need
+  `NETWORK` to allow the registry, and they are not in the lockfile.
 - **Planned.** After v0.1.0, `ap build` will fetch those packages and lock
   them.
 - `${VAR}` references in server configuration resolve against the guest
@@ -2740,20 +2733,12 @@ Rules:
   [Guest environment](#guest-environment) lists it for this agent. The
   plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
   `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
-- A server that the harness doesn't register, such as an `sse` server on
-  Codex, gets no such warning.
-- That warning comes beside any other warning for a server with that
-  `${VAR}`, such as the one that [MCP under Codex](#mcp-under-codex)
-  specifies.
-- Remote servers are reached through the egress proxy, under `NETWORK`.
-  `ap build` suggests a rule for each remote server whose host the policy
-  denies.
 - A remote server, from an `MCP` line or a plugin, whose URL the network
   policy denies gets a build warning that names the server and the rule
   that decides, named as `ap inspect --network` names it.
 - A server whose host a variable stands for gets no such warning, because
   only a run knows its host. Neither does a server on the guest's own
-  loopback, or one that the harness doesn't register.
+  loopback.
 - The adapter writes the servers from `MCP`, and `ap`'s own (see
   [Agents calling agents](#agents-calling-agents)), into a file it manages,
   and points the harness at it (`--mcp-config` for Claude Code) or writes it
@@ -2763,7 +2748,6 @@ Rules:
 - A server from `MCP` named `ap` fails the build in every tier, and the
   error names the server and its line, because `ap`'s own server has that
   name.
-- `NETWORK` applies to every MCP server the harness loads on its own.
 - In a headless run and in a session, the first prompt sees each MCP server
   that starts within 15 seconds of the harness starting its servers, whatever
   the harness, unless the harness's section under [Harnesses](#harnesses) says
@@ -2774,10 +2758,6 @@ Rules:
   bare name is looked up on `PATH`, as the harness does. A relative
   `command` that leaves the directory, such as `../tools/server`, fails the
   build, and the error names the server.
-- A subdirectory that a remote source's commit doesn't have is an error that
-  names it.
-- `ap build` does not fetch a remote source's submodules, so it captures the
-  directory without their files.
 - `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
   names the source's directory on every harness, as it names a plugin's
   directory in Claude Code.
@@ -2790,16 +2770,14 @@ Rules:
 - Each `MCP` line with a local source has a plugin data directory, as
   Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where
   `<id>` is the first 16 hex digits of the SHA-256 of the source as
-  written. So moving the line keeps the directory, and another source gets
-  another one.
+  written.
 - Each `MCP` line with a remote source has one too, where `<id>` comes in the
   same way from the URL of the source's repository, followed by `/` and the
   subdirectory if it names one. For a shorthand, that URL is
   `https://github.com/<owner>/<repo>`. `<id>` leaves out the ref, so moving to
   another commit, tag, or branch keeps the directory.
 - `ap build` makes the directory, empty, in the image, and the agent owns
-  it. It is in the agent's home, so `PERSIST home` keeps what the servers
-  write there, through a rebuild too.
+  it.
 - `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that
   directory on every harness, and the adapter sets `PLUGIN_DATA` to it in
   the server's environment. `ap build` makes a `cwd` in it too.
@@ -2807,25 +2785,15 @@ Rules:
   `mcp.json`, Agent Plugins 1.0's file, for any other harness.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,
   as Claude Code reads a plugin's.
-- A server that breaks its format's rules fails the build, and the error
-  names the file and the server.
-- A file with a key twice in any one object, even one that `ap` doesn't
-  read, fails the build, and the error names the file and the key.
-- Keys outside the neutral model, such as Claude Code's `headersHelper` and
-  `oauth`, are dropped, even for Claude Code.
+- `ap` drops the keys of a server that it doesn't translate, such as Claude
+  Code's `headersHelper` and `oauth`, even for Claude Code.
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
-  produces a build warning that names it, and isn't registered. `ap build
-  --strict` makes that an error.
-
-Past any of these limits on a remote `MCP`, `ap build` fails with an error
-that names the source.
-
-| Limit | Rule |
-|---|---|
-| 512 MiB per object or pack index | `ap build` reads none of a remote `MCP`'s objects or pack indexes larger than 512 MiB |
-| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `MCP`'s pack indexes are larger than 512 MiB in all |
-| 4 GiB in the source's layer | Fails when the source's directory would take more than 4 GiB in its layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
-| 1 GiB of tree read while listing files | Fails when listing the source's files would read more than 1 GiB of the tree below its subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+  produces a build warning that names it, and isn't registered.
+  <!-- waived: pointer -->
+- [PLUGIN](#plugin) says what an error in a source's file names, and which
+  servers get no other build warning.
+  <!-- waived: pointer -->
+- [Sources](#sources) has the limits on every remote source.
 
 ### COMPRESSION
 
@@ -2871,27 +2839,21 @@ ENV EDITOR ${EDITOR:-vi}
 [Harnesses](#harnesses) says what each harness does differently.
 
 - The value is either literal or uses [variables](#variables) read from
-  the host at run time. A host value is never baked into the image. Reading
-  a host variable is a [grant](#grants).
+  the host at run time. A host value is never baked into the image.
 - Every `ENV` value is visible to the agent and to every process in the
   VM. <!-- waived: advice -->Never put credentials in `ENV`; use `SECRET`.
-
-Whether an `ENV` value can read a secret's host variable:
-
-| Host variable | Reading it in an `ENV` value |
-|---|---|
-| The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
-| The host variable of a `visible` `SECRET` | Allowed |
-| The host variable of a hidden `SEAL` | Error, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it |
-| The host variable of a `visible` `SEAL` | Allowed |
-| With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
-
-- Setting the same key twice, or a key that a `SECRET` or `SEAL` also names,
-  is an error. So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the
-  certificate variables under [SECRET](#secret), and a name the harness
-  reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
-- `ap` sets `HOME`, `USER`, and `LOGNAME` for every run, so a key that
-  names one of them is an error too.
+- An `ENV` value that reads the host variable of a hidden `SECRET` or `SEAL`,
+  or the one that [`AUTH key`](#auth) takes its key from, is an error, as in
+  `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand
+  the agent the value that the other line hides.
+- A name can appear on only one `ENV`, `SECRET`, or `SEAL` line.
+- None of the three can use a name that the adapter sets, such as
+  `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as
+  `HOME`, `USER`, `LOGNAME`, or a certificate variable under
+  [SECRET](#secret), or a name that the harness reads for sign-in, because only
+  [`AUTH`](#auth) signs the harness in.
+- An `ENV` or a `SECRET` line can set `PATH` or `BROWSER`, in place of `ap`'s
+  value.
 - A name the harness reads only to reach a model through another provider,
   such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
   `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it
@@ -2913,8 +2875,8 @@ SECRET STRIPE_API_KEY @api.stripe.com
 SECRET AWS_SECRET_ACCESS_KEY visible
 ```
 
-Every `SECRET` is a [grant](#grants). A name can appear on only one
-`SECRET` line.
+<!-- waived: pointer -->
+[ENV](#env) says which names a `SECRET` can't use.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -2933,7 +2895,7 @@ missing value makes the run fail, and the error names the secret.
 - A command that exits with a failure, or prints nothing, fails the run
   with 125. The error names the secret and how the command ended, and never
   shows what it printed.
-- An Agentfile can't name a command. Only `ap secret set` on the host can.
+- Only `ap secret set` on the host can name a command, never an Agentfile.
 - `AUTH key` and `AUTH token` read their variable in the same way.
 
 **Hidden (the default).** Inside the guest, the environment variable
@@ -2968,8 +2930,7 @@ A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as
 `${NAME}`, gets a build warning that names the server, the header, and the
 secret when the server's host isn't one of the secret's bound hosts, or when
 the header isn't on the adapter's allowlist, because the server would get the
-placeholder. A server that the harness doesn't register gets no such
-warning.
+placeholder.
 
 A placeholder is 32 random hexadecimal characters, new on each run.
 
@@ -2988,28 +2949,20 @@ Bound hosts:
   | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
 - A hidden secret with neither `@<host>` nor an adapter default is an error.
-- A bound host with an empty label, such as `@.` or `@a..com`, is an error.
 - A bound host is a name that a `NETWORK` host rule takes, with an optional
-  final dot. Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with
-  a label longer than 63 characters, is an error. An IPv4 address is an error
-  too, because a TLS server name can't hold one.
+  final dot. Any other bound host, such as `@.`, `@a..com`, `@-a.com`,
+  `@1.2.3`, or a name with a label longer than 63 characters, is an error. An
+  IPv4 address is an error too, because a TLS server name can't hold one.
 - A bound host that `NETWORK` denies is an error.
-- A bound host that is one of the harness's own hosts is an error, and so is
-  a `SECRET` that uses a name the harness reads for
-  sign-in. <!-- waived: pointer -->Use [`AUTH`](#auth) for those.
-- A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is
-  for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or
-  the certificate variables below, because the run would replace its value.
-- A name the harness reads only to reach a model through another provider
-  can be a `SECRET`, as it can be an [`ENV`](#env) key, and Claude Code's
-  `ANTHROPIC_CUSTOM_HEADERS` can't.
+- A bound host that is one of the harness's own hosts is an
+  error. <!-- waived: pointer -->Use [`AUTH`](#auth) for those.
 
-Injection requires decrypting TLS to the bound hosts (see
-[Enforcement](#network)). The guest trusts a certificate authority
-generated for each run. `ap` installs it in the guest's system store and
-Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
-`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many
-tools ignore the system store.
+<!-- waived: pointer -->
+[NETWORK](#network) says when the proxy decrypts TLS. The guest trusts a
+certificate authority generated for each run. `ap` installs it in the guest's
+system store and Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`,
+`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`,
+because many tools ignore the system store.
 
 **`visible`** hands the real value to the agent. <!-- waived: advice -->Use it
 for credentials a proxy cannot inject, such as AWS request-signing keys and SSH
@@ -3036,7 +2989,8 @@ SEAL DEPLOY_TOKEN @deploy.example.com
 SEAL AWS_SECRET_ACCESS_KEY visible
 ```
 
-Every `SEAL` is a [grant](#grants).
+<!-- waived: pointer -->
+[ENV](#env) says which names a `SEAL` can't use.
 
 - `ap build` reads the value from the same places a run reads a `SECRET`'s,
   encrypts it with [age](https://age-encryption.org), and stores the
@@ -3064,11 +3018,6 @@ Every `SEAL` is a [grant](#grants).
 - **Planned.** `ap push` never includes sealed layers, so a sealed secret can't
   reach a registry. A pulled agent has no sealed layer, so it reads the secret
   from your environment or secret store, like any other secret.
-- A name can appear on only one `SEAL` line.
-- A name can't appear in both `SECRET` and `SEAL`.
-- A `SEAL` can't use a name `ap` or the adapter sets, or one the harness
-  reads for sign-in, and can't bind one of the harness's own hosts, as a
-  `SECRET` can't.
 
 ### AUTH
 
@@ -3089,26 +3038,24 @@ AUTH login
 
 | Method | How the harness signs in | What the agent can read |
 |---|---|---|
-| `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
+| `login` | Through its own login flow, inside the agent, with your subscription, such as Claude Max or ChatGPT Pro, or your account. The sign-in is kept between runs | The harness's credential file |
 | `key` | With the harness's API key from your host | A placeholder only |
 | `token` | With a subscription token from your host. Claude Code only | The token |
 | no `AUTH` line | Through its own login flow, on each run. Nothing is kept | The harness's credential file, during the run |
 
-**`AUTH login`** signs in to your subscription (for example, Claude Max or
-ChatGPT Pro) or account through the harness's own flow. `ap` never reads,
-parses, or sends the credentials that flow creates. The one exception is
-the sign-in callback, which it relays without parsing (see [Run](#run)). The
-harness's own credential file stays in the agent's persisted state (see
-[PERSIST](#persist)), much as a dev container keeps credentials in a volume.
-`ap init` writes `AUTH login` into new Agentfiles.
+With **`AUTH login`**, `ap` never reads, parses, or sends the credentials that
+the harness's login flow creates. The one exception is the sign-in callback,
+which it relays without parsing (see [Run](#run)). The harness's own credential
+file stays in the agent's persisted state (see [PERSIST](#persist)), much as a
+dev container keeps credentials in a volume. `ap init` writes `AUTH login` into
+new Agentfiles.
 
-**`AUTH key`** uses the harness's API key. <!-- waived: pointer -->Under
-OpenCode, this differs, as [AUTH under OpenCode](#auth-under-opencode) says.
-The agent sees only a placeholder, and the adapter signs the harness in with
-it. The proxy swaps in the real value on the hosts the adapter lists for that
-key, with the same checks as for a hidden secret.
+With **`AUTH key`**, the agent sees only a placeholder, and the adapter signs
+the harness in with it. The proxy swaps in the real value on the hosts the
+adapter lists for that key, with the same checks as for a hidden
+secret. <!-- waived: pointer -->Under OpenCode, this differs, as
+[AUTH under OpenCode](#auth-under-opencode) says.
 
-- `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
   including a called run, ends with the harness's error and status, except
   under OpenCode with no `MODEL` (see

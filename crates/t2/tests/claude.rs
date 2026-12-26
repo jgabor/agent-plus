@@ -710,8 +710,7 @@ const CONNECTORS: &str = r#"{"data":[{"type":"mcp_server","id":"mcpsrv_01","disp
 // and no more, because its traffic goes to the fake too.
 // spec(MCP): `MCP` registers Model Context Protocol servers with the harness.
 // spec(MCP): A server that needs a header is declared in a `.mcp.json` instead (the first form), where `${VAR}` can name a `SECRET`.
-// spec(MCP): Remote servers are reached through the egress proxy, under `NETWORK`.
-// spec(MCP): `NETWORK` applies to every MCP server the harness loads on its own.
+// spec(NETWORK): `NETWORK` decides which destinations the agent can reach.
 // spec(MCP across harnesses): The harness also loads the MCP servers it finds on its own, as it does on your host: a plugin's servers, a project's `.mcp.json` or Codex project configuration, servers kept in Claude Code's `.claude.json`, and claude.ai connectors under a claude.ai sign-in.
 // spec(PLUGIN): `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server still resolves as [MCP](#mcp) says.
 #[cfg(target_os = "linux")]

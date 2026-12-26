@@ -1949,7 +1949,7 @@ fn stop(scratch: &Scratch, name: &str) {
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
 }
 
-// spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
+// spec(AUTH): | `login` | Through its own login flow, inside the agent, with your subscription, such as Claude Max or ChatGPT Pro, or your account. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
 // spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.

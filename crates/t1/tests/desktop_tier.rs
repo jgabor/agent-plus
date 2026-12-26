@@ -255,8 +255,7 @@ fn registry() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, seen)
 }
 
-// spec(MCP): Commands like `npx` and `uvx` use the OS toolchains.
-// spec(MCP): Packages they download at run time need `NETWORK` to allow the registry, and they are not in the lockfile.
+// spec(MCP): Packages that commands like `npx` and `uvx` download at run time need `NETWORK` to allow the registry, and they are not in the lockfile.
 #[test]
 fn an_mcp_server_s_npx_or_uvx_downloads_only_where_network_allows() {
     let scratch = scratch("mcp-npx");

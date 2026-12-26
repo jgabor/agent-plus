@@ -3759,7 +3759,7 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
     let scratch = Scratch::new("env-reserved");
@@ -3788,8 +3788,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(SECRET): A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate variables below, because the run would replace its value.
-// spec(SEAL): A `SEAL` can't use a name `ap` or the adapter sets, or one the harness reads for sign-in, and can't bind one of the harness's own hosts, as a `SECRET` can't.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn only_the_desktop_tier_keeps_the_display_variables() {
     let scratch = Scratch::new("display-reserved");
@@ -3825,7 +3824,8 @@ fn only_the_desktop_tier_keeps_the_display_variables() {
     }
 }
 
-// spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.
+// spec(SECRET): A bound host that is one of the harness's own hosts is an error.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 // spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]
 fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
@@ -3914,7 +3914,7 @@ fn a_denied_bound_host_with_a_final_dot_suggests_a_rule_that_parses() {
     assert_eq!(scratch.agents().list().unwrap().agents.len(), 1);
 }
 
-// spec(SECRET): A bound host with an empty label, such as `@.` or `@a..com`, is an error.
+// spec(SECRET): Any other bound host, such as `@.`, `@a..com`, `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
 #[test]
 fn a_bound_host_with_an_empty_label_is_an_error() {
     let scratch = Scratch::new("empty-label");
@@ -3933,7 +3933,7 @@ fn a_bound_host_with_an_empty_label_is_an_error() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): `ap` sets `HOME`, `USER`, and `LOGNAME` for every run, so a key that names one of them is an error too.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn env_cannot_set_what_every_run_sets() {
     let scratch = Scratch::new("env-run-set");
@@ -3952,7 +3952,7 @@ fn env_cannot_set_what_every_run_sets() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(SECRET): A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate variables below, because the run would replace its value.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
     let scratch = Scratch::new("secret-set");
@@ -3987,7 +3987,8 @@ fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(SEAL): A `SEAL` can't use a name `ap` or the adapter sets, or one the harness reads for sign-in, and can't bind one of the harness's own hosts, as a `SECRET` can't.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(SECRET): A bound host that is one of the harness's own hosts is an error.
 #[test]
 fn a_seal_cannot_use_a_reserved_name_or_bind_a_harness_host() {
     let scratch = Scratch::new("seal-reserved");
@@ -6279,6 +6280,8 @@ fn a_local_repo_outside_the_context_is_a_grant() {
 /// reads an object or a pack index past them, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_local_repo_with_an_object_or_a_pack_index_larger_than_512_mib_fails() {
@@ -6339,6 +6342,8 @@ fn a_local_repo_that_takes_more_than_1_tib_to_read_fails() {
 /// `ap build` stops when the clone would take 4 GiB, within a fixed memory,
 /// and the CPU limit only stops a hang.
 // spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -6418,6 +6423,8 @@ fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
 /// before it inflates it, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
@@ -6449,6 +6456,9 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
@@ -7341,7 +7351,7 @@ fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
 }
 
 // spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
-// spec(SKILL): A subdirectory that the source's commit doesn't have is an error that names it.
+// spec(Sources): A subdirectory that a remote source's commit doesn't have is an error that names it.
 // spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
 #[test]
 fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
@@ -7411,8 +7421,8 @@ fn skill_at_root(scratch: &Scratch) -> Remote {
 /// empty file, and none of them holds a `SKILL.md`: about 15 million
 /// entries from a few small objects. `ap build` stops when finding the
 /// skills would read 4 GiB, within a fixed memory and time.
-// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
-// spec(SKILL): | 4 GiB of tree read while finding skills | Fails when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -7444,8 +7454,8 @@ fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 /// search for skills stops at the root's `SKILL.md`, and each entry of the
 /// skill takes a block, so `ap build` stops when the skills would take
 /// 4 GiB, within a fixed memory, and the CPU limit only stops a hang.
-// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
-// spec(SKILL): | 4 GiB in the skills' layer | Fails when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
@@ -7474,8 +7484,8 @@ fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
 /// From #1225: the remote's root is a skill that holds `big`, a byte more
 /// than 512 MiB of zeros, which git compresses to about half a MiB. `ap
 /// build` fails before it inflates it, within a fixed memory.
-// spec(SKILL): | 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
-// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
@@ -7503,9 +7513,9 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
 /// `oversize_pack_indexes` makes them. Every build reads the skills from
 /// the cached fetch, so the next one fails before it reads an index,
 /// within a fixed memory.
-// spec(SKILL): | 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
-// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
-// spec(SKILL): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `SKILL`'s pack indexes are larger than 512 MiB in all |
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
@@ -7532,8 +7542,7 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// fails before it reads any `SKILL.md`, and with two of them named, it
 /// installs those two. A name that none has fails as it would with fewer.
 /// Under Codex, the 256 skills inside `s001` are skills of their own too.
-// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
-// spec(SKILL): | 256 skills | Fails when `ap build` would install more than 256 skills |
+// spec(SKILL): `ap build` fails, with an error that names the source, when it would install more than 256 skills from a remote `SKILL`.
 // spec(SKILL under Codex): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
@@ -8054,7 +8063,7 @@ fn an_mcp_layer_is_a_hit_until_a_file_in_it_changes() {
     );
 }
 
-// spec(MCP): A server that breaks its format's rules fails the build, and the error names the file and the server.
+// spec(PLUGIN): The same holds for a server that breaks the format of the file that an [`MCP`](#mcp) source is read from.
 #[test]
 fn an_mcp_source_with_no_manifest_or_a_rejected_one_fails() {
     let scratch = Scratch::new("mcp-bad");
@@ -8160,7 +8169,7 @@ fn leaves_out_sse_and_ws(scratch: &Scratch, dir: &Path, path: &str) {
 }
 
 // spec(MCP under Antigravity): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
-// spec(MCP): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn a_transport_antigravity_doesnt_have_is_a_warning() {
     let scratch = Scratch::new("mcp-sse-antigravity");
@@ -8169,7 +8178,7 @@ fn a_transport_antigravity_doesnt_have_is_a_warning() {
 }
 
 // spec(MCP under OpenCode): OpenCode has neither `sse` nor `ws`, so under OpenCode, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
-// spec(MCP): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn a_transport_opencode_doesnt_have_is_a_warning() {
     let scratch = Scratch::new("mcp-sse-opencode");
@@ -8178,7 +8187,7 @@ fn a_transport_opencode_doesnt_have_is_a_warning() {
 }
 
 // spec(MCP): A server whose transport the harness doesn't have, `sse` or `ws` on Codex, produces a build warning that names it, and isn't registered.
-// spec(MCP): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn a_transport_codex_doesnt_have_is_a_warning() {
     let scratch = Scratch::new("mcp-sse-codex");
@@ -8253,7 +8262,7 @@ fn a_name_codex_wont_start_fails_the_build() {
 }
 
 // spec(MCP): A `.mcp.json` with no `mcpServers` key is read as the servers themselves, as Claude Code reads a plugin's.
-// spec(MCP): Keys outside the neutral model, such as Claude Code's `headersHelper` and `oauth`, are dropped, even for Claude Code.
+// spec(MCP): `ap` drops the keys of a server that it doesn't translate, such as Claude Code's `headersHelper` and `oauth`, even for Claude Code.
 #[test]
 fn a_flat_mcp_json_registers_its_servers_and_unknown_keys_are_dropped() {
     let scratch = Scratch::new("mcp-flat");
@@ -8546,9 +8555,7 @@ const MORE_MCP: &str = r#"{
 }"#;
 
 // spec(MCP): Each `MCP` line with a local source has a plugin data directory, as Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of the SHA-256 of the source as written.
-// spec(MCP): So moving the line keeps the directory, and another source gets another one.
 // spec(MCP): `ap build` makes the directory, empty, in the image, and the agent owns it.
-// spec(MCP): It is in the agent's home, so `PERSIST home` keeps what the servers write there, through a rebuild too.
 // spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on every harness, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
 // spec(MCP): `ap build` makes a `cwd` in it too.
 // spec(MCP under OpenCode): Under OpenCode, `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${PLUGIN_DATA}`, and a relative `cwd` name the directories that [MCP](#mcp) says, because `ap` writes each directory's path in the guest in their place.
@@ -8919,7 +8926,7 @@ fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> Stri
 
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
-// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
@@ -9215,7 +9222,7 @@ fn a_plugin_layer_is_a_hit_until_a_file_in_it_changes() {
     );
 }
 
-// spec(PLUGIN): A plugin with a broken component, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file.
+// spec(PLUGIN): A broken component of a plugin, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
 #[test]
 fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     let scratch = Scratch::new("plugin-rejected");
@@ -9303,9 +9310,8 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(PLUGIN): The first manifest in that order is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
+// spec(PLUGIN): The first manifest in that order, and a `.codex-plugin/plugin.json` beside an Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which `ap` reads together, is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
 // spec(PLUGIN): A root `plugin.json` that is a symlink counts as one with either `$schema`, because `ap` can't see which it has.
-// spec(PLUGIN): So is a `.codex-plugin/plugin.json` like that beside an Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, because `ap` reads the two together.
 #[test]
 fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
     let scratch = Scratch::new("plugin-linked-manifest");
@@ -9386,9 +9392,9 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
 // spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
-// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 #[test]
 fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     let scratch = Scratch::new("plugin-to-codex");
@@ -9479,7 +9485,7 @@ fn plugin_hooks(dir: &Path, events: &[&str]) {
 }
 
 // spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
-// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 #[test]
 fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
@@ -9749,9 +9755,9 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
 // spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
-// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components that it renders.
 // spec(PLUGIN across harnesses): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
 // spec(PLUGIN across harnesses): A hook's command from a plugin read from `.codex-plugin/plugin.json` runs under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex runs it.
 // spec(PLUGIN across harnesses): `ap` writes only the `export` before it, and no `cd`, because Codex doesn't run a hook in the plugin's folder.
@@ -9975,7 +9981,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
 }
 
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 // spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN under Codex): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
 #[test]
@@ -10578,7 +10584,7 @@ fn hook_folders() -> [(&'static str, String, &'static str); 2] {
 // spec(PLUGIN under Antigravity): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too, and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts with `./` becomes a path below `${PLUGIN_ROOT}`.
 // spec(PLUGIN under Antigravity): A plugin's MCP server rendered for Antigravity with `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in its `command`, `url`, or `headers`, where Antigravity expands neither, or with any other `${` that isn't `${VAR}` or `${VAR:-default}`, such as `${user_config.key}`, produces a build warning that names it, and gets the text as it is.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     let scratch = Scratch::new("plugin-to-antigravity");
@@ -12183,7 +12189,7 @@ fn a_plugin_s_fields_are_written_as_it_sets_them_whatever_the_agent_s_are() {
 // spec(PLUGIN under OpenCode): OpenCode runs each shell command in a plugin's command, `!` and then text in backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such a command gets a build warning.
 // spec(PLUGIN under OpenCode): A tool in `tools` that OpenCode doesn't have gets a build warning, and is left out.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn a_plugin_s_components_go_where_opencode_reads_them() {
     let scratch = Scratch::new("plugin-to-opencode");
@@ -12483,7 +12489,7 @@ fn plain_modes(work: &Path) {
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
 // spec(PLUGIN): At the root of a remote source, that is the repository's name.
-// spec(PLUGIN): `ap build` does not fetch a remote source's submodules, so the plugin is installed without their files.
+// spec(Sources): `ap build` does not fetch a remote source's submodules, so what it installs has none of their files.
 // spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
 // spec(Sources): `ap build` fetches a remote source, which is any form but a local path, with the `git` on your host.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
@@ -12543,7 +12549,7 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
 }
 
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
-// spec(PLUGIN): A subdirectory that a remote source's commit doesn't have is an error that names it.
+// spec(Sources): A subdirectory that a remote source's commit doesn't have is an error that names it.
 // spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
 #[test]
 fn a_remote_plugin_source_with_a_subdirectory_and_a_ref_installs_only_its_files() {
@@ -12606,7 +12612,7 @@ fn a_remote_plugin_source_with_a_subdirectory_and_a_ref_installs_only_its_files(
 /// The same plugin from a local and a remote source is the same layer, byte
 /// for byte, under every harness, whether `ap` installs it as it is or
 /// renders it.
-// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 #[test]
 fn a_remote_plugin_is_rendered_as_a_local_one_is() {
     let scratch = Scratch::new("plugin-remote-rendered");
@@ -13108,7 +13114,7 @@ fn entries_that_share_the_marketplace_s_root_each_get_the_skills_they_list() {
 
 /// Each of two repositories has a plugin whose components take a little more
 /// than half of what one `PLUGIN` line may read.
-// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too, once `ap build` has read the marketplace.
+// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, each of these limits counts that repository too, once `ap build` has read the marketplace.
 #[test]
 fn a_plugin_s_repositories_share_its_limits() {
     let scratch = Scratch::new("plugin-elsewhere-limits");
@@ -13141,7 +13147,7 @@ fn a_plugin_s_repositories_share_its_limits() {
 
 /// Each of two repositories has a pack index of 512 MiB, the most that one can
 /// have. The build fails before it reads either, which are no indexes.
-// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, the limits count that repository too, once `ap build` has read the marketplace.
+// spec(PLUGIN): For a `PLUGIN` whose names pick a plugin in another repository, each of these limits counts that repository too, once `ap build` has read the marketplace.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_plugin_s_repositories_share_the_limit_on_pack_indexes() {
@@ -13391,10 +13397,8 @@ fn plugin_at_root(scratch: &Scratch) -> Remote {
 /// The remote's tree names one tree from 62 entries, which names one from
 /// 62, and so on, four deep: about 15 million entries from a few small
 /// objects. The CPU limit only stops a hang.
-// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
-// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
-// spec(MCP): | 1 GiB of tree read while listing files | Fails when listing the source's files would read more than 1 GiB of the tree below its subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -13415,10 +13419,8 @@ fn a_remote_source_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 
 /// The source names one file of 256 MiB from 17 entries, which takes more
 /// than 4 GiB in the layer, and is read once.
-// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 4 GiB in the plugins' layer | Fails when the plugins would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
-// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
-// spec(MCP): | 4 GiB in the source's layer | Fails when the source's directory would take more than 4 GiB in its layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_that_would_take_more_than_4_gib_fails_within_a_bound() {
@@ -13445,8 +13447,8 @@ fn a_remote_source_that_would_take_more_than_4_gib_fails_within_a_bound() {
 /// so 40 would take more than a layer may. 10 fit there, but `ap` lists them
 /// to look for the skills that Codex finds in a plugin with a hook, and counts
 /// their paths first.
-// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 1 GiB of tree read while finding plugins | Fails when finding the plugins would read more than 1 GiB of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
@@ -13554,12 +13556,9 @@ fn a_remote_plugin_nests_as_deep_as_git_sends_it() {
     scratch.build(&dir, &[]);
 }
 
-// spec(PLUGIN): | 512 MiB per object or pack index | `ap build` reads none of a remote `PLUGIN`'s objects or pack indexes larger than 512 MiB |
-// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `PLUGIN`'s pack indexes are larger than 512 MiB in all |
-// spec(MCP): Past any of these limits on a remote `MCP`, `ap build` fails with an error that names the source.
-// spec(MCP): | 512 MiB per object or pack index | `ap build` reads none of a remote `MCP`'s objects or pack indexes larger than 512 MiB |
-// spec(MCP): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `MCP`'s pack indexes are larger than 512 MiB in all |
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_with_an_object_or_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
@@ -13594,8 +13593,7 @@ fn a_remote_source_with_an_object_or_a_pack_index_larger_than_512_mib_fails_befo
 /// The plugin has 65 commands that are one file of 1 MiB, of which `ap
 /// build` reads 256 KiB for each, and so 16 MiB for 64 of them. Then it has
 /// one skill of 17 MiB.
-// spec(PLUGIN): Past any of these limits on a remote `PLUGIN`, `ap build` fails with an error that names the source.
-// spec(PLUGIN): | 16 MiB of manifests and components | Fails when the plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too |
+// spec(PLUGIN): `ap build` also fails, with an error that names the source, when a remote `PLUGIN`'s plugins' manifests, the marketplace's, and the files that `ap build` reads components from would take more than 16 MiB, where each takes its first 256 KiB at most, in whole blocks of 4 KiB, and at least one, and one that `ap` changes for the harness takes its whole size too.
 #[test]
 fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
     let scratch = Scratch::new("plugin-many-components");
@@ -13647,7 +13645,7 @@ fn a_remote_plugin_with_more_than_16_mib_of_components_fails() {
 
 // spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
 // spec(MCP): `ap build` captures the source's directory.
-// spec(MCP): `ap build` does not fetch a remote source's submodules, so it captures the directory without their files.
+// spec(Sources): `ap build` does not fetch a remote source's submodules, so what it installs has none of their files.
 // spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 #[test]
@@ -13720,7 +13718,7 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
 const REMOTE_DATA: &str = "/home/agent/.local/share/ap/mcp/d9f830deb0e0cb4b";
 
 // spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
-// spec(MCP): A subdirectory that a remote source's commit doesn't have is an error that names it.
+// spec(Sources): A subdirectory that a remote source's commit doesn't have is an error that names it.
 // spec(MCP): Each `MCP` line with a remote source has one too, where `<id>` comes in the same way from the URL of the source's repository, followed by `/` and the subdirectory if it names one.
 // spec(MCP): For a shorthand, that URL is `https://github.com/<owner>/<repo>`.
 // spec(MCP): `<id>` leaves out the ref, so moving to another commit, tag, or branch keeps the directory.
@@ -13877,7 +13875,7 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
 }
 
 // spec(MCP): A relative `command` that leaves the directory, such as `../tools/server`, fails the build, and the error names the server.
-// spec(MCP): A server that breaks its format's rules fails the build, and the error names the file and the server.
+// spec(PLUGIN): The same holds for a server that breaks the format of the file that an [`MCP`](#mcp) source is read from.
 #[test]
 fn a_remote_mcp_source_that_breaks_a_rule_fails_and_the_error_names_it() {
     let scratch = Scratch::new("mcp-remote-bad");
@@ -14013,7 +14011,6 @@ fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
 
 // spec(Build): For each one the network policy would deny, it suggests a host rule for that exact host, such as `NETWORK +mcp.context7.com`.
 // spec(Build): A host that the policy would deny gets its rule on its line, such as `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com`.
-// spec(MCP): `ap build` suggests a rule for each remote server whose host the policy denies.
 #[test]
 fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
     let scratch = Scratch::new("hosts-denied");
@@ -14629,7 +14626,8 @@ fn remote_mcp_denied_by_network_gets_a_build_warning() {
 }
 
 // spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.
-// spec(MCP): Neither does a server on the guest's own loopback, or one that the harness doesn't register.
+// spec(MCP): Neither does a server on the guest's own loopback.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
     let scratch = Scratch::new("mcp-network-exempt");
@@ -14705,7 +14703,7 @@ fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
 }
 
 // spec(SECRET): A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as `${NAME}`, gets a build warning that names the server, the header, and the secret when the server's host isn't one of the secret's bound hosts, or when the header isn't on the adapter's allowlist, because the server would get the placeholder.
-// spec(SECRET): A server that the harness doesn't register gets no such warning.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() {
     let scratch = Scratch::new("mcp-secret-headers");
@@ -15172,8 +15170,8 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     }
 }
 
-// spec(MCP): A server that the harness doesn't register, such as an `sse` server on Codex, gets no such warning.
-// spec(MCP): That warning comes beside any other warning for a server with that `${VAR}`, such as the one that [MCP under Codex](#mcp-under-codex) specifies.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(MCP): A `${VAR}` without a default, in a server's configuration, gets a build warning that names the server and the variable, unless an `ENV` key, a `SECRET`, or a `SEAL` names it, or [Guest environment](#guest-environment) lists it for this agent.
 #[test]
 fn unregistered_mcp_server_gets_no_unbound_variable_warning_and_codex_keeps_both() {
     let scratch = Scratch::new("mcp-unbound-codex");
@@ -15671,10 +15669,8 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
     }
 }
 
-// spec(PLUGIN): A tool that a skill, a command, or a subagent allows, written in the harness's form for a tool of an MCP server, gets a build warning when it names a server that no `MCP` line and no plugin registers, and that isn't `ap`'s own.
+// spec(PLUGIN): A tool that a skill, a command, or a subagent allows, in a plugin or from [`SKILL`](#skill), written in the harness's form for a tool of an MCP server, gets a build warning when it names a server that no `MCP` line and no plugin registers, and that isn't `ap`'s own.
 // spec(PLUGIN): The warning names the component's file, the tool, and the server.
-// spec(PLUGIN): It is a warning, and not an error, because the harness also loads the servers that it finds on its own (see [MCP](#mcp)).
-// spec(SKILL): A tool that a skill allows gets the build warnings that [PLUGIN](#plugin) gives for a tool that a plugin's skill allows.
 #[test]
 fn allowed_mcp_tools_warn_on_unregistered_servers_across_skills_commands_and_subagents() {
     let scratch = Scratch::new("mcp-tool-unregistered");
@@ -15906,7 +15902,7 @@ fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() 
     assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
 }
 
-// spec(PLUGIN): Only a component that the harness takes gets these warnings, so a command under `AGENT codex` gets only the warning that it has no equivalent there.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 #[test]
 fn skipped_components_such_as_commands_under_codex_get_no_mcp_tool_warnings() {
     let scratch = Scratch::new("mcp-tool-skipped");

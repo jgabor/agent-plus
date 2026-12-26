@@ -85,7 +85,6 @@ fn agent(directory: &str, lines: &str) -> ::store::Agent {
 }
 
 // spec(Grants): An image's digest covers its layers, the instructions its Agentfile declared, whether each `SHARE` was a file or a directory, and the guest path of each `ADD`, `SHARE`, and `REPO`.
-// spec(Grants): So a change to any of them, such as to a `SHARE` or `MODEL` line, makes a new version.
 #[test]
 fn a_change_to_what_an_image_is_changes_its_digest() {
     let lines = "AGENT claude\nMODEL opus\nSHARE ./data\nSHARE ./notes\n";
@@ -259,13 +258,13 @@ fn starts_over_after(test: &str, first: Vec<u8>) {
     assert_eq!(files(&root), [path], "no partial file may remain");
 }
 
-// spec(Build): When the connection ends before a download is complete, `ap` starts the download over from its first byte, at most 3 more times.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
 #[test]
 fn a_reset_connection_starts_the_download_over() {
     starts_over_after("reset", RESET.to_vec());
 }
 
-// spec(Build): When the connection ends before a download is complete, `ap` starts the download over from its first byte, at most 3 more times.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
 #[test]
 fn a_chunked_body_that_ends_between_chunks_starts_over() {
     let mut first = one_chunk(BODY);
@@ -279,7 +278,7 @@ fn expired() -> Vec<u8> {
     b"HTTP/1.1 618 jwt:expired\r\nContent-Length: 0\r\n\r\n".to_vec()
 }
 
-// spec(Build): When a server answers a download with status 618, which GitHub sends for a download link that has expired, `ap` asks for it again from its first URL, at most 3 more times.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
 #[test]
 fn a_download_link_that_expired_is_asked_for_again_from_the_first_url() {
     let server = Server::start(|origin| {
@@ -304,8 +303,8 @@ fn a_download_link_that_expired_is_asked_for_again_from_the_first_url() {
     );
 }
 
-// spec(Build): When a server answers a download with status 618, which GitHub sends for a download link that has expired, `ap` asks for it again from its first URL, at most 3 more times.
-// spec(Build): If the last try gets status 618 too, the error says that the download link expired.
+// spec(Build): When the connection ends before a download is complete, or a server answers with status 618, which GitHub sends for a download link that has expired, `ap` starts the download over from its first URL and its first byte, at most 3 more times.
+// spec(Build): If the last try fails too, the error is that try's, and says so when the link expired.
 #[test]
 fn a_download_link_that_always_expires_fails_after_4_tries_and_says_so() {
     let server = Server::start(|origin| {

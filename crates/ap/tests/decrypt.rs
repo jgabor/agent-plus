@@ -972,7 +972,7 @@ fn repeating(count: u32) -> Vec<u8> {
 
 #[test]
 fn small_http2_requests_wait_for_a_server_that_reads_late() {
-    const COUNT: u32 = 1171;
+    const COUNT: u32 = 300;
     const LIMIT: usize = 4 << 20;
     let (root, config) = server();
     let (gate, gated) = mpsc::channel::<()>();

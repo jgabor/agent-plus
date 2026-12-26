@@ -87,7 +87,8 @@ struct Passed {
 }
 
 /// What passes of `input`, fed in pieces of `piece` bytes, to an HTTP/2
-/// check that allows a path under `/allowed`.
+/// check that allows a path under `/allowed`. The server takes what passes
+/// after each piece.
 fn fed(input: &[u8], piece: usize) -> Passed {
     let mut check = NameCheck::http2(NAME);
     let mut out = Vec::new();
@@ -99,6 +100,9 @@ fn fed(input: &[u8], piece: usize) -> Passed {
     let mut fed = Ok(());
     for chunk in input.chunks(piece) {
         fed = check.feed_deciding(chunk, &mut out, &mut allows);
+        while fed.is_ok() && check.taken() {
+            fed = check.feed_deciding(&[], &mut out, &mut allows);
+        }
         if fed.is_err() {
             break;
         }
@@ -611,6 +615,27 @@ fn an_unfinished_http2_frame_takes_little_memory() {
         assert!(check.holding());
         assert_eq!(check.feed(&[0], &mut Vec::new()), Ok(()));
         assert!(!check.holding());
+    }
+}
+
+/// Ordinary headers, which the client sends once and then names by their
+/// index, take the server several turns to read, and all of them pass.
+#[test]
+fn many_http2_requests_that_reuse_their_headers_all_pass() {
+    let mut fields = request("/allowed");
+    fields.push(header("user-agent", "git/2.52.0"));
+    fields.push(header("cookie", &"session=0123456789".repeat(50)));
+    let sent: Vec<Frame> = (0..500)
+        .map(|request| headers(2 * request + 1, fields.clone(), true))
+        .collect();
+    let input = client(&sent);
+    assert!(input.len() < FRAME, "{}", input.len());
+    for piece in [input.len(), 100] {
+        let passed = fed(&input, piece);
+        assert_eq!(passed.fed, Ok(()));
+        assert!(!passed.holding);
+        assert_eq!(passed.asked.len(), sent.len());
+        assert!(passed.frames[1..] == sent, "in pieces of {piece}");
     }
 }
 

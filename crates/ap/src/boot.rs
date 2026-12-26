@@ -2366,6 +2366,8 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
         {
             interrupt.pulse();
         }
+        // A connection may have ended since the guest last wrote to the device.
+        self.accept();
         self.pass_input();
         self.pass_events();
         self.serve_execs();
@@ -3370,6 +3372,14 @@ mod tests {
 
         /// Sends one packet from `port` to the host's `to`.
         fn packet(&mut self, port: u32, to: u32, op: u16, flags: u32, payload: &[u8]) {
+            self.queue_packet(port, to, op, flags, payload);
+            self.set(QUEUE_NOTIFY, u32::from(TX));
+            self.collect();
+        }
+
+        /// Puts a packet like [`Driver::packet`]'s in the queue, and doesn't
+        /// tell the device yet.
+        fn queue_packet(&mut self, port: u32, to: u32, op: u16, flags: u32, payload: &[u8]) {
             let mut header = Vec::with_capacity(PACKET_HEADER);
             header.extend_from_slice(&GUEST_CID.to_le_bytes());
             header.extend_from_slice(&2u64.to_le_bytes());
@@ -3392,8 +3402,6 @@ mod tests {
             self.tx_published = self.tx_published.wrapping_add(1);
             let published = self.tx_published.to_le_bytes();
             self.memory().write(available(TX) + 2, &published).unwrap();
-            self.set(QUEUE_NOTIFY, u32::from(TX));
-            self.collect();
         }
 
         fn connect(&mut self, port: u32, to: u32) {
@@ -3932,6 +3940,25 @@ mod tests {
         driver.seen();
         input.send_exec(7, &exec()).unwrap();
         driver.woken();
+        assert_eq!(driver.received(COMMAND), frames(&[exec()]));
+        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
+    }
+
+    #[test]
+    fn a_command_gets_no_connection_whose_end_the_device_read_as_the_host_woke() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.connect(COMMAND, EXEC_PORT);
+        driver.seen();
+        driver.queue_packet(COMMAND, EXEC_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+        // The guest writes nothing more to the device before the command.
+        driver.machine.woken();
+        // The command waits until the guest opens another.
+        input.send_exec(7, &exec()).unwrap();
+        driver.woken();
+        assert_eq!(driver.seen(), []);
+        driver.connect(COMMAND, EXEC_PORT);
         assert_eq!(driver.received(COMMAND), frames(&[exec()]));
         assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
     }

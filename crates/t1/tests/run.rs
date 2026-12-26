@@ -912,10 +912,9 @@ struct Interactive {
     controller: File,
     /// Everything the terminal has shown.
     shown: Arc<Mutex<Vec<u8>>>,
-    /// Closing this stops the reader, which lets go of its side of the
-    /// terminal.
-    stop_reading: PipeWriter,
-    reader: thread::JoinHandle<()>,
+    /// What reads the terminal, until [`Interactive::stop_reading`]. Closing
+    /// the pipe stops it, and it lets go of its side of the terminal.
+    reader: Option<(PipeWriter, thread::JoinHandle<()>)>,
     /// The other side, kept open so the terminal outlasts `ap run`.
     terminal: File,
 }
@@ -989,18 +988,62 @@ impl Interactive {
             run,
             controller,
             shown,
-            stop_reading,
-            reader,
+            reader: Some((stop_reading, reader)),
             terminal,
         }
     }
 
     /// Closes the terminal, as closing its window would.
-    fn close(self) -> Started {
-        drop(self.stop_reading);
-        self.reader.join().unwrap();
+    fn close(mut self) -> Started {
+        self.stop_reading();
         drop(self.controller);
         self.run
+    }
+
+    /// Stops reading the terminal, which then takes only the output that
+    /// fits in it, as one whose window hangs does.
+    fn stop_reading(&mut self) {
+        if let Some((stop, reader)) = self.reader.take() {
+            drop(stop);
+            reader.join().unwrap();
+        }
+    }
+
+    /// Whether `ap` is blocked in a write to the terminal: its main thread,
+    /// which writes the run's output, sleeps in `write` to standard output.
+    /// Once nothing reads the terminal, it stays so, because only a read
+    /// wakes it.
+    fn write_blocked(&self) -> bool {
+        let call = fs::read_to_string(format!("/proc/{}/syscall", self.run.0.id())).unwrap();
+        call.starts_with(&format!("{} 0x1 ", libc::SYS_write))
+    }
+
+    /// Waits until `ap` is blocked in a write to the terminal, which nothing
+    /// reads, and calls `more` until then, to have more written.
+    #[track_caller]
+    fn wait_blocked(&self, more: impl Fn()) {
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        while !self.write_blocked() {
+            assert!(Instant::now() < deadline, "the terminal never filled up");
+            more();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Sends `ap` this signal while it is blocked in a write to the
+    /// terminal, and fails unless it ends by the signal, and puts the
+    /// terminal's modes back.
+    #[track_caller]
+    fn ends_blocked(mut self, sent: &str, number: c_int) {
+        assert!(self.raw() && self.write_blocked());
+        signal(sent, self.run.0.id());
+        let status = self.exit_status();
+        assert_eq!(status.signal(), Some(number), "{status:?}");
+        assert!(!self.raw());
     }
 
     /// Waits for `ap run` to exit, for as long as it may take to show
@@ -1061,8 +1104,8 @@ impl Interactive {
         }
     }
 
-    fn type_line(&mut self, line: &str) {
-        self.controller
+    fn type_line(&self, line: &str) {
+        (&self.controller)
             .write_all(format!("{line}\r").as_bytes())
             .unwrap();
     }
@@ -1207,6 +1250,51 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
     run.wait_for("echoed");
 }
 
+// spec(Run): **Signals.** `SIGTERM`, `SIGINT`, `SIGQUIT`, or `SIGHUP` ends an interactive `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw mode, even while the terminal takes no output, and the terminal's modes are put back.
+// spec(ap attach): If a signal ends `ap attach` and its terminal takes no output for a second, what the harness turned on there stays on.
+#[test]
+fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
+    let scratch = scratch("unread");
+    scratch.build("open", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["open"], screen);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+
+    // The harness repeats each line, and so writes more than a terminal
+    // holds, after it has turned bracketed paste on.
+    let long = "x".repeat(1000);
+    let mut attached = Interactive::attach(&scratch, &name, screen);
+    run.type_line("\x1b[?2004h");
+    attached.wait_for("typed \x1b[?2004h");
+    attached.stop_reading();
+    attached.wait_blocked(|| run.type_line(&long));
+    let mut left = attached.controller.try_clone().unwrap();
+    let signaled = Instant::now();
+    attached.ends_blocked("-TERM", libc::SIGTERM);
+    assert!(signaled.elapsed() >= Duration::from_secs(1));
+    // The other side has closed, so this ends with what the terminal held.
+    let mut held = Vec::new();
+    let _ = left.read_to_end(&mut held);
+    let held = String::from_utf8_lossy(&held);
+    assert!(held.contains("typed "), "{held:?}");
+    assert!(!held.contains("2004l"), "{held:?}");
+
+    for (sent, number) in [("-INT", libc::SIGINT), ("-QUIT", libc::SIGQUIT)] {
+        let mut exec = Interactive::spawn(&scratch, &["exec", &name, "yes"], screen, &[]);
+        exec.wait_for("y\r\ny\r\n");
+        exec.stop_reading();
+        exec.wait_blocked(|| ());
+        exec.ends_blocked(sent, number);
+    }
+
+    // None of them ended the run.
+    assert_eq!(only_run(&scratch), name);
+    run.stop_reading();
+    run.wait_blocked(|| run.type_line(&long));
+    run.ends_blocked("-HUP", libc::SIGHUP);
+}
+
 /// The name of the one active run, as `ap ps` lists it.
 fn only_run(scratch: &Scratch) -> String {
     let rows = scratch.ps();
@@ -1232,7 +1320,7 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     // Keys from either terminal reach the harness, and both show what it
     // draws.
     // The harness's terminal keeps `ap run`'s size.
-    let mut attached = Interactive::attach(&scratch, &name, size(30, 100));
+    let attached = Interactive::attach(&scratch, &name, size(30, 100));
     attached.type_line("size");
     run.wait_for("size 24x80");
     attached.wait_for("size 24x80");
@@ -3696,7 +3784,7 @@ fn threads(pid: u32) -> Vec<String> {
 fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
     let scratch = scratch("unread-keys");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
-    let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
+    let run = Interactive::start(&scratch, &["deaf"], size(30, 100));
     run.wait_for_report();
     // The harness reads nothing after `exit`, until it ends.
     run.type_line("exit");

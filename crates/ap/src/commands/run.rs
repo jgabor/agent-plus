@@ -1538,12 +1538,17 @@ fn foreground() -> bool {
 /// restore, and neither does one where a run that `ap stop` reached ends in
 /// the background: the modes there are your shell's, which keeps a stopped
 /// job's modes, and sets them again when it brings the job back.
+///
+/// It doesn't wait for the terminal to take the output before it, as
+/// `TCSADRAIN` would, because a signal ends `ap` even while another thread is
+/// blocked in a write there. That output shows the same, because the kernel
+/// applies the modes to it as it is written.
 fn restore(modes: &libc::termios) {
     if runs::stopping() && !foreground() {
         return;
     }
     // SAFETY: the struct is one that `tcgetattr` filled.
-    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, modes) };
+    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, modes) };
 }
 
 /// Passes what you type to the run, until your input ends. The run goes on,
@@ -1678,10 +1683,11 @@ fn is_leave(sequence: &[u8]) -> bool {
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
 /// this thread is the one that gets them. A signal that ends `ap run` runs
-/// `ending` and puts your terminal's modes back first, then ends it as it
-/// would have. Your terminal's new size goes to `resize`, if there is one,
-/// from a thread of its own, because sending it can wait behind your keys,
-/// and this thread must stay free to take the next signal.
+/// `ending`, which must return even while your terminal takes no output, and
+/// puts your terminal's modes back first, then ends it as it would have. Your
+/// terminal's new size goes to `resize`, if there is one, from a thread of
+/// its own, because sending it can wait behind your keys, and this thread
+/// must stay free to take the next signal.
 pub(super) fn take_signals(
     resize: Option<Box<dyn Fn(Size) -> io::Result<()> + Send>>,
     ending: impl Fn() + Send + 'static,

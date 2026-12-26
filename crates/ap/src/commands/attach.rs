@@ -14,8 +14,9 @@
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. However it ends, it
 //! turns off what the harness turned on in your terminal, and puts back how it
-//! draws, because the harness goes on and won't. For a headless run, and a
-//! session, `ap attach` reads none of your input.
+//! draws, because the harness goes on and won't. When a signal ends it, that
+//! is left out if your terminal takes no output for [`PUT_BACK_WAIT`]. For a
+//! headless run, and a session, `ap attach` reads none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
@@ -36,7 +37,9 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use ap::output;
 use ap::runs::{self, End, FromRun};
@@ -87,6 +90,10 @@ const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
 /// after what restores a cursor, which restores some of these too, and after
 /// [`KEYBOARD_OFF`], whose end an old terminal may read as underlining.
 const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q";
+
+/// How long a signal that ends `ap attach` waits for your terminal to take
+/// what puts it back, so that one that is only slow gets it too.
+const PUT_BACK_WAIT: Duration = Duration::from_secs(1);
 
 /// Your terminal, as an interactive run's harness has left it, or `None` once
 /// [`put_back`] has put it back, and nothing more is drawn. It follows the
@@ -188,7 +195,17 @@ fn attach(args: &Args) -> Result<u8, String> {
     };
     if signals {
         let drawn = drawn.clone();
-        take_signals(None, move || put_back(drawn.as_deref()));
+        take_signals(None, move || {
+            // Your terminal may take no output, and then neither the relay's
+            // write, which holds `drawn`, nor this one ends.
+            let drawn = drawn.clone();
+            let (written, wait) = mpsc::channel::<()>();
+            thread::spawn(move || {
+                put_back(drawn.as_deref());
+                drop(written);
+            });
+            let _ = wait.recv_timeout(PUT_BACK_WAIT);
+        });
     }
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));

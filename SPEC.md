@@ -580,6 +580,10 @@ directory) and writes an image into the local store.
 - **Suspended.** While job control suspends `ap run`, the whole run is
   paused: the harness and its VM, its shares, and its network. When
   `ap run` resumes, the run goes on from where it was.
+- **Signals.** `SIGTERM`, `SIGINT`, `SIGQUIT`, or `SIGHUP` ends an interactive
+  `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw
+  mode, even while the terminal takes no output, and the terminal's modes are
+  put back.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
 - **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
@@ -1180,6 +1184,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   scroll region, and the cursor's shape. This leaves its cursor in place,
   except that it can move to the last row if the harness turned on origin
   mode.
+- If a signal ends `ap attach` and its terminal takes no output for a second,
+  what the harness turned on there stays on.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever
   the size of yours.
 - Only `ap run`'s terminal asks you about a URL that the guest asks to

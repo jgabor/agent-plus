@@ -3,7 +3,7 @@ title: ENV
 description: Set an environment variable that the agent can read.
 weight: 17
 params:
-  spec: [text-values, variables, grants, run, env, secret, harnesses]
+  spec: [text-values, variables, grants, run, os, env, secret, harnesses]
 ---
 
 ```
@@ -52,8 +52,8 @@ These keys are errors:
 - a key that another `ENV` line sets
 - a key that a `SECRET` or a `SEAL` names
 - `HOME`, `USER`, or `LOGNAME`, which `ap` sets
-- in the [`desktop` tier](os.md), `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, or
-  `DISPLAY`, which `ap` sets there
+- in the [`desktop` tier](os.md), which is the default, `WAYLAND_DISPLAY`,
+  `XDG_RUNTIME_DIR`, or `DISPLAY`, which `ap` sets there
 - a key the adapter sets, such as `CLAUDE_CONFIG_DIR`, or the certificate
   variables that [`SECRET`](secret.md#hidden-secrets) lists
 - a name the harness reads to sign in, such as `ANTHROPIC_API_KEY` with

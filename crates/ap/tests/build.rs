@@ -3818,9 +3818,10 @@ fn only_the_desktop_tier_keeps_the_display_variables() {
     }
     assert!(scratch.agents().list().unwrap().agents.is_empty());
     // `ap` sets none of them in the other tiers.
-    let dir = scratch.project("minimal", "AGENT claude\nOS minimal\nENV DISPLAY :1\n");
-    let output = scratch.ap(&dir, &["build", "-t", "notes"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for os in ["minimal", "standard"] {
+        let dir = scratch.project(os, &format!("AGENT claude\nOS {os}\nENV DISPLAY :1\n"));
+        scratch.build(&dir, &[]);
+    }
 }
 
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.

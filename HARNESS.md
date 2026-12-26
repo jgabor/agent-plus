@@ -803,8 +803,14 @@ place while a merge reserves it, or lets go of the activity lock while a
 bench waits for it. Then it takes back what it let go: the place first, then
 the lock through the turnstile. While parts of the tests run and work waits,
 the run starts no more until they have ended, so it lets nothing go while one
-runs. The nightly job does the same between its checks. A proof under the
-slot keeps both, and so does a run whose parent passed its place down.
+runs. A proof under the slot keeps both, and so does a run whose parent passed
+its place down.
+
+The nightly job takes its place ahead of the queue, behind only a proof under
+the slot, and keeps it to the end, because its one limit covers the whole
+night. It leaves the last place to a merge that reserves it, as other runs do.
+Between its checks, it lets go of the activity lock while a bench waits for
+it.
 
 **A build outside `xtask`.** In a worker's worktree on Linux, Cargo refuses to
 compile, lint, or run what it built unless `cargo xtask` started it, and names
@@ -2540,6 +2546,11 @@ does the following on `main`:
    changelog. When the repository can't be reached, the log says so, and the
    check is skipped. One that answers without those releases or folders fails
    it.
+
+   These checks run in one [place](#check-tiers), which the job waits for once,
+   30 minutes at most. When it gets none by then, the gate fails without
+   running, the checks after it are skipped, and the log says that no place was
+   free. Nothing is bisected, because that says nothing about the commit.
 4. If the gate failed, file an issue, bisect from the newest commit with a
    passing `xtask/nightly` to this one, and open a revert PR for the first bad
    commit. The revert is an exact inverse, apart from keeping the reverted
@@ -2602,7 +2613,9 @@ does the following on `main`:
 The command has one limit for the whole run, and keeps the report's share of
 it. A step with a limit of its own stops at that limit, or at the time the run
 has left before the report's share, whichever comes first. It ends as it does at
-its own limit, and a step with no time left fails. The build of the warm
+its own limit, and a step with no time left fails. Fuzzing leaves mutation
+testing 15 minutes, or half of what is left when that is less, because a run
+that can't test the code without a mutant fails. The build of the warm
 sandbox has no limit of its own, so it stops at the report's share, and its
 sandbox lives for the whole run's limit. Each of its calls to `boat` has its
 own time limit, clamped to the time left, so a hung call ends the build and
@@ -2622,11 +2635,12 @@ reads the final nightly summary block as a deduplicated set (ignoring
 when `t2` failed only because the gate stopped before running it. When the
 command times out, exits with a status other than `0` or `1` (such as
 `exit 2` from a reporting error), or exits `1` with no failed step in the
-summary, the agent also files `The nightly job can't finish` alongside any
-remaining failed step. Before filing any issue, it checks for an open
-duplicate by paginating open issues and matching the exact title locally
-instead of using GitHub search. For a `harnesses` failure whose log names no
-repository file, `Touches` maps to the failing channel's script
+summary, or its log says that no place was free, the agent also files
+`The nightly job can't finish` alongside any remaining failed step. Before
+filing any issue, it checks for an open duplicate by paginating open issues
+and matching the exact title locally instead of using GitHub search. For a
+`harnesses` failure whose log names no repository file, `Touches` maps to the
+failing channel's script
 (`harness/journey/08-harnesses.sh` for Claude Code or Codex,
 `harness/journey/19-antigravity.sh` for Antigravity,
 `harness/journey/22-opencode.sh` for OpenCode), or all three when the failing
@@ -2742,6 +2756,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Mac check time | 04:00 local |
 | Mac check limit | 60 minutes |
 | Nightly limit | 110 minutes, the last 10 kept for the report |
+| Nightly job's wait for a place | 30 minutes |
 | Fuzzing and mutation limit | 1 hour each, or what the nightly limit leaves |
 | Memory for fuzzing, mutation, the gate's tests, and `cargo xtask run` | 8 GiB per job, and none on macOS |
 | Concurrency for T2 tests | One program at a time; threads capped by half the host or slice memory ceiling divided across test places (768 MiB per 512 MiB VM) |

@@ -74,13 +74,16 @@ edit those issues.
    failed`. Leave out `sandbox` too if the log has a line starting
    `nightly: filed action-needed #` or ending `already covers the failing
    sandbox`, because `cargo xtask nightly` already filed or found an
-   `action-needed` issue after two failing nights in a row.
+   `action-needed` issue after two failing nights in a row. Leave out `gate`
+   if the log has a line starting `nightly: no place was free`, because the
+   gate didn't run.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
    fails``. Also include `The nightly job can't finish` if the command was
    stopped at its timeout, exited with a status other than `0` or `1` (such
    as `exit 2` from a reporting or environment error), or exited `1` with no
-   failed step in the final summary. (A normal `exit 1` whose failed steps
+   failed step in the final summary, or if the log has a line starting
+   `nightly: no place was free`. (A normal `exit 1` whose failed steps
    were all covered in step 4 files nothing.)
 
 6. Before filing, list every open issue with pagination (never `--search`,

@@ -70,6 +70,15 @@ impl Deadline {
         }
     }
 
+    /// The deadline of a step that leaves the next one `share` seconds, or half
+    /// of the time left when that is less.
+    pub fn leaving(&self, share: u64) -> Deadline {
+        let left = self.end.saturating_duration_since(Instant::now());
+        Deadline {
+            end: self.end - Duration::from_secs(share).min(left / 2),
+        }
+    }
+
     /// `own`, or the whole seconds left, whichever is shorter. A step that
     /// starts with none left can't run.
     pub fn limit(&self, own: u64) -> Result<u64, Problem> {

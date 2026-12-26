@@ -356,7 +356,8 @@ impl Repo {
             .env_remove("XTASK_ACTIVITY_HELD")
             .env_remove("XTASK_FUZZ_SECONDS")
             .env_remove("XTASK_MUTATION_SECONDS")
-            .env_remove("XTASK_NIGHTLY_SECONDS");
+            .env_remove("XTASK_NIGHTLY_SECONDS")
+            .env_remove("XTASK_NIGHTLY_PLACE_SECONDS");
         command
     }
 
@@ -3573,7 +3574,8 @@ fn runtime(line: &str) -> u64 {
 
 /// The night keeps 600 seconds for the report, so a night of 800 leaves the
 /// steps at most 200 between them, however long the steps before took. That's
-/// shorter than the fuzzer's build gets on its own.
+/// shorter than the fuzzer's build gets on its own. Fuzzing leaves half of it
+/// to mutation testing, whose own share would be longer.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_step_gets_only_the_time_the_night_has_left() {
@@ -3603,9 +3605,9 @@ fn a_step_gets_only_the_time_the_night_has_left() {
     let build = runtime(line("-- cargo build --release"));
     let fuzz = runtime(line("/release/fuzz "));
     let mutation = runtime(line("-- cargo mutants "));
-    assert!(0 < build && build <= 200, "{calls}");
+    assert!(0 < build && build <= 100, "{calls}");
     assert!(0 < fuzz && fuzz <= build, "{calls}");
-    assert!(0 < mutation && mutation <= fuzz, "{calls}");
+    assert!(fuzz < mutation && mutation <= 200, "{calls}");
     // The fuzzer stops on its own before the shorter limit, as it does before
     // its own.
     let ran = fs::read_to_string(repo.root.join("target/fuzz-seconds")).unwrap();
@@ -3638,6 +3640,46 @@ fn a_step_with_no_time_left_fails_and_the_report_goes_out() {
     let calls = repo.read_bin("systemd-calls");
     assert!(!calls.contains("RuntimeMaxSec="), "{calls}");
     assert!(!repo.bin.join("mutants-calls").exists());
+}
+
+/// Other runs hold every place all night, as they can when no sandbox takes
+/// the workers' checks. The job stops waiting at its limit, runs no check that
+/// needs a place, and posts the report. The commit isn't to blame, so nothing
+/// bisects it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_night_that_gets_no_place_ends_with_a_report() {
+    let repo = with_fuzz("no-place", "fn main() {}\n");
+    repo.set_mutants("exit 0\n");
+    repo.touch(&["ap"]);
+    let places = ["place-0.lock", "place-1.lock"].map(|name| common::hold(&repo.root, name));
+    let mut night = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_NIGHTLY_PLACE_SECONDS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    common::wait_until("the job still waits for a place", || {
+        night.try_wait().unwrap().is_some()
+    });
+    drop(places);
+    let output = night.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("nightly: no place was free for 1 seconds\n"),
+        "{}",
+        stderr(&output)
+    );
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "gate"), "fail", "{comment}");
+    for name in ["t2", "journey", "fuzz", "mutation"] {
+        assert_eq!(check_state(&comment, name), "skip", "{comment}");
+    }
+    assert!(!repo.bin.join("mutants-calls").exists());
+    let calls = repo.read_bin("calls");
+    assert!(!calls.contains("`main` fails the gate"), "{calls}");
 }
 
 #[test]

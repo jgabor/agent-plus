@@ -3,6 +3,7 @@
 use crate::forge::{Forge, Gh};
 use crate::journey::Outcome;
 use crate::report::ISSUE_TITLE;
+use crate::score::Score;
 use crate::{
     Problem, Verdict, base, bench, bisect, fuzz, gate, journey, ledger, limit, lock, mutation,
     report, roadmap, sandbox, work, workspace,
@@ -31,6 +32,14 @@ pub const SECONDS: u64 = 6600;
 pub const SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_SECONDS";
 /// The report's share: building and posting it, the status, and the roadmap.
 const REPORT_SECONDS: u64 = 600;
+/// How long the job waits for a place, at most. The checks before fuzzing take
+/// about 30 minutes, so a night that waited this long still ends in its limit.
+const PLACE_SECONDS: u64 = 1800;
+const PLACE_SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_PLACE_SECONDS";
+/// What fuzzing leaves mutation testing, or half of the time left when that is
+/// less. Its first build and test run, without a mutant, take about 4 minutes,
+/// and it fails without them.
+const MUTATION_SECONDS: u64 = 900;
 /// Runs the README's `cargo install` command, and boots a guest with the `ap`
 /// that it installs.
 const CARGO_INSTALL_SCRIPT: &str = "harness/cargo-install.sh";
@@ -57,6 +66,18 @@ const CHANNELS: [(&str, &str); 4] = [
 ];
 /// The check of the MCP project's versions, which says nothing about a commit.
 const MCP: &str = "mcp";
+/// The checks that run in the job's place after the gate, in order.
+const AFTER_GATE: [&str; 9] = [
+    "t2",
+    "release",
+    "cargo-install",
+    "harnesses",
+    MCP,
+    "t3",
+    "journey",
+    "fuzz",
+    "mutation",
+];
 /// The MCP project's repository, as GitHub's API names it.
 const MCP_REPOSITORY: &str = "repos/modelcontextprotocol/modelcontextprotocol";
 /// Where the MCP project publishes each version, and the draft of the next.
@@ -105,58 +126,20 @@ pub fn run() -> Result<Verdict, Problem> {
     let building_vm = in_background(&root, &commit, move |root, commit| {
         sandbox::vm::build(root, commit, deadline)
     });
-    // Between its checks, the job lets waiting work go first, as each run of
-    // the tests does between packages. A check that a bench waits for too
-    // long, such as fuzzing, pauses for it.
-    let mut hold = lock::testing(&root)?;
-    let giving_way = hold.give_way()?;
-    let (gated, t2, score) = match gate::check(&root, &mut hold, None) {
-        // A gate that stopped before the tests ran no `t2` and earned no score.
-        Ok((failed, tested)) => (
-            state(Ok(gate::verdict(&failed))),
-            t2(&root, tested.as_ref().map(|_| &failed)),
-            tested.map(|tested| tested.score),
-        ),
-        Err(problem) => (state(Err(problem)), t2(&root, None), None),
-    };
-    checks.push(("gate", gated));
-    checks.push(("t2", t2));
-    hold.between()?;
-    checks.push(("release", release(&root)));
-    hold.between()?;
-    let installed = cargo_install(&root, &hold, deadline).transpose();
-    checks.push(("cargo-install", installed.map_or(SKIP, state)));
-    hold.between()?;
-    let (harnessed, channels) = channels(&root);
-    checks.push(("harnesses", harnessed));
-    checks.push((MCP, mcp(&root)));
-    // T3 has no tests yet. The journey's spend steps are its first checks.
-    checks.push(("t3", SKIP));
-    hold.between()?;
-    let walked = paid_keys().and_then(|keys| journey::outcomes(&root, &keys));
-    checks.push(("journey", state(journey_holds(&root, &walked))));
-    // Fuzzing and mutation testing use up the night, so a night that bisects a
-    // failing gate keeps what is left for that, and skips them.
-    let response = if gated == FAIL {
-        bisect::respond(&root, &commit, STATUS)
-    } else {
-        Ok(None)
-    };
-    let responded = match response {
-        Ok(Some(response)) => {
-            checks.extend([("fuzz", SKIP), ("mutation", SKIP)]);
-            drop((giving_way, hold));
-            response.run(&root, &commit, deadline)
-        }
-        other => {
-            hold.between()?;
-            let fuzzed = fuzz::run(&root, &hold, deadline).transpose();
-            checks.push(("fuzz", fuzzed.map_or(SKIP, state)));
-            hold.between()?;
-            let mutated = mutation::run(&root, &hold, deadline).transpose();
-            checks.push(("mutation", mutated.map_or(SKIP, state)));
-            drop((giving_way, hold));
-            other.map(|_| ())
+    let seconds = limit::seconds(PLACE_SECONDS_OVERRIDE, PLACE_SECONDS)?;
+    let ran = match lock::nightly(&root, seconds) {
+        Ok(hold) => in_place(&root, &commit, hold, deadline, &mut checks)?,
+        // Nothing here says anything about the commit, so nothing bisects it.
+        Err(problem) => {
+            checks.push(("gate", state(Err(problem))));
+            checks.extend(AFTER_GATE.map(|name| (name, SKIP)));
+            Ran {
+                gated: FAIL,
+                score: None,
+                channels: Vec::new(),
+                walked: None,
+                responded: Ok(()),
+            }
         }
     };
     let warmed = built(&building, "the warm sandbox's build", deadline);
@@ -168,7 +151,7 @@ pub fn run() -> Result<Verdict, Problem> {
     // Check before posting tonight's report whether last night's `sandbox`
     // check failed too, skipping the case where both `gate` and `sandbox`
     // failed only because the gate on main failed.
-    let two_sandbox_failures = if sandboxed == FAIL && !(gated == FAIL && sandbox_gate_failed) {
+    let two_sandbox_failures = if sandboxed == FAIL && !(ran.gated == FAIL && sandbox_gate_failed) {
         sandbox_failed_last_night(&root)
     } else {
         Ok(false)
@@ -176,16 +159,16 @@ pub fn run() -> Result<Verdict, Problem> {
 
     // A report that can't be built still leaves its result on the commit.
     let built = report::build(&root)
-        .map(|report| match &walked {
-            Ok(outcomes) => report.with_left_out(
+        .map(|report| match &ran.walked {
+            Some(outcomes) => report.with_left_out(
                 outcomes
                     .iter()
                     .filter(|o| o.spends && o.state == SKIP)
                     .count(),
             ),
-            Err(_) => report,
+            None => report,
         })
-        .map(|report| report.with_channels(channels));
+        .map(|report| report.with_channels(ran.channels));
     let mut failures = checks.iter().filter(|(_, state)| *state == FAIL);
     // No commit caused a new MCP version, so it leaves the commit's status
     // alone. A bisect starts from the newest commit whose status passed, and a
@@ -207,8 +190,8 @@ pub fn run() -> Result<Verdict, Problem> {
     };
     // The roadmap shows the journey and the checks this night ran. One that
     // couldn't run has already failed its check.
-    let written = match (&walked, &score) {
-        (Ok(outcomes), Some(score)) => roadmap::write(&root, outcomes, score),
+    let written = match (&ran.walked, &ran.score) {
+        (Some(outcomes), Some(score)) => roadmap::write(&root, outcomes, score),
         _ => Ok(()),
     };
     // Print every check's state before propagating reporting errors, so a
@@ -218,11 +201,90 @@ pub fn run() -> Result<Verdict, Problem> {
     }
     status_posted?;
     posted?;
-    responded?;
+    ran.responded?;
     acted?;
     written?;
     println!("nightly: {word}");
     Ok(verdict)
+}
+
+/// What the checks that ran in the job's place leave for the report.
+struct Ran {
+    gated: &'static str,
+    score: Option<Score>,
+    channels: Vec<String>,
+    walked: Option<Vec<Outcome>>,
+    responded: Result<(), Problem>,
+}
+
+/// Runs the checks from the gate to mutation testing in the place that `hold`
+/// has, and adds each one's state to `checks`. Between them, a waiting bench
+/// goes first, as it does between packages in each run of the tests. A check
+/// that a bench waits for too long, such as fuzzing, pauses for it.
+fn in_place(
+    root: &Path,
+    commit: &str,
+    mut hold: lock::Hold,
+    deadline: limit::Deadline,
+    checks: &mut Vec<(&'static str, &'static str)>,
+) -> Result<Ran, Problem> {
+    let giving_way = hold.give_way()?;
+    let (gated, t2, score) = match gate::check(root, &mut hold, None) {
+        // A gate that stopped before the tests ran no `t2` and earned no score.
+        Ok((failed, tested)) => (
+            state(Ok(gate::verdict(&failed))),
+            t2(root, tested.as_ref().map(|_| &failed)),
+            tested.map(|tested| tested.score),
+        ),
+        Err(problem) => (state(Err(problem)), t2(root, None), None),
+    };
+    checks.push(("gate", gated));
+    checks.push(("t2", t2));
+    hold.between()?;
+    checks.push(("release", release(root)));
+    hold.between()?;
+    let installed = cargo_install(root, &hold, deadline).transpose();
+    checks.push(("cargo-install", installed.map_or(SKIP, state)));
+    hold.between()?;
+    let (harnessed, channels) = channels(root);
+    checks.push(("harnesses", harnessed));
+    checks.push((MCP, mcp(root)));
+    // T3 has no tests yet. The journey's spend steps are its first checks.
+    checks.push(("t3", SKIP));
+    hold.between()?;
+    let walked = paid_keys().and_then(|keys| journey::outcomes(root, &keys));
+    checks.push(("journey", state(journey_holds(root, &walked))));
+    // Fuzzing and mutation testing use up the night, so a night that bisects a
+    // failing gate keeps what is left for that, and skips them.
+    let response = if gated == FAIL {
+        bisect::respond(root, commit, STATUS)
+    } else {
+        Ok(None)
+    };
+    let responded = match response {
+        Ok(Some(response)) => {
+            checks.extend([("fuzz", SKIP), ("mutation", SKIP)]);
+            drop((giving_way, hold));
+            response.run(root, commit, deadline)
+        }
+        other => {
+            hold.between()?;
+            let fuzzed = fuzz::run(root, &hold, deadline.leaving(MUTATION_SECONDS)).transpose();
+            checks.push(("fuzz", fuzzed.map_or(SKIP, state)));
+            hold.between()?;
+            let mutated = mutation::run(root, &hold, deadline).transpose();
+            checks.push(("mutation", mutated.map_or(SKIP, state)));
+            drop((giving_way, hold));
+            other.map(|_| ())
+        }
+    };
+    Ok(Ran {
+        gated,
+        score,
+        channels,
+        walked: walked.ok(),
+        responded,
+    })
 }
 
 /// What a build that [`in_background`] started sends once it ends.

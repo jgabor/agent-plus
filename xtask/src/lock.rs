@@ -35,6 +35,9 @@ const PLACES_OVERRIDE: &str = "XTASK_PLACES";
 /// Kept by the merge slot's holder while it waits for a place, which every
 /// other run lets it have first.
 const AHEAD: &str = "ahead.lock";
+/// Kept by the nightly job while it waits for a place, which the queue lets it
+/// have first.
+const NIGHTLY: &str = "nightly-place.lock";
 /// Kept shared by each merge from its wait for the merge slot to its end, and
 /// through its turn. Other runs leave the last place free while it is kept,
 /// so the proof under the slot has a place as soon as it asks.
@@ -62,6 +65,38 @@ const GIVE_WAY_OVERRIDE: &str = "XTASK_GIVE_WAY_SECONDS";
 /// no longer than this, and no command gives way to a bench that only asks,
 /// because this is less than `GIVE_WAY_SECONDS`.
 const ASK_SECONDS: u64 = 240;
+
+/// Whom a run waits for a place behind, and whether it gives one up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rank {
+    /// Behind everyone who came before it. It gives its place up to a merge.
+    Queued,
+    /// Ahead of the queue. The nightly job has one limit for the whole night,
+    /// so it can't wait behind the queue, and keeps the place it gets.
+    Nightly,
+    /// Ahead of all. The merge slot's holder keeps its place too.
+    Slot,
+}
+
+impl Rank {
+    /// What a run of this rank keeps while it waits for a place.
+    fn turn(self) -> &'static str {
+        match self {
+            Rank::Queued => "places.lock",
+            Rank::Nightly => NIGHTLY,
+            Rank::Slot => AHEAD,
+        }
+    }
+
+    /// The turns of the runs that get a place before one of this rank.
+    fn behind(self) -> &'static [&'static str] {
+        match self {
+            Rank::Queued => &[AHEAD, NIGHTLY],
+            Rank::Nightly => &[AHEAD],
+            Rank::Slot => &[],
+        }
+    }
+}
 
 /// What a take waits for, when it can't have its lock at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,8 +211,7 @@ pub struct Hold {
     reservation: Option<Reservation>,
     /// A slot.
     files: Vec<File>,
-    /// The merge slot's holder took the place, and never gives it up.
-    ahead: bool,
+    rank: Rank,
 }
 
 impl Hold {
@@ -193,7 +227,7 @@ impl Hold {
             turnstile: None,
             reservation: None,
             files: Vec::new(),
-            ahead: false,
+            rank: Rank::Queued,
         }
     }
 
@@ -234,7 +268,8 @@ impl Hold {
     /// go first. When the merge slot's holder waits for a place, it gets this
     /// one, and while a merge reserves the last place, a run that holds it
     /// lets it go. When a bench waits for the activity lock, it gets that.
-    /// Then this takes back what it let go, in the usual order. Only a place
+    /// Then this takes back what it let go, in the usual order. The nightly
+    /// job keeps its place, and lets only the activity lock go. Only a place
     /// of this process's own lets anything go, so the merge slot's holder,
     /// and a run whose parent passed its place down, go on. While `give_way`
     /// pauses for a bench, this waits for the pause to end.
@@ -315,7 +350,7 @@ impl Hold {
     /// `asked`, and records the take.
     fn take_own(&mut self, who: Who, asked: u64) -> Result<(), Problem> {
         let count = places()?;
-        let (place, at) = take_place(&self.directory, count, self.ahead)?;
+        let (place, at) = take_place(&self.directory, count, self.rank)?;
         self.taken = Some(Recorded::take(&self.directory, who, Some(at), asked));
         (self.place, self.last) = (Held::Own(place), count > 1 && at == count - 1);
         Ok(())
@@ -331,10 +366,12 @@ impl Hold {
     /// holder or for a merge that reserves it, or the activity lock, for a
     /// bench.
     fn waiting(&self) -> Result<Option<Wait>, Problem> {
-        if self.ahead || !matches!(self.place, Held::Own(_)) {
+        if self.rank == Rank::Slot || !matches!(self.place, Held::Own(_)) {
             return Ok(None);
         }
-        if kept(&self.directory, AHEAD)? || self.last && reserved(&self.directory)? {
+        if self.rank == Rank::Queued
+            && (kept(&self.directory, AHEAD)? || self.last && reserved(&self.directory)?)
+        {
             return Ok(Some(Wait::Place));
         }
         if self.activity.any() && bench_waits(&self.directory)? {
@@ -445,6 +482,18 @@ pub fn testing(root: &Path) -> Result<Hold, Problem> {
     place(root, None)?.share()
 }
 
+/// `testing` for the nightly job, which waits ahead of the queue, for `seconds`
+/// at most. A wait that this leaves behind lets go at once of what it gets.
+pub fn nightly(root: &Path, seconds: u64) -> Result<Hold, Problem> {
+    let (taken, hold) = channel();
+    let root = root.to_path_buf();
+    thread::spawn(move || {
+        let _ = taken.send(place_of(&root, Rank::Nightly).and_then(Hold::share));
+    });
+    hold.recv_timeout(Duration::from_secs(seconds))
+        .unwrap_or_else(|_| Err(Problem(format!("no place was free for {seconds} seconds"))))
+}
+
 /// One of the places, which a caller then shares with `Hold::share`. A merge
 /// waits for its place apart from the rest, so that the wait doesn't count
 /// against its timeout. The holder of the merge slot, which it passes as
@@ -458,9 +507,13 @@ pub fn testing(root: &Path) -> Result<Hold, Problem> {
 /// that inherits its parent's place inherits the directory too, and the
 /// record has only the parent's take.
 pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
+    place_of(root, slot.map_or(Rank::Queued, |_| Rank::Slot))
+}
+
+fn place_of(root: &Path, rank: Rank) -> Result<Hold, Problem> {
     let directory = directory(root)?;
     let mut hold = Hold::new(&directory);
-    hold.ahead = slot.is_some();
+    hold.rank = rank;
     if inherited(PLACE_INHERITED, &directory) {
         hold.place = Held::Inherited;
         return Ok(hold);
@@ -1068,17 +1121,19 @@ impl Drop for Unlocking {
     }
 }
 
-/// Waiters queue for a place one at a time, behind the merge slot's holder,
-/// which waits apart from the queue and keeps this file while it does.
-/// `flock` wakes waiters in no set order, so another waiter that gets a place
-/// while the holder waits gives it up, and waits until the holder has one.
+/// Waiters queue for a place one at a time, behind the merge slot's holder and
+/// then the nightly job. Each of those waits apart from the queue, and keeps a
+/// file of its own while it does. `flock` wakes waiters in no set order, so a
+/// waiter that gets a place while one it is `behind` waits gives it up, and
+/// waits until that one has a place.
 /// While a merge reserves the last place, a waiter takes only the others, and
 /// gives the last up if a merge reserved it as the waiter took it. The holder
 /// tries the last first. Says which place it took, from 0.
-fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, usize), Problem> {
+fn take_place(directory: &Path, count: usize, rank: Rank) -> Result<(File, usize), Problem> {
     let couldnt = |e: std::io::Error| Problem(format!("couldn't take a place: {e}"));
     let mut waiting = None;
-    let turn = Unlocking(open(directory, if ahead { AHEAD } else { "places.lock" })?);
+    let ahead = rank == Rank::Slot;
+    let turn = Unlocking(open(directory, rank.turn())?);
     take(&turn.0, false, Wait::Place, &mut waiting).map_err(couldnt)?;
     let last = |at: usize| count > 1 && at == count - 1;
     loop {
@@ -1093,13 +1148,19 @@ fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, usiz
         if ahead {
             return Ok((place, at));
         }
-        let behind = kept(directory, AHEAD)?;
-        if !behind && (!last(at) || !reserved(directory)?) {
+        let mut behind = None;
+        for turn in rank.behind() {
+            if kept(directory, turn)? {
+                behind = Some(turn);
+                break;
+            }
+        }
+        if behind.is_none() && (!last(at) || !reserved(directory)?) {
             return Ok((place, at));
         }
         drop(Unlocking(place));
-        if behind {
-            let behind = Unlocking(open(directory, AHEAD)?);
+        if let Some(turn) = behind {
+            let behind = Unlocking(open(directory, turn)?);
             take(&behind.0, true, Wait::Place, &mut waiting).map_err(couldnt)?;
         }
     }
@@ -1662,9 +1723,9 @@ fn summary(takes: &[Taken], now: u64, hours: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bench, Held, Hold, QUEUE, Ticket, Unlocking, Waiter, Who, bench_waits, free, merge_slot,
-        merge_turn, now, open, places, reserved, take_exclusive, take_place, take_shared, ticket,
-        waiters,
+        Bench, Held, Hold, QUEUE, Rank, Ticket, Unlocking, Waiter, Who, bench_waits, free,
+        merge_slot, merge_turn, now, open, places, reserved, take_exclusive, take_place,
+        take_shared, ticket, waiters,
     };
     use crate::json::{self, Json};
     use std::fs::{self, TryLockError};
@@ -1950,9 +2011,9 @@ mod tests {
     #[test]
     fn a_run_in_the_queue_lets_the_merge_slots_holder_have_the_next_place() {
         let path = directory("ahead");
-        let held = take_place(&path, 1, false).map_err(|e| e.0).unwrap();
+        let held = take_place(&path, 1, Rank::Queued).map_err(|e| e.0).unwrap();
         let p = path.clone();
-        let queued = holder(move || take_place(&p, 1, false).map_err(|e| e.0).unwrap());
+        let queued = holder(move || take_place(&p, 1, Rank::Queued).map_err(|e| e.0).unwrap());
         wait_for(&path, "places.lock");
         let ahead = open(&path, "ahead.lock").map_err(|e| e.0).unwrap();
         ahead.lock().unwrap();
@@ -1964,6 +2025,63 @@ mod tests {
 
         drop((ahead, next));
         queued.recv().unwrap().send(()).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// The nightly job waits for the one place while a run waits for it in
+    /// the queue. The place frees, and the job has it first, whichever of the
+    /// two the kernel wakes. The test keeps the job's turn, so that the run
+    /// gets the place before the job asks, and gives it up.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_run_in_the_queue_lets_the_nightly_job_have_the_next_place() {
+        let path = directory("nightly-ahead");
+        let held = take_place(&path, 1, Rank::Queued).map_err(|e| e.0).unwrap();
+        let p = path.clone();
+        let queued = holder(move || take_place(&p, 1, Rank::Queued).map_err(|e| e.0).unwrap());
+        wait_for(&path, "places.lock");
+        let turn = open(&path, "nightly-place.lock").map_err(|e| e.0).unwrap();
+        turn.lock().unwrap();
+
+        drop(held);
+        wait_for_a_sharer(&path, "nightly-place.lock");
+        let next = take_when_free(&path, "place-0.lock");
+        assert!(queued.try_recv().is_err(), "both have the one place");
+        drop(turn);
+        queued.recv_timeout(WAIT).unwrap_err();
+
+        drop(next);
+        queued.recv().unwrap().send(()).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// The merge slot's holder goes before the nightly job, and a merge's
+    /// reservation keeps the last place from it. Once it has a place, it keeps
+    /// that through its checks, even the last. It still lets a bench go.
+    #[test]
+    fn the_nightly_job_keeps_its_place_and_lets_a_bench_go() {
+        let path = directory("nightly-keeps");
+        let lock = |name: &str| {
+            let file = open(&path, name).map_err(|e| e.0).unwrap();
+            file.lock().unwrap();
+            file
+        };
+        let reservation = lock("reserved.lock");
+        let (place, at) = take_place(&path, 2, Rank::Nightly)
+            .map_err(|e| e.0)
+            .unwrap();
+        assert_eq!(at, 0, "the job took the place that a merge reserves");
+        let mut job = Hold::new(&path);
+        job.rank = Rank::Nightly;
+        job.place = Held::Own(place);
+        job.last = true;
+        job.activity = Held::Own(take_shared(&path).map_err(|e| e.0).unwrap());
+        let ahead = lock("ahead.lock");
+        let waits = || job.waits().map_err(|e| e.0).unwrap();
+        assert!(!waits(), "the job gives its place to a merge");
+        let turnstile = lock("turnstile.lock");
+        assert!(waits(), "the job keeps the activity lock from a bench");
+        drop((turnstile, ahead, reservation, job));
         fs::remove_dir_all(&path).unwrap();
     }
 
@@ -1994,9 +2112,9 @@ mod tests {
         drop(slot);
         assert!(reserved(), "a merge keeps its turn");
 
-        let (proof, at) = take_place(&path, 2, true).map_err(|e| e.0).unwrap();
+        let (proof, at) = take_place(&path, 2, Rank::Slot).map_err(|e| e.0).unwrap();
         assert_eq!(at, 1, "the proof took another place");
-        let (place, at) = take_place(&path, 2, false).map_err(|e| e.0).unwrap();
+        let (place, at) = take_place(&path, 2, Rank::Queued).map_err(|e| e.0).unwrap();
         assert_eq!(at, 0, "a run took the last place");
         let mut run = Hold::new(&path);
         run.place = Held::Own(place);
@@ -2050,7 +2168,7 @@ mod tests {
             .map_err(|e| e.0)
             .unwrap();
         let mut proof = Hold::new(&path);
-        proof.ahead = true;
+        proof.rank = Rank::Slot;
         proof
             .take_own(Who::default(), now())
             .map_err(|e| e.0)

@@ -1486,7 +1486,8 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 [PERSIST](#persist) specifies `ap reset <agent>`, and [Grants](#grants)
 specifies `ap reset <digest>`.
 
-- On success, `ap reset <agent>` prints nothing and exits 0.
+- On success, `ap reset <agent>` exits 0 and prints nothing, except on
+  standard error when it waits (see [SHARE](#share)).
 - While a run of the agent is active, it refuses, even with `--force`. It
   names each active run on standard error and exits 1.
 - Without `--force`, while the agent has pending changes, it lists the runs

@@ -88,6 +88,10 @@ const MAX_OBJECT: usize = 512 << 20;
 /// python/cpython took 437 GiB, with 980,800 objects.
 const MAX_READ: u64 = 1 << 40;
 
+/// The most bytes of a `git`'s messages that [`run`] keeps, which are its
+/// last. `git` passes on any text that the remote sends for you to read.
+const MAX_SAID: usize = 64 << 10;
+
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
 const LEAST_OBJECT: u64 = 28 + 1 + 8;
@@ -2156,6 +2160,91 @@ mod tests {
             .unwrap();
         assert!(status.success());
         dir
+    }
+
+    /// What [`run`] makes of a `git` that runs the shell script `script`.
+    fn run_fake(script: &str) -> io::Result<()> {
+        let mut fake = Command::new("sh");
+        fake.args(["-c", script]).stdin(Stdio::null());
+        run(fake, "ls-remote").map(drop)
+    }
+
+    /// What [`run`] says of a `git ls-remote` that prints more than it reads.
+    const PRINTED_TOO_MUCH: &str =
+        "git ls-remote printed more than 16 MiB, the most that `ap` reads";
+
+    /// A `git` that prints 768 MiB, of messages or of refs, runs while `ap`
+    /// has 512 MiB of address space.
+    // spec(Sources): `ap` keeps only the last 64 KiB of the messages that `git` writes, which can hold text that the source sends, and an error shows no more of them than that.
+    // spec(Sources): When `git` lists more than 16 MiB of refs for a source, the build fails with an error that says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_git_prints_can_t_use_up_the_memory() {
+        const INSIDE: &str = "AP_SOURCE_LIMITED";
+        if std::env::var_os(INSIDE).is_none() {
+            let output = Command::new("sh")
+                .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("source::tests::what_git_prints_can_t_use_up_the_memory")
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            let said = [output.stdout, output.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(output.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
+        let much = "yes 'remote: noise' | head -c 805306368";
+        run_fake(&format!("{much} >&2")).unwrap();
+        let failed = run_fake(&format!("{much} >&2; echo 'fatal: the end' >&2; exit 128"));
+        let message = failed.unwrap_err().to_string();
+        assert!(
+            message.ends_with("fatal: the end"),
+            "{} bytes",
+            message.len()
+        );
+        let message = run_fake(much).unwrap_err().to_string();
+        assert_eq!(message, PRINTED_TOO_MUCH);
+    }
+
+    // spec(Sources): When `git` lists more than 16 MiB of refs for a source, the build fails with an error that says so.
+    #[test]
+    fn git_may_print_16_mib_and_no_more() {
+        run_fake("head -c 16777216 /dev/zero").unwrap();
+        let message = run_fake("head -c 16777217 /dev/zero").unwrap_err();
+        assert_eq!(message.to_string(), PRINTED_TOO_MUCH);
+    }
+
+    /// After 100 KB from the remote, `ap` still shows what `git` said last,
+    /// and still tells a remote that asked for credentials, or redirected,
+    /// from one that only says so itself, on a line that starts before what
+    /// `ap` keeps.
+    // spec(Sources): `ap` keeps only the last 64 KiB of the messages that `git` writes, which can hold text that the source sends, and an error shows no more of them than that.
+    #[test]
+    fn what_git_says_after_a_long_message_still_counts() {
+        const ASKS: &str = "could not read Username: terminal prompts disabled";
+        const REDIRECTS: &str = "The requested URL returned error: 302";
+        let lines = "yes 'remote: noise' | head -c 100000; echo";
+        let line = "printf 'remote: '; head -c 100000 /dev/zero | tr '\\0' x";
+        for (long, last, asks, redirects) in [
+            (lines, ASKS, true, false),
+            (lines, REDIRECTS, false, true),
+            (line, ASKS, false, false),
+            (line, REDIRECTS, false, false),
+        ] {
+            let error = run_fake(&format!("{{ {long}; echo '{last}'; }} >&2; exit 128"));
+            let error = error.unwrap_err();
+            let message = error.to_string();
+            assert!(message.ends_with(last), "{message}");
+            assert_eq!(needs_credentials(&error), asks, "{message}");
+            let because = message.contains("failed, because the source redirected: ");
+            assert_eq!(because, redirects, "{message}");
+            // `printable` escapes each newline. The last one goes.
+            let shown = message.split_once(": ").unwrap().1.replace("\\u{a}", "\n");
+            assert_eq!(shown.len(), MAX_SAID - 1, "{message}");
+        }
     }
 
     fn blob_of(data: Vec<u8>) -> Object {

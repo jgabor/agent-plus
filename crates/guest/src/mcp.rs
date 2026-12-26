@@ -1904,7 +1904,7 @@ mod tests {
         }
     }
 
-    // spec(Agents calling agents): It speaks the versions of MCP that [ap mcp](#ap-mcp) does, advertises the same capabilities, and picks a version for each request as `ap mcp` does, unless the request's `MCP-Protocol-Version` header names `2026-07-28`.
+    // spec(Agents calling agents): It speaks the three versions of MCP that [ap mcp](#ap-mcp) does, advertises the same capabilities, and picks a version for each request as `ap mcp` does, unless the request's `MCP-Protocol-Version` header names `2026-07-28`.
     // spec(Agents calling agents): Such a request is served or refused as that version says, whatever its `_meta` names.
     // spec(Agents calling agents): A request whose header names a version that the server doesn't speak is refused with HTTP status 400.
     #[test]

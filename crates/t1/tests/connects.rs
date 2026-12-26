@@ -495,7 +495,7 @@ fn send(host: &str, port: u16, parts: &[&[u8]]) -> String {
 const AGREES: &[u8] = b"GET / HTTP/1.1\r\nHost: host.ap.internal\r\n\r\n";
 const DISAGREES: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
 
-// spec(NETWORK): **Name checks.** When a connection's name decides it, by a host or URL rule or as a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
 // spec(NETWORK): When the guest sends nothing first, as in protocols where the server speaks first, the proxy connects after a quarter of a second, and checks the guest's first bytes when they come.
 #[test]
 fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() {

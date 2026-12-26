@@ -4,10 +4,11 @@
 //! in UTF-8, with 7-bit and 8-bit introducers, and with control characters
 //! allowed inside a sequence. It removes clipboard access (OSC 52 and 5522,
 //! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t
-//! and CSI 21 t), and DECRQSS, whose replies can echo what the guest sent. It
-//! also removes every DCS whose final byte is `@`, which kitty reads as its
-//! own commands, such as remote control, and the Linux console's palette
-//! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
+//! and CSI 21 t), DECRQSS, and kitty's color control (OSC 21), whose replies
+//! can echo what the guest sent. It also removes every DCS whose final byte is
+//! `@`, which kitty reads as its own commands, such as remote control, and the
+//! Linux console's palette sequences (`ESC ] P` and `ESC ] R`), which could
+//! hide a question of `ap`'s.
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
 //! `ESC % G`, because some of them select another coding system, and every OSC
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
@@ -295,7 +296,7 @@ impl Filter {
             }
             return;
         }
-        if is_clipboard(&self.held) {
+        if is_removed(&self.held) {
             self.remove_from(byte, out);
         } else if matches!(code(&self.held), 50 | 701) {
             self.state = State::Query;
@@ -455,10 +456,10 @@ const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 
 /// Real codes have no leading zeros. Terminals disagree on how to read them,
 /// some taking a fixed number of digits, so any such code is removed.
-fn is_clipboard(held: &[u8]) -> bool {
+fn is_removed(held: &[u8]) -> bool {
     let mut digits = held.iter().filter(|byte| byte.is_ascii_digit());
     let padded = digits.next() == Some(&b'0') && digits.next().is_some();
-    padded || matches!(code(held), 52 | 5522)
+    padded || matches!(code(held), 21 | 52 | 5522)
 }
 
 /// Whether `byte` goes on with the code. st reads the code with `atoi`, which
@@ -480,7 +481,7 @@ fn is_interrupted(held: &[u8]) -> bool {
 }
 
 /// The code as a terminal's 32-bit integer holds it, which wraps when the
-/// digits are too many, and so can be a clipboard code after all.
+/// digits are too many, and so can be a removed code after all.
 fn code(held: &[u8]) -> u32 {
     let digits = held.iter().filter(|byte| byte.is_ascii_digit());
     let code = digits.fold(0u32, |code, digit| {

@@ -646,7 +646,7 @@ fn a_font_that_could_hide_a_question_is_removed() {
     assert_passes(b"\x1b]501;cursor\x07");
 }
 
-// spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, and a newline in that text can run a command in your shell.
+// spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, such as a command for your shell.
 #[test]
 fn kittys_color_control_is_removed() {
     for body in [

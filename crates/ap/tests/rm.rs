@@ -253,7 +253,8 @@ fn rm_removes_persisted_state_in_a_directory_you_can_t_write_to() {
     assert!(!store.join("state/one").exists());
 }
 
-// spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log, and a later `ap rm <agent>` removes it.
+// spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log.
+// spec(ap rm): Once that run has ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 #[test]
 fn rm_keeps_the_persisted_state_while_a_run_of_the_agent_is_active() {
     let scratch = Scratch::new("active-state");
@@ -297,6 +298,8 @@ fn rm_keeps_the_approval_of_the_agentfile() {
     );
 }
 
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn rm_of_an_unknown_agent_fails_and_names_it() {
     let scratch = Scratch::new("unknown");
@@ -318,6 +321,7 @@ fn rm_of_an_unknown_agent_fails_and_names_it() {
 
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 // spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
+// spec(ap rm): Once that run has ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 #[test]
 fn rm_deletes_the_logs_of_finished_runs_and_keeps_an_active_run_s() {
     let scratch = Scratch::new("logs");

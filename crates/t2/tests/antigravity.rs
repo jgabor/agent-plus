@@ -616,7 +616,7 @@ fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
     wired(scratch.ap_command(&["acp", name]), upstream)
 }
 
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 #[test]

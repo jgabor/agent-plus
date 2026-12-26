@@ -248,6 +248,8 @@ fn inspect_shows_the_approval_of_the_agentfile_the_build_read() {
     );
 }
 
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn inspect_an_unknown_agent_exits_1_and_names_it() {
     let scratch = Scratch::new("unknown");
@@ -582,7 +584,7 @@ fn inspect_network_without_a_port_meets_the_rules_for_every_port() {
     );
 }
 
-// spec(ap inspect): For a URL on a host with URL rules, it treats the path as the proxy does, so a path the proxy denies for its form is denied here too.
+// spec(ap inspect): It decides from the agent's approved rules and its harness's hosts, as a run with no `--network` flag does.
 #[test]
 fn inspect_network_treats_a_url_path_as_the_proxy_does() {
     let scratch = Scratch::new("network-paths");
@@ -641,7 +643,7 @@ fn inspect_network_treats_a_url_path_as_the_proxy_does() {
     );
 }
 
-// spec(ap inspect): For an address, it gives what the IP rules and your host's loopback say.
+// spec(ap inspect): It decides from the agent's approved rules and its harness's hosts, as a run with no `--network` flag does.
 #[test]
 fn inspect_network_decides_an_address_by_the_ip_rules_and_loopback() {
     let scratch = Scratch::new("network-addresses");
@@ -739,7 +741,9 @@ fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     }
 }
 
-// spec(ap inspect): If the agent doesn't exist, or has no approved grants, it says so on standard error and exits with status 125.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(ap inspect): If the agent has no approved grants, it says so on standard error and exits with status 125.
 #[test]
 fn inspect_network_exits_125_when_it_can_t_answer() {
     let scratch = Scratch::new("network-unknown");

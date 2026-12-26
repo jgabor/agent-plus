@@ -344,7 +344,7 @@ fn a_session_of_claude_code_before_its_thinking_display_asks_for_none() {
     }
 }
 
-// spec(ap acp): The adapter turns on no harness's plan tool.
+// spec(ap acp across harnesses): The adapter turns on no harness's plan tool.
 #[test]
 fn neither_harness_gets_its_plan_tool() {
     // Claude Code turns `TodoWrite` and its task tools on for every model

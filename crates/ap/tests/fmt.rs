@@ -61,7 +61,7 @@ fn fmt_rewrites_the_agentfile_in_dir() {
     assert_eq!(names(&dir), ["Agentfile"]);
 }
 
-// spec(ap fmt): `dir` defaults to the current directory.
+// spec(Commands): Where a command takes `[dir]`, it defaults to the current directory.
 #[test]
 fn fmt_defaults_to_the_current_directory() {
     let dir = scratch("current");

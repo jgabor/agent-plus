@@ -80,6 +80,7 @@ fn init_creates_a_missing_dir() {
     scratch.init(&["a/b"], &dir);
 }
 
+// spec(Commands): Where a command takes `[dir]`, it defaults to the current directory.
 #[test]
 fn init_defaults_to_the_current_directory() {
     let scratch = Scratch::new("current");

@@ -82,24 +82,10 @@ impl Layers {
     /// returned value drops. A caller that would download the layer holds it
     /// from looking for the layer until it has put it, so that callers that
     /// miss the layer at once download it once between them.
-    pub fn lock(&self, digest: &str) -> io::Result<LayerLock> {
+    pub fn lock(&self, digest: &str) -> io::Result<FileLock> {
         check_digest(digest)?;
         create_private_dir(&self.dir)?;
-        let path = self.dir.join(format!(".{digest}.lock"));
-        loop {
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(&path)?;
-            file.lock()?;
-            // A holder removes the file before it lets go, so a lock on a
-            // file that has lost its name keeps no one out.
-            if names(&path, &file)? {
-                return Ok(LayerLock { path, _file: file });
-            }
-        }
+        FileLock::take(self.dir.join(format!(".{digest}.lock")), File::lock)
     }
 
     /// Takes a build's hold on the store's layers, which lasts until the
@@ -365,14 +351,50 @@ fn check_digest(digest: &str) -> io::Result<()> {
     }
 }
 
-/// The lock on one layer, which [`Layers::lock`] takes. Dropping it removes
-/// its file, so the store keeps no lock files.
-pub struct LayerLock {
+/// The exclusive lock on a file made for it, such as the one on a layer that
+/// [`Layers::lock`] takes. Dropping it removes the file, so the store keeps
+/// no lock files.
+pub struct FileLock {
     path: PathBuf,
     _file: File,
 }
 
-impl Drop for LayerLock {
+impl FileLock {
+    /// Takes the lock on the file at `path` with `lock`, which locks it
+    /// exclusively.
+    pub(crate) fn take(
+        path: PathBuf,
+        lock: impl Fn(&File) -> io::Result<()>,
+    ) -> io::Result<FileLock> {
+        let _file = lock_named(&path, lock)?;
+        Ok(FileLock { path, _file })
+    }
+}
+
+/// Opens the file at `path`, made if it is missing, and locks it with `lock`.
+pub(crate) fn lock_named(path: &Path, lock: impl Fn(&File) -> io::Result<()>) -> io::Result<File> {
+    loop {
+        let file = open_lock(path)?;
+        lock(&file)?;
+        // Dropping a `FileLock` removes the file before it lets go, so a lock
+        // on a file that has lost its name keeps no one out.
+        if names(path, &file)? {
+            return Ok(file);
+        }
+    }
+}
+
+/// Opens the file at `path` to lock it, made if it is missing.
+pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+impl Drop for FileLock {
     fn drop(&mut self) {
         // While the lock is still held. The file closes after this, which
         // lets go.

@@ -489,7 +489,7 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
                 "ap: can't leave the sign-in out of the agent's home: {error}"
             ));
         }
-        // The run held the store's layers as it started, so it frees now
+        // The run read its home's old layers as it started, so it frees now
         // what its home stopped needing then.
         if let Err(error) = ::store::Agents::new(&root).free_left(&name) {
             output::eprintln(format_args!(
@@ -2876,8 +2876,8 @@ fn start_image(
         .collect();
     // Held from before the run makes and opens the agent's persisted state
     // until its record is locked and its run process has opened the layers,
-    // so `ap rm` and rebuilds wait, and never remove the state it serves,
-    // find the run finished, or free a layer it is about to read.
+    // so `ap rm` and rebuilds of the agent wait, and never remove the state
+    // it serves, find the run finished, or free a layer it is about to read.
     let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
     let held_layers = ::store::Agents::new(root)
         .hold_layers(name, &digests)

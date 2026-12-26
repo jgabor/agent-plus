@@ -42,8 +42,10 @@
 //!
 //! `ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace`
 //! hold an exclusive lock on `pending` itself while they change what it
-//! holds, which [`Runs::hold_pending`] takes. Whoever also takes the lock on
-//! the store's agents takes this one first, so neither waits for the other.
+//! holds, which [`Runs::hold_pending`] takes. Whoever also takes an agent's
+//! lock, or the one on the store's agents, takes this one first, so neither
+//! waits for the other. It lets go of this one while it waits for an agent's,
+//! which a run holds while it starts, so that no other agent waits too.
 //! Two runs can change the same file of yours, so one command waits for the
 //! other whatever runs they name.
 

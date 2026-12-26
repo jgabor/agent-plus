@@ -489,10 +489,9 @@ fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     let scratch = Scratch::new("removed-while-starting");
     let dir = scratch.project("notes", SIMPLE, "notes");
     scratch.build(&dir, SIMPLE_GRANTS);
-    // The test stands in for an `ap rm` that holds the lock on the store's
-    // agents, which writers take.
-    let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
-    lock.lock().unwrap();
+    // The test stands in for an `ap rm` that holds the agent's lock, which
+    // writers take.
+    let lock = Agents::new(scratch.store()).lock("notes").unwrap();
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
         run.exited() || waits_for_a_lock(run.id(), None)
@@ -520,15 +519,13 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
     scratch.build(&dir, SIMPLE_GRANTS);
     // An earlier run's sessions.
     ap::store::sessions(&scratch.store(), "notes", "claude", None).unwrap();
-    // The test stands in for an `ap rm` that holds the lock on the store's
-    // agents, and for a rebuild after it that records the same layers, so
-    // the agent stays.
-    let agents = scratch.store().join("agents/.lock");
-    let lock = File::open(&agents).unwrap();
-    lock.lock().unwrap();
+    // The test stands in for an `ap rm` that holds the agent's lock, and for
+    // a rebuild after it that records the same layers, so the agent stays.
+    let lock = Agents::new(scratch.store()).lock("notes").unwrap();
+    let locked = scratch.store().join("agents/.notes.lock");
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
+        run.exited() || waits_for_a_lock(run.id(), Some(&locked))
     });
     // No run of the agent is active yet, so `ap rm` removes its state.
     assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());
@@ -725,10 +722,10 @@ fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
     // Held as an `ap apply` of the run holds it.
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
     let pending_lock = scratch.store().join("pending");
-    // Held as a run that is starting holds it.
+    // Held as an `ap build` of any agent holds it.
     let agents = scratch.store().join("agents/.lock");
-    let starting = File::open(&agents).unwrap();
-    starting.lock_shared().unwrap();
+    let writing = File::open(&agents).unwrap();
+    writing.lock().unwrap();
     let mut rm = scratch.spawn(&["rm", "--force", "notes"]);
     wait_until("ap rm", || {
         rm.exited() || waits_for_a_lock(rm.id(), Some(&pending_lock))
@@ -747,7 +744,7 @@ fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
         Err(TryLockError::WouldBlock)
     ));
     assert!(runs.has_pending(&run).unwrap());
-    drop(starting);
+    drop(writing);
 
     let rm = rm.output();
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));

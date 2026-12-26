@@ -8,8 +8,8 @@
 //! that name runs again, which then removes them even though the agent is
 //! gone.
 //!
-//! It holds the lock on the store's agents until it has removed the runs. A
-//! run that starts meanwhile either finds its agent gone, and fails before
+//! It holds the agent's lock until it has removed the runs. A run of the
+//! agent that starts meanwhile either finds its agent gone, and fails before
 //! its VM starts, or holds the lock first. Then `ap rm` waits until the run
 //! is active and has opened its layers.
 //!
@@ -22,8 +22,9 @@
 //!
 //! With or without `--force`, it waits for any `ap apply` or `ap discard`,
 //! because an `ap apply` still uses its run's pending directory once every
-//! change in it has landed. It waits before it takes the lock on the agents,
-//! so it has removed nothing while it waits, and no run waits to start.
+//! change in it has landed. It holds nothing while it waits for one of them,
+//! or for a run that is starting, so it has removed nothing yet, no run waits
+//! to start, and no command on another agent waits for that run.
 //!
 //! It also removes the agent's persisted state, as the PERSIST section
 //! says, with the runs and under the same lock. An active run's share
@@ -101,9 +102,23 @@ pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
 }
 
 /// Takes the store's lock on pending changes, which `ap apply` and
-/// `ap discard` hold until they finish.
-pub fn hold(runs: &::store::Runs) -> Result<Option<::store::Held>, String> {
-    hold_pending(runs).map_err(|error| format!("ap: {error}"))
+/// `ap discard` hold until they finish, and the lock on `name`, an agent or
+/// an image's digest, which a run of it holds while it starts. It holds
+/// neither while it waits for the other.
+pub fn hold(
+    runs: &::store::Runs,
+    agents: &::store::Agents,
+    name: &str,
+) -> Result<(Option<::store::Held>, ::store::AgentLock), String> {
+    let failed = |error: std::io::Error| format!("ap: {error}");
+    loop {
+        let held = hold_pending(runs).map_err(|error| format!("ap: {error}"))?;
+        if let Some(lock) = agents.try_lock(name).map_err(failed)? {
+            return Ok((held, lock));
+        }
+        drop(held);
+        drop(agents.lock(name).map_err(failed)?);
+    }
 }
 
 fn remove(name: &str, force: bool) -> Result<(), String> {
@@ -112,7 +127,8 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
         return Err(unknown(name));
     }
     let runs = ::store::Runs::new(&root);
-    let _held = hold(&runs)?;
+    let agents = ::store::Agents::new(&root);
+    let (_held, lock) = hold(&runs, &agents, name)?;
     let pending_runs = match force {
         true => Vec::new(),
         false => runs_where(&runs, name, |run| runs.has_pending(run))
@@ -125,8 +141,8 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
     // they are looked at, and none is found finished before it has begun.
     // An agent removed while it ran leaves that run's log and the agent's
     // state, which go now.
-    let (removed, left) = ::store::Agents::new(&root)
-        .remove_then(name, || remove_runs_and_state(&root, &runs, name, force))
+    let (removed, left) = agents
+        .remove_then(&lock, || remove_runs_and_state(&root, &runs, name, force))
         .map_err(|error| format!("ap: {error}"))?;
     match removed || left {
         true => Ok(()),

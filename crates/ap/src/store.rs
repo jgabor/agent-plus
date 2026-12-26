@@ -233,8 +233,8 @@ fn history_host(history: &Path) -> PathBuf {
 /// Moves each of `agent`'s histories in the store at `root` for `old`, or a
 /// directory beneath it, to the same path in `new`, where `old` moved. One
 /// stays if the new path has a history that keeps something or that a run is
-/// active in. The caller holds the lock on the store's agents, so no run
-/// starts meanwhile. A run that is active in a history goes on in it where
+/// active in. The caller holds the agent's lock, so no run of it starts
+/// meanwhile. A run that is active in a history goes on in it where
 /// it moves, with its lock. If this is killed, the next call with the same
 /// directories moves the rest.
 pub fn move_sessions(root: &Path, agent: &str, old: &Path, new: &Path) -> io::Result<()> {

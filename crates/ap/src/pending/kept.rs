@@ -42,7 +42,7 @@ const MAX_STEPS: u64 = 1 << 28;
 /// Makes the home that the store at `root` keeps for `agent` ready for a run
 /// that shows each repository of `shown`, a guest path, from the layer with
 /// its digest. The caller holds the home, with no run active in it, and
-/// holds the store's layers. If this is killed, each repository is whole, as
+/// holds the agent's layers. If this is killed, each repository is whole, as
 /// it was or as it becomes, and the next call does the rest.
 pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> io::Result<()> {
     shown.retain(|path, _| beneath(path.as_bytes(), HOME.as_bytes()));

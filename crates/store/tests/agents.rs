@@ -468,34 +468,38 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
         .record(&agent("a", "/work/a", a.clone()), false)
         .unwrap();
     agents.record(&agent("b", "/work/b", b), false).unwrap();
+    let c = agent("c", "/work/c", layers(&root, &["shared", "only c"]));
+    agents.record(&c, false).unwrap();
     let digests: Vec<&str> = a.iter().map(|layer| layer.digest.as_str()).collect();
 
-    let lock = || File::open(root.join("agents/.lock")).unwrap();
     let held = agents.hold_layers("a", &digests).unwrap().unwrap();
-    // Shared, so writers wait and other runs don't.
-    assert!(matches!(lock().try_lock(), Err(TryLockError::WouldBlock)));
-    lock().try_lock_shared().unwrap();
+    // Shared, so writers of the agent wait and its other runs don't.
+    assert!(agents.try_lock("a").unwrap().is_none());
+    assert!(agents.hold_layers("a", &digests).unwrap().is_some());
+    // Writers of another agent don't wait, and free none of the run's layers.
+    assert!(agents.remove("c").unwrap());
+    assert!(!has_layer(&root, &c.layers[1].digest));
+    assert!(a.iter().all(|layer| has_layer(&root, &layer.digest)));
     drop(held);
-    lock().try_lock().unwrap();
+    // A writer holds it alone, and leaves no file.
+    let writing = agents.lock("a").unwrap();
+    assert!(agents.try_lock("a").unwrap().is_none());
+    drop(writing);
+    assert!(!root.join("agents/.a.lock").exists());
     assert!(agents.hold_layers("a", &["../../etc"]).unwrap().is_none());
     // An image with no local Agentfile has no record, only layers.
     let image = sha256(b"image");
     assert!(agents.hold_layers(&image, &digests).unwrap().is_some());
     assert!(agents.hold_layers(&image, &[&image]).unwrap().is_none());
-    // A removal holds the lock until what it calls after has returned.
-    let (removed, ()) = agents
-        .remove_then("a", || {
-            assert!(matches!(
-                lock().try_lock_shared(),
-                Err(TryLockError::WouldBlock)
-            ));
-            Ok(())
-        })
-        .unwrap();
-    assert!(removed);
+    // Only the lock on every agent keeps an image's layers.
+    let every = || File::open(root.join("agents/.lock")).unwrap();
+    let held = agents.hold_layers(&image, &digests).unwrap();
+    assert!(matches!(every().try_lock(), Err(TryLockError::WouldBlock)));
+    drop(held);
+    assert!(agents.remove("a").unwrap());
     // The agent is gone, and so is one of its layers.
     assert!(agents.hold_layers("a", &digests).unwrap().is_none());
-    // Another agent that names a layer `a` freed doesn't hold it either.
+    // Nor does an agent that doesn't name one of them hold them.
     assert!(agents.hold_layers("b", &digests).unwrap().is_none());
     assert!(agents.hold_layers("b", &digests[..1]).unwrap().is_some());
 }
@@ -508,7 +512,7 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     agents.record(&a, false).unwrap();
     let lock = || File::open(root.join("agents/.lock")).unwrap();
 
-    let kept = agents.keep_then("a", || {
+    let kept = agents.keep_then(&agents.lock("a").unwrap(), || {
         assert!(matches!(
             lock().try_lock_shared(),
             Err(TryLockError::WouldBlock)
@@ -522,10 +526,13 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     assert!(has_layer(&root, &a.layers[0].digest));
     // No record names an image with no local Agentfile, so `then` finds out
     // what the store has of it.
-    let image = agents.keep_then(&sha256(b"image"), || Ok(7)).unwrap();
+    let image = agents.lock(&sha256(b"image")).unwrap();
+    let image = agents.keep_then(&image, || Ok(7)).unwrap();
     assert_eq!(image, Some(7));
     // With no such agent, it calls nothing.
-    let none = agents.keep_then("b", || -> std::io::Result<()> { panic!("called") });
+    let none = agents.keep_then(&agents.lock("b").unwrap(), || -> std::io::Result<()> {
+        panic!("called")
+    });
     assert_eq!(none.unwrap(), None);
 }
 
@@ -556,11 +563,12 @@ fn a_layer_no_agent_recorded_is_freed_once_no_build_holds_it() {
     // The build records its agent, and the next rebuild, which holds the
     // layers itself until it has recorded it, frees what no record names.
     let mut built = agent("b", "/work/b", building.clone());
-    (agents.record_moving(&built, false, Some(held), |_| Ok(()))).unwrap();
+    let lock = agents.lock("b").unwrap();
+    (agents.record_moving(&lock, &built, false, Some(held), |_| Ok(()))).unwrap();
     assert!(has_layer(&root, &left[0].digest));
     let held = store.hold().unwrap();
     built.layers.extend(layers(&root, &["added"]));
-    (agents.record_moving(&built, false, Some(held), |_| Ok(()))).unwrap();
+    (agents.record_moving(&lock, &built, false, Some(held), |_| Ok(()))).unwrap();
     assert!(!has_layer(&root, &left[0].digest));
     assert!(!copy.exists());
     for layer in &built.layers {
@@ -697,7 +705,8 @@ fn build(agents: &Agents, root: &Path, name: &str, contents: &[&str]) -> Agent {
     loop {
         let held = Layers::new(root).hold().unwrap();
         let recorded = agent(name, &format!("/work/{name}"), layers(root, contents));
-        match agents.record_moving(&recorded, false, Some(held), |_| Ok(())) {
+        let lock = agents.lock(name).unwrap();
+        match agents.record_moving(&lock, &recorded, false, Some(held), |_| Ok(())) {
             Ok(()) => return recorded,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => panic!("{error}"),
@@ -932,7 +941,7 @@ fn a_layer_that_a_repository_in_a_home_depends_on_is_not_freed() {
     assert!(has_layer(&root, &new[0].digest));
     // Its state goes too.
     let (removed, ()) = agents
-        .remove_then("a", || fs::remove_dir_all(&state))
+        .remove_then(&agents.lock("a").unwrap(), || fs::remove_dir_all(&state))
         .unwrap();
     assert!(!removed);
     assert!(!has_layer(&root, &new[0].digest));
@@ -950,7 +959,7 @@ fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
         .unwrap();
     let state = repositories(&root, "a", &[old], &[left]);
     let kept = agents
-        .keep_then("a", || fs::remove_dir_all(&state))
+        .keep_then(&agents.lock("a").unwrap(), || fs::remove_dir_all(&state))
         .unwrap();
     assert_eq!(kept, Some(()));
     assert!(!has_layer(&root, &old.digest));

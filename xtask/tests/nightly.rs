@@ -357,7 +357,8 @@ impl Repo {
             .env_remove("XTASK_FUZZ_SECONDS")
             .env_remove("XTASK_MUTATION_SECONDS")
             .env_remove("XTASK_NIGHTLY_SECONDS")
-            .env_remove("XTASK_NIGHTLY_PLACE_SECONDS");
+            .env_remove("XTASK_NIGHTLY_PLACE_SECONDS")
+            .env_remove("XTASK_PLACES");
         command
     }
 
@@ -3653,24 +3654,28 @@ fn a_night_that_gets_no_place_ends_with_a_report() {
     repo.set_mutants("exit 0\n");
     repo.touch(&["ap"]);
     let places = ["place-0.lock", "place-1.lock"].map(|name| common::hold(&repo.root, name));
-    let mut night = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("nightly")
-        .env("XTASK_NIGHTLY_PLACE_SECONDS", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    // A file, which a pipe that nobody reads yet can't fill.
+    let said = repo.root.parent().unwrap().join("stderr");
+    let mut night = common::Ends(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("nightly")
+            .env("XTASK_NIGHTLY_PLACE_SECONDS", "1")
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let mut ended = None;
     common::wait_until("the job still waits for a place", || {
-        night.try_wait().unwrap().is_some()
+        ended = night.0.try_wait().unwrap();
+        ended.is_some()
     });
     drop(places);
-    let output = night.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let said = fs::read_to_string(&said).unwrap();
+    assert_eq!(ended.unwrap().code(), Some(1), "{said}");
     assert!(
-        stderr(&output).contains("nightly: no place was free for 1 seconds\n"),
-        "{}",
-        stderr(&output)
+        said.contains("nightly: no place was free for 1 seconds\n"),
+        "{said}"
     );
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "gate"), "fail", "{comment}");
@@ -3680,6 +3685,26 @@ fn a_night_that_gets_no_place_ends_with_a_report() {
     assert!(!repo.bin.join("mutants-calls").exists());
     let calls = repo.read_bin("calls");
     assert!(!calls.contains("`main` fails the gate"), "{calls}");
+}
+
+/// Only a wait that ran out says that no place was free. One that couldn't
+/// start is an error, and the night posts nothing about the commit.
+#[test]
+fn a_night_that_cant_wait_for_a_place_posts_no_report() {
+    let repo = with_fuzz("places-invalid", "fn main() {}\n");
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_PLACES", "0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("XTASK_PLACES must be a number above 0"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!repo.bin.join("comments").exists(), "it posted a report");
 }
 
 #[test]

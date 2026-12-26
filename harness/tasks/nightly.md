@@ -65,18 +65,17 @@ edit those issues.
    ```
 
    Keep `t2` only if that exits 0 (meaning `gate.rs` ran T2 on `main` and
-   failed it); otherwise leave out `t2`. If the summary includes `gate`,
-   leave out `sandbox` too when the log has a line starting `sandbox: the
-   warm sandbox stays as it was, because the gate on main failed`, because
-   that is the same failure. A gate that fails only in the sandbox keeps
-   `sandbox`. Leave out `vm` in the same way when a line starts `sandbox: the
-   second machine's warm disk stays as it was, because the gate on main
-   failed`. Leave out `sandbox` too if the log has a line starting
-   `nightly: filed action-needed #` or ending `already covers the failing
-   sandbox`, because `cargo xtask nightly` already filed or found an
-   `action-needed` issue after two failing nights in a row. Leave out `gate`
-   if the log has a line starting `nightly: no place was free`, because the
-   gate didn't run.
+   failed it); otherwise leave out `t2`. Leave out `gate` if the log has a
+   line starting `nightly: no place was free`, because the gate didn't run.
+   If `gate` is still left, leave out `sandbox` too when the log has a line
+   starting `sandbox: the warm sandbox stays as it was, because the gate on
+   main failed`, because that is the same failure. A gate that fails only in
+   the sandbox keeps `sandbox`. Leave out `vm` in the same way when a line
+   starts `sandbox: the second machine's warm disk stays as it was, because
+   the gate on main failed`. Leave out `sandbox` too if the log has a line
+   starting `nightly: filed action-needed #` or ending `already covers the
+   failing sandbox`, because `cargo xtask nightly` already filed or found an
+   `action-needed` issue after two failing nights in a row.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
    fails``. Also include `The nightly job can't finish` if the command was

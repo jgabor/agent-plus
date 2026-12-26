@@ -126,12 +126,15 @@ pub fn run() -> Result<Verdict, Problem> {
     let building_vm = in_background(&root, &commit, move |root, commit| {
         sandbox::vm::build(root, commit, deadline)
     });
+    // With no time left, the job still takes a place that is free.
     let seconds = limit::seconds(PLACE_SECONDS_OVERRIDE, PLACE_SECONDS)?;
-    let ran = match lock::nightly(&root, seconds) {
-        Ok(hold) => in_place(&root, &commit, hold, deadline, &mut checks)?,
+    let seconds = deadline.limit(seconds).unwrap_or(0);
+    let ran = match lock::nightly(&root, seconds)? {
+        Some(hold) => in_place(&root, &commit, hold, deadline, &mut checks)?,
         // Nothing here says anything about the commit, so nothing bisects it.
-        Err(problem) => {
-            checks.push(("gate", state(Err(problem))));
+        None => {
+            let problem = format!("no place was free for {seconds} seconds");
+            checks.push(("gate", state(Err(Problem(problem)))));
             checks.extend(AFTER_GATE.map(|name| (name, SKIP)));
             Ran {
                 gated: FAIL,

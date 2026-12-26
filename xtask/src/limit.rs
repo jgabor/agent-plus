@@ -73,7 +73,11 @@ impl Deadline {
     /// The deadline of a step that leaves the next one `share` seconds, or half
     /// of the time left when that is less.
     pub fn leaving(&self, share: u64) -> Deadline {
-        let left = self.end.saturating_duration_since(Instant::now());
+        self.leaving_at(Instant::now(), share)
+    }
+
+    fn leaving_at(&self, now: Instant, share: u64) -> Deadline {
+        let left = self.end.saturating_duration_since(now);
         Deadline {
             end: self.end - Duration::from_secs(share).min(left / 2),
         }
@@ -561,6 +565,23 @@ mod tests {
         assert_eq!(deadline.limit_at(at(70), 3600), None);
         assert_eq!(deadline.limit_at(at(90), 3600), None);
         assert_eq!(Deadline::from(start, 10, 30).limit_at(at(0), 5), None);
+    }
+
+    #[test]
+    fn a_step_leaves_the_next_its_share_or_half_of_the_time_left() {
+        let start = Instant::now();
+        let deadline = Deadline::from(start, 100, 30);
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let left = |now: u64, share: u64| {
+            let step = deadline.leaving_at(at(now), share);
+            step.limit_at(at(now), 3600)
+        };
+        assert_eq!(left(0, 20), Some(50));
+        assert_eq!(left(0, 35), Some(35));
+        assert_eq!(left(0, 60), Some(35));
+        assert_eq!(left(50, 20), Some(10));
+        assert_eq!(left(70, 20), None);
+        assert_eq!(left(90, 20), None);
     }
 
     /// Only a scope can hold a time limit if `xtask` dies, so a job with one

@@ -278,7 +278,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
             Ok(is_dir)
         };
-        let own = Some(has).filter(|_| !is_default);
+        let own = (!is_default).then_some(has);
         for value in own.into_iter().chain([&added]) {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {

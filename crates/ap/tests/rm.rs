@@ -21,6 +21,7 @@ mod common;
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
@@ -64,7 +65,8 @@ impl Scratch {
         self.ap_in(&self.root, args)
     }
 
-    /// Starts `ap` as [`Scratch::ap`] runs it, with its output piped.
+    /// Starts `ap` as [`Scratch::ap`] runs it, with its output piped, in a
+    /// process group of its own, as a shell starts a job.
     fn spawn(&self, args: &[&str]) -> Started {
         let child = Command::new(env!("CARGO_BIN_EXE_ap"))
             .args(args)
@@ -74,6 +76,7 @@ impl Scratch {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .unwrap();
         Started(Some(child))
@@ -398,6 +401,85 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     for digest in &digests {
         assert!(!scratch.has_layer(digest), "{digest}");
     }
+}
+
+// spec(Run): While a run is suspended as it starts, `ap build`, `ap rm`, and `ap reset` of another agent don't wait for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
+    let scratch = Scratch::new("suspended");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let other = scratch.project("other", SIMPLE, "other");
+    scratch.build(&other, SIMPLE_GRANTS);
+    let digests = scratch.digests("notes");
+    let runs = Runs::new(scratch.store());
+    // Pending changes have a lock of their own once the store has a place
+    // for them.
+    run_sharing(&scratch, "other", 1);
+    // The run can't open its first layer, whose uncompressed copy is a FIFO,
+    // until the test opens it to write.
+    let plain = scratch.store().join("plain-layers");
+    fs::create_dir_all(&plain).unwrap();
+    let gate = plain.join(&digests[0]);
+    mkfifo(&gate);
+    let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
+    wait_until("the run's start", || {
+        let listed = runs.list().unwrap();
+        run.exited() || listed.iter().any(|run| runs.active(&run.name).unwrap())
+    });
+
+    // As Ctrl-Z does.
+    signal_job(&run, libc::SIGTSTP);
+    wait_until("the run to stop", || run.exited() || stopped(run.id()));
+    // What waits for the run, because it names its agent, holds up no other
+    // agent either.
+    let mut rm = scratch.spawn(&["rm", "notes"]);
+    let mut replace = scratch.spawn(&["build", "--replace", "-t", "notes", "./other"]);
+    for waits in [&mut rm, &mut replace] {
+        wait_until("a command on the run's agent", || {
+            waits.exited() || waits_for_a_lock(waits.id(), None)
+        });
+        assert!(!waits.exited());
+    }
+    fs::write(other.join("data"), "changed").unwrap();
+    for args in [
+        &["build", "./other"][..],
+        &["build", "--replace", "./other"],
+        &["reset", "other"],
+        &["rm", "other"],
+    ] {
+        let mut command = scratch.spawn(args);
+        wait_until(&args.join(" "), || command.exited());
+        let output = command.output();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+    assert!(stopped(run.id()));
+    assert!(!rm.exited() && !replace.exited());
+
+    // As `fg` does. The run still has every layer, so it gets as far as its
+    // boot, which a dynamically linked `ap` refuses.
+    signal_job(&run, libc::SIGCONT);
+    drop(open_once_read("the run's first layer", &gate, || {
+        run.exited()
+    }));
+    let run = run.output();
+    assert!(
+        stderr(&run).contains("dynamically linked"),
+        "{}",
+        stderr(&run)
+    );
+    for waited in [rm, replace] {
+        let output = waited.output();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+}
+
+/// Sends `signal` to each process in the job of `ap`, as a terminal does.
+fn signal_job(ap: &Started, signal: i32) {
+    // SAFETY: this call takes plain integers, and `ap`, which this test
+    // hasn't reaped, leads a process group of its own.
+    assert_eq!(unsafe { libc::kill(-(ap.id() as i32), signal) }, 0);
 }
 
 #[cfg(target_os = "linux")]

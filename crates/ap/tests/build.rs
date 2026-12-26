@@ -4717,6 +4717,34 @@ fn an_update_that_fails_as_it_makes_a_layer_keeps_the_locked_os_image() {
     );
 }
 
+// spec(Build): When no other build is storing layers, they also free every other layer that nothing needs, such as one that a failed or killed build stored.
+#[test]
+fn a_layer_that_a_failed_build_stored_is_freed_by_ap_rm() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("failed-record");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nADD ./src\n");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/data"), "one").unwrap();
+    scratch.build(&dir, &[]);
+    let recorded = scratch.agent("notes");
+    let before = scratch.layer_files();
+
+    // The rebuild stores the new layer, then can't write the record.
+    fs::write(dir.join("src/data"), "two").unwrap();
+    let agents = scratch.store().join("agents");
+    let mode = |mode| fs::set_permissions(&agents, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let failed = scratch.ap(&dir, &["build"]);
+    mode(0o700);
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    assert_eq!(scratch.agent("notes"), recorded);
+    assert_eq!(scratch.layer_files().len(), before.len() + 1);
+
+    let rm = scratch.ap(&dir, &["rm", "notes"]);
+    assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    assert_eq!(scratch.layer_files(), Vec::<String>::new());
+}
+
 // spec(Build): A build refuses a lockfile that records an OS image older than the oldest one `ap` builds with, and says to run `ap update`.
 #[test]
 fn a_locked_os_image_older_than_ap_builds_with_fails() {

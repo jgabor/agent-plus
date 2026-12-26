@@ -2322,7 +2322,7 @@ mod tests {
         times
     }
 
-    // spec(Run): Its first frame is a keyframe, and so is the next frame once 10 seconds have passed since its last keyframe.
+    // spec(Run): Its first frame is a keyframe, and so is the next frame once 10 seconds have passed since its last keyframe, apart from the one that it ends with.
     // spec(Run): Unless something cuts it short, such as a signal or a full disk, a recording lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
     #[test]
     fn a_recording_holds_a_keyframe_each_interval_that_a_player_seeks_to() {

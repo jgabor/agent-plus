@@ -735,6 +735,7 @@ fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) 
 }
 
 // spec(Run): **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the agent's desktop to `<path>` as AV1 video in a WebM container.
+// spec(Run): `ap` reads the guest's framebuffer and encodes the video on your host, outside the guest.
 // spec(Run): Recording starts when the desktop starts, and not before, so `--record=<path>` alone doesn't start the desktop.
 // spec(Run): If the compositor ends and starts again during the run, recording continues in the same file, and its clock runs through the gap.
 // spec(Run): `--record=<path>` works on headless and interactive runs, with or without `--gui`, and needs no Wayland session on your host.

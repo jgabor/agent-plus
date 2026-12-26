@@ -402,7 +402,6 @@ fn removing_an_agent_frees_only_the_layers_no_other_agent_uses() {
     assert!(agents.list().unwrap().agents.is_empty());
 }
 
-// spec(Build): `ap rm` and rebuilds free a layer only when no agent or active run still needs it, and no repository an agent kept still depends on it (see [REPO](#repo)).
 #[test]
 fn removing_an_agent_frees_the_copies_of_the_layers_it_frees() {
     let root = store_root("remove-copies");
@@ -425,7 +424,6 @@ fn removing_an_agent_frees_the_copies_of_the_layers_it_frees() {
     assert!(!copy(&a[1]).exists());
 }
 
-// spec(Build): `ap rm` and rebuilds free a layer only when no agent or active run still needs it, and no repository an agent kept still depends on it (see [REPO](#repo)).
 #[test]
 fn a_copy_made_while_its_layer_is_freed_is_freed_too() {
     let root = store_root("copy-race");

@@ -611,16 +611,16 @@ directory) and writes an image into the local store.
   finished, such as an OSC, not a color or a font that it set, not a
   synchronized update that it began, and not the harness's output, which waits
   while the question is open. What the guest then sends of a sequence that the
-  question ended shows as text. The terminal keeps its primary font after the
-  question, until the guest selects another. The first key you type answers it,
-  and reaches nothing else. Past 1 MiB of waiting output, the question closes as
-  a no. One question is open at a time, and a request that arrives while one is
-  open is dropped. A program in the guest that starts to ask to open a URL, and
-  hasn't finished asking 5 seconds later, is refused, so it blocks other
-  requests to open one for 5 seconds at most. On yes, `ap` starts your host's
-  opener, `xdg-open` on Linux, with the URL as its one argument and no shell. On
-  macOS, the opener is `open`. `ap run` opens nothing when it has no terminal,
-  or when the run is headless, because then it reads none of your
+  question ended shows as text. `ap` doesn't select the guest's font again after
+  the question. The first key you type answers it, and reaches nothing else.
+  Past 1 MiB of waiting output, the question closes as a no. One question is
+  open at a time, and a request that arrives while one is open is dropped. A
+  program in the guest that starts to ask to open a URL, and hasn't finished
+  asking 5 seconds later, is refused, so it blocks other requests to open one
+  for 5 seconds at most. On yes, `ap` starts your host's opener, `xdg-open` on
+  Linux, with the URL as its one argument and no shell. On macOS, the opener is
+  `open`. `ap run` opens nothing when it has no terminal, or when the run is
+  headless, because then it reads none of your
   keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in
@@ -687,27 +687,29 @@ directory) and writes an image into the local store.
   run running, and the run's end closes the window. Nothing is copied between
   your clipboard and the guest's.
 - **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records
-  the agent's desktop to `<path>` as AV1 video in a WebM container. `<path>`
-  resolves against your current directory, with no `~` expansion. An empty
-  `<path>`, or a second `--record=<path>`, is bad usage. If `<path>` already
-  exists, including as a symlink, or can't be created, `--record=<path>` fails
-  with status 125 before the run starts. Recording starts when the desktop
+  the agent's desktop to `<path>` as AV1 video in a WebM container. `ap` reads
+  the guest's framebuffer and encodes the video on your host, outside the guest.
+  `<path>` resolves against your current directory, with no `~` expansion. An
+  empty `<path>`, or a second `--record=<path>`, is bad usage. If `<path>`
+  already exists, including as a symlink, or can't be created, `--record=<path>`
+  fails with status 125 before the run starts. Recording starts when the desktop
   starts, and not before, so `--record=<path>` alone doesn't start the desktop.
   If the desktop never starts during the run, no file is left at `<path>`. If
   the compositor ends and starts again during the run, recording continues in
   the same file, and its clock runs through the gap. A recording shows what
   changes on the screen at its time from the start of the recording. Its first
   frame is a keyframe, and so is the next frame once 10 seconds have passed
-  since its last keyframe. Unless something cuts it short, such as a signal or a
-  full disk, a recording lasts until it stops, even when the screen settled long
-  before, and a player can seek in it without decoding it from the start.
-  `--record=<path>` works on headless and interactive runs, with or without
-  `--gui`, and needs no Wayland session on your host. A recording holds at most
-  256 MiB, and `ap` writes no frame that would take it past that, keeping what
-  it recorded while the run goes on. If a recording stops before the run ends,
-  because it holds 256 MiB or can't be written, `ap` says why, and the run goes
-  on. Once recording has started, ending the run, including with `ap stop` or a
-  signal, leaves a valid WebM video at `<path>` up to the last completed frame.
+  since its last keyframe, apart from the one that it ends with. Unless
+  something cuts it short, such as a signal or a full disk, a recording lasts
+  until it stops, even when the screen settled long before, and a player can
+  seek in it without decoding it from the start. `--record=<path>` works on
+  headless and interactive runs, with or without `--gui`, and needs no Wayland
+  session on your host. A recording holds at most 256 MiB, and `ap` writes no
+  frame that would take it past that, keeping what it recorded while the run
+  goes on. If a recording stops before the run ends, because it holds 256 MiB or
+  can't be written, `ap` says why, and the run goes on. Once recording has
+  started, ending the run, including with `ap stop` or a signal, leaves a valid
+  WebM video at `<path>` up to the last completed frame.
 
 ## Commands
 

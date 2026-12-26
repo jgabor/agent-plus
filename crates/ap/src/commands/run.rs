@@ -4761,7 +4761,7 @@ mod tests {
     }
 
     // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
-    // spec(Run): The terminal keeps its primary font after the question, until the guest selects another.
+    // spec(Run): `ap` doesn't select the guest's font again after the question.
     #[test]
     fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

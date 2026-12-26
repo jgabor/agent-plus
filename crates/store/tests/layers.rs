@@ -578,7 +578,6 @@ fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
     assert_eq!(files(&copies), [digest]);
 }
 
-// spec(Build): `ap rm` and rebuilds free a layer only when no agent or active run still needs it, and no repository an agent kept still depends on it (see [REPO](#repo)).
 #[test]
 fn a_copy_that_a_killed_removal_left_without_its_layer_is_freed() {
     let dir = empty_root("killed-free");

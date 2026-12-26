@@ -68,7 +68,6 @@ const ALLOW: Sign = Sign::Allow;
 const DENY: Sign = Sign::Deny;
 
 // spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
-// spec(NETWORK): | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
 #[test]
 fn a_host_rule_matches_its_subdomains_on_its_port() {
     let rules = "NETWORK -\nNETWORK +kagi.com\nNETWORK +github.com:22\n";
@@ -132,7 +131,6 @@ fn names_match_without_case_or_a_trailing_dot() {
 }
 
 // spec(NETWORK): | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
-// spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
 #[test]
 fn an_ip_rule_matches_its_addresses_on_its_port() {
     let rules =

@@ -628,7 +628,9 @@ fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Opti
         let mut drawn = screen.rows_formatted(column, columns.get() - column);
         last = drawn.nth(row.into()).unwrap_or_default();
         if !cell(column).is_some_and(vt100::Cell::has_contents) {
-            last.push(' ');
+            // An erased cell shows no underline and isn't inverse, but a
+            // space would be.
+            last.push_str("\x1b[24;27m ");
         }
     }
     if let Some((top, bottom)) = region {

@@ -2050,12 +2050,12 @@ to be staged: teach the reader first, and change the file in a later PR.
    `Budget reason:`, or `Owner action:` line, or one with a word that makes
    GitHub close the issue after it, as in `Closes #123`. A line in a fenced
    code block neither ends a section nor counts as a heading, unless nothing
-   closes a fence in the body. The score replaces what is there, and a body
-   without the section gets it after the `## Change` section, or at its end,
-   and no other line changes. If the body on GitHub was edited after the proof
-   read it, apart from the Score the merge writes, the merge refuses the PR
-   without editing the body or posting green. A proof that fails leaves the
-   body as it was. Post `xtask/gate` on the new head.
+   closes that fence. The score replaces what is there, and a body without the
+   section gets it after the `## Change` section, or at its end, and no other
+   line changes. If the body on GitHub was edited after the proof read it, apart
+   from the Score the merge writes, the merge refuses the PR without editing the
+   body or posting green. A proof that fails leaves the body as it was. Post
+   `xtask/gate` on the new head.
    `prepare` stops here, and so does `land` if merging would accept something,
    so the owner reads it.
 7. Squash-merge with `--match-head-commit`, and delete the branch. If

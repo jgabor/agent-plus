@@ -2088,8 +2088,8 @@ fn with_score(body: &str, score: &str) -> String {
     let mut fenced = spec::fenced(&[&lines[..], &[""]].concat());
     // A fence that nothing closes hides no line, or a rerun would miss the
     // section that this writes below it, and add another.
-    if fenced[lines.len()] {
-        fenced.fill(false);
+    for hidden in fenced.iter_mut().rev().take_while(|hidden| **hidden) {
+        *hidden = false;
     }
     let heading = |name: &str| (0..lines.len()).find(|&at| !fenced[at] && lines[at].trim() == name);
     let end = |start: usize| {
@@ -3907,7 +3907,11 @@ mod tests {
                 "## Score\nold\n~~~\nHill: none, x.\n~~~\n\nCloses #7.\n",
                 "## Score\nS\n\nCloses #7.\n",
             ),
-            // Nothing closes these, so their lines count as they are.
+            // Nothing closes the last fence in these, so its lines count.
+            (
+                "## Change\n```\n# build\n```\n\n## Decisions\n```\nD.\n",
+                "## Change\n```\n# build\n```\n\n## Score\nS\n\n## Decisions\n```\nD.\n",
+            ),
             (
                 "## Change\n```\nC.\n\n## Score\nold\n\n## Decisions\nD.\n",
                 "## Change\n```\nC.\n\n## Score\nS\n\n## Decisions\nD.\n",

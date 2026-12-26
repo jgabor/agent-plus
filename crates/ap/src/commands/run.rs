@@ -1849,7 +1849,7 @@ impl Keys {
                 // cursor's position, and counts as that.
                 let reply = matches!(self.sequence[2], b'<'..=b'?')
                     || (self.sequence.iter()).any(|byte| matches!(byte, 0x20..=0x2f))
-                    || b"MRcntx".contains(&byte);
+                    || b"MRcmntx".contains(&byte);
                 if reply {
                     return;
                 }
@@ -5577,7 +5577,7 @@ mod tests {
         }
 
         fn csi_dispatch(&mut self, _: &vte::Params, marks: &[u8], _: bool, last: char) {
-            self.key |= marks.is_empty() && !"IMORcntx".contains(last);
+            self.key |= marks.is_empty() && !"IMORcmntx".contains(last);
         }
 
         fn esc_dispatch(&mut self, _: &[u8], _: bool, last: u8) {
@@ -5635,6 +5635,8 @@ mod tests {
         b"\x1b[?62;22c",
         b"\x1b[8;24;80t",
         b"\x1b[0n",
+        // The colors and styles of a part of the screen.
+        b"\x1b[0;1m",
         // The kitty keyboard protocol's flags.
         b"\x1b[?1u",
         // A color, ended both ways, and a terminal's name.

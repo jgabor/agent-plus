@@ -863,9 +863,16 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
             &[([1, 0, 0, 0, 1, 0, 0], b"h\0v\0e\0/d\0\0\0\0")],
         ),
         (
-            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0\0"),
-            // A replay with unknown flags.
-            &[([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0\0")],
+            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0\0\0"),
+            &[
+                // A replay with unknown flags, one that finds a session that
+                // the run doesn't resume, or that it knows, and one whose
+                // command doesn't end.
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0find\0\0\0"),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0find\0\0\0"),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0s\0find\0\0\0"),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0"),
+            ],
         ),
     ];
     for (good, bad) in cases {
@@ -2007,6 +2014,7 @@ fn replay_round_trips_and_validates() {
             resume: true,
             has_prior_sessions: true,
             resumed_session: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+            find_resumed: Vec::new(),
             preserve_files: vec![
                 b"/home/agent/.gemini/antigravity-cli/cache/acp-auth-state.json".to_vec(),
             ],
@@ -2019,6 +2027,7 @@ fn replay_round_trips_and_validates() {
             resume: false,
             has_prior_sessions: false,
             resumed_session: None,
+            find_resumed: Vec::new(),
             preserve_files: Vec::new(),
         },
         Replay {
@@ -2029,6 +2038,7 @@ fn replay_round_trips_and_validates() {
             resume: false,
             has_prior_sessions: true,
             resumed_session: None,
+            find_resumed: Vec::new(),
             preserve_files: Vec::new(),
         },
         Replay {
@@ -2039,6 +2049,7 @@ fn replay_round_trips_and_validates() {
             resume: true,
             has_prior_sessions: true,
             resumed_session: None,
+            find_resumed: vec![b"/bin/sh".to_vec(), b"-c".to_vec()],
             preserve_files: Vec::new(),
         },
     ];
@@ -2050,9 +2061,26 @@ fn replay_round_trips_and_validates() {
         assert_eq!(to_guest(wire_of(message.clone())).unwrap(), Some(message));
     }
 
+    let finds = |resume, session: Option<&str>, argument: &[u8]| {
+        ToGuest::Start(Start {
+            replay: Some(Replay {
+                argv: vec![b"h".to_vec()],
+                env: Vec::new(),
+                auth_method: None,
+                read_model: false,
+                resume,
+                has_prior_sessions: false,
+                resumed_session: session.map(str::to_owned),
+                find_resumed: vec![argument.to_vec()],
+                preserve_files: Vec::new(),
+            }),
+            ..base.clone()
+        })
+    };
     // `session_files` and `replay` together are refused, as is `replay` on a session,
-    // empty replay argv, bad env key, NUL bytes, `resumed_session` without `resume`,
-    // or a relative preserve path.
+    // empty replay argv, bad env key, NUL bytes, `resumed_session` or `find_resumed`
+    // without `resume`, both of them, an empty argument in `find_resumed`, or a
+    // relative preserve path.
     let invalid = [
         ToGuest::Start(Start {
             session_files: Some(SessionFiles {
@@ -2067,6 +2095,7 @@ fn replay_round_trips_and_validates() {
                 resume: false,
                 has_prior_sessions: false,
                 resumed_session: None,
+                find_resumed: Vec::new(),
                 preserve_files: Vec::new(),
             }),
             ..base.clone()
@@ -2082,6 +2111,7 @@ fn replay_round_trips_and_validates() {
                     resume: false,
                     has_prior_sessions: false,
                     resumed_session: None,
+                    find_resumed: Vec::new(),
                     preserve_files: Vec::new(),
                 }),
                 ..base.clone()
@@ -2097,6 +2127,7 @@ fn replay_round_trips_and_validates() {
                 resume: false,
                 has_prior_sessions: false,
                 resumed_session: None,
+                find_resumed: Vec::new(),
                 preserve_files: Vec::new(),
             }),
             ..base.clone()
@@ -2110,6 +2141,7 @@ fn replay_round_trips_and_validates() {
                 resume: false,
                 has_prior_sessions: false,
                 resumed_session: None,
+                find_resumed: Vec::new(),
                 preserve_files: Vec::new(),
             }),
             ..base.clone()
@@ -2123,10 +2155,14 @@ fn replay_round_trips_and_validates() {
                 resume: false,
                 has_prior_sessions: false,
                 resumed_session: Some("sess-1".to_owned()),
+                find_resumed: Vec::new(),
                 preserve_files: Vec::new(),
             }),
             ..base.clone()
         }),
+        finds(false, None, b"sh"),
+        finds(true, Some("ses_1"), b"sh"),
+        finds(true, None, b""),
         ToGuest::Start(Start {
             replay: Some(Replay {
                 argv: vec![b"h".to_vec()],
@@ -2136,6 +2172,7 @@ fn replay_round_trips_and_validates() {
                 resume: false,
                 has_prior_sessions: false,
                 resumed_session: None,
+                find_resumed: Vec::new(),
                 preserve_files: vec![b"relative/path".to_vec()],
             }),
             ..base

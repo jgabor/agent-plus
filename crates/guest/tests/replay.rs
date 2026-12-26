@@ -19,7 +19,7 @@ mod theirs;
 use acp::{
     Answer, Content, MAX_MESSAGE, Message, Method, Notification, Request, SessionUpdate, StopReason,
 };
-use guest::replay::{self, Options, Outcome, Snapshot};
+use guest::replay::{self, Options, Outcome, Resumed, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,16 @@ fn default_options(cwd: &str) -> Options {
     }
 }
 
+/// What the snapshot has of a session that replayed `updates`, and gives its
+/// prompts no ID.
+fn resumed(id: &str, updates: usize) -> Resumed {
+    Resumed {
+        id: id.to_owned(),
+        updates,
+        ..Resumed::default()
+    }
+}
+
 fn update_msg(session_id: &str, update: Json) -> Json {
     serde_json::json!({
         "jsonrpc": "2.0",
@@ -86,6 +96,18 @@ fn user_text(session_id: &str, text: &str) -> Json {
         serde_json::json!({
             "sessionUpdate": "user_message_chunk",
             "content": {"type": "text", "text": text}
+        }),
+    )
+}
+
+/// A prompt as OpenCode replays it, with the ID of its message.
+fn user_message(session_id: &str, id: &str, content: Json) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": id,
+            "content": content
         }),
     )
 }
@@ -537,7 +559,7 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     };
     let snap = replay::snapshot(acp_command(&harness, &dir, &[]), &base_options, HANG_GUARD)
         .expect("pre-run snapshot succeeds");
-    assert_eq!(snap.resumed, Some((parent_id.to_owned(), 3)));
+    assert_eq!(snap.resumed, Some(resumed(parent_id, 3)));
 
     let mut updated = initial_updates;
     updated.push(user_text(parent_id, "Second prompt"));
@@ -571,6 +593,98 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     assert!(!text.contains("Subagent"), "{text}");
     assert!(text.contains("Second prompt"), "{text}");
     assert!(text.contains("Second reply"), "{text}");
+}
+
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("resume-undo");
+    let sid = "ses-undo";
+    let options = Options {
+        resume: true,
+        ..default_options("/home/agent/work")
+    };
+    let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+    let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
+    let turn_of = |id: &str| {
+        [
+            user_message(sid, id, text(&format!("Prompt {id}"))),
+            agent_text(sid, &format!("Reply {id}")),
+        ]
+    };
+    let write = |minute: u32, updates: &[Json]| {
+        let header = serde_json::json!({
+            "sessionId": sid,
+            "cwd": "/home/agent/work",
+            "updatedAt": format!("2026-12-21T12:{minute:02}:00Z"),
+        });
+        write_replay_session(&dir, sid, &header, updates);
+    };
+    let [kept, undone, undone_too, new] = ["kept", "undone", "undone too", "new"].map(turn_of);
+    // `acp` can't read an image, which came before the run.
+    let old_image = user_message(sid, "kept", image.clone());
+    let kept = [kept[0].clone(), old_image, kept[1].clone()];
+    write(0, &[&kept[..], &undone, &undone_too].concat());
+    let snapshot = replay::snapshot(acp_command(&harness, &dir, &[]), &options, HANG_GUARD)
+        .expect("pre-run snapshot succeeds");
+
+    let replay = |updates: &[Json]| {
+        write(1, updates);
+        let command = acp_command(&harness, &dir, &[]);
+        let outcome = replay::run(command, &options, &snapshot, HANG_GUARD);
+        assert!(outcome.completed, "{outcome:?}");
+        assert_valid_acp_messages(&outcome.messages);
+        let messages: Vec<_> = (outcome.messages.iter())
+            .map(|message| String::from_utf8_lossy(message).into_owned())
+            .collect();
+        (messages, outcome.left_out)
+    };
+
+    // The replay is shorter than the one before the run.
+    let (messages, left_out) = replay(&[&kept[..], &new].concat());
+    assert!(!left_out, "{messages:?}");
+    let [prompt, reply, _answer] = &messages[..] else {
+        panic!("{messages:?}");
+    };
+    assert!(prompt.contains("Prompt new"), "{prompt}");
+    assert!(reply.contains("Reply new"), "{reply}");
+
+    // Without a new prompt, the run added nothing.
+    assert_eq!(replay(&kept), (Vec::new(), false));
+
+    // A part of a new prompt that `acp` can't read is reported.
+    let new_image = user_message(sid, "new", image);
+    let with_image = [new[0].clone(), new_image, new[1].clone()];
+    let (messages, left_out) = replay(&[&kept[..], &with_image].concat());
+    assert!(left_out, "{messages:?}");
+    assert_eq!(messages.len(), 3, "{messages:?}");
+
+    // So is one that follows every earlier update, without a new prompt.
+    let unread = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {}});
+    let longer = [&kept[..], &undone, &undone_too, &[update_msg(sid, unread)]].concat();
+    assert_eq!(replay(&longer), (Vec::new(), true));
+}
+
+#[test]
+fn the_session_that_a_run_resumes_is_the_first_line_of_the_command_that_finds_it() {
+    let (_turn, _) = turn();
+    let find = |script: &str, timeout, stopped: bool| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        replay::find_session(command, timeout, || stopped)
+    };
+    let id = Some("ses_1".to_owned());
+    assert_eq!(find("echo ses_1; echo more", HANG_GUARD, false), id);
+    // As when there is no session, and then the run fails too.
+    for finds_none in ["exit 125", "printf ses_1", "echo"] {
+        assert_eq!(find(finds_none, HANG_GUARD, false), None, "{finds_none}");
+    }
+    let started = Instant::now();
+    let hangs = "exec sleep 600";
+    assert_eq!(find(hangs, Duration::from_millis(50), false), None);
+    assert_eq!(find(hangs, HANG_GUARD, true), None);
+    assert!(started.elapsed() < HANG_GUARD);
 }
 
 // spec(ap trace across harnesses): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
@@ -740,7 +854,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
         HANG_GUARD,
     )
     .expect("direct target snapshot succeeds even when hidden from session/list");
-    assert_eq!(snap_other.resumed, Some((old_other.to_owned(), 2)));
+    assert_eq!(snap_other.resumed, Some(resumed(old_other, 2)));
 
     write_replay_session(
         &dir,

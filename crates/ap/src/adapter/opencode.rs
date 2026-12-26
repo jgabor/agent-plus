@@ -1070,7 +1070,7 @@ const TAKE: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$
 shift 6
 "#;
 
-/// How [`resume`] finds its session, between [`TAKE`] and [`OPEN`].
+/// How [`resume`] finds its session, between [`TAKE`] and [`ID`].
 ///
 /// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
 /// for a `--session` that isn't there. `opencode session list` lists a whole
@@ -1091,7 +1091,7 @@ case $ap_listed in
 esac
 "#;
 
-/// How [`create`] gets its session, between [`TAKE`] and [`OPEN`]. OpenCode
+/// How [`create`] gets its session, between [`TAKE`] and [`ID`]. OpenCode
 /// loads no plugin for it, so it takes a fraction of a second.
 const CREATED: &str = r#"ap_listed=$("$ap_opencode" api --standalone session.create --data "{$ap_its_agent}") || exit
 case $ap_listed in
@@ -1102,14 +1102,17 @@ case $ap_listed in
 esac
 "#;
 
-/// What starts OpenCode in the first session of `$ap_listed`. A session keeps
-/// its agent and its model, whatever [`CONFIG`] says. OpenCode's answer is JSON
-/// on one line, where text such as a title has a `\` before each quote, so what
-/// looks like a member is one, and OpenCode gives a session no metadata that
-/// names an agent or a model.
-const OPEN: &str = r#"ap_id=${ap_listed#*'"id":"'}
+/// What takes the ID of the first session of `$ap_listed`. OpenCode's answer is
+/// JSON on one line, where text such as a title has a `\` before each quote, so
+/// what looks like a member is one.
+const ID: &str = r#"ap_id=${ap_listed#*'"id":"'}
 ap_id=${ap_id%%'"'*}
-switch() {
+"#;
+
+/// What starts OpenCode in the session of [`ID`]. A session keeps its agent and
+/// its model, whatever [`CONFIG`] says, and OpenCode gives a session no metadata
+/// that names an agent or a model.
+const OPEN: &str = r#"switch() {
   case $ap_listed in *"$2"*) return ;; esac
   "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
 }
@@ -1126,7 +1129,7 @@ exec "$ap_opencode" "$@"
 /// `argv`, which starts OpenCode, as a start in the session that `find` gets,
 /// with `given`, the arguments of [`TAKE`] before OpenCode.
 fn in_session(argv: Vec<String>, find: &str, given: [&str; 5]) -> Vec<String> {
-    let script = [TAKE, find, OPEN].concat();
+    let script = [TAKE, find, ID, OPEN].concat();
     (["/bin/sh", "-c", &script, "sh"].into_iter().chain(given))
         .map(str::to_owned)
         .chain(argv)
@@ -1165,6 +1168,22 @@ pub fn resume(
     let session_file = session_file.unwrap_or_default();
     let given = [agent, directory, &its_agent(mode), &its_model, session_file];
     in_session(argv, LATEST, given)
+}
+
+/// The command that prints the ID of the session that [`resume`] opens, as the
+/// guest finds it before the run. `opencode acp`'s `session/list` can't tell,
+/// because it lists an archived session as any other.
+pub fn find_latest(program: &str) -> Vec<String> {
+    let script = [
+        "ap_opencode=$1\n",
+        LATEST,
+        ID,
+        "printf '%s\\n' \"$ap_id\"\n",
+    ]
+    .concat();
+    ["/bin/sh", "-c", &script, "sh", program]
+        .map(str::to_owned)
+        .into()
 }
 
 /// `argv`, which starts interactive OpenCode, as a start in a new session with

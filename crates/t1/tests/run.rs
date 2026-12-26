@@ -1818,6 +1818,77 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+/// An MCP server that writes a line to standard error, in red, and opens a
+/// connection that `NETWORK -` blocks.
+const LOUD_SERVER: &str = "#!/bin/sh\nprintf '\\033[31mloud\\n' >&2\nbash -c 'exec 3<>/dev/tcp/blocked.example/443' 2>/dev/null\nexit 0\n";
+
+/// Starts `boss` in a terminal, has it call `helper`, whose harness writes to
+/// standard error and whose `NETWORK` blocks a host, and stops that called
+/// run. All that it writes has been written by then, and the terminal has
+/// shown a line of `boss`'s harness since, so it has shown any of it that it
+/// shows before `boss` ends.
+fn after_a_loud_call(scratch: &Scratch) -> Interactive {
+    let source = scratch.root.join("helper/mcp");
+    fs::create_dir_all(&source).unwrap();
+    let servers = r#"{"mcpServers":{"loud":{"command":"./server.sh"}}}"#;
+    fs::write(source.join(".mcp.json"), servers).unwrap();
+    fs::write(source.join("server.sh"), LOUD_SERVER).unwrap();
+    fs::set_permissions(source.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    scratch.build("boss", &fake("POLICY +helper\n"));
+    scratch.build("helper", &fake("MCP ./mcp\n"));
+
+    let run = Interactive::start(scratch, &["boss"], size(24, 80));
+    run.wait_for_report();
+    let boss = only_run(scratch);
+    let helper = server::start(scratch, &boss, "helper", "mcp loud");
+    let named = format!(r#"{{"run":"{helper}"}}"#);
+    server::answered(scratch, &boss, "stop_agent", &named);
+
+    // The called run wrote both, as its log and its decisions say.
+    let logs = scratch.ap(&["logs", &helper]);
+    let (stdout, stderr) = (&logs.stdout, &logs.stderr);
+    let logged = String::from_utf8_lossy(&[&stdout[..], stderr].concat()).into_owned();
+    assert!(logged.contains("loud"), "{logged}");
+    assert!(logged.contains("blocked.example"), "{logged}");
+
+    run.type_line("after");
+    let screen = run.wait_for("typed after");
+    assert!(!screen.contains("loud"), "{screen:?}");
+    assert!(!screen.contains("blocked.example"), "{screen:?}");
+    run
+}
+
+// spec(Agents calling agents): When the first run is an interactive `ap run`, what its called runs write to standard error, such as their harnesses' errors and the hosts that their `NETWORK` blocked, waits until the first run has ended and your terminal's modes are put back.
+// spec(Agents calling agents): All of it then shows on standard error, escaped as approval prompts are, after a line that says it was held back.
+#[test]
+fn what_a_called_run_writes_shows_once_an_interactive_run_has_ended() {
+    let scratch = scratch("called-output");
+    let mut run = after_a_loud_call(&scratch);
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    // In raw mode, a line would end with no carriage return.
+    let shown = "ap: held back while the agent had your terminal:\r\n\
+                 \\u{1b}[31mloud\r\n\
+                 ap: NETWORK blocked 1 host. The rule beside each would allow it:\r\n\
+                 \x20 blocked.example  NETWORK +blocked.example\r\n";
+    let screen = run.wait_for(shown);
+    assert_eq!(screen.matches("loud").count(), 1, "{screen:?}");
+}
+
+// spec(Agents calling agents): When a signal ends the first run, none of it shows.
+#[test]
+fn what_a_called_run_writes_doesn_t_show_once_a_signal_ends_an_interactive_run() {
+    let scratch = scratch("called-output-signal");
+    let mut run = after_a_loud_call(&scratch);
+    signal("-TERM", run.run.0.id());
+    assert_eq!(run.exit_status().signal(), Some(libc::SIGTERM));
+    // The terminal echoes this after all that `ap run` wrote.
+    run.type_line("echoed");
+    let screen = run.wait_for("echoed");
+    assert!(!screen.contains("loud"), "{screen:?}");
+    assert!(!screen.contains("blocked.example"), "{screen:?}");
+}
+
 // spec(Agents calling agents): A headless `ap run` reads none of your keys, so a called run's questions are denied there.
 #[test]
 fn a_headless_run_denies_a_called_run_s_question() {

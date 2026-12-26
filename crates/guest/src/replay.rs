@@ -179,8 +179,9 @@ pub fn snapshot_with_stop(
     finished.into_snapshot()
 }
 
-/// The first line that `command` prints within `timeout`, which is the ID of
-/// the session that the run is about to resume, unless `stop()` becomes true.
+/// The ID of the session that the run is about to resume, which is the first
+/// line that `command` prints. Returns `None` if it prints none within
+/// `timeout`, or before `stop()` becomes true.
 pub fn find_session(
     command: Command,
     timeout: Duration,
@@ -1117,7 +1118,7 @@ impl Replayer {
                     .then(|| config_options.iter().find_map(ConfigOption::model))
                     .flatten()
                     .map(str::to_owned);
-                self.finish_session_turns(&target, model, emit);
+                self.finish_session_turns(model, emit);
                 self.loaded_sessions.push(target.id);
                 self.load_next()
             }
@@ -1169,12 +1170,8 @@ impl Replayer {
                 // turn of this session immediately so memory stays O(1 turn).
                 self.flush_held_as_non_last(emit);
                 if !self.options.read_model {
-                    if !has_earlier {
-                        for msg in std::mem::take(&mut self.preamble) {
-                            self.emit_bytes(msg, emit);
-                        }
-                    } else {
-                        self.preamble.clear();
+                    for msg in std::mem::take(&mut self.preamble) {
+                        self.emit_bytes(msg, emit);
                     }
                     if let Some(finished) = self.turns.pop() {
                         self.emit_turn(finished, None, false, false, emit);
@@ -1236,14 +1233,13 @@ impl Replayer {
 
     fn finish_session_turns(
         &mut self,
-        target: &LoadTarget,
         model: Option<String>,
         emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) {
         let preamble = std::mem::take(&mut self.preamble);
         let mut turns = std::mem::take(&mut self.turns);
         if turns.is_empty() {
-            if !target.has_earlier && !preamble.is_empty() {
+            if !preamble.is_empty() {
                 self.flush_held_as_non_last(emit);
                 for msg in preamble {
                     self.emit_bytes(msg, emit);
@@ -1252,10 +1248,8 @@ impl Replayer {
             return;
         }
         self.flush_held_as_non_last(emit);
-        if !target.has_earlier {
-            for msg in preamble {
-                self.emit_bytes(msg, emit);
-            }
+        for msg in preamble {
+            self.emit_bytes(msg, emit);
         }
         let last = turns.pop().expect("non-empty turns");
         for turn in turns {

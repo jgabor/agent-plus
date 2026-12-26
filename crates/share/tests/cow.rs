@@ -1482,13 +1482,13 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
         fs::write(git.join(file), "ref: refs/heads/none\n").unwrap();
     }
     std::os::unix::fs::symlink("main", git.join("refs/heads/link")).unwrap();
-    make_special(&git.join("refs/heads/pipe"), libc::S_IFIFO | 0o644);
+    make_special(&git.join("refs/heads/pipe"), S_IFIFO | 0o644);
     let pending = pending(&host);
     let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
 
     // Before the agent changes anything, there is nothing to lose.
     let hello = guest.walk("hello.txt").unwrap();
-    let reader = guest.open(hello, O_RDONLY).unwrap();
+    let reader = guest.open(hello, 0).unwrap();
     assert_eq!(guest.fsync(FSYNC, hello, reader), 0);
     let yours = format!("sync {}", host.root.join("hello.txt").display());
     assert_eq!(log.take(), [yours]);

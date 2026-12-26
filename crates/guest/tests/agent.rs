@@ -542,6 +542,7 @@ fn servers_in(dir: &Path) -> Servers {
     Servers {
         config: config.to_str().unwrap().to_owned(),
         started: dir.join("mcp").to_str().unwrap().to_owned(),
+        directories: Vec::new(),
     }
 }
 
@@ -659,12 +660,38 @@ fn write_at(path: PathBuf, contents: &str) {
     fs::write(path, contents).unwrap();
 }
 
-// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in the working directory, and in each directory above it up to the one that holds `.git`, if one does.
+/// An `mcp_config.json` with a server of each of `names`, which `command`
+/// starts.
+fn naming(command: &str, names: &[&str]) -> String {
+    let servers: Vec<String> = (names.iter())
+        .map(|name| format!(r#""{name}": {{"command": "{command}"}}"#))
+        .collect();
+    format!(r#"{{"mcpServers": {{{}}}}}"#, servers.join(", "))
+}
+
+/// Each server in the `mcp_config.json` at `file`, and `command` in it, as
+/// `<name>=<command>`, or `<name>` where it has none.
+fn listed(file: &Path) -> Vec<String> {
+    let config = extensions::json::parse(&fs::read_to_string(file).unwrap()).unwrap();
+    (config
+        .get("mcpServers")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .iter())
+    .map(
+        |(name, server)| match server.get("command").and_then(|c| c.as_str()) {
+            Some(command) => format!("{name}={command}"),
+            None => name.clone(),
+        },
+    )
+    .collect()
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in each directory of the harness's workspace (see [MODE](#mode)), and in each directory above one of those up to the one that holds `.git`, if one does.
 // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
 // spec(MCP under Antigravity): In an Antigravity session, where several of these have a server of the same name, the one in `~/.gemini/config` runs.
-// spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the directory nearest the root comes first.
-// spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
-// spec(MCP under Antigravity): One with the same name as a server that `ap` lists doesn't start.
+// spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the `.agents` whose path sorts first comes first.
 #[test]
 fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     let dir = fresh_root("servers-project");
@@ -676,27 +703,21 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     let repo = dir.join("outside/repo");
     let sub = repo.join("a/sub");
     write_at(repo.join(".git"), "gitdir: elsewhere");
-    let own = |command: &str, names: &[&str]| {
-        let servers: Vec<String> = (names.iter())
-            .map(|name| format!(r#""{name}": {{"command": "{command}"}}"#))
-            .collect();
-        format!(r#"{{"mcpServers": {{{}}}}}"#, servers.join(", "))
-    };
     write_at(
         dir.join("outside/.agents/mcp_config.json"),
-        &own("outside", &["outside", "top"]),
+        &naming("outside", &["outside", "top"]),
     );
     write_at(
         repo.join(".agents/mcp_config.json"),
-        &own("top", &["top", "both", "notes"]),
+        &naming("top", &["top", "both", "notes"]),
     );
     write_at(
         sub.join(".agents/mcp_config.json"),
-        &own("sub", &["sub", "both", "kit_jot"]),
+        &naming("sub", &["sub", "both", "kit_jot"]),
     );
     let plugins = repo.join(".agents/plugins");
     for plugin in ["kit", "off", "bare"] {
-        let config = own("plugin", &["jot", "more"]);
+        let config = naming("plugin", &["jot", "more"]);
         write_at(plugins.join(plugin).join("mcp_config.json"), &config);
     }
     for plugin in ["kit", "off"] {
@@ -711,28 +732,16 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     );
 
     let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
-    let text = fs::read_to_string(&file).unwrap();
-    let config = extensions::json::parse(&text).unwrap();
-    let listed: Vec<(&str, Option<&str>)> = (config.get("mcpServers").unwrap().as_object())
-        .unwrap()
-        .iter()
-        .map(|(name, server)| {
-            (
-                name.as_str(),
-                server.get("command").and_then(|c| c.as_str()),
-            )
-        })
-        .collect();
     assert_eq!(
-        listed,
+        listed(&file),
         [
-            ("notes", None),
-            ("ap", None),
-            ("top", Some("top")),
-            ("both", Some("top")),
-            ("sub", Some("sub")),
-            ("kit_jot", Some("sub")),
-            ("kit_more", Some("plugin")),
+            "notes",
+            "ap",
+            "top=top",
+            "both=top",
+            "sub=sub",
+            "kit_jot=sub",
+            "kit_more=plugin",
         ]
     );
     added.take_out().unwrap();
@@ -740,7 +749,7 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
 
     // A plugin of the user's has the name too, so its server runs.
     let plugin = Path::new(&servers.config).join("plugins/kit");
-    write_at(plugin.join("mcp_config.json"), &own("user", &["more"]));
+    write_at(plugin.join("mcp_config.json"), &naming("user", &["more"]));
     let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
     let names = session::server_names(&fs::read(&file).unwrap(), None);
     assert_eq!(names, ["notes", "ap", "top", "both", "sub", "kit_jot"]);
@@ -752,6 +761,69 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
             .unwrap()
             .is_none(),
         "a project with no server changes nothing"
+    );
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in each directory of the harness's workspace (see [MODE](#mode)), and in each directory above one of those up to the one that holds `.git`, if one does.
+// spec(MCP under Antigravity): Antigravity reads `.agent`, `_agent`, and `_agents` as it reads `.agents`, and so does `ap`.
+// spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the `.agents` whose path sorts first comes first.
+// spec(MCP under Antigravity): Antigravity sorts these paths as a `file` URL has them, with `%20` for a space, so `/srv/a b/.agents` comes before `/srv/a-b/.agents`, which comes before `/srv/a/.agents`.
+// spec(MCP under Antigravity): Of the project's plugins whose manifests give the same name, Antigravity loads only the first in that order, so `ap` lists no server of the others.
+#[test]
+fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
+    let dir = fresh_root("servers-workspace");
+    let mut servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    for repo in ["a", "a-b", "a b", "repo"] {
+        fs::create_dir_all(dir.join(repo).join(".git")).unwrap();
+    }
+    for (directory, names) in [
+        (".agents", ["outside", "all"]),
+        ("a/.agents", ["own", "all"]),
+        ("a/_agent", ["own", "under"]),
+        ("a-b/.agents", ["dash", "all"]),
+        ("a b/_agents", ["space", "all"]),
+        ("repo/.agent", ["top", "all"]),
+    ] {
+        let config = dir.join(directory).join("mcp_config.json");
+        write_at(config, &naming(directory, &names));
+    }
+    // `one` and `two` are both `kit`, so only the first loads. The one that
+    // is disabled hides neither, and `kit` is another plugin's directory.
+    for (plugin, manifest, server) in [
+        (
+            "a b/.agents/plugins/zero",
+            r#"{"name": "kit", "disabled": true}"#,
+            "no",
+        ),
+        ("a-b/.agents/plugins/one", r#"{"name": "kit"}"#, "jot"),
+        ("a/.agents/plugins/two", r#"{"name": "kit"}"#, "late"),
+        ("repo/.agents/plugins/kit", r#"{"name": "other"}"#, "jot"),
+    ] {
+        write_at(dir.join(plugin).join("plugin.json"), manifest);
+        let config = dir.join(plugin).join("mcp_config.json");
+        write_at(config, &naming("plugin", &[server]));
+    }
+    // The working directory is a share here too, as it often is.
+    servers.directories = (["a", "repo/sub", "a-b", "a b"].iter())
+        .map(|directory| dir.join(directory).to_str().unwrap().to_owned())
+        .collect();
+    let added = agent::add_project_servers(&servers, &dir.join("a"));
+    let _added = added.unwrap().unwrap();
+    assert_eq!(
+        listed(&file),
+        [
+            "notes",
+            "ap",
+            "space=a b/_agents",
+            "all=a b/_agents",
+            "dash=a-b/.agents",
+            "own=a/.agents",
+            "under=a/_agent",
+            "top=repo/.agent",
+            "one_jot=plugin",
+            "kit_jot=plugin",
+        ]
     );
 }
 
@@ -792,6 +864,7 @@ fn a_harness_s_file_that_only_a_project_s_servers_make_is_gone_once_they_are_tak
     let servers = Servers {
         config: dir.join("new/config").to_str().unwrap().to_owned(),
         started: dir.join("mcp").to_str().unwrap().to_owned(),
+        directories: Vec::new(),
     };
     let file = Path::new(&servers.config).join("mcp_config.json");
     // Antigravity follows a symlink there too.

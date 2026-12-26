@@ -4923,6 +4923,7 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
             config.servers = Some(Servers {
                 config: "/config".to_owned(),
                 started: "/started".to_owned(),
+                directories: Vec::new(),
             });
         } else if let Some(auth) = token.strip_prefix("auth=")
             && !auth.is_empty()

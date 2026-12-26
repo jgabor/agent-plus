@@ -3092,7 +3092,7 @@ fn each_adapter_has_a_first_prompt_wait_15_seconds_for_mcp_servers() {
                 (Codex, _) => file(path).starts_with("mcp_optional_startup_grace_ms = 15000\n"),
                 (OpenCode, _) => file(opencode::PLUGIN).contains("within = 15000"),
                 (Antigravity, Taking::Session) => matches!(
-                    adapter::driver(&settings, version, None),
+                    adapter::driver(&settings, version, None, &[]),
                     Driver::PassThrough(session) if session.servers.is_some()
                 ),
                 (Antigravity, _) => !file(path).contains("timeoutSeconds"),
@@ -3887,7 +3887,8 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
 
     // Claude Code's adapter selects the Claude driver, which reports the model
     // from the first `system/init` event.
-    let claude_driver = ap::adapter::driver(&settings(Harness::Claude, "2.1.323"), "2.1.323", None);
+    let claude_driver =
+        ap::adapter::driver(&settings(Harness::Claude, "2.1.323"), "2.1.323", None, &[]);
     assert_eq!(claude_driver, Driver::Claude);
     let (mut claude, _) = session::start(claude_driver, "/work");
     let out = claude.harness_output(
@@ -3897,7 +3898,8 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
 
     // Codex's adapter selects the Codex driver, which reports the model from
     // the result of `thread/start`.
-    let codex_driver = ap::adapter::driver(&settings(Harness::Codex, "0.171.0"), "0.171.0", None);
+    let codex_driver =
+        ap::adapter::driver(&settings(Harness::Codex, "0.171.0"), "0.171.0", None, &[]);
     assert_eq!(codex_driver, Driver::Codex);
     let (mut codex, _) = session::start(codex_driver, "/work");
     let _ = codex.harness_output(b"{\"id\":0,\"result\":{\"userAgent\":\"ap\"}}\n");
@@ -3911,7 +3913,12 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
 
     // Antigravity's adapter selects the PassThrough driver, which reports the
     // model from the `model`-category config option.
-    let agy_driver = ap::adapter::driver(&settings(Harness::Antigravity, "1.5.30"), "1.5.30", None);
+    let agy_driver = ap::adapter::driver(
+        &settings(Harness::Antigravity, "1.5.30"),
+        "1.5.30",
+        None,
+        &[],
+    );
     assert!(
         matches!(agy_driver, Driver::PassThrough(_)),
         "{agy_driver:?}"
@@ -4827,6 +4834,7 @@ fn antigravity_session_start_and_driver_match_golden() {
                 Some(Effort::Low),
                 mode,
                 auth,
+                &dirs,
             );
             lines.push_str(&format!(
                 "{auth:?} {}: argv={args:?} driver={config:?}\n",
@@ -4886,7 +4894,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         mode: Mode::Auto,
         compression: agentfile::Compression::default(),
     };
-    let driver = ap::adapter::driver(&settings, "1.5.30", Some(Auth::Key));
+    let driver = ap::adapter::driver(&settings, "1.5.30", Some(Auth::Key), &[]);
     let (mut session, first) = session::start(driver, "/home/agent/work");
     transcript.push_str("=== configured model and effort ===\n");
     for line in format_driver_outs(&first) {
@@ -4930,7 +4938,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         mode: Mode::Read,
         compression: agentfile::Compression::default(),
     };
-    let read_driver = ap::adapter::driver(&read_settings, "1.5.30", Some(Auth::Key));
+    let read_driver = ap::adapter::driver(&read_settings, "1.5.30", Some(Auth::Key), &[]);
     let (mut read_session, _) = session::start(read_driver, "/home/agent/work");
     let read_setup: &[&[u8]] = &[
         br#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"gemini-api-key","name":"Gemini API key"}]}}"#,
@@ -4991,7 +4999,8 @@ fn opencode_session_start_and_driver_match_golden() {
                 compression: agentfile::Compression::default(),
             };
             let args = opencode::arguments(Taking::Session, model, Some(Effort::Low), mode);
-            let Driver::PassThrough(config) = ap::adapter::driver(&settings, "2.5.1", None) else {
+            let Driver::PassThrough(config) = ap::adapter::driver(&settings, "2.5.1", None, &[])
+            else {
                 panic!("expected PassThrough driver for OpenCode");
             };
             assert_eq!(args, ["acp"]);
@@ -5030,7 +5039,7 @@ fn opencode_session_model_report_and_signed_out_match_golden() {
     // 1. Session start: model, effort, and mode come from `/etc/opencode/opencode.json`,
     // so the driver sends no `session/set_mode` or `session/set_config_option` and
     // reports the `model` option's current value before any prompt.
-    let driver = ap::adapter::driver(&settings, "2.5.1", None);
+    let driver = ap::adapter::driver(&settings, "2.5.1", None, &[]);
     let (mut session, first) = session::start(driver, "/home/agent/work");
     transcript.push_str("=== session start and model report ===\n");
     for line in format_driver_outs(&first) {
@@ -5072,7 +5081,7 @@ fn opencode_session_model_report_and_signed_out_match_golden() {
     // 3. `session/new` refused with `CatalogNotReady` when free models are off
     // and no provider has credentials reports `AUTH_REQUIRED` to the prompt.
     transcript.push_str("=== catalog not ready ===\n");
-    let driver = ap::adapter::driver(&settings, "2.5.1", None);
+    let driver = ap::adapter::driver(&settings, "2.5.1", None, &[]);
     let (mut session, _) = session::start(driver, "/home/agent/work");
     let mut init_line = init.to_vec();
     init_line.push(b'\n');

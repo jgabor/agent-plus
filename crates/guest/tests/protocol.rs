@@ -389,6 +389,7 @@ fn every_message_survives_the_wire() {
                 servers: Some(Servers {
                     config: "/home/agent/.gemini/config".to_owned(),
                     started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
+                    directories: vec!["/home/agent/shared".to_owned(), "/srv/a b".to_owned()],
                 }),
                 signed_out_error: Some("CatalogNotReady".to_owned()),
             }),

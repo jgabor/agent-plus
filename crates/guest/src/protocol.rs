@@ -278,6 +278,9 @@ pub struct Servers {
     /// [`crate::session::server_names`] gives for a server, once it has
     /// started that server.
     pub started: String,
+    /// The directories of the harness's workspace beside its working
+    /// directory, whose own servers it starts too.
+    pub directories: Vec<String>,
 }
 
 /// How [`crate::session::PassThrough`] matches a harness configuration option.
@@ -342,6 +345,14 @@ impl Driver {
                             out.extend_from_slice(text.as_bytes());
                             out.push(0);
                         }
+                        check_texts(&servers.directories)?;
+                        let count = u32::try_from(servers.directories.len())
+                            .map_err(|_| ProtocolError::Malformed)?;
+                        out.extend_from_slice(&count.to_le_bytes());
+                        for directory in &servers.directories {
+                            out.extend_from_slice(directory.as_bytes());
+                            out.push(0);
+                        }
                     }
                 }
                 Ok(out)
@@ -394,9 +405,19 @@ impl Driver {
                     1 => {
                         let (config, rest) = split_nul(rest)?;
                         let (started, rest) = split_nul(rest)?;
+                        let (count, mut rest) = rest
+                            .split_first_chunk::<4>()
+                            .ok_or(ProtocolError::Malformed)?;
+                        let mut directories = Vec::new();
+                        for _ in 0..u32::from_le_bytes(*count) {
+                            let (directory, after) = split_nul(rest)?;
+                            directories.push(read_text(directory)?);
+                            rest = after;
+                        }
                         let servers = Servers {
                             config: read_text(config)?,
                             started: read_text(started)?,
+                            directories,
                         };
                         (Some(servers), rest)
                     }

@@ -77,7 +77,7 @@ registers one remote server, named `example`.
   |---|---|
   | Claude Code | 15 seconds, or 30 when a server is from `MCP` or is `ap`'s own. `ENV CLAUDE_CODE_MCP_STARTUP_WAIT_MS` sets another limit, in milliseconds |
   | Codex | 15 seconds from 0.151.0. `mcp_optional_startup_grace_ms` in a project's `.codex/config.toml` sets another limit |
-  | Antigravity | 15 seconds in a session, where only the servers from `MCP`, from plugins, and from the project's `.agents` hold the prompt. In a headless run, Antigravity waits as long as 10 minutes |
+  | Antigravity | 15 seconds in a session, where only the servers from `MCP`, from plugins, and from the `.agents` of the project and of each `SHARE` and `REPO` directory hold the prompt. In a headless run, Antigravity waits as long as 10 minutes |
   | OpenCode | 15 seconds |
 
 `ap`'s own server lets the agent call other agents, as

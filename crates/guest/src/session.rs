@@ -170,18 +170,36 @@ pub fn project_plugin_servers(
     servers
 }
 
-/// Whether Antigravity 1.5.30 loads the plugin whose manifest, the first of
-/// its three that the plugin has, is `file` and holds `manifest`. It loads
-/// none whose manifest says it is disabled, and reads a [`ROOT`] with
-/// another format's `$schema` as that format's. Unlike
-/// `extensions::plugin::read`, it loads a [`ROOT`] with no `$schema`.
-pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
-    let Ok(manifest) = json::object(manifest, usize::MAX) else {
-        return false;
-    };
+/// The name that Antigravity 1.5.30 loads a plugin under: the one that its
+/// manifest gives, or else that of its directory, `folder`. Of a project's
+/// plugins with the same one, it loads only the first. The manifest is
+/// `file`, the first of its three that the plugin has, and holds `manifest`.
+///
+/// `None`, if it doesn't load the plugin. It loads none whose manifest says
+/// it is disabled, and reads a [`ROOT`] with another format's `$schema` as
+/// that format's. Unlike `extensions::plugin::read`, it loads a [`ROOT`] with
+/// no `$schema`.
+pub fn plugin_name(file: &str, manifest: &[u8], folder: &str) -> Option<String> {
+    let manifest = json::object(manifest, usize::MAX).ok()?;
     let schema = manifest.get("$schema").and_then(Value::as_str);
-    matches!(manifest.get("disabled"), None | Some(Value::Bool(false)))
-        && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA))
+    let loads = matches!(manifest.get("disabled"), None | Some(Value::Bool(false)))
+        && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA));
+    let name = match manifest.get("name") {
+        None | Some(Value::Null) => "",
+        Some(name) => name.as_str()?,
+    };
+    let name = if name.is_empty() { folder } else { name };
+    loads.then(|| name.to_owned())
+}
+
+/// What sorts `path` as Antigravity 1.5.30 sorts the directories of a
+/// workspace, by their `file` URLs. Go writes each byte of a path there but
+/// these as `%` and two hex digits, which sort as the byte does.
+pub fn url_order(path: &[u8]) -> Vec<(u8, u8)> {
+    let kept = |byte: u8| byte.is_ascii_alphanumeric() || b"$&+,-./:;=@_~".contains(&byte);
+    (path.iter())
+        .map(|&byte| if kept(byte) { (byte, 0) } else { (b'%', byte) })
+        .collect()
 }
 
 /// `config`, the contents of an `mcp_config.json`, with `servers` after its

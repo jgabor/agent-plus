@@ -2108,7 +2108,7 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         let out = scratch.build(&dir, &[]);
         let lines = layer_lines(&out);
         let agent = scratch.agent("notes");
-        let images = ap::lock::pinned(os);
+        let images = common::os_images(os);
         assert_eq!(images.len(), ap::lock::OsLayer::of(os).len());
         for (index, image) in images.iter().enumerate() {
             let label = format!("OS {}", image.layer.name());
@@ -2149,7 +2149,7 @@ fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
     ] {
         // A rebuild frees each layer that no agent uses.
         common::seed_os_layers(&scratch.store());
-        let pinned: Vec<(String, String)> = (ap::lock::pinned(os).into_iter())
+        let pinned: Vec<(String, String)> = (common::os_images(os).into_iter())
             .map(|image| {
                 (
                     format!("OS {}", image.layer.name()),
@@ -4050,10 +4050,6 @@ fn a_digest_for_the_other_architecture_builds_no_layer_again() {
             Arch::Arm64 => (&mut files.x86_64, &mut lock.os[0].sha256.x86_64),
         };
         files.program = Recorded::Digest(another.clone());
-        if *harness == "codex" {
-            files.code_mode_host = Recorded::Digest(another.clone());
-            files.bwrap = Recorded::Digest(another.clone());
-        }
         *sha256 = Some(another);
         fs::write(&path, lock.text()).unwrap();
 
@@ -5477,10 +5473,10 @@ fn a_lock_reads_and_writes_the_os_image() {
     assert_eq!(lock.text(), expected);
     assert_eq!(lock.os.len(), 4);
     for image in &lock.os {
-        let pin = ap::fetch::os(image.layer.name());
-        assert_eq!(image.url(Arch::HOST), pin.url);
-        assert_eq!(image.own(), pin.sha256);
-        assert_eq!(image.unsupported(Arch::HOST), None);
+        let pin = ap::fetch::os_on(Arch::X86_64, image.layer.name()).unwrap();
+        assert_eq!(image.url(Arch::X86_64), pin.url);
+        assert_eq!(image.sha256.x86_64.as_deref(), Some(pin.sha256));
+        assert_eq!(image.unsupported(Arch::X86_64), None);
     }
     let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
     assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), expected);

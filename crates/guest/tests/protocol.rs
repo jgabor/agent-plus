@@ -863,9 +863,14 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
             &[([1, 0, 0, 0, 1, 0, 0], b"h\0v\0e\0/d\0\0\0\0")],
         ),
         (
-            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0\0"),
-            // A replay with unknown flags.
-            &[([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0\0")],
+            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0\0\0"),
+            &[
+                // A replay with unknown flags, one that finds a session that
+                // the run doesn't resume, and one whose command doesn't end.
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0find\0\0\0"),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0find\0\0\0"),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0"),
+            ],
         ),
     ];
     for (good, bad) in cases {

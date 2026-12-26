@@ -12,7 +12,7 @@ use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
 use crate::work::IN_PROGRESS;
 use crate::{
-    Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, work, workspace,
+    Problem, Verdict, base, bench, group, journey, ledger, spec, testrun, waits, work, workspace,
 };
 use std::env;
 use std::fs;
@@ -2081,15 +2081,21 @@ fn write_score(gh: &Gh, number: u64, was: &str, score: &str) -> Result<Option<St
 /// heading to the next heading, the fold, or a line that a program reads, so
 /// a `Hill:` line that a worker wrote in it stays. A body without the section
 /// gets it after its `## Change` section, as AGENTS.md shows, or at its end.
-/// No other line changes.
+/// A line in a fenced code block neither ends a section nor starts one. No
+/// other line changes.
 fn with_score(body: &str, score: &str) -> String {
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
-    let heading = |name: &str| lines.iter().position(|line| line.trim() == name);
+    let mut fenced = spec::fenced(&[&lines[..], &[""]].concat());
+    // A fence that nothing closes hides no line, or a rerun would miss the
+    // section that this writes below it, and add another.
+    if fenced[lines.len()] {
+        fenced.fill(false);
+    }
+    let heading = |name: &str| (0..lines.len()).find(|&at| !fenced[at] && lines[at].trim() == name);
     let end = |start: usize| {
-        let after = lines[start + 1..]
-            .iter()
-            .position(|line| ends_a_section(line));
-        after.map_or(lines.len(), |at| start + 1 + at)
+        (start + 1..lines.len())
+            .find(|&at| !fenced[at] && ends_a_section(lines[at]))
+            .unwrap_or(lines.len())
     };
     let (from, to) = match heading(SCORE) {
         Some(start) => (start, end(start)),

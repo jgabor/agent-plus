@@ -1881,26 +1881,27 @@ impl Keys {
 }
 
 /// Whether `string`, from the character that says what it is, starts as a
-/// reply does, or `None` until that is known. You can type the same characters
-/// after Esc, so it takes more than one of them. A reply is an OSC with a
-/// number and a `;`, a DCS that names what it reports after its parameters, or
-/// an APC of the kitty graphics protocol, about an image's ID or number.
+/// reply can, or `None` until that is known. You can type the same characters
+/// after Esc, so it takes more than one of them. This goes by the form of a
+/// reply, and not by a list of the known ones, because the text of one that
+/// it took for keys could say yes: an OSC has a number and a `;`, a DCS has a
+/// mark after its parameters, and an APC of the kitty graphics protocol has
+/// keys with values, or a `;`.
 fn reply_starts(string: &[u8]) -> Option<bool> {
     let (&kind, text) = string.split_first()?;
-    let ends: &[&[u8]] = match kind {
-        b']' => &[b";"],
-        b'P' => &[b">|", b"!|", b"!~", b"!u", b"+r", b"$r", b"$s", b"$u"],
-        _ => &[b"Gi=", b"GI=", b"G,"],
-    };
-    let parameters = (text.iter())
-        .take_while(|byte| byte.is_ascii_digit() || (kind == b'P' && **byte == b';'))
-        .count();
-    let end = &text[parameters..];
-    if ends.contains(&end) {
-        return Some(true);
+    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    match (kind, text) {
+        (b']', _) => text.get(digits).map(|byte| digits > 0 && *byte == b';'),
+        (b'P', _) => (text.iter())
+            .find(|byte| !matches!(byte, b'0'..=b'9' | b';'))
+            .map(|mark| matches!(mark, b'!' | b'$' | b'+' | b'<'..=b'?')),
+        // No reply has a key `y`, so it can be your answer.
+        (_, [b'G', key]) if key.is_ascii_alphabetic() && !b"yY".contains(key) => None,
+        (_, [b'G', key]) => Some(b",;".contains(key)),
+        (_, [b'G', _, value]) => Some(*value == b'='),
+        (_, [] | [b'G']) => None,
+        _ => Some(false),
     }
-    let goes_on = ends.iter().any(|whole| whole.starts_with(end));
-    (!goes_on).then_some(false)
 }
 
 /// Whether a whole `sequence` is `Ctrl-]`, pressed or repeated, whatever
@@ -5638,7 +5639,12 @@ mod tests {
         b"\x1bP>|kitty(0.42.1)\x1b\\",
         // foot repeats what the guest asked for, control characters too.
         b"\x1bP0+r\ry\x07y\xc2\x9cy\x1b\\",
+        // xterm's reply about a resource does too.
+        b"\x1bP0+Ry\x1b\\",
         b"\x1b_Gi=1;ENOENT:not your file\x1b\\",
+        b"\x1b_Gp=1;ENOENT:not your file\x1b\\",
+        b"\x1b_G,p=1;ENOENT:not your file\x1b\\",
+        b"\x1b_G;ENOENT:not your file\x1b\\",
         // With 8-bit controls, alone and in UTF-8.
         b"\x9b?1;2$y",
         b"\xc2\x9b?1;2$y",
@@ -5715,7 +5721,7 @@ mod tests {
         };
         // What starts a sequence is also a key: Esc, or Alt with a
         // character.
-        let before: [&[&[u8]]; 17] = [
+        let before: [&[&[u8]]; 18] = [
             &[],
             &[b"\x1b"],
             &[b"\x1bO"],
@@ -5727,10 +5733,11 @@ mod tests {
             &[b"\x1b[A"],
             &[b"\x1b", b"P"],
             // In a harness with vim's keys.
-            &[b"\x1b", b"P", b"$", b"a"],
             &[b"\x1b", b"P", b"1", b"."],
             &[b"\x1b", b"P", b" "],
+            &[b"\x1b", b"P", b"3", b"p"],
             &[b"\x1b", b"]", b"0"],
+            &[b"\x1b", b"]", b";"],
             &[b"\x1b", b"_", b"G"],
             &[b"\x1b[200~pasted\x1b[201~"],
             &["w ś 웛".as_bytes()],

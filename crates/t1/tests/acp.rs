@@ -25,7 +25,7 @@ use ap::store::Store;
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
 use t1::scratch::Scratch;
-use t1::started::{children, still_stopped, stopped};
+use t1::started::{Stop, children, still_stopped, stopped};
 use t1::{guest_binary, os};
 
 /// How long each `ap` that runs under `timeout` may take: a guard against a
@@ -299,26 +299,5 @@ fn wait_until(met: impl Fn() -> bool, failure: &str) {
             reason = "polls for the condition it waits for"
         )]
         thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// A process that the check stopped, as `SIGSTOP` stops it, until this
-/// drops, so that a failed check leaves no run behind.
-struct Stop(u32);
-
-impl Stop {
-    /// Stops process `id`, and returns once every thread of it is stopped.
-    fn new(id: u32) -> Stop {
-        send(pid(id), libc::SIGSTOP);
-        let stop = Stop(id);
-        wait_stopped_or_ended(id);
-        stop
-    }
-}
-
-impl Drop for Stop {
-    fn drop(&mut self) {
-        // SAFETY: as in `send`. It may fail once the process has ended.
-        unsafe { libc::kill(pid(self.0), libc::SIGCONT) };
     }
 }

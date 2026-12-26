@@ -1756,6 +1756,9 @@ differs, as [Questions under Antigravity](#questions-under-antigravity) says.
   does an answer whose outcome is `cancelled`.
 - A session has at most 16 questions open at once. Its run's next question
   is answered as no, and doesn't reach the client.
+- A session's run ends when more than 16 MiB of prompts and answers wait for
+  its guest to read them, and `session/prompt` answers with an error that says
+  so.
 
 #### What `ap` leaves out of ACP
 

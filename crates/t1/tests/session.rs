@@ -28,6 +28,7 @@ use control::{Host, Start, Started};
 use extensions::json::{self, Layout, Value};
 use t1::report::{array, string};
 use t1::scratch::{Scratch, opened_once};
+use t1::started::{Stop, children};
 use t1::{guest_binary, os, reserve};
 
 /// How long each `ap` that a check runs may take.
@@ -454,6 +455,51 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     assert_eq!(ps(&scratch, false).len(), 1);
     let closed = client.close(&other);
     assert!(closed.get("result").is_some(), "{closed:?}");
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
+/// The one process that `parent` started whose command line holds
+/// `argument`.
+fn child_with(parent: u32, argument: &str) -> u32 {
+    let has = |pid: &u32| {
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        (line.split(|byte| *byte == 0)).any(|part| part == argument.as_bytes())
+    };
+    let found: Vec<u32> = children(parent).into_iter().filter(has).collect();
+    match found[..] {
+        [child] => child,
+        ref others => panic!("{others:?} were started with {argument}"),
+    }
+}
+
+// spec(Questions): A session's run ends when more than 16 MiB of prompts and answers wait for its guest to read them, and `session/prompt` answers with an error that says so.
+#[test]
+fn a_run_whose_guest_reads_none_of_its_messages_ends_with_an_error_that_says_so() {
+    let scratch = scratch("unread");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("sessions", &project);
+    // With its run process stopped, the VM reads nothing.
+    let holder = child_with(std::process::id(), project.to_str().unwrap());
+    let held = Stop::new(child_with(holder, ap::runs::RUN_PROCESS));
+    // Five of these are more than can wait. The server takes each message in
+    // turn, so once it answers what follows the sixth, the session has them.
+    let text = format!("await /home/agent/never\n{}", "x".repeat(3_500_000));
+    let prompts: Vec<i64> = (0..6).map(|_| client.prompt(&session, &text)).collect();
+    let listed = client.request("session/list", "{}");
+    let (before, _) = client.answer(listed);
+    assert!(before.is_empty(), "{before:?}");
+    drop(held);
+    for prompt in prompts {
+        let (_, answer) = client.answer(prompt);
+        let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+        assert_eq!(
+            message,
+            "the session's run ended: its guest left more than 16 MiB of prompts and answers unread"
+        );
+    }
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 

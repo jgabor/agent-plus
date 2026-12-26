@@ -369,18 +369,18 @@ impl Size {
     /// Each value under its budget's key, with its change in the last week, and
     /// the general contract's target.
     fn json(&self) -> String {
-        let value = |i: usize| {
+        let value = |i: usize, target: &str| {
             format!(
-                "\"{}\":{{\"now\":{},\"change\":{}",
+                "\"{}\":{{\"now\":{},\"change\":{}{target}}}",
                 SIZES[i], self.now[i], self.grew[i]
             )
         };
         let target = self.target.map_or("null".to_string(), |t| t.to_string());
         format!(
-            "{{{}}},{},\"target\":{target}}},{}}}}}",
-            value(0),
-            value(1),
-            value(2)
+            "{{{},{},{}}}",
+            value(0, ""),
+            value(1, &format!(",\"target\":{target}")),
+            value(2, "")
         )
     }
 }

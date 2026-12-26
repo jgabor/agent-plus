@@ -765,6 +765,7 @@ fn sized(issue: usize, sizes: [usize; 3]) -> Recorded<'static> {
 }
 
 /// Checks the `size` that `report --json` gives.
+#[track_caller]
 fn assert_json_size(repo: &Repo, size: &str) {
     let output = repo.xtask(&["report", "--json"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

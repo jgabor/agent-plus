@@ -343,6 +343,30 @@ struct Node {
     unlinked: bool,
 }
 
+impl Node {
+    /// Refuses a change in place to the file, which `fd` has open, when it
+    /// is fixed or has another name.
+    fn changes(&self, fd: BorrowedFd) -> Result<(), i32> {
+        if self.place == Place::Fixed || aliased(&sys::fstat(fd).map_err(errno)?) {
+            return Err(libc::EPERM);
+        }
+        Ok(())
+    }
+}
+
+/// A rename that the share allows, with the directory, its place, and the
+/// name of each side.
+struct Renaming {
+    from: (Rc<OwnedFd>, Place, CString),
+    into: (Rc<OwnedFd>, Place, CString),
+    flags: u32,
+    /// The file that moves, held open so that no other takes its inode
+    /// number.
+    _source: OwnedFd,
+    /// The file at the new name, if there is one.
+    target: Option<OwnedFd>,
+}
+
 /// A file or a directory the guest has open.
 struct Handle {
     fd: OwnedFd,
@@ -707,6 +731,38 @@ impl Share {
             && (WRITES.contains(&request.opcode) || u32_at(request.body, 0).is_some_and(opened))
     }
 
+    /// The error SPEC.md's `SHARE` gives `request`, if it refuses it, for a
+    /// request that `PERMISSIONS` refuses. It changes nothing.
+    fn refusal(&self, request: &Request) -> Option<i32> {
+        let Request { node, body, .. } = *request;
+        if self.refuses_as_read_only(request) {
+            return Some(libc::EROFS);
+        }
+        if self.only.is_some() && !file_share_allows(request) {
+            return Some(libc::EPERM);
+        }
+        let makes = |lands| {
+            let at = rules::named_at(request.opcode).ok_or(libc::EINVAL)?;
+            let name = entry_name(body.get(at..).ok_or(libc::EINVAL)?)?;
+            self.makes(node, &name, lands).map(drop)
+        };
+        let checked = match request.opcode {
+            OPEN => self.opens(node, body),
+            SETATTR => self.sets(node, body),
+            MKNOD => Err(libc::EPERM),
+            // An `rw` share has no extended attributes.
+            SETXATTR | REMOVEXATTR => return Some(libc::ENOSYS),
+            CREATE | MKDIR => makes(None),
+            SYMLINK => makes(Some(libc::S_IFLNK)),
+            LINK => self.links(node, body).map(drop),
+            UNLINK | RMDIR => self.removes(node, body).map(drop),
+            RENAME => self.renames(node, body, false).map(drop),
+            RENAME2 => self.renames(node, body, true).map(drop),
+            _ => Ok(()),
+        };
+        checked.err().filter(|&error| error == libc::EPERM)
+    }
+
     fn node(&self, node: u64) -> Result<&Node, i32> {
         self.nodes.get(&node).ok_or(libc::ESTALE)
     }
@@ -981,20 +1037,27 @@ impl Share {
         }
     }
 
+    /// Refuses an `OPEN` that would change a file the share protects.
+    fn opens(&self, node: u64, body: &[u8]) -> Result<(), i32> {
+        let found = self.node(node)?;
+        match writes(u32_at(body, 0).ok_or(libc::EINVAL)? as i32) {
+            true => found.changes(found.fd.as_fd()),
+            false => Ok(()),
+        }
+    }
+
     fn open(&mut self, node: u64, body: &[u8]) -> Answer {
         let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
         let found = self.node(node)?;
         if !is(found.mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
         }
-        if writes(flags) && found.place == Place::Fixed {
-            return Err(libc::EPERM);
-        }
+        self.opens(node, body)?;
         // The name may have moved on to another file since the lookup, so
         // the file is truncated only once it is known to be this one.
         let fd = self.reopen(found, open_flags(flags) & !libc::O_TRUNC)?;
-        if writes(flags) && aliased(&sys::fstat(fd.as_fd()).map_err(errno)?) {
-            return Err(libc::EPERM);
+        if writes(flags) {
+            found.changes(fd.as_fd())?;
         }
         if flags & libc::O_TRUNC != 0 {
             sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;
@@ -1098,6 +1161,26 @@ impl Share {
         statfs(self.root.as_fd())
     }
 
+    /// The directory `parent` and its place, for a request that makes the
+    /// entry `name` in it, unless the name is protected there. `lands` is the
+    /// mode of a symlink, or of a file that gets the name as a second one.
+    fn makes(
+        &self,
+        parent: u64,
+        name: &CStr,
+        lands: Option<u32>,
+    ) -> Result<(Rc<OwnedFd>, Place), i32> {
+        let (directory, place) = self.directory(parent)?;
+        let made_as = made_as(directory.as_fd(), name);
+        if place.fixes(made_as)
+            || place.completes(directory.as_fd(), made_as)
+            || lands.is_some_and(|mode| !place.takes(made_as, mode))
+        {
+            return Err(libc::EPERM);
+        }
+        Ok((directory, place))
+    }
+
     /// `struct fuse_create_in`, then the name. Answers with the entry and
     /// the open file.
     fn create(&mut self, parent: u64, body: &[u8]) -> Answer {
@@ -1105,11 +1188,7 @@ impl Share {
         let mode = u32_at(body, 4).ok_or(libc::EINVAL)?;
         let umask = u32_at(body, 8).ok_or(libc::EINVAL)?;
         let name = entry_name(body.get(16..).ok_or(libc::EINVAL)?)?;
-        let (directory, place) = self.directory(parent)?;
-        let made_as = made_as(directory.as_fd(), &name);
-        if place.fixes(made_as) || place.completes(directory.as_fd(), made_as) {
-            return Err(libc::EPERM);
-        }
+        let (directory, place) = self.makes(parent, &name, None)?;
         // A file that was there is truncated only once it is known not to be
         // a fixed one.
         let truncate = flags & libc::O_TRUNC != 0;
@@ -1142,11 +1221,7 @@ impl Share {
     /// Refuses a change through an open file that is fixed, or has gained
     /// another name since it was opened.
     fn changes(&self, handle: &Handle) -> Result<(), i32> {
-        let fixed = self.node(handle.node)?.place == Place::Fixed;
-        if fixed || aliased(&sys::fstat(handle.fd.as_fd()).map_err(errno)?) {
-            return Err(libc::EPERM);
-        }
-        Ok(())
+        self.node(handle.node)?.changes(handle.fd.as_fd())
     }
 
     /// `struct fuse_write_in`, then the data.
@@ -1162,16 +1237,23 @@ impl Share {
         Ok(out)
     }
 
+    /// Refuses a `SETATTR` of an owner, or of a file the share protects.
+    fn sets(&self, node: u64, body: &[u8]) -> Result<(), i32> {
+        if u32_at(body, 0).ok_or(libc::EINVAL)? & (FATTR_UID | FATTR_GID) != 0 {
+            return Err(libc::EPERM);
+        }
+        let found = self.node(node)?;
+        found.changes(found.fd.as_fd())
+    }
+
     /// `struct fuse_setattr_in`. Owners don't change, because the agent's
     /// aren't the host's.
     fn setattr(&mut self, node: u64, body: &[u8]) -> Answer {
         let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         let valid = word(0)?;
+        self.sets(node, body)?;
         let found = self.node(node)?;
-        if found.place == Place::Fixed || valid & (FATTR_UID | FATTR_GID) != 0 {
-            return Err(libc::EPERM);
-        }
         let directory = is(found.mode, libc::S_IFDIR);
         let mut own = None;
         let fd = if valid & FATTR_FH != 0 {
@@ -1219,9 +1301,7 @@ impl Share {
                 (opened, _) => OwnedFd::as_fd(own.insert(opened?)),
             }
         };
-        if aliased(&sys::fstat(fd).map_err(errno)?) {
-            return Err(libc::EPERM);
-        }
+        found.changes(fd)?;
         if valid & FATTR_SIZE != 0 {
             sys::ftruncate(fd, field(16)?).map_err(errno)?;
         }
@@ -1262,11 +1342,7 @@ impl Share {
         let mode = u32_at(body, 0).ok_or(libc::EINVAL)?;
         let umask = u32_at(body, 4).ok_or(libc::EINVAL)?;
         let name = entry_name(body.get(8..).ok_or(libc::EINVAL)?)?;
-        let (directory, place) = self.directory(parent)?;
-        let made_as = made_as(directory.as_fd(), &name);
-        if place.fixes(made_as) || place.completes(directory.as_fd(), made_as) {
-            return Err(libc::EPERM);
-        }
+        let (directory, place) = self.makes(parent, &name, None)?;
         sys::mkdirat(directory.as_fd(), &name, mode & !umask & 0o7777).map_err(errno)?;
         self.found(directory, place, name)
     }
@@ -1279,33 +1355,26 @@ impl Share {
         if target.is_empty() {
             return Err(libc::ENOENT);
         }
-        let (directory, place) = self.directory(parent)?;
-        let made_as = made_as(directory.as_fd(), &name);
-        if place.fixes(made_as)
-            || place.completes(directory.as_fd(), made_as)
-            || !place.takes(made_as, libc::S_IFLNK)
-        {
-            return Err(libc::EPERM);
-        }
+        let (directory, place) = self.makes(parent, &name, Some(libc::S_IFLNK))?;
         sys::symlinkat(target, directory.as_fd(), &name).map_err(errno)?;
         self.found(directory, place, name)
     }
 
-    /// `struct fuse_link_in`, then the new name, in the directory `parent`.
-    fn link(&mut self, parent: u64, body: &[u8]) -> Answer {
-        let old = u64_at(body, 0).ok_or(libc::EINVAL)?;
+    /// `struct fuse_link_in`, then the new name, in the directory `parent`:
+    /// the file, the new name, and the directory and its place, unless the
+    /// share protects the file or the name.
+    fn links(&self, parent: u64, body: &[u8]) -> Result<(&Node, CString, Rc<OwnedFd>, Place), i32> {
+        let found = self.node(u64_at(body, 0).ok_or(libc::EINVAL)?)?;
         let name = entry_name(body.get(8..).ok_or(libc::EINVAL)?)?;
-        let (directory, place) = self.directory(parent)?;
-        let found = self.node(old)?;
-        let made_as = made_as(directory.as_fd(), &name);
-        if found.place == Place::Fixed
-            || is(found.mode, libc::S_IFDIR)
-            || place.fixes(made_as)
-            || place.completes(directory.as_fd(), made_as)
-            || !place.takes(made_as, found.mode)
-        {
+        if found.place == Place::Fixed || is(found.mode, libc::S_IFDIR) {
             return Err(libc::EPERM);
         }
+        let (directory, place) = self.makes(parent, &name, Some(found.mode))?;
+        Ok((found, name, directory, place))
+    }
+
+    fn link(&mut self, parent: u64, body: &[u8]) -> Answer {
+        let (found, name, directory, place) = self.links(parent, body)?;
         self.served(&found.parent)?;
         let inode = (found.device, found.inode);
         sys::linkat(found.parent.as_fd(), &found.name, directory.as_fd(), &name).map_err(errno)?;
@@ -1319,8 +1388,9 @@ impl Share {
         self.remember(directory, place, name, fd)
     }
 
-    /// `UNLINK` or `RMDIR`: the name.
-    fn remove(&mut self, parent: u64, body: &[u8], flags: i32) -> Answer {
+    /// `UNLINK` or `RMDIR`: the name, its directory, and the file there,
+    /// opened with `O_PATH`, unless the share protects it.
+    fn removes(&self, parent: u64, body: &[u8]) -> Result<(CString, Rc<OwnedFd>, OwnedFd), i32> {
         let name = entry_name(body)?;
         let (directory, place) = self.directory(parent)?;
         let file = entry_at(directory.as_fd(), &name);
@@ -1330,14 +1400,20 @@ impl Share {
         }
         // A file that can't be opened may be a protected one, so it stays.
         let (file, _) = file?;
+        Ok((name, directory, file))
+    }
+
+    fn remove(&mut self, parent: u64, body: &[u8], flags: i32) -> Answer {
+        let (name, directory, file) = self.removes(parent, body)?;
         sys::unlinkat(directory.as_fd(), &name, flags).map_err(errno)?;
         self.unlinked(file);
         Ok(Vec::new())
     }
 
     /// `struct fuse_rename_in`, or with `with_flags`, `struct
-    /// fuse_rename2_in`, then the old name and the new one.
-    fn rename(&mut self, parent: u64, body: &[u8], with_flags: bool) -> Answer {
+    /// fuse_rename2_in`, then the old name and the new one: what the rename
+    /// does, unless the share protects either.
+    fn renames(&self, parent: u64, body: &[u8], with_flags: bool) -> Result<Renaming, i32> {
         let to = u64_at(body, 0).ok_or(libc::EINVAL)?;
         let (flags, names) = match with_flags {
             true => (u32_at(body, 8).ok_or(libc::EINVAL)?, body.get(16..)),
@@ -1369,7 +1445,7 @@ impl Share {
         if refused {
             return Err(libc::EPERM);
         }
-        let (_source, stat) = source?;
+        let (source, stat) = source?;
         if !into_place.takes(new_as, stat.st_mode) {
             return Err(libc::EPERM);
         }
@@ -1384,9 +1460,27 @@ impl Share {
         {
             return Err(libc::EPERM);
         }
+        Ok(Renaming {
+            from: (from, from_place, old),
+            into: (into, into_place, new),
+            flags,
+            _source: source,
+            target: target.map(|(target, _)| target),
+        })
+    }
+
+    fn rename(&mut self, parent: u64, body: &[u8], with_flags: bool) -> Answer {
+        let Renaming {
+            from: (from, from_place, old),
+            into: (into, into_place, new),
+            flags,
+            _source,
+            target,
+        } = self.renames(parent, body, with_flags)?;
         sys::renameat2(from.as_fd(), &old, into.as_fd(), &new, flags).map_err(errno)?;
+        let exchange = flags & libc::RENAME_EXCHANGE != 0;
         // A rename that replaces a file removes one of its names.
-        if let Some((replaced, _)) = target
+        if let Some(replaced) = target
             && !exchange
         {
             self.unlinked(replaced);
@@ -1734,17 +1828,19 @@ impl Server {
         let rules = self.rules.get_mut(share).and_then(Option::as_mut);
         let result = match (self.shares.get_mut(share), rules) {
             (Some(found), rules) => {
-                // A write to an `ro` share fails with a read-only error, as
-                // SPEC.md's SHARE says, whatever a rule says.
-                let read_only =
-                    matches!(found, Served::Direct(found) if found.refuses_as_read_only(&request));
                 let cow = match &*found {
                     Served::CopyOnWrite(found) => Some(&**found),
                     Served::Direct(_) => None,
                 };
                 let exempt = setting_up && cow.is_some_and(cow::Cow::kept);
                 let refused = match rules.as_ref() {
-                    Some(rules) if !read_only && !exempt => rules.refuse(&request, cow),
+                    // What `SHARE` refuses too fails with its error.
+                    Some(rules) if !exempt => {
+                        rules.refuse(&request, cow).map_err(|denied| match &*found {
+                            Served::Direct(found) => found.refusal(&request).unwrap_or(denied),
+                            Served::CopyOnWrite(_) => denied,
+                        })
+                    }
                     _ => Ok(()),
                 };
                 let result = match (refused, found) {

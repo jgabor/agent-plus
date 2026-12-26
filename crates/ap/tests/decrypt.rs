@@ -2936,8 +2936,7 @@ fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
     assert_eq!(seen[1], "4\r\ndata\r\n0\r\n\r\n");
 }
 
-// spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
-// spec(AUTH under OpenCode): So with `AUTH key`, the proxy refuses such a model's requests, because they carry the placeholder in no header on that list (see [NETWORK](#network)).
+// spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`.
 #[test]
 fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header_alone() {
     let (root, config) = server();

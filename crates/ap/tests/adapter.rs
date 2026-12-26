@@ -1111,7 +1111,6 @@ fn every_codex_run_bypasses_hook_trust() {
     }
 }
 
-// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
 #[test]
 fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
     for harness in [

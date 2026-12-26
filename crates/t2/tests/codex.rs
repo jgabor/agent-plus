@@ -20,6 +20,7 @@ use acp::{
 };
 use agentfile::{Effort, Mode};
 use ap::adapter::Taking;
+use extensions::json;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
 use t1::client::{Client, at};
@@ -1740,44 +1741,44 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
     );
 }
 
+// Codex answers from its database alone with `useStateDbOnly`. Each `codex`
+// is a process of its own, so the second reads what the first left in the
+// write-ahead log, through the index that both map.
+// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
+// spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
 #[test]
-fn probe_auth_login() {
-    let scratch = Scratch::new("codex-probe");
+fn codex_saves_its_files_with_auth_login() {
+    let scratch = Scratch::new("codex-login-files");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    for persist in ["", "PERSIST sessions\n"] {
+    for (persist, database, keeps_sessions) in [
+        ("", "/home/agent/.codex", false),
+        ("PERSIST sessions\n", "/tmp", true),
+    ] {
         let lines = format!("AUTH login\n{persist}");
-        let (mut run, name) = start_codex(&scratch, &upstream, "full", &lines);
-        let sh = |script: &str| {
-            let ran = scratch.ap(&["exec", &name, "sh", "-c", script]);
-            println!(
-                "=== [{persist:?}] $ {script}\n{:?}\n{}{}",
-                ran.status.code(),
-                String::from_utf8_lossy(&ran.stdout),
-                String::from_utf8_lossy(&ran.stderr)
-            );
-        };
+        let (run, name) = start_codex(&scratch, &upstream, "full", &lines);
         let arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
-        println!("{}", exec_codex(&scratch, &name, port, arguments));
-        println!("SCREEN {}", common::plain_text(&run.shown()));
-        sh("mount | grep codex; env | grep CODEX; ls -laR ~/.codex | head -60; ls -la /tmp");
-        let answers = app_server(
-            &scratch,
-            &name,
-            Mode::Full,
-            &[
-                ("thread/list", r#"{"useStateDbOnly":true,"sourceKinds":["exec"]}"#),
-                ("thread/list", r#"{"sourceKinds":["exec"]}"#),
-            ],
-        );
-        println!("ANSWERS {answers:#?}");
-        sh("RUST_LOG=info codex -c model_provider=fake exec --help >/dev/null; for f in ~/.codex/*.sqlite /tmp/*.sqlite; do echo $f; head -c 20 $f | od -c | head -2; done; ls -la ~/.codex /tmp; cat ~/.codex/log/* | tail -20");
-        scratch.ap(&["stop", &name]);
-        run.wait_until("exit", ENDS, |_| scratch.ap(&["ps"]).stdout.iter().filter(|b| **b == b'\n').count() < 2);
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let started = (shown.lines())
+            .find(|line| line.contains(r#""type":"thread.started""#))
+            .and_then(json::parse)
+            .unwrap_or_else(|| panic!("{shown}"));
+        let thread = at(&started, &["thread_id"]).unwrap();
+        let list = r#"{"useStateDbOnly":true,"modelProviders":[],"sourceKinds":["exec"]}"#;
+        let listed = app_server(&scratch, &name, Mode::Full, &[("thread/list", list)]);
+        assert!(listed[0].contains(&thread), "{persist}: {listed:?}");
+        let logged = format!("ls {database}/state_*.sqlite-wal");
+        let found = scratch.ap(&["exec", &name, "sh", "-c", &logged]);
+        assert_eq!(found.status.code(), Some(0), "{persist}: {found:?}");
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         drop(run);
-        let state = std::process::Command::new("find").arg(scratch.root.join("home/.local/share/ap/state")).output().unwrap();
-        println!("STATE {}", String::from_utf8_lossy(&state.stdout));
+
+        let (_later, name) = run_with_upstream(&scratch, "codex", &upstream);
+        let session = format!("find ~/.codex/sessions -name '*{thread}.jsonl' | grep .");
+        let found = scratch.ap(&["exec", &name, "sh", "-c", &session]);
+        assert_eq!(found.status.success(), keeps_sessions, "{found:?}");
     }
 }
-const ENDS: Duration = Duration::from_secs(100);

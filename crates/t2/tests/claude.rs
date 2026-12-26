@@ -13,6 +13,7 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, PipeWriter, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -1654,88 +1655,147 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
 }
 
+/// Builds the agent `signed`, a Claude Code with `AUTH login` and the
+/// instructions `lines`, which reaches the fake upstream at `proxy` alone.
+/// The image holds the authority that signs the fake's certificates.
+fn build_signed(scratch: &Scratch, upstream: &Path, proxy: SocketAddr, lines: &str) {
+    let context = scratch.root.join("signed");
+    fs::create_dir_all(&context).unwrap();
+    fs::copy(upstream.join("ca.pem"), context.join("ca.pem")).unwrap();
+    let pin = pin("claude");
+    scratch.build(
+        "signed",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE auto\nAUTH login\nNETWORK -\nNETWORK +{}\n\
+             NETWORK -anthropic.com\nNETWORK -claude.ai\nNETWORK -claude.com\n\
+             ADD ./ca.pem /opt/ca.pem\n{lines}",
+            pin.version,
+            proxy.ip(),
+        ),
+        &pin.lock,
+    );
+}
+
+/// What `sh` wrote to standard output and error in the run `name`, once
+/// `script` exits. Its Claude Code reaches Anthropic through the fake
+/// upstream at `proxy`.
+fn signed_shell(scratch: &Scratch, name: &str, proxy: SocketAddr, script: &str) -> String {
+    let through = format!("HTTPS_PROXY=http://{proxy}");
+    let trusts = "NODE_EXTRA_CA_CERTS=/opt/ca.pem";
+    let ran = scratch.ap(&["exec", name, "env", &through, trusts, "sh", "-c", script]);
+    [ran.stdout, ran.stderr]
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .concat()
+}
+
+// Claude Code replaces a file by rename. `settings.json` and `CLAUDE.md` are
+// the image's, mounted over the share, so the kernel refuses that rename.
+// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
+// spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
+// spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 #[cfg(target_os = "linux")]
 #[test]
-fn probe_auth_login() {
-    let scratch = Scratch::new("claude-probe");
-    let pin = pin("claude");
+fn claude_code_saves_its_files_with_auth_login() {
+    let scratch = Scratch::new("claude-login-files");
     let upstream = scratch.root.join("upstream");
     let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
-    let directory = scratch.root.join("signed");
-    fs::create_dir_all(directory.join("market/.claude-plugin")).unwrap();
-    fs::write(
-        directory.join("market/.claude-plugin/marketplace.json"),
-        r#"{"name":"m","owner":{"name":"o"},"plugins":[]}"#,
-    )
-    .unwrap();
-    fs::copy(upstream.join("ca.pem"), directory.join("ca.pem")).unwrap();
-    for persist in ["", "PERSIST sessions\n"] {
-        scratch.build(
-            "signed",
-            &format!(
-                "AGENT claude:{}\nOS minimal\nMODE auto\nAUTH login\nNETWORK -\nNETWORK +{}\nNETWORK -anthropic.com\nNETWORK -claude.ai\nNETWORK -claude.com\nSYSTEM Be careful.\nADD ./market\nADD ./ca.pem /opt/ca.pem\n{persist}",
-                pin.version, proxy.ip()
-            ),
-            &pin.lock,
-        );
-        let sh = |name: &str, script: &str| {
-            let started = Instant::now();
-            let ran = scratch.ap(&["exec", name, "sh", "-c", script]);
-            println!(
-                "=== [{persist:?}] {name} $ {script}\n{:?} after {:?}\n{}{}",
-                ran.status.code(),
-                started.elapsed(),
-                String::from_utf8_lossy(&ran.stdout),
-                String::from_utf8_lossy(&ran.stderr)
-            );
-        };
-        let mut a = Interactive::start(scratch.run("signed"));
-        let one = listed(&scratch, &mut a);
-        a.wait_until("prompt", STARTS_WITHIN, |shown| {
-            visible(shown).contains("⏵⏵automodeon")
-        });
-        println!("SCREEN {}", visible(&a.shown()));
-        let mut b = Interactive::start(scratch.run("signed"));
-        let mut two = String::new();
-        b.wait_until("second", STARTS_WITHIN, |shown| {
-            let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-            let other = (ps.lines().skip(1))
-                .map(|row| row.split_whitespace().next().unwrap().to_owned())
-                .find(|name| *name != one);
-            two = other.unwrap_or_default();
-            !two.is_empty() && visible(shown).contains("⏵⏵automodeon")
-        });
-        sh(&one, "ls -laR ~/.claude | head -80; hostname; cat /etc/machine-id; readlink /proc/self/ns/pid; mount | grep claude");
-        sh(&two, "hostname; cat /etc/machine-id; readlink /proc/self/ns/pid");
-        sh(&one, "claude mcp add --scope user left -- /bin/true; grep -c left ~/.claude/.claude.json");
-        sh(&two, "grep -c left ~/.claude/.claude.json");
-        sh(&one, "claude --debug-file /tmp/d plugin marketplace add ~/market; cat ~/.claude/settings.json; grep -i 'rename\\|atomic\\|EBUSY\\|fail' /tmp/d | head -20; ls -la ~/.claude");
-        sh(&one, "mkdir ~/.claude/.claude.json.lock && touch -d '2099-01-01' ~/.claude/.claude.json.lock; ls -la ~/.claude | grep lock");
-        sh(&two, "ls -la ~/.claude | grep lock; claude --debug-file /tmp/d mcp add --scope user right -- /bin/true; grep -c right ~/.claude/.claude.json; grep -i lock /tmp/d");
-        sh(&one, "claude --debug-file /tmp/d mcp add --scope user same -- /bin/true; grep -c same ~/.claude/.claude.json; grep -i lock /tmp/d; rmdir ~/.claude/.claude.json.lock");
-        let creds = FAKE_SIGN_IN.replace("4102444800000", "1");
-        sh(&one, &format!("printf %s '{creds}' > ~/.claude/.credentials.json"));
-        let refresh = format!("HTTPS_PROXY=http://{proxy} NODE_EXTRA_CA_CERTS=/opt/ca.pem claude --debug-file /tmp/r -p hi; grep -i 'lock\\|refresh\\|oauth' /tmp/r | head -40; ls -la ~/.claude");
-        sh(&one, "mkdir ~/.claude/.oauth_refresh.lock && touch -d '2099-01-01' ~/.claude/.oauth_refresh.lock");
-        for (who, run) in [("other", &two), ("same", &one)] {
-            common::forget_requests(&upstream);
-            sh(run, &refresh);
-            for request in requests(&upstream) {
-                println!("{who} REQUEST {}", request.lines().next().unwrap());
-            }
-        }
-        sh(&one, "rmdir ~/.claude/.oauth_refresh.lock");
-        common::forget_requests(&upstream);
-        sh(&two, &refresh);
-        for request in requests(&upstream) {
-            println!("free REQUEST {}", request.lines().next().unwrap());
-        }
-        sh(&two, "find ~/.claude/projects | head; cat ~/.claude/.credentials.json | cut -c1-80");
-        for name in [&one, &two] {
-            scratch.ap(&["stop", name]);
-        }
-        drop((a, b));
-        let state = Command::new("find").arg(scratch.root.join("home/.local/share/ap/state")).output().unwrap();
-        println!("STATE {}", String::from_utf8_lossy(&state.stdout));
+    let market = scratch.root.join("signed/market/.claude-plugin");
+    fs::create_dir_all(&market).unwrap();
+    let listing = r#"{"name":"local","owner":{"name":"t2"},"plugins":[]}"#;
+    fs::write(market.join("marketplace.json"), listing).unwrap();
+    let edit = r#"calls: [{"name":"Read","input":{"file_path":"/home/agent/.claude/CLAUDE.md"}},{"name":"Edit","input":{"file_path":"/home/agent/.claude/CLAUDE.md","old_string":"careful","new_string":"thorough"}}]"#;
+    for (persist, keeps_sessions) in [("", false), ("PERSIST sessions\n", true)] {
+        let lines = format!("ADD ./market\nSYSTEM Be careful.\n{persist}");
+        build_signed(&scratch, &upstream, proxy, &lines);
+        let sh = |name: &str, script: &str| signed_shell(&scratch, name, proxy, script);
+        let state = "cat ~/.claude/.claude.json";
+        let settings = "cat ~/.claude/settings.json";
+        let system = "cat ~/.claude/CLAUDE.md";
+        let sessions = "grep -rl thorough ~/.claude/projects";
+
+        let mut first = Interactive::start(scratch.run("signed"));
+        let name = listed(&scratch, &mut first);
+        let kept = format!("printf %s '{FAKE_SIGN_IN}' > ~/.claude/.credentials.json");
+        assert_eq!(sh(&name, &kept), "");
+        let added = sh(&name, "claude mcp add --scope user left -- /bin/true");
+        assert!(sh(&name, state).contains(r#""left""#), "{added}");
+        let added = sh(&name, "claude plugin marketplace add ~/market");
+        assert!(sh(&name, settings).contains(r#""local""#), "{added}");
+        let asked = format!("claude --dangerously-skip-permissions -p '{edit}'");
+        let edited = sh(&name, &asked);
+        assert_eq!(sh(&name, system), "Be thorough.", "{edited}");
+        assert!(sh(&name, sessions).contains(".jsonl"), "{edited}");
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        drop(first);
+
+        let mut later = Interactive::start(scratch.run("signed"));
+        let name = listed(&scratch, &mut later);
+        assert!(sh(&name, state).contains(r#""left""#), "{persist}");
+        assert!(!sh(&name, settings).contains(r#""local""#), "{persist}");
+        assert_eq!(sh(&name, system), "Be careful.", "{persist}");
+        let found = sh(&name, sessions);
+        assert_eq!(found.contains(".jsonl"), keeps_sessions, "{found}");
+        drop(later);
+        let reset = scratch.ap(&["reset", "signed"]);
+        assert_eq!(reset.status.code(), Some(0), "{reset:?}");
     }
+}
+
+// One run takes each lock as Claude Code does, by making a directory, and
+// holds it with a time of change to come, so it never counts as one that a
+// dead process left.
+// spec(PERSIST): File locks pass through to the host, so a harness's own locks work across runs.
+// spec(PERSIST under Claude Code): With `AUTH login`, Claude Code's locks for saving `.claude.json` and for refreshing the sign-in are kept beside those files, so while one run of an agent holds either, no other run of the agent does what it guards.
+// spec(PERSIST across harnesses): | Locks between runs | `AUTH login` | `~/.claude/.claude.json.lock` and `~/.claude/.oauth_refresh.lock` | `~/.codex/auth.lock` and `~/.codex/auth.json.lock` | None | None |
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_s_locks_hold_between_runs() {
+    let scratch = Scratch::new("claude-login-locks");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_signed(&scratch, &upstream, proxy, "");
+    let sh = |name: &str, script: &str| signed_shell(&scratch, name, proxy, script);
+    let mut first = Interactive::start(scratch.run("signed"));
+    let holder = listed(&scratch, &mut first);
+    let mut second = Interactive::start(scratch.run("signed"));
+    let mut other = String::new();
+    second.wait_until("`ap ps` to list both runs", STARTS_WITHIN, |_| {
+        let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+        let found = (listed.lines().skip(1))
+            .filter_map(|row| row.split_whitespace().next())
+            .find(|name| *name != holder);
+        found.is_some_and(|name| {
+            other = name.to_owned();
+            true
+        })
+    });
+
+    // A sign-in that expired long ago, so Claude Code refreshes it first.
+    let expired = FAKE_SIGN_IN.replace("4102444800000", "1");
+    assert_ne!(expired, FAKE_SIGN_IN);
+    // Either run's own Claude Code can hold a lock for a moment.
+    let hold = format!(
+        "cd ~/.claude && for lock in .claude.json.lock .oauth_refresh.lock; do \
+         until mkdir $lock 2> /tmp/held; do sleep 0.1; done; touch -d 2099-01-01 $lock; done && \
+         printf %s '{expired}' > .credentials.json"
+    );
+    assert_eq!(sh(&holder, &hold), "");
+    let save = "claude mcp add --scope user right -- /bin/true";
+    let saved = "grep -c '\"right\"' ~/.claude/.claude.json";
+    let refreshed =
+        || (requests(&upstream).iter()).any(|request| request.starts_with("POST /v1/oauth/token "));
+    let refused = sh(&other, save);
+    assert!(refused.contains("was not saved"), "{refused}");
+    assert_eq!(sh(&other, saved), "0\n");
+    let refused = sh(&other, "claude -p 'Say hi.'");
+    assert!(refused.contains("another Claude Code process"), "{refused}");
+    assert!(!refreshed(), "{:?}", requests(&upstream));
+
+    let release = "cd ~/.claude && rmdir .claude.json.lock .oauth_refresh.lock";
+    assert_eq!(sh(&holder, release), "");
+    let done = sh(&other, save);
+    assert_eq!(sh(&holder, saved), "1\n", "{done}");
+    let done = sh(&other, "claude -p 'Say hi.'");
+    assert!(refreshed(), "{done}");
 }

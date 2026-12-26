@@ -254,10 +254,13 @@ fn a_clone_that_borrows_its_objects_has_them_as_git_does() {
     commit(&source, "packed", b"packed\n");
     run(&source, &["repack", "-adq"]);
     commit(&source, "loose", b"loose\n");
-    for borrow in ["--shared", "--reference=."] {
-        let clone = scratch(&format!("borrowed{borrow}"));
+    for (n, borrow) in [&["--shared"][..], &["--no-local", "--reference=."]]
+        .into_iter()
+        .enumerate()
+    {
+        let clone = scratch(&format!("borrowed-{n}"));
         let at = clone.to_str().unwrap();
-        run(&source, &["clone", "-q", "--no-local", borrow, ".", at]);
+        run(&source, &[&["clone", "-q"], borrow, &[".", at]].concat());
         assert_all_packed(&clone);
         let borrowed = ["HEAD", "HEAD^{tree}", "HEAD:loose", "HEAD~:packed"];
         let borrowed = borrowed.map(|name| id(&text(&clone, &["rev-parse", name])));
@@ -347,7 +350,7 @@ fn alternates_are_found_where_git_finds_them() {
         fs::write(git_dir.join("objects/info/alternates"), &listed).unwrap();
         found += assert_same_stores(&root, &stores, &listed);
     }
-    assert_eq!(found, 28);
+    assert_eq!(found, 31);
 
     // One that names the next, which ends where git stops following them.
     // Each names the ones before it too, which are followed only once.

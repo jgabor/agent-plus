@@ -5706,6 +5706,25 @@ mod tests {
         }
     }
 
+    // spec(Run): What you type in the form of one, such as F3 with a modifier on some terminals, counts as one.
+    #[test]
+    fn what_you_type_in_the_form_of_a_reply_answers_nothing() {
+        let asking = Asking::new(Sent::default(), Sent::default(), None);
+        let run = Arc::default();
+        // Esc, and then vim's keys to paste and go to the end of the line.
+        for typed in [&b"\x1b"[..], b"P", b"$"] {
+            assert!(!asking.answer(typed));
+        }
+        asking.ask_called(called_question(&run), SIZE);
+        assert!(asking.answer(b"y"));
+        assert_eq!(run.answered(), None);
+        // F3 with Shift, on xterm. It ends what came before it.
+        assert!(asking.answer(b"\x1b[1;2R"));
+        assert_eq!(run.answered(), None);
+        assert!(asking.answer(b"y"));
+        assert_eq!(run.answered().as_deref(), Some("allow_once"));
+    }
+
     // spec(Run): The first key you type answers it, and reaches nothing else.
     // spec(Agents calling agents): On a terminal, `y` or `Y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
     #[test]

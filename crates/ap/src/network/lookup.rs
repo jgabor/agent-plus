@@ -4,7 +4,8 @@
 //! asked, so a run follows the host when it changes networks. On Linux,
 //! `ap run` is linked with musl, whose resolver reads `/etc/hosts` and asks
 //! the servers in `/etc/resolv.conf`. It can't load the modules that
-//! `/etc/nsswitch.conf` names, such as mDNS's.
+//! `/etc/nsswitch.conf` names, such as mDNS's. On a Mac, the C library asks
+//! the system's resolver, `mDNSResponder`, which has mDNS's names too.
 //!
 //! Each question is one message: `?`, an id of four bytes, then the name.
 //! Each answer is one message: the question's id, then each address, as a
@@ -493,5 +494,86 @@ mod tests {
             look_up("name.that.does.not.exist.invalid"),
             Vec::<IpAddr>::new()
         );
+    }
+
+    /// A name that macOS's resolver has one address for while this lives.
+    /// It is on no interface, so no other machine sees it. It holds the
+    /// output of `dns-sd` open, since a write to a closed one ends it.
+    #[cfg(target_os = "macos")]
+    struct Registered {
+        dns_sd: std::process::Child,
+        said: io::BufReader<std::process::ChildStdout>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Registered {
+        fn new(name: &str, address: &str) -> Registered {
+            use std::io::BufRead;
+            let family = if address.contains(':') { "v6" } else { "v4" };
+            let mut dns_sd = std::process::Command::new("/usr/bin/dns-sd")
+                .args(["-lo", "-P", &format!("{family} of {name}")])
+                .args(["_ap-check._tcp", "local", "9", name, address])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = io::BufReader::new(dns_sd.stdout.take().unwrap());
+            let mut registered = Registered { dns_sd, said };
+            // It keeps running after an error, so its first reply decides.
+            let reply = format!("record {name}: ");
+            let said = (&mut registered.said)
+                .lines()
+                .map(|line| line.unwrap())
+                .find(|line| line.contains(&reply))
+                .expect("dns-sd replies before it ends");
+            assert!(said.contains("Name now registered and active"), "{said}");
+            registered
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            let _ = self.dns_sd.kill();
+            let _ = self.dns_sd.wait();
+        }
+    }
+
+    /// The addresses that `dscacheutil`, a program of macOS's own, gets for
+    /// `name`, sorted.
+    #[cfg(target_os = "macos")]
+    fn dscacheutil(name: &str) -> Vec<IpAddr> {
+        let output = std::process::Command::new("/usr/bin/dscacheutil")
+            .args(["-q", "host", "-a", "name", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut found: Vec<IpAddr> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.split_once("_address: "))
+            .flat_map(|(_, addresses)| addresses.split_whitespace())
+            .map(|address| address.parse().unwrap())
+            .collect();
+        found.sort();
+        found
+    }
+
+    // spec(NETWORK): On a Mac, `ap` asks macOS's own resolver, so a name gets the addresses that other programs there get for it, such as those in `/etc/hosts`.
+    // spec(NETWORK): There, a `.local` name gets the addresses that mDNS has for it, if macOS lets `ap` use the local network.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_a_mac_a_name_resolves_as_it_does_for_other_programs() {
+        // The `/etc/hosts` that macOS comes with has this name.
+        let broadcast: IpAddr = Ipv4Addr::BROADCAST.into();
+        assert_eq!(look_up("broadcasthost"), [broadcast]);
+        assert_eq!(dscacheutil("broadcasthost"), [broadcast]);
+        // With an address of each family, no lookup waits for the other.
+        let name = format!("ap-lookup-{}.local", std::process::id());
+        let addresses = ["192.0.2.7", "2001:db8::7"];
+        let _registered = addresses.map(|address| Registered::new(&name, address));
+        let mut found = look_up(&name);
+        found.sort();
+        assert_eq!(found, addresses.map(|it| it.parse::<IpAddr>().unwrap()));
+        assert_eq!(found, dscacheutil(&name));
     }
 }

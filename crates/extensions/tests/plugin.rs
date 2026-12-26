@@ -1192,7 +1192,7 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 // `--plugin-dir`.
 //
 // spec(PLUGIN): `ap` names the commands of a Claude Code plugin as Claude Code does, except for one inside two folders that its manifest lists.
-// spec(PLUGIN): A file that the key names is read before each folder that it names, so `["./commands", "./commands/x/b.md"]` gives the command `b`, and not `x:b`.
+// spec(PLUGIN): A file that the `commands` key names is read before each folder that it names, so `["./commands", "./commands/x/b.md"]` gives the command `b`, and not `x:b`.
 // spec(PLUGIN): In an object, a `source` can be a folder, whose commands take their names from their files and folders, and nothing else in the object.
 #[test]
 fn a_manifest_s_commands_are_read_from_its_files_and_then_its_folders() {

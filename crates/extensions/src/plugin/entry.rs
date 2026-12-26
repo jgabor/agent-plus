@@ -267,27 +267,26 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             files.extend(self.take_commands(&["commands".to_string()]));
         }
         let mut folders = Vec::new();
-        // Whether what `raw` names is a folder.
-        let mut add = |raw| -> Result<bool, Error> {
+        let mut add = |raw| -> Result<(), Error> {
             let path = path(raw, false).map_err(at)?;
-            let is_dir = self.is_dir(&path);
-            if is_dir {
+            if self.is_dir(&path) {
                 folders.push(path);
             } else if self.taken.insert(path.clone()) {
                 files.push((None, path));
             }
-            Ok(is_dir)
+            Ok(())
         };
         let own = (!is_default).then_some(has);
         for value in own.into_iter().chain([&added]) {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {
                     if let Some(raw) = command.get("source").and_then(Value::as_str) {
-                        // The reader takes no command with both, and what a
-                        // folder's entry says is lost here.
-                        if add(raw)? && command.get("content").is_some() {
+                        // The reader takes no command with both, and one whose
+                        // source has another name would be lost here.
+                        if command.get("content").is_some() {
                             return Err(at(Problem::Command(name.clone())));
                         }
+                        add(raw)?;
                     }
                     let place = *names.entry(name).or_insert(said.len());
                     match said.get_mut(place) {

@@ -1126,6 +1126,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// Each file is looked at once, however many nested folders a manifest
     /// names, and counts for the first of them.
     fn command_files(&self, folders: &[String]) -> Vec<(Option<String>, String)> {
+        if folders.is_empty() {
+            return Vec::new();
+        }
         let mut listed = BTreeMap::new();
         for (at, folder) in folders.iter().enumerate() {
             listed.entry(folder.as_str()).or_insert(at);

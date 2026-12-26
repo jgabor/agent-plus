@@ -1,6 +1,7 @@
 //! SPEC.md's `PERMISSIONS`, for one share: each request the rules deny is
-//! refused with `EACCES` before the share sees it, so it changes nothing. The
-//! server answers with the share's own error if `SHARE` refuses it too.
+//! refused with `EACCES` before the share sees it, so it changes nothing. In an
+//! `ro` or `rw` share, the server answers with the share's own error if `SHARE`
+//! refuses it too.
 //!
 //! A rule names a path, and a request names a node, so this keeps the path
 //! of each node the guest holds, from the entries the share answers with,

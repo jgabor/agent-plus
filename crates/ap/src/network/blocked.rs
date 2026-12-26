@@ -3,10 +3,11 @@
 //!
 //! The network process reports each host the first time it blocks it, as
 //! one message on the socket it asks for lookups on: `!`, then `lookup
-//! <name>`, or `connect <name or -> <address> <port>`. Before either,
-//! `alone ` says that no rule for the host alone would allow what it
-//! blocked, and it reports the host again, without it, once it blocks
-//! something that such a rule would. Past [`MOST_BLOCKED`] hosts, it
+//! <name>`, or `connect <name or -> <address> <port>`, with ` yours` after
+//! it when a lookup found the address and it is one of your host's own.
+//! Before either, `alone ` says that no rule for the host alone would allow
+//! what it blocked, and it reports the host again, without it, once it
+//! blocks something that such a rule would. Past [`MOST_BLOCKED`] hosts, it
 //! reports `more` once, and nothing after. `ap run` reads each report as
 //! data, and works out each host's rule itself, from the run's rules.
 
@@ -86,9 +87,11 @@ pub(super) fn text(blocked: &Blocked) -> String {
             name,
             address,
             port,
+            on_your_host,
         } => format!(
-            "connect {} {address} {port}",
-            name.as_deref().unwrap_or("-")
+            "connect {} {address} {port}{}",
+            name.as_deref().unwrap_or("-"),
+            if *on_your_host { " yours" } else { "" }
         ),
     }
 }
@@ -111,13 +114,18 @@ pub(super) fn parse(text: &str) -> Option<Blocked> {
     let words: Vec<&str> = text.split(' ').collect();
     match words[..] {
         ["lookup", name] => Some(Blocked::Lookup(host_name(name)?)),
-        ["connect", name, address, port] => Some(Blocked::Connection {
+        ["connect", name, address, port, ref yours @ ..] => Some(Blocked::Connection {
             name: match name {
                 "-" => None,
                 name => Some(host_name(name)?),
             },
             address: address.parse::<IpAddr>().ok()?,
             port: port.parse().ok()?,
+            on_your_host: match yours {
+                [] => false,
+                ["yours"] => true,
+                _ => return None,
+            },
         }),
         _ => None,
     }
@@ -180,41 +188,29 @@ impl Reporter {
             ..
         } = *connection;
         let rule = Rule::decided(&self.network, proxied, (name, Some(address)), port, request);
-        self.send_decision(allow, &rule, name, address, port);
+        self.send_decision(allow, &rule, connection);
     }
 
-    /// Reports a flow to `name` at `address` on `port` that the proxy
-    /// refused by `rule`, which no rule for the host could change: what
-    /// came wasn't HTTP that the name's URL rules could decide, UDP or TCP
-    /// that the request check refused, it was UDP to a host the proxy
-    /// decrypts, which it can't, or the name got no address, and `address`
-    /// is the one the guest connected to.
-    pub(super) fn refused(&self, rule: &Rule, name: Option<&str>, address: IpAddr, port: u16) {
-        self.send_decision(false, rule, name, address, port);
+    /// Reports `connection`, a flow that the proxy refused by `rule`, which
+    /// no rule for the host could change: what came wasn't HTTP that the
+    /// name's URL rules could decide, UDP or TCP that the request check
+    /// refused, it was UDP to a host the proxy decrypts, which it can't, or
+    /// the name got no address, and its address is the one the guest
+    /// connected to.
+    pub(super) fn refused(&self, rule: &Rule, connection: &net::Connection) {
+        self.send_decision(false, rule, connection);
     }
 
-    fn send_decision(
-        &self,
-        allow: bool,
-        rule: &Rule,
-        name: Option<&str>,
-        address: IpAddr,
-        port: u16,
-    ) {
-        let about = Blocked::Connection {
-            name: name.map(str::to_owned),
-            address,
-            port,
-        };
-        if self.send(&decisions::write(allow, rule, &about)).is_ok() {
+    fn send_decision(&self, allow: bool, rule: &Rule, connection: &net::Connection) {
+        let message = decisions::write(allow, rule, &connection.into());
+        if self.send(&message).is_ok() {
             *self.refused.borrow_mut() = None;
         }
     }
 
     /// Reports `blocked`, as a decision, and as a host unless its host was
     /// reported already. A reverse lookup, of the name for an address, is
-    /// no host, so it isn't reported. A connection is to an address that
-    /// isn't your host's own, which [`Reporter::blocked`] takes.
+    /// no host, so it isn't reported.
     pub(super) fn report(&self, blocked: Blocked) {
         let name = match &blocked {
             Blocked::Lookup(name)
@@ -229,13 +225,14 @@ impl Reporter {
                 name,
                 address,
                 port,
+                on_your_host,
             } => {
                 let connection = net::Connection {
                     name: name.as_deref(),
                     address: *address,
                     port: *port,
                     request: None,
-                    on_your_host: false,
+                    on_your_host: *on_your_host,
                 };
                 return self.blocked(&connection);
             }
@@ -260,12 +257,7 @@ impl Reporter {
         self.decided(false, connection);
         let harness: Vec<&str> = self.harness.iter().map(String::as_str).collect();
         let alone = net::allowing_request(&self.network, &harness, connection).is_none();
-        let blocked = Blocked::Connection {
-            name: connection.name.map(str::to_owned),
-            address: connection.address,
-            port: connection.port,
-        };
-        self.note(&blocked, alone);
+        self.note(&connection.into(), alone);
     }
 
     /// Notes the host of `blocked`, and whether no rule for the host alone
@@ -341,11 +333,21 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
                     name: Some(name),
                     address,
                     port,
+                    on_your_host,
                 },
-            ) => match by_ip_rule_alone(&network, &harness, name, *address, *port) {
-                Some(rule) => rule.named(&[]).unwrap_or_default(),
-                None => "no rule for this host alone allows it".to_owned(),
-            },
+            ) => {
+                let connection = net::Connection {
+                    name: Some(name),
+                    address: *address,
+                    port: *port,
+                    request: None,
+                    on_your_host: *on_your_host,
+                };
+                match by_ip_rule_alone(&network, &harness, &connection) {
+                    Some(rule) => rule.named(&[]).unwrap_or_default(),
+                    None => "no rule for this host alone allows it".to_owned(),
+                }
+            }
             (None, _) => "no rule for this host alone allows it".to_owned(),
         };
         let _ = writeln!(text, "  {host:width$}  {rule}");
@@ -356,25 +358,14 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
     Some(text)
 }
 
-/// What refuses a connection to `name` at `address` on `port` because only
-/// an IP rule reaches the address, if that is why: cloud metadata, or a
-/// local address. A report doesn't say whether the address was your host's
-/// own, so one that is local only for that isn't named.
+/// What refuses `connection`, to a name, because only an IP rule reaches
+/// its address, if that is why: cloud metadata, or a local address.
 fn by_ip_rule_alone(
     network: &Network,
     harness: &[&str],
-    name: &str,
-    address: IpAddr,
-    port: u16,
+    connection: &net::Connection,
 ) -> Option<Rule> {
-    let connection = net::Connection {
-        name: Some(name),
-        address,
-        port,
-        request: None,
-        on_your_host: false,
-    };
-    match net::could_request(network, harness, &connection) {
+    match net::could_request(network, harness, connection) {
         net::Proxied::Metadata => Some(Rule::Metadata),
         net::Proxied::Local => Some(Rule::Local),
         _ => None,
@@ -393,11 +384,13 @@ mod tests {
                 name: None,
                 address: "2001:db8::7".parse().unwrap(),
                 port: 443,
+                on_your_host: true,
             },
             Blocked::Connection {
                 name: Some("host.ap.internal".to_owned()),
                 address: "127.0.0.1".parse().unwrap(),
                 port: 22,
+                on_your_host: false,
             },
         ];
         for blocked in reports {
@@ -412,6 +405,7 @@ mod tests {
         // Nothing that could change your terminal gets through.
         assert!(read(b"!lookup \x1b[2Jexample.com").is_none());
         assert!(read(b"!connect - 192.0.2.1 99999").is_none());
+        assert!(read(b"!connect - 192.0.2.1 443 mine").is_none());
         assert!(read(b"lookup example.com").is_none());
     }
 
@@ -445,6 +439,7 @@ mod tests {
                     name: None,
                     address,
                     port,
+                    on_your_host: false,
                 });
                 while let Ok(len @ 1..) = mine.recv(&mut buffer) {
                     reports.take(&buffer[..len]);
@@ -539,7 +534,16 @@ mod tests {
                 on_your_host: false,
             });
         }
-        reporter.refused(&Rule::NotHttp, Some("host.ap.internal"), address, 443);
+        reporter.refused(
+            &Rule::NotHttp,
+            &net::Connection {
+                name: Some("host.ap.internal"),
+                address,
+                port: 443,
+                request: None,
+                on_your_host: false,
+            },
+        );
         let mine = std::os::unix::net::UnixDatagram::from(mine);
         mine.set_nonblocking(true).unwrap();
         let mut buffer = [0; 512];
@@ -574,8 +578,18 @@ mod tests {
         );
         let address = "192.0.2.7".parse().unwrap();
         // UDP, and TCP that isn't HTTP.
-        reporter.refused(&Rule::NotHttp, Some("example.com"), address, 443);
-        reporter.refused(&Rule::NotHttp, Some("example.com"), address, 22);
+        for port in [443, 22] {
+            reporter.refused(
+                &Rule::NotHttp,
+                &net::Connection {
+                    name: Some("example.com"),
+                    address,
+                    port,
+                    request: None,
+                    on_your_host: false,
+                },
+            );
+        }
         drop(theirs);
         let mine = std::os::unix::net::UnixDatagram::from(mine);
         let mut reports = Reports::default();
@@ -635,6 +649,7 @@ mod tests {
             name: Some("example.org".to_owned()),
             address,
             port: 8080,
+            on_your_host: false,
         });
         deny("example.org", "/other");
         deny("example.org", "/open/../x");
@@ -668,6 +683,7 @@ mod tests {
                     name: None,
                     address: "127.0.0.1".parse().unwrap(),
                     port: 8080,
+                    on_your_host: false,
                 },
             ],
             ..Reports::default()
@@ -688,6 +704,7 @@ mod tests {
             name: Some(name.to_owned()),
             address: "169.254.169.254".parse().unwrap(),
             port: 443,
+            on_your_host: false,
         };
         let reports = Reports {
             blocked: vec![at("updates.tool.dev"), at("tool.dev")],

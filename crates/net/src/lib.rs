@@ -562,12 +562,26 @@ pub enum Blocked {
     /// A name the resolver wouldn't answer.
     Lookup(String),
     /// A connection the proxy refused: the name it is attributed to, if
-    /// any, its real destination address, and its port.
+    /// any, its real destination address, its port, and whether the address
+    /// is your host's own, as [`Connection::on_your_host`] says.
     Connection {
         name: Option<String>,
         address: IpAddr,
         port: u16,
+        on_your_host: bool,
     },
+}
+
+impl From<&Connection<'_>> for Blocked {
+    /// `connection`, without its request.
+    fn from(connection: &Connection) -> Blocked {
+        Blocked::Connection {
+            name: connection.name.map(str::to_owned),
+            address: connection.address,
+            port: connection.port,
+            on_your_host: connection.on_your_host,
+        }
+    }
 }
 
 impl Blocked {
@@ -587,8 +601,7 @@ impl Blocked {
 /// `harness` as the harness's hosts, as it would be written after
 /// `NETWORK`. It is a rule for the host alone, or with the port where a
 /// rule for the host would tie with a `-` rule or lose to one. `None` when
-/// neither would allow it. A blocked connection is read as one to an
-/// address that isn't your host's own.
+/// neither would allow it.
 pub fn allowing(network: &Network, harness: &[&str], blocked: &Blocked) -> Option<String> {
     match blocked {
         Blocked::Lookup(name) => {
@@ -598,13 +611,14 @@ pub fn allowing(network: &Network, harness: &[&str], blocked: &Blocked) -> Optio
             name,
             address,
             port,
+            on_your_host,
         } => {
             let connection = Connection {
                 name: name.as_deref(),
                 address: *address,
                 port: *port,
                 request: None,
-                on_your_host: false,
+                on_your_host: *on_your_host,
             };
             allowing_request(network, harness, &connection)
         }
@@ -620,12 +634,7 @@ pub fn allowing_request(
     harness: &[&str],
     connection: &Connection,
 ) -> Option<String> {
-    let blocked = Blocked::Connection {
-        name: connection.name.map(str::to_owned),
-        address: connection.address,
-        port: connection.port,
-    };
-    suggest(network, &blocked, |added| {
+    suggest(network, &Blocked::from(connection), |added| {
         proxied(added, harness, connection).allows()
     })
 }

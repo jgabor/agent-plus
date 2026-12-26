@@ -25,13 +25,14 @@ fn allows(network: &Network, blocked: &Blocked) -> bool {
             name,
             address,
             port,
+            on_your_host,
         } => {
             let connection = Connection {
                 name: name.as_deref(),
                 address: *address,
                 port: *port,
                 request: None,
-                on_your_host: false,
+                on_your_host: *on_your_host,
             };
             proxied(network, HARNESS, &connection).allows()
         }
@@ -43,6 +44,7 @@ fn connection(name: Option<&str>, address: &str, port: u16) -> Blocked {
         name: name.map(str::to_owned),
         address: address.parse::<IpAddr>().unwrap(),
         port,
+        on_your_host: false,
     }
 }
 

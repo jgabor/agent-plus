@@ -308,6 +308,7 @@ impl Asked {
                 name: None,
                 address: *address,
                 port: port.unwrap_or(Scheme::Https.port()),
+                on_your_host: false,
             },
         }
     }
@@ -486,6 +487,7 @@ impl Keeper {
                 name: None,
                 address,
                 port,
+                ..
             } => SocketAddr::new(address, port).to_string(),
         };
         let verdict = if allow { "allow" } else { "deny" };
@@ -544,11 +546,13 @@ pub(super) mod tests {
             name: Some("host.ap.internal".to_owned()),
             address: "127.0.0.1".parse().unwrap(),
             port: 8080,
+            on_your_host: false,
         };
         let literal = Blocked::Connection {
             name: None,
             address: "2001:db8::7".parse().unwrap(),
             port: 443,
+            on_your_host: false,
         };
         let lookup = Blocked::Lookup("api.evil.net".to_owned());
         let line = |allow, rule, about| keeper.line(&write(allow, &rule, about));
@@ -600,6 +604,7 @@ pub(super) mod tests {
             name: Some(name.to_owned()),
             address: address.parse().unwrap(),
             port,
+            on_your_host: false,
         };
         reporter.report(at("updates.tool.dev", "169.254.169.254", 80));
         reporter.report(at("api.anthropic.com", "fd00:ec2::254", 443));

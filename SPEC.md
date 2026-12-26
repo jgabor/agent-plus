@@ -607,6 +607,10 @@ directory) and writes an image into the local store.
   [Agents calling agents](#agents-calling-agents)). A run without a prompt
   opens the harness's interactive interface in your terminal. `ap run -i`
   forces interactive and submits the prompt as the first message.
+- **Size.** The prompt from `-p`, the harness's arguments and environment, and
+  the files that `ap` writes as a run starts take at most 60 KiB together. A
+  run that needs more fails with status 125 before it starts, and the error
+  gives the limit, and the size of a prompt from `-p`.
 - **Exit status.** If `ap` fails before the harness starts, for example on
   a missing secret or a refused approval, it exits with status 125.
 - **Agentfile edition.** A built agent records the Agentfile edition it was

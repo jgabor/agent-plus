@@ -3156,6 +3156,20 @@ fn start_image(
     let driver = args
         .session
         .then(|| ap::adapter::driver(&settings, version, secrets.auth));
+    // SPEC.md's Run, under **Size**.
+    let size = runs::request_size((start.clone(), driver.clone()))
+        .map_err(|error| fail(error.to_string()))?;
+    if size > runs::LONGEST_REQUEST {
+        let prompt = match &args.prompt {
+            Some(prompt) => format!("a prompt of {} bytes and ", prompt.len()),
+            None => String::new(),
+        };
+        return Err(fail(format!(
+            "{prompt}the arguments, environment, and files that start {agent} take {size} bytes, \
+             and at most {} fit",
+            runs::LONGEST_REQUEST
+        )));
+    }
     let network = ap::network::arguments(reserved.hosts, &merged);
     let injection = Injection::new(settings.agent.harness, hidden);
     let model_lock = ModelLock {

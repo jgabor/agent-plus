@@ -4756,7 +4756,8 @@ it there too.
   something out.
 - Codex keeps a session in a directory for the day. When another run that
   shares the sessions made that directory after this run started, the session
-  is still in the transcript. The other run's sessions aren't.
+  is still in the transcript. The other run's sessions aren't. Until the run
+  ends, `ap trace` can leave out turns of its own session there.
 
 #### ap acp under Codex
 

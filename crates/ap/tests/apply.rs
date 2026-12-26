@@ -1689,7 +1689,10 @@ impl Repository {
     /// Checks that everything stays pending, after an `ap apply` that
     /// printed `error`, with your repository as `before` says.
     fn stays_pending(&self, output: &Output, error: &str, before: &(String, Vec<PathBuf>)) {
-        assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
+        // The path names the case, and the status any signal.
+        let (root, status) = (self.scratch.root.display(), output.status);
+        let printed = stderr(output);
+        assert_eq!(status.code(), Some(1), "{root}: {status}: {printed}");
         assert_eq!(stdout(output), "");
         let share = self.share().display();
         assert_eq!(

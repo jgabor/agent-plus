@@ -426,7 +426,8 @@ pub fn bytes_read(command: &Command, trace: &Path, paths: &[PathBuf]) -> (Output
     let mut strace = strace(command, &options, trace);
     limit_cpu(&mut strace, 600);
     limit_memory(&mut strace, 2 << 30);
-    limit_file_size(&mut strace, 1 << 16);
+    // `strace` writes a line for each read, which can be millions of them.
+    limit_file_size(&mut strace, 256 << 20);
     let output = strace.output().unwrap();
     let read = fs::read_to_string(trace).unwrap();
     // A call that another thread's interrupts has a line with no result.

@@ -3,7 +3,7 @@
 //! and take its datagrams to any address and port, unless the caller refuses
 //! them.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -1599,6 +1599,107 @@ fn a_udp_reply_to_a_silent_address_holds_up_no_other_and_is_dropped() {
             }
             assert_eq!(now, start + Duration::from_secs(10), "{size} to {silent}");
         }
+    }
+}
+
+/// The address that `frame` asks the MAC address of, read by hand as RFC 826
+/// and RFC 4861 lay it out, or `None` if it asks for none.
+fn asks_for(frame: &[u8]) -> Option<IpAddr> {
+    match (&frame[12..14], frame[20], frame[21]) {
+        ([0x08, 0x06], 0, 1) => {
+            let target: [u8; 4] = frame[38..42].try_into().unwrap();
+            Some(target.into())
+        }
+        ([0x86, 0xdd], 58, _) if frame[54] == 135 => {
+            let target: [u8; 16] = frame[62..78].try_into().unwrap();
+            Some(target.into())
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_silent_address_keeps_the_stack_from_asking_for_no_other() {
+    let networks = [
+        ("1.1.1.1:53", "10.0.2.99"),
+        ("[2606:4700::1111]:53", "fd00::99"),
+    ];
+    // What waits for the silent address, and what for the guest's: a TCP
+    // connection, or UDP replies.
+    let waits = [(false, false), (false, true), (true, false), (true, true)];
+    for ((to, silent), (silent_tcp, guest_tcp)) in networks
+        .into_iter()
+        .flat_map(|network| waits.map(|wait| (network, wait)))
+    {
+        let case = format!("{silent}, TCP {silent_tcp}, and the guest, TCP {guest_tcp}");
+        let (to, silent): (SocketAddr, _) = (to.parse().unwrap(), ip(silent));
+        let start = Instant::now();
+        let mut guest = Guest::new();
+        let mut stack = stack();
+        let tcp = guest.connect(to, 49152);
+        let udp = guest.udp(40000);
+        guest
+            .sockets
+            .get_mut::<udp::Socket>(udp)
+            .send_slice(b"query", to)
+            .unwrap();
+        exchange_by(
+            &mut guest,
+            &mut stack,
+            start,
+            || start,
+            allow,
+            |frame| frame,
+        );
+        let connection = stack.accept().expect("the stack accepted the connection");
+        let query = stack.recv_datagram().expect("the stack took the datagram");
+
+        // The stack has now forgotten the guest's address.
+        let forgotten = start + Duration::from_secs(61);
+        if silent_tcp {
+            let syn = readdressed(&syn_frame(to), Some(silent), None);
+            stack.receive(&syn, forgotten, allow);
+        }
+        let mut asked: BTreeMap<IpAddr, Vec<u64>> = BTreeMap::new();
+        let mut answered = None;
+        for at in (0..10_000).step_by(50) {
+            let now = forgotten + Duration::from_millis(at);
+            if !silent_tcp && at % 2000 == 0 {
+                let silent = SocketAddr::new(silent, 40000);
+                assert!(stack.send_datagram(to, silent, b"reply"), "{case}");
+            }
+            if at == 500 {
+                if guest_tcp {
+                    assert_eq!(stack.send(connection.id, b"reply"), 5, "{case}");
+                } else {
+                    assert!(stack.send_datagram(to, query.source, b"reply"), "{case}");
+                }
+            }
+            let sent = exchange_by(&mut guest, &mut stack, start, || now, allow, |frame| frame);
+            for address in sent.iter().filter_map(|frame| asks_for(frame)) {
+                asked.entry(address).or_default().push(at);
+            }
+            let mut read = [0; 16];
+            let got = if guest_tcp {
+                let socket = guest.sockets.get_mut::<tcp::Socket>(tcp);
+                socket.recv_slice(&mut read).unwrap()
+            } else {
+                let socket = guest.sockets.get_mut::<udp::Socket>(udp);
+                socket.recv_slice(&mut read).map_or(0, |(len, _)| len)
+            };
+            if got > 0 {
+                assert_eq!(&read[..got], b"reply", "{case}");
+                assert_eq!(answered.replace(at), None, "{case}");
+            }
+        }
+        let at = answered.unwrap_or_else(|| panic!("{case}: no reply, asked for {asked:?}"));
+        assert!(at <= 3500, "{case}: queued at 500 ms, and sent at {at} ms");
+        // It asks for each no more often than smoltcp asks for one.
+        for (address, times) in &asked {
+            let often = times.windows(2).any(|pair| pair[1] - pair[0] < 1000);
+            assert!(!often, "{case}: asked for {address} at {times:?} ms");
+        }
+        assert_eq!(asked[&silent].len(), 10, "{case}: {asked:?}");
     }
 }
 

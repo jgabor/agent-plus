@@ -7,7 +7,7 @@
 
 use counting_alloc::{Counting, peak};
 use net::h2::{Frame, PREFACE, Priority, Reader, Writer};
-use net::hpack::Header;
+use net::hpack::{Encoder, Header};
 use net::{NameCheck, Refused};
 
 #[global_allocator]
@@ -611,4 +611,68 @@ fn an_unfinished_http2_frame_takes_little_memory() {
         assert_eq!(check.feed(&[0], &mut Vec::new()), Ok(()));
         assert!(!check.holding());
     }
+}
+
+/// What a client sends whose first request puts a header of 65,300 bytes in
+/// the HPACK table, then 16 KiB of requests that each name it by its index,
+/// and how many those are.
+fn repeating() -> (Vec<u8>, Vec<u8>, usize) {
+    let mut fields = request("/allowed");
+    // Huffman coding makes an `X` no shorter.
+    fields.push(header("x", &"X".repeat(65_300)));
+    let mut encoder = Encoder::new(1 << 16);
+    let mut frame = |stream: usize, mut block: Vec<u8>| {
+        encoder.encode(&fields, &mut block);
+        let mut frame = (block.len() as u32).to_be_bytes()[1..].to_vec();
+        // HEADERS, with END_STREAM and END_HEADERS.
+        frame.extend([0x1, 0x5]);
+        frame.extend((stream as u32).to_be_bytes());
+        [frame, block].concat()
+    };
+    let mut started = client(&[]);
+    // Its block starts by growing the table to 65,536 bytes.
+    started.extend(frame(1, vec![0x3f, 0xe1, 0xff, 0x03]));
+    let mut requests = Vec::new();
+    let mut count = 0;
+    while requests.len() < FRAME {
+        count += 1;
+        requests.extend(frame(2 * count + 1, Vec::new()));
+    }
+    (started, requests, count)
+}
+
+/// A guest's small requests become large ones, so only so much passes until
+/// the server has taken it.
+#[test]
+fn small_http2_requests_pass_only_as_the_server_takes_them() {
+    const LIMIT: usize = 1 << 19;
+    let (started, requests, count) = repeating();
+    assert!(count > 1000, "{count}");
+    let mut check = NameCheck::http2(NAME);
+    let mut out = Vec::new();
+    check.feed(&started, &mut out).unwrap();
+    // The server takes nothing, however the requests come.
+    let (_, held) = peak(|| {
+        for piece in requests.chunks(1000) {
+            check.feed(piece, &mut out).unwrap();
+        }
+    });
+    assert!(held < LIMIT, "{held}");
+    // Each time it has taken what passed, more does, until all have.
+    let mut reader = Reader::client(1 << 20);
+    let mut passed = 0;
+    loop {
+        assert!(out.len() < LIMIT, "{}", out.len());
+        reader.push(&out);
+        while let Some(frame) = reader.frame().unwrap() {
+            passed += usize::from(matches!(frame, Frame::Headers { .. }));
+        }
+        out.clear();
+        if !check.taken() {
+            break;
+        }
+        check.feed(&[], &mut out).unwrap();
+    }
+    assert_eq!(passed, 1 + count);
+    assert!(!check.holding());
 }

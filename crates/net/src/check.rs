@@ -255,6 +255,10 @@ impl NameCheck {
         }
     }
 
+    pub fn taken(&mut self) -> bool {
+        false
+    }
+
     /// Whether it holds bytes that it can't pass until more come, or is
     /// inside a request. A connection that ends while it does was cut off
     /// before its check finished.

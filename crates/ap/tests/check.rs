@@ -521,26 +521,32 @@ fn every_part_uses_one_reading_of_the_approval() {
     let outside = scratch.root.join("system.md");
     fs::write(&outside, numbered("Line", 201)).unwrap();
     let agentfile = format!("AGENT claude\nSYSTEM {}\n", outside.display());
-    scratch.write(&[("Agentfile", &agentfile)]);
+    // The Agentfile's path names its approval, so each run has a path of its
+    // own. No file was ever where its FIFO goes, as `open_once_read` asks.
+    let agent = scratch.root.join(format!("agent-{}", std::process::id()));
+    fs::create_dir(&agent).unwrap();
+    let path = agent.join("Agentfile");
+    fs::write(&path, agentfile).unwrap();
 
     // The stored approval covers the file, and is read through a FIFO.
-    let path = scratch.agent().join("Agentfile");
     let grants = |text: &str| agentfile::Grants::from_str(text).unwrap();
     let covers = grants(&format!(
         "PATH {}\nNETWORK -\nPOLICY -\n",
         outside.display()
     ));
-    scratch.approvals().put(&path, &covers).unwrap();
-    let stored = scratch
-        .home()
-        .join(".local/share/ap/approvals")
-        .join(store::sha256(path.as_os_str().as_encoded_bytes()));
-    let approval = fs::read(&stored).unwrap();
-    fs::remove_file(&stored).unwrap();
+    let elsewhere = scratch.root.join("elsewhere");
+    store::Approvals::new(&elsewhere)
+        .put(&path, &covers)
+        .unwrap();
+    let name = store::sha256(path.as_os_str().as_encoded_bytes());
+    let approval = fs::read(elsewhere.join("approvals").join(&name)).unwrap();
+    let approvals = scratch.home().join(".local/share/ap/approvals");
+    fs::create_dir_all(&approvals).unwrap();
+    let stored = approvals.join(name);
     mkfifo(&stored);
 
     let mut check = scratch
-        .command(&scratch.agent(), &["check"])
+        .command(&agent, &["check"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -562,7 +568,7 @@ fn every_part_uses_one_reading_of_the_approval() {
     );
     // The next `ap check` reads the approval that took its place.
     assert_eq!(
-        printed(&scratch.ap(&["check"]), 0),
+        printed(&scratch.ap_in(&agent, &["check"]), 0),
         [format!(
             "Agentfile:2: warning: not checked: {} is outside the build context, and the \
              Agentfile's approval doesn't cover it. Run `ap build` to approve it",

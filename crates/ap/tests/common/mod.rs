@@ -421,6 +421,10 @@ pub fn mkfifo(path: &Path) {
 /// Opens the FIFO at `path` to write it, once a process has it open to read,
 /// or gives `None` if `ended` is true first. `what` names the wait, as for
 /// [`wait_until`].
+///
+/// Any process that reads the FIFO counts. On macOS, a process outside the
+/// test can open a path just after a file is written there, so make the FIFO
+/// at a path that held no file.
 pub fn open_once_read(
     what: &str,
     path: &Path,

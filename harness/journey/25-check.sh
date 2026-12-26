@@ -659,7 +659,7 @@ EOF
 cat >fake-agent/mcp-header/.mcp.json <<'EOF'
 {"mcpServers":{"bad_header":{"type":"http","url":"https://allowed.example.com/mcp","headers":{"X-Custom":"${API_TOKEN}"}}}}
 EOF
-printf 'HARNESS claude 0.0.0 %s\n' "$digest" >fake-agent/Agentfile.lock
+printf 'HARNESS claude 0.0.0 x86_64 %s arm64 %s\n' "$digest" "$digest" >fake-agent/Agentfile.lock
 
 cat >fake.grants <<'EOF'
 AGENT claude

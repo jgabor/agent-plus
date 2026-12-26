@@ -27,7 +27,7 @@ printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 build() {
   mkdir -p "$1"
   printf 'AGENT claude:0.0.0\nOS minimal\nNETWORK -\n%s' "$2" >"$1/Agentfile"
-  echo "HARNESS claude 0.0.0 $digest" >"$1/Agentfile.lock"
+  echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >"$1/Agentfile.lock"
   if ! ap build --approve=grants "$1" </dev/null >/dev/null 2>"$1.build"; then
     echo "ap build $1 failed:" >&2
     cat "$1.build" >&2

@@ -32,7 +32,7 @@ OS minimal
 MODEL fast
 ENV FAKE_HARNESS_MODEL_FILE model.txt
 EOF
-echo "HARNESS claude 0.0.0 $digest" >aliased/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >aliased/Agentfile.lock
 printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 
 # Puts the record of agent `$1` and the store's layers, with what a write would
@@ -290,7 +290,7 @@ AGENT claude:0.0.0
 OS minimal
 ENV FAKE_HARNESS_MODEL_FILE model.txt
 EOF
-echo "HARNESS claude 0.0.0 $digest" >defaulted/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >defaulted/Agentfile.lock
 if ! ap build --approve=grants defaulted </dev/null >defaulted.build \
   2>defaulted.build.err; then
   fail "ap build defaulted failed:" defaulted.build defaulted.build.err

@@ -221,7 +221,7 @@ else
 fi
 mkdir -p "$cache"
 cp "$fake" "$cache/$digest"
-echo "HARNESS claude 0.0.0 $digest" >agent/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >agent/Agentfile.lock
 
 cat >expected.err <<'EOF'
 agent/Agentfile:3: warning: duplicate-text: lines 5 to 6 of ./system.md repeat line 3

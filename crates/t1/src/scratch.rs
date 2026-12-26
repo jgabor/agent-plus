@@ -120,7 +120,7 @@ impl Scratch {
         };
         fs::write(
             dir.join("Agentfile.lock"),
-            format!("HARNESS {harness} {version} {locked}\n{lock}"),
+            format!("HARNESS {harness} {version} x86_64 {locked} arm64 {locked}\n{lock}"),
         )
         .unwrap();
         let instructions = agentfile::parse(agentfile).unwrap();

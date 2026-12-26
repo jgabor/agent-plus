@@ -38,7 +38,7 @@ ENV FAKE_HARNESS_WAIT 600
 ENV FAKE_HARNESS_STATUS 3
 EOF
 for dir in helper second; do
-  echo "HARNESS claude 0.0.0 $digest" >"$dir/Agentfile.lock"
+  echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >"$dir/Agentfile.lock"
 done
 printf 'AGENT claude\nPATH %s/notes\nNETWORK -\nPOLICY -\n' "$work" \
   >helper.grants

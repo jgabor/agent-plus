@@ -69,7 +69,7 @@ NETWORK -
 PORT 8016
 ADD page.html /home/agent/page.html
 EOF
-echo "HARNESS claude 0.0.0 $digest" >desk/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >desk/Agentfile.lock
 if ! ap build --approve=grants desk </dev/null >/dev/null 2>desk.build; then
   echo "ap build desk failed:" >&2
   cat desk.build >&2

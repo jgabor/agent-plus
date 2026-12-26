@@ -10,7 +10,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::time::Duration;
 
 use t1::os;
@@ -96,6 +96,42 @@ fn failed(output: &Output, says: &str) {
     assert_ne!(output.status.code(), Some(0), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(says), "{output:?}");
+}
+
+/// A `sh` in the guest that has a file open, and waits to read it.
+struct Reader {
+    sh: Child,
+    shown: BufReader<ChildStdout>,
+}
+
+impl Reader {
+    /// Opens `path` in the run `name`, as descriptor 3 of a `sh` that runs
+    /// `script` once [`Reader::finish`] lets it.
+    fn open(scratch: &Scratch, name: &str, path: &str, script: &str) -> Self {
+        let script = format!("exec 3< {path} && echo open && read -r _ && {script}");
+        let mut sh = scratch
+            .command(&["exec", name, "sh", "-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut shown = BufReader::new(sh.stdout.take().unwrap());
+        let mut line = String::new();
+        shown.read_line(&mut line).unwrap();
+        assert_eq!(line, "open\n");
+        Self { sh, shown }
+    }
+
+    /// Runs the script, and returns what it printed.
+    fn finish(mut self) -> String {
+        self.sh.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let mut read = String::new();
+        self.shown.read_to_string(&mut read).unwrap();
+        let ended = self.sh.wait_with_output().unwrap();
+        assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+        read
+    }
 }
 
 /// Stops the run `name`, which `run` holds.
@@ -426,30 +462,14 @@ fn a_copy_on_write_shared_file_stays_yours_until_it_is_applied() {
 
     // A file your host puts in its place is another file, and what the agent
     // has open stays the one it opened.
-    let script = "exec 3< ~/stale.txt && echo open && read -r _ && cat <&3";
-    let mut reader = scratch
-        .command(&["exec", name, "sh", "-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut shown = BufReader::new(reader.stdout.take().unwrap());
-    let mut line = String::new();
-    shown.read_line(&mut line).unwrap();
-    assert_eq!(line, "open\n");
+    let reader = Reader::open(&scratch, name, "~/stale.txt", "cat <&3");
     fs::write(dir.join("replacement"), "replaced\n").unwrap();
     fs::rename(dir.join("replacement"), dir.join("stale.txt")).unwrap();
     for script in ["cat ~/stale.txt", "echo agent > ~/stale.txt"] {
         failed(&scratch.sh(name, script), "Stale file handle");
     }
     printed(&scratch.sh(name, "stat -c %s ~/stale.txt"), "15\n");
-    reader.stdin.take().unwrap().write_all(b"\n").unwrap();
-    let mut read = String::new();
-    shown.read_to_string(&mut read).unwrap();
-    let ended = reader.wait_with_output().unwrap();
-    assert_eq!(read, "your stale.txt\n", "{ended:?}");
-    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    assert_eq!(reader.finish(), "your stale.txt\n");
     fs::write(dir.join("both.txt"), "yours, again\n").unwrap();
     stop(&scratch, run, name);
 
@@ -1011,6 +1031,9 @@ fn a_run_with_share_applies_a_relative_permissions_rule_in_both_places() {
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 // spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
 // spec(Run): Four things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its transcript (see [`ap trace`](#ap-trace)).
+// spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
+// spec(SHARE): In a copy-on-write share, when you remove a file that the agent has open for reading, the agent keeps reading the file it opened.
+// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading describes the file it opened, after you replace or remove that file.
 #[test]
 fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     let scratch = scratch("cow");
@@ -1019,6 +1042,11 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     fs::create_dir_all(&project).unwrap();
     for name in ["keep", "change", "gone"] {
         fs::write(project.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
+    }
+    // Longer than the guest reads ahead at once.
+    let long = "a line of a long file\n".repeat(50_000);
+    for name in ["replaced.txt", "removed.txt"] {
+        fs::write(project.join(name), &long).unwrap();
     }
     let yours = |name: &str| fs::read_to_string(project.join(name)).ok();
     scratch.build(
@@ -1039,12 +1067,34 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
             first,
             "cd ~/project && echo new > new.txt && echo changed > change.txt && rm gone.txt && cat change.txt && ls",
         ),
-        "changed\nchange.txt\nkeep.txt\nnew.txt\n",
+        "changed\nchange.txt\nkeep.txt\nnew.txt\nremoved.txt\nreplaced.txt\n",
     );
     // Your files stay as they were.
     assert_eq!(yours("change.txt").as_deref(), Some("change\n"));
     assert_eq!(yours("gone.txt").as_deref(), Some("gone\n"));
     assert_eq!(yours("new.txt"), None);
+
+    // What the agent has open stays the whole file it opened, once you put a
+    // shorter one in its place or remove it.
+    let readers = ["replaced.txt", "removed.txt"].map(|name| {
+        let path = format!("~/project/{name}");
+        let script = "stat -L -c %s /proc/self/fd/3 && cat <&3";
+        Reader::open(&scratch, first, &path, script)
+    });
+    fs::write(dir.join("shorter"), "shorter\n").unwrap();
+    fs::rename(dir.join("shorter"), project.join("replaced.txt")).unwrap();
+    fs::remove_file(project.join("removed.txt")).unwrap();
+    printed(
+        &scratch.sh(
+            first,
+            "cd ~/project && stat -c %s replaced.txt && cat replaced.txt && ls",
+        ),
+        "8\nshorter\nchange.txt\nkeep.txt\nnew.txt\nreplaced.txt\n",
+    );
+    for reader in readers {
+        let read = reader.finish();
+        assert!(read == format!("{}\n{long}", long.len()), "{}", read.len());
+    }
     stop(&scratch, run, first);
 
     // The changes outlast the run.
@@ -1060,7 +1110,7 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     assert_ne!(second, first);
     printed(
         &scratch.sh(&second, "cd ~/project && cat change.txt && ls"),
-        "change\nchange.txt\ngone.txt\nkeep.txt\n",
+        "change\nchange.txt\ngone.txt\nkeep.txt\nreplaced.txt\n",
     );
     stop(&scratch, run, &second);
 

@@ -927,6 +927,86 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     assert_eq!(guest.lock(SETLK, reader, 9, F_RDLCK, 0).0, 0);
 }
 
+/// The size the guest sees of `node`: by itself, as an `fstat` or a `stat`
+/// asks, or by `handle`, as the guest's kernel asks before a read.
+fn size_of(guest: &mut Guest, node: u64, handle: Option<u64>) -> Result<u64, i32> {
+    // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH` for a handle.
+    let mut body = u64::from(handle.is_some()).to_le_bytes().to_vec();
+    body.extend(handle.unwrap_or(0).to_le_bytes());
+    match guest.call(GETATTR, node, &body) {
+        (0, attr) => Ok(u64::from_le_bytes(attr[24..32].try_into().unwrap())),
+        (error, _) => Err(error),
+    }
+}
+
+// spec(SHARE): In a copy-on-write share, when you remove a file that the agent has open for reading, the agent keeps reading the file it opened.
+// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading describes the file it opened, after you replace or remove that file.
+// spec(SHARE): In a copy-on-write share, once you replace or remove a file that the agent has open for reading, changing its mode or times through the open file fails.
+#[test]
+fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() {
+    let tree = Tree::new("cow-reader-describes");
+    let pending = pending(&tree);
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::cow(&tree.root, &pending);
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    let is_opened = |guest: &mut Guest| {
+        let size = Ok(INSIDE.len() as u64);
+        assert_eq!(size_of(guest, hello, Some(reader)), size);
+        assert_eq!(size_of(guest, hello, None), size);
+        assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
+        for change in [FATTR_MODE, FATTR_MTIME] {
+            assert_ne!(guest.setattr(hello, change, 0, 0o600), 0);
+        }
+    };
+
+    fs::remove_file(&path).unwrap();
+    is_opened(&mut guest);
+    assert_eq!(guest.lookup(1, b"hello.txt"), Err(ENOENT));
+    is_opened(&mut guest);
+
+    // An open that raced the replacement looks the name up again, as the
+    // guest's kernel does for `ESTALE`.
+    fs::write(&path, b"new").unwrap();
+    is_opened(&mut guest);
+    for flags in [0, O_RDWR] {
+        assert_eq!(guest.open(hello, flags), Err(ESTALE), "{flags}");
+    }
+    let new = guest.walk("hello.txt").unwrap();
+    assert_ne!(new, hello);
+    assert_eq!(size_of(&mut guest, new, None), Ok(3));
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"new");
+    is_opened(&mut guest);
+    assert!(records(&pending).is_empty());
+
+    // The agent's own copy is of the new file, and the guest forgetting the
+    // old one leaves the new one's node.
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    is_opened(&mut guest);
+    guest.release(reader);
+    guest.call(FORGET, hello, &1u64.to_le_bytes());
+    assert_eq!(size_of(&mut guest, hello, None), Err(ESTALE));
+    assert_eq!(guest.walk("hello.txt"), Ok(new));
+    assert_eq!(size_of(&mut guest, new, None), Ok(11));
+}
+
+#[test]
+fn a_file_the_agent_puts_where_you_removed_one_it_reads_is_another_file() {
+    let tree = Tree::new("cow-reader-made");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    fs::remove_file(tree.root.join("hello.txt")).unwrap();
+    let (made, _) = guest.create(1, b"hello.txt", 0).unwrap();
+    assert_ne!(made, hello);
+    assert_eq!(size_of(&mut guest, made, None), Ok(0));
+    let size = Ok(INSIDE.len() as u64);
+    assert_eq!(size_of(&mut guest, hello, None), size);
+    // Once nothing has it open, no name leads to it.
+    guest.release(reader);
+    assert_eq!(size_of(&mut guest, hello, None), Err(ESTALE));
+}
+
 #[test]
 fn a_first_lock_through_a_reader_of_a_file_you_replaced_lands_on_the_file_it_opened() {
     let tree = Tree::new("cow-lock-replaced");
@@ -955,15 +1035,15 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     let opened = tree.root.join("hello.txt~");
     fs::rename(&path, &opened).unwrap();
     fs::write(&path, b"yours, again").unwrap();
-    assert_eq!(guest.walk("hello.txt"), Ok(hello));
-    let second = guest.open(hello, 0).unwrap();
+    let replaced = guest.walk("hello.txt").unwrap();
+    let second = guest.open(replaced, 0).unwrap();
     assert_eq!(guest.lock(SETLK, first, 7, F_RDLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, second, 7, F_RDLCK, 0).0, 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(host_locked(&path, libc::F_WRLCK as i16));
     // Closing the reader of the file that replaced it lets go only the
     // owner's lock on that file.
-    assert_eq!(guest.flush(hello, second, 7), 0);
+    assert_eq!(guest.flush(replaced, second, 7), 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(!host_locked(&path, libc::F_WRLCK as i16));
 }

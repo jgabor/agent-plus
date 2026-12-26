@@ -4914,7 +4914,7 @@ fn kept(path: &str, text: &str) -> (String, String) {
 // spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST): It survives rebuilds.
 // spec(PERSIST): A run whose working directory isn't a share uses one history for the agent.
-// spec(PERSIST): Persisted state is readable by everything in the guest.
+// spec(PERSIST): Persisted state is readable by everything in the guest, except what a `-read` rule denies (see [PERMISSIONS](#permissions)).
 #[test]
 fn persist_sessions_keeps_the_harness_s_history_between_runs() {
     let scratch = scratch("persist-sessions");

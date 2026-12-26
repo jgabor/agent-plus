@@ -3601,7 +3601,8 @@ PERSIST sessions
   subdirectory of one, uses that share's
   history. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PERSIST under OpenCode](#persist-under-opencode) says.
-- Persisted state is readable by everything in the guest.
+- Persisted state is readable by everything in the guest, except what a
+  `-read` rule denies (see [PERMISSIONS](#permissions)).
 - If a run is killed while the agent renames a file or directory, the next
   run finds the rename either made or not made.
 - If a run is killed while the agent deletes a file or an empty directory,

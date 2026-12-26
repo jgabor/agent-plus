@@ -1572,8 +1572,9 @@ fn restore(modes: &libc::termios) {
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
 /// passed on too. While `asking` has a question open, your first key answers
-/// it instead, and so does the end of your input, as a no. With `left`, `Ctrl-]`
-/// passes on what you typed before it, sets `left`, and hangs up on the run.
+/// it instead, and so does the end of your input, as a no. With `left`,
+/// `Ctrl-]` passes on what you typed before it, sets `left`, and hangs up on
+/// the run.
 pub(super) fn pass_keys(
     writer: Arc<Mutex<UnixStream>>,
     end: bool,

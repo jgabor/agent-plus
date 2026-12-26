@@ -69,12 +69,16 @@ registers one remote server, named `example`.
 - With OpenCode, the adapter turns OAuth off for a remote server, and has
   OpenCode offer each server's tools to the model as tools of their own, and
   not through its `execute` tool.
-- In an Antigravity [session](../cli/api.md#sessions), `ap` holds the first
-  prompt until the servers from `MCP`, from plugins, and from the project's
-  `.agents` have started, for 15 seconds at most.
-- With OpenCode, a headless run holds its prompt, and a
-  [session](../cli/api.md#sessions) its first, until every server has started
-  or failed, for 15 seconds at most.
+- A headless run holds its prompt, and a [session](../cli/api.md#sessions) its
+  first, until every server has started or failed, for 15 seconds or more. After
+  that, the run goes on without a server that is still starting:
+
+  | Harness | Holds the prompt for at most |
+  |---|---|
+  | Claude Code | 15 seconds, or 30 when a server is from `MCP` or is `ap`'s own. `ENV CLAUDE_CODE_MCP_STARTUP_WAIT_MS` sets another limit, in milliseconds |
+  | Codex | 15 seconds from 0.151.0. `mcp_optional_startup_grace_ms` in a project's `.codex/config.toml` sets another limit |
+  | Antigravity | 15 seconds in a session, where only the servers from `MCP`, from plugins, and from the project's `.agents` hold the prompt. In a headless run, Antigravity waits as long as 10 minutes |
+  | OpenCode | 15 seconds |
 
 `ap`'s own server lets the agent call other agents, as
 [`POLICY`](policy.md) allows, and gives it computer-use tools in the

@@ -2761,6 +2761,7 @@ fn plan(
             secrets.auth,
             &files.persist,
             locked.map(|locked| locked.version.as_str()),
+            !registered.is_empty() || ap::adapter::has_own_server(settings.os, calls),
         )
     });
     for (line, plugin, server) in &registered_servers {
@@ -4744,7 +4745,7 @@ SKILL skillful/codex-nested@main
         };
 
         let minimal_settings = Settings::read(&instructions).unwrap();
-        let minimal_env = ap::adapter::guest_env(&minimal_settings, secrets.auth, &[], None);
+        let minimal_env = ap::adapter::guest_env(&minimal_settings, secrets.auth, &[], None, true);
         let minimal = unbound_variable_warnings(3, None, &server, &minimal_env, &secrets);
         let minimal_msgs: Vec<&str> = minimal.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(minimal_msgs.len(), 6, "{minimal_msgs:?}");
@@ -4766,7 +4767,7 @@ SKILL skillful/codex-nested@main
 
         let mut desktop_settings = minimal_settings;
         desktop_settings.os = agentfile::Os::Desktop;
-        let desktop_env = ap::adapter::guest_env(&desktop_settings, secrets.auth, &[], None);
+        let desktop_env = ap::adapter::guest_env(&desktop_settings, secrets.auth, &[], None, true);
         let desktop = unbound_variable_warnings(3, Some("tools"), &server, &desktop_env, &secrets);
         let desktop_msgs: Vec<&str> = desktop.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(desktop_msgs.len(), 3, "{desktop_msgs:?}");

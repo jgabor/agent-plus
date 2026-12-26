@@ -21,10 +21,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MAX_VMS, Scratch, Slots, TracedTurn, UPSTREAM_LINES, event_kinds, extensions,
-    forget_requests, listed, next_run, padded_system, peak_kib, pin, plain_text, plugin,
-    proc_stat_in_group, prompt_end_turn, prompt_params, reaching, rendered, requests,
-    start_recording_session, start_upstream, wait_for_exit,
+    Interactive, LATE, MAX_VMS, NEVER, SERVER_SCRIPT, Scratch, Slots, TracedTurn, UPSTREAM_LINES,
+    event_kinds, extensions, forget_requests, late, late_servers, listed, next_run, padded_system,
+    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
+    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -1237,7 +1237,7 @@ fn opencode_lists_the_skill_and_the_servers_it_was_given() {
     let lines = extensions(&scratch, "opencode");
     let work = scratch.root.join("opencode/work");
     fs::create_dir_all(work.join(".opencode")).unwrap();
-    let script = "/usr/local/lib/ap/mcp/1/server.sh";
+    let script = SERVER_SCRIPT;
     // The project's own `notes` would fail to start.
     let servers = format!(
         r#"{{"mcp":{{"servers":{{"notes":{{"type":"local","command":["false"]}},"project":{{"type":"local","command":["{script}"]}}}}}}}}"#
@@ -3147,7 +3147,11 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
 
     let mcp_lines = extensions(&scratch, "opencode");
     // Every server starts here, so the last one to start ends the wait.
-    late_servers(&scratch, &[("notes", LATE)]);
+    late_servers(
+        &scratch.root.join("opencode/mcp"),
+        SERVER_SCRIPT,
+        &[("notes", LATE)],
+    );
     let plug_lines = plugin(&scratch, "opencode", "claude");
     build_with_provider(
         &scratch,
@@ -3222,44 +3226,20 @@ fn offered(upstream: &Path) -> Vec<String> {
     tools
 }
 
-/// What a shell runs to start the server of [`extensions`] `delay` seconds
-/// late.
-fn late(delay: u32) -> String {
-    format!("sleep {delay}; exec /usr/local/lib/ap/mcp/1/server.sh")
-}
-
-/// How late a server starts that OpenCode 2.5.1's own wait, of 2 seconds from
-/// when it starts a server, misses. No order can be forced here, because
-/// nothing outside the guest sees OpenCode hold the prompt.
-const LATE: u32 = 5;
-
-/// How late a server starts that never does in a check.
-const NEVER: u32 = 100_000;
-
-/// Gives the lines of [`extensions`] a server for each name in `servers`, in
-/// place of theirs, which starts as many seconds late.
-fn late_servers(scratch: &Scratch, servers: &[(&str, u32)]) {
-    let servers = servers.iter().map(|&(name, delay)| {
-        format!(
-            r#""{name}":{{"command":"/bin/sh","args":["-c","{}"]}}"#,
-            late(delay)
-        )
-    });
-    let servers = Vec::from_iter(servers).join(",");
-    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
-    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), manifest).unwrap();
-}
-
 /// Builds the agent `opencode`, with `lines`, and the servers `notes`, which
 /// starts [`LATE`], and `stuck`, which never does. Puts in `project` an
 /// `opencode.json` whose server `project` starts as late as `notes`.
 fn build_late(scratch: &Scratch, port: u16, project: &Path, lines: &str) {
     let installed = extensions(scratch, "opencode");
-    late_servers(scratch, &[("notes", LATE), ("stuck", NEVER)]);
+    late_servers(
+        &scratch.root.join("opencode/mcp"),
+        SERVER_SCRIPT,
+        &[("notes", LATE), ("stuck", NEVER)],
+    );
     fs::create_dir_all(project).unwrap();
     let own = format!(
         r#"{{"mcp":{{"servers":{{"project":{{"type":"local","command":["/bin/sh","-c","{}"],"codemode":false}}}}}}}}"#,
-        late(LATE)
+        late(SERVER_SCRIPT, LATE)
     );
     fs::write(project.join("opencode.json"), own).unwrap();
     build_with_provider(
@@ -3281,6 +3261,8 @@ fn saw_late_servers(upstream: &Path, waited: Duration) {
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
 }
 
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 // spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
 #[test]
@@ -3295,6 +3277,8 @@ fn a_headless_opencode_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     saw_late_servers(&upstream, started.elapsed());
 }
 
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 // spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
 #[test]

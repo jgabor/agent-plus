@@ -41,12 +41,14 @@ const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"]
 
 /// The variables SPEC.md's `Guest environment` (including each harness's own
 /// section) lists for an agent with `settings`, `auth`, `persist`, and its
-/// known `version` (when locked or pinned numerically).
+/// known `version` (when locked or pinned numerically). `mcp` says whether the
+/// adapter's own configuration, which [`mcp_file`] gives, has a server.
 pub fn guest_env(
     settings: &agentfile::Settings,
     auth: Option<Auth>,
     persist: &[agentfile::Persist],
     version: Option<&str>,
+    mcp: bool,
 ) -> Vec<String> {
     let mut vars: Vec<String> = RUN
         .iter()
@@ -65,6 +67,9 @@ pub fn guest_env(
     let harness_env = match harness {
         Harness::Claude => {
             vars.push("DISABLE_AUTOUPDATER".to_owned());
+            if !mcp {
+                vars.push(claude::SERVERS_WAIT.to_owned());
+            }
             claude::environment(
                 numeric_version.unwrap_or(""),
                 numeric_version.and(settings.effort),
@@ -1231,11 +1236,13 @@ pub struct RunContext<'a> {
     pub configured: Configured<'a>,
 }
 
-/// Per-run files and prompt state prepared by [`prepare_run`].
+/// Per-run files, variables, and prompt state prepared by [`prepare_run`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedRun {
     /// Extra files to write in the guest root, by guest path.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Variables to add to the run's.
+    pub env: Vec<(String, String)>,
     /// The prompt left for the guest to deliver, or `Some(Vec::new())` when
     /// the adapter took it over.
     pub prompt: Option<Vec<u8>>,
@@ -1244,26 +1251,27 @@ pub struct PreparedRun {
 }
 
 impl PreparedRun {
-    /// A run whose harness needs no extra files and leaves `prompt` to the
-    /// guest.
+    /// A run whose harness needs no extra files or variables, and leaves
+    /// `prompt` to the guest.
     pub(super) fn with_prompt(prompt: Option<Vec<u8>>) -> Self {
         Self {
             files: Vec::new(),
+            env: Vec::new(),
             prompt,
             adapter_prompt: None,
         }
     }
 }
 
-/// Prepares per-run configuration files and initial prompt delivery for
-/// `context`'s harness.
+/// Prepares per-run configuration files, variables, and initial prompt
+/// delivery for `context`'s harness.
 pub fn prepare_run(
     context: &RunContext<'_>,
     prompt: Option<Vec<u8>>,
 ) -> Result<PreparedRun, String> {
     match context.settings.agent.harness {
-        Harness::Claude => claude::prepare_run(prompt),
-        Harness::Codex => codex::prepare_run(prompt),
+        Harness::Claude => claude::prepare_run(context, prompt),
+        Harness::Codex => codex::prepare_run(context, prompt),
         Harness::Antigravity => antigravity::prepare_run(context, prompt),
         Harness::OpenCode => opencode::prepare_run(context, prompt),
     }
@@ -2360,7 +2368,13 @@ mod tests {
         let has = |vars: &[String], name: &str| vars.iter().any(|v| v == name);
 
         for os in [Os::Minimal, Os::Standard] {
-            let vars = guest_env(&settings(Harness::Claude, "stable", os), None, &[], None);
+            let vars = guest_env(
+                &settings(Harness::Claude, "stable", os),
+                None,
+                &[],
+                None,
+                false,
+            );
             for name in base {
                 assert!(has(&vars, name), "{os:?} missing {name}");
             }
@@ -2369,6 +2383,16 @@ mod tests {
             }
             assert!(has(&vars, "CLAUDE_CODE_SANDBOXED"));
             assert!(has(&vars, "DISABLE_AUTOUPDATER"));
+            let wait = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
+            assert!(has(&vars, wait));
+            let served = guest_env(
+                &settings(Harness::Claude, "stable", os),
+                None,
+                &[],
+                None,
+                true,
+            );
+            assert!(!has(&served, wait));
             assert!(!has(&vars, "ANTHROPIC_API_KEY"));
             assert!(!has(&vars, "CLAUDE_CONFIG_DIR"));
         }
@@ -2378,6 +2402,7 @@ mod tests {
             Some(Auth::Login),
             &[],
             None,
+            false,
         );
         for name in base.into_iter().chain(desktop_only) {
             assert!(has(&desktop, name), "desktop missing {name}");
@@ -2388,21 +2413,21 @@ mod tests {
         let mut old_claude = settings(Harness::Claude, "2.1.30", Os::Minimal);
         old_claude.effort = Some(Effort::High);
         assert!(has(
-            &guest_env(&old_claude, Some(Auth::Key), &[], None),
+            &guest_env(&old_claude, Some(Auth::Key), &[], None, false),
             "CLAUDE_CODE_EFFORT_LEVEL"
         ));
         assert!(has(
-            &guest_env(&old_claude, Some(Auth::Key), &[], None),
+            &guest_env(&old_claude, Some(Auth::Key), &[], None, false),
             "ANTHROPIC_API_KEY"
         ));
         assert!(has(
-            &guest_env(&old_claude, Some(Auth::Token), &[], None),
+            &guest_env(&old_claude, Some(Auth::Token), &[], None, false),
             "CLAUDE_CODE_OAUTH_TOKEN"
         ));
         let mut new_claude = settings(Harness::Claude, "2.1.323", Os::Minimal);
         new_claude.effort = Some(Effort::High);
         assert!(!has(
-            &guest_env(&new_claude, None, &[], None),
+            &guest_env(&new_claude, None, &[], None, false),
             "CLAUDE_CODE_EFFORT_LEVEL"
         ));
 
@@ -2421,24 +2446,24 @@ mod tests {
             },
         ];
         let codex = settings(Harness::Codex, "0.171.0", Os::Minimal);
-        let codex_vars = guest_env(&codex, Some(Auth::Key), &sessions, None);
+        let codex_vars = guest_env(&codex, Some(Auth::Key), &sessions, None, false);
         assert!(has(&codex_vars, "CODEX_HOME"));
         assert!(has(&codex_vars, "CODEX_SQLITE_HOME"));
         assert!(has(&codex_vars, "CODEX_API_KEY"));
         assert!(!has(
-            &guest_env(&codex, None, &home, None),
+            &guest_env(&codex, None, &home, None, false),
             "CODEX_SQLITE_HOME"
         ));
 
         let mut opencode = settings(Harness::OpenCode, "2.5.1", Os::Minimal);
         opencode.model = Some("anthropic/claude-haiku-5-5".to_owned());
-        let oc_vars = guest_env(&opencode, Some(Auth::Key), &[], None);
+        let oc_vars = guest_env(&opencode, Some(Auth::Key), &[], None, false);
         assert!(has(&oc_vars, "OPENCODE_DISABLE_AUTOUPDATE"));
         assert!(has(&oc_vars, "OPENCODE_DISABLE_FREE_MODELS"));
         assert!(has(&oc_vars, "ANTHROPIC_API_KEY"));
 
         let agy = settings(Harness::Antigravity, "1.5.30", Os::Minimal);
-        let agy_vars = guest_env(&agy, Some(Auth::Key), &[], None);
+        let agy_vars = guest_env(&agy, Some(Auth::Key), &[], None, false);
         assert!(has(&agy_vars, "AGY_CLI_DISABLE_AUTO_UPDATE"));
         assert!(has(&agy_vars, "GEMINI_API_KEY"));
 

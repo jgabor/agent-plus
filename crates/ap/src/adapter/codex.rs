@@ -18,6 +18,7 @@
 //! | 0.138.0 | `model_reasoning_effort` takes `max` |
 //! | 0.145.0 | `[agents]` takes `default_subagent_reasoning_effort` |
 //! | 0.147.0 | `codex exec` has `--approve-for-me` |
+//! | 0.151.0 | the configuration takes `mcp_optional_startup_grace_ms` |
 //! | 0.152.0 | an MCP server's name can have `:`, `@`, `/`, and `.` |
 //! | 0.156.0 | the interactive `codex` has `--no-daemon`, and `[auto_review]` takes `experimental_policy_template` |
 //! | 0.157.0 | `[auto_review]` takes `extra_policy` |
@@ -87,10 +88,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json;
 use extensions::mcp::{Server, Transport};
+use guest::session::SERVERS_WITHIN;
 
 use super::{
-    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, SessionLock, SessionResume,
-    SystemLimit, Taking, version,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
+    SessionResume, SystemLimit, Taking, version,
 };
 use crate::lock::{Companion, Locked};
 
@@ -233,6 +235,8 @@ const MAX_FROM: [u64; 3] = [0, 138, 0];
 const SUBAGENT_EFFORT_FROM: [u64; 3] = [0, 145, 0];
 /// The first version whose `codex exec` has `--approve-for-me`.
 const APPROVE_FOR_ME_FROM: [u64; 3] = [0, 147, 0];
+/// The first version whose configuration takes `mcp_optional_startup_grace_ms`.
+const STARTUP_GRACE_FROM: [u64; 3] = [0, 151, 0];
 /// The first version whose interactive `codex` has `--no-daemon`.
 const NO_DAEMON_FROM: [u64; 3] = [0, 156, 0];
 /// The first version that starts an MCP server whose name has `:`, `@`,
@@ -732,10 +736,26 @@ pub(super) fn resume_arguments(id: &str) -> Vec<String> {
     vec!["resume".to_owned(), id.to_owned()]
 }
 
-/// Codex needs no extra per-run files beyond [`super::run_files`], and leaves
-/// its prompt to the guest.
-pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
-    Ok(PreparedRun::with_prompt(prompt))
+/// Has the first prompt of a headless run or a session wait
+/// [`SERVERS_WITHIN`] for the MCP servers, where Codex 0.171.0 waits 1 second
+/// by itself. The setting goes in [`MCP_CONFIG`], before any tables that the
+/// image has there, because Codex reads that file below the user's and a
+/// project's, and a `-c` override would shorten a wait that they set. Leaves
+/// the prompt to the guest.
+pub(super) fn prepare_run(
+    context: &RunContext<'_>,
+    prompt: Option<Vec<u8>>,
+) -> Result<PreparedRun, String> {
+    let mut prepared = PreparedRun::with_prompt(prompt);
+    if context.taking != Taking::Interactive
+        && version(context.version).as_slice() >= STARTUP_GRACE_FROM.as_slice()
+    {
+        let grace = SERVERS_WITHIN.as_millis();
+        let mut config = format!("mcp_optional_startup_grace_ms = {grace}\n\n").into_bytes();
+        config.extend((context.configured)(MCP_CONFIG)?.unwrap_or_default());
+        prepared.files.push((MCP_CONFIG.to_owned(), config));
+    }
+    Ok(prepared)
 }
 
 /// The arguments after `codex` for a run at `version`, up to the prompt.

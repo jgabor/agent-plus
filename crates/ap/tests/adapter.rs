@@ -2947,31 +2947,157 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
-/// What the adapter prepares for a run in the home of an agent with
-/// `settings`, no layers, and nothing in its image.
-fn prepared_run(
-    settings: &agentfile::Settings,
+static NO_ENV: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+
+/// A new run of `settings`'s harness at `version`, in the home of an agent,
+/// with no variables, no layers, and nothing in its image.
+fn run_context<'a>(
+    settings: &'a agentfile::Settings,
+    version: &'a str,
     taking: Taking,
-    resume: bool,
-    keeps_home: bool,
-    prompt: Option<&[u8]>,
-) -> adapter::PreparedRun {
-    let context = adapter::RunContext {
+) -> adapter::RunContext<'a> {
+    adapter::RunContext {
         settings,
         auth: None,
-        version: "2.5.1",
+        version,
         taking,
-        resume,
-        keeps_home,
+        resume: false,
+        keeps_home: false,
         directory: "/home/agent",
         workspace: &[],
-        env: &BTreeMap::new(),
+        env: &NO_ENV,
         root: Path::new("/"),
         layers: &[],
         prompt_path: "/etc/ap/prompt",
         configured: &|_| Ok(None),
+    }
+}
+
+// spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
+// spec(MCP under Claude Code): When it gives one, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
+// spec(MCP under Claude Code): Unlike the other variables that the adapter sets, `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value stands.
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server from `--mcp-config` (see [MCP under Claude Code](#mcp-under-claude-code)) |
+#[test]
+fn claude_code_waits_for_servers_by_a_variable_unless_it_waits_longer() {
+    const WAIT: &str = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
+    assert_eq!(
+        reserved_errors("claude", &format!("ENV {WAIT} 60000\n")),
+        []
+    );
+    let instructions = agentfile::parse("AGENT claude\n").unwrap();
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    let own = BTreeMap::from([(WAIT.into(), b"60000".to_vec())]);
+    let (empty, servers) = (claude::mcp(&[]), claude::mcp(&mcp_servers()));
+    let set = vec![(WAIT.to_owned(), "15000".to_owned())];
+    for taking in [Taking::Headless, Taking::Session, Taking::Interactive] {
+        for (env, file, waits) in [
+            (&NO_ENV, None, true),
+            (&NO_ENV, Some(&empty[..]), true),
+            (&NO_ENV, Some(&servers[..]), false),
+            (&own, None, false),
+        ] {
+            let context = adapter::RunContext {
+                env,
+                configured: &|_| Ok(file.map(ToOwned::to_owned)),
+                ..run_context(&settings, "2.1.323", taking)
+            };
+            let prepared = adapter::prepare_run(&context, None).unwrap();
+            let expected = match waits && taking != Taking::Interactive {
+                true => set.clone(),
+                false => Vec::new(),
+            };
+            assert_eq!(prepared.env, expected, "{taking:?} {file:?}");
+            assert_eq!(prepared.files, []);
+        }
+    }
+}
+
+// spec(MCP under Codex): From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the adapter sets `mcp_optional_startup_grace_ms` to `15000` in `/etc/codex/config.toml` in a headless run and in a session.
+// spec(MCP under Codex): Codex reads that file first, so a value in a project's `.codex/config.toml` wins.
+#[test]
+fn codex_waits_for_servers_by_a_setting_above_the_images_tables() {
+    let instructions = agentfile::parse("AGENT codex\n").unwrap();
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    let written = |version, taking, image: Option<&[u8]>| {
+        let context = adapter::RunContext {
+            configured: &|_| Ok(image.map(ToOwned::to_owned)),
+            ..run_context(&settings, version, taking)
+        };
+        adapter::prepare_run(&context, None).unwrap().files
     };
-    adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
+    // An image with no server or plugin has no such file.
+    let servers = codex::mcp(&mcp_servers());
+    for tables in [None, Some(&servers[..])] {
+        let setting = &b"mcp_optional_startup_grace_ms = 15000\n\n"[..];
+        let config = [setting, tables.unwrap_or_default()].concat();
+        let expected = [(codex::MCP_CONFIG.to_owned(), config)];
+        for taking in [Taking::Headless, Taking::Session] {
+            assert_eq!(written("0.171.0", taking, tables), expected);
+            assert_eq!(written("0.151.0", taking, tables), expected);
+            assert_eq!(written("0.150.0", taking, tables), []);
+        }
+        assert_eq!(written("0.171.0", Taking::Interactive, tables), []);
+    }
+    // A `-c` override would win over a project's value. Real Codex takes the
+    // project's in T2.
+    for mode in MODES {
+        let headless = codex::arguments("0.171.0", None, None, mode, false);
+        let session = codex::session_arguments("0.171.0", None, None, mode, &["/work"]);
+        let given = [headless, session].concat().join(" ");
+        assert!(!given.contains("startup_grace"), "{given}");
+    }
+}
+
+// Each real harness holds a prompt for a late server in T2. This checks the
+// adapter's part: what has each one wait 15 seconds, and for a headless
+// Antigravity, which waits longer, that nothing shortens that. Its
+// `timeoutSeconds` would.
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Antigravity): A headless Antigravity run holds the first prompt for longer than those 15 seconds, because Antigravity does so by itself.
+#[test]
+fn each_adapter_has_a_first_prompt_wait_15_seconds_for_mcp_servers() {
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
+    use guest::protocol::Driver;
+    assert_eq!(guest::session::SERVERS_WITHIN.as_secs(), 15);
+    for (harness, line, version) in [
+        (Claude, "claude", "2.1.323"),
+        (Codex, "codex", "0.171.0"),
+        (Antigravity, "antigravity", "1.5.30"),
+        (OpenCode, "opencode", "2.5.1"),
+    ] {
+        let instructions = agentfile::parse(&format!("AGENT {line}\n")).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        // For Claude Code, which waits longer for a server in this file, it
+        // names none.
+        let (path, image) = match harness {
+            Claude => adapter::mcp_file(harness, &[]),
+            _ => adapter::mcp_file(harness, &mcp_servers()),
+        };
+        for taking in [Taking::Headless, Taking::Session] {
+            let context = adapter::RunContext {
+                configured: &|_| Ok(Some(image.clone())),
+                ..run_context(&settings, version, taking)
+            };
+            let prepared = adapter::prepare_run(&context, None).unwrap();
+            let file = |path: &str| {
+                let written = prepared.files.iter().find(|(at, _)| at == path);
+                String::from_utf8(written.unwrap().1.clone()).unwrap()
+            };
+            let holds = match (harness, taking) {
+                (Claude, _) => (prepared.env.iter())
+                    .any(|(name, value)| name == claude::SERVERS_WAIT && value == "15000"),
+                (Codex, _) => file(path).starts_with("mcp_optional_startup_grace_ms = 15000\n"),
+                (OpenCode, _) => file(opencode::PLUGIN).contains("within = 15000"),
+                (Antigravity, Taking::Session) => matches!(
+                    adapter::driver(&settings, version, None),
+                    Driver::PassThrough(session) if session.servers.is_some()
+                ),
+                (Antigravity, _) => !file(path).contains("timeoutSeconds"),
+            };
+            assert!(holds, "{harness:?} {taking:?}: {prepared:?}");
+        }
+    }
 }
 
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
@@ -3030,7 +3156,12 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         agentfile::Settings::read(&instructions).unwrap()
     };
     let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
-        prepared_run(&settings_for(model), taking, resume, false, prompt)
+        let settings = settings_for(model);
+        let context = adapter::RunContext {
+            resume,
+            ..run_context(&settings, "2.5.1", taking)
+        };
+        adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
     };
     fn plugin_of(prepared: &adapter::PreparedRun) -> Option<&[u8]> {
         prepared
@@ -3685,7 +3816,11 @@ fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
     let source = format!("AGENT {}\nOS minimal\n", harness.name());
     let settings = agentfile::Settings::read(&agentfile::parse(&source).unwrap()).unwrap();
     for taking in [Taking::Headless, Taking::Interactive, Taking::Session] {
-        let prepared = prepared_run(&settings, taking, false, true, None);
+        let context = adapter::RunContext {
+            keeps_home: true,
+            ..run_context(&settings, "2.5.1", taking)
+        };
+        let prepared = adapter::prepare_run(&context, None).unwrap();
         paths.extend(prepared.files.into_iter().map(|(path, _)| path));
         paths.extend(adapter::transcripts(harness, taking).map(str::to_owned));
     }

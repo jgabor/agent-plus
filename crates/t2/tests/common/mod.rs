@@ -467,6 +467,10 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Where the guest has the script of the first `MCP` line's server that
+/// [`extensions`] installs.
+pub const SERVER_SCRIPT: &str = "/usr/local/lib/ap/mcp/1/server.sh";
+
 /// Puts beside the Agentfile of the agent `name` a skill, `tidy-notes`, at
 /// `./skills/tidy-notes`, and at `./mcp` a `.mcp.json`, which `ap build`
 /// reads for any harness. Its one server, `notes`, is a shell script
@@ -528,6 +532,40 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
         }
     }
     "PLUGIN ./plugin\n"
+}
+
+/// How many seconds late a server starts that the harness's own wait misses:
+/// 1 second for Codex 0.171.0, and 2 for Claude Code 2.1.323 and OpenCode
+/// 2.5.1. No order can be forced here, because nothing outside the guest sees
+/// what holds the prompt.
+pub const LATE: u32 = 5;
+
+/// How many seconds late a server starts that only a wait of more than
+/// [`guest::session::SERVERS_WITHIN`] sees.
+pub const LATER: u32 = 17;
+
+/// How many seconds late a server starts that never does in a check.
+pub const NEVER: u32 = 100_000;
+
+/// What a shell runs to start the server at `path` in the guest `delay`
+/// seconds late.
+pub fn late(path: &str, delay: u32) -> String {
+    format!("sleep {delay}; exec {path}")
+}
+
+/// Has the `.mcp.json` in `directory` declare a server for each name in
+/// `servers`, in place of its own. Each is the one at `path` in the guest, and
+/// starts as many seconds late.
+pub fn late_servers(directory: &Path, path: &str, servers: &[(&str, u32)]) {
+    let servers = servers.iter().map(|&(name, delay)| {
+        format!(
+            r#""{name}":{{"command":"/bin/sh","args":["-c","{}"]}}"#,
+            late(path, delay)
+        )
+    });
+    let servers = Vec::from_iter(servers).join(",");
+    let manifest = format!(r#"{{"mcpServers":{{{servers}}}}}"#);
+    fs::write(directory.join(".mcp.json"), manifest).unwrap();
 }
 
 /// Puts beside the Agentfile of the agent `name` an Antigravity plugin,

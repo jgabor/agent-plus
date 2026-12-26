@@ -775,8 +775,14 @@ pub fn trust(root: &Path, authority: &[u8]) -> io::Result<()> {
 /// Opens `path` in the root at `root` as `options` say, and makes it, and
 /// the directories above it, if it has none. A new file has mode 644, and a
 /// path that is a symlink is refused.
-fn open_in(root: &Path, path: &str, options: &mut fs::OpenOptions) -> io::Result<File> {
-    let path = root.join(path.trim_start_matches('/'));
+fn open_in(
+    root: &Path,
+    path: impl AsRef<OsStr>,
+    options: &mut fs::OpenOptions,
+) -> io::Result<File> {
+    let path = path.as_ref().as_bytes();
+    let slashes = path.iter().take_while(|byte| **byte == b'/').count();
+    let path = root.join(OsStr::from_bytes(&path[slashes..]));
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
@@ -788,19 +794,10 @@ fn open_in(root: &Path, path: &str, options: &mut fs::OpenOptions) -> io::Result
 }
 
 /// Writes `file` in the root at `root`, in place of what its path held, and
-/// returns it open. A new file has mode 644. A path that is a symlink is
-/// refused.
+/// returns it open, as [`open_in`] opens it.
 pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
-    let slashes = file.path.iter().take_while(|byte| **byte == b'/').count();
-    let relative = &file.path[slashes..];
-    let path = root.join(OsStr::from_bytes(relative));
-    let mut written = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o644)
-        .custom_flags(O_NOFOLLOW)
-        .open(&path)?;
+    let path = OsStr::from_bytes(&file.path);
+    let mut written = open_in(root, path, File::options().write(true).truncate(true))?;
     written.write_all(&file.contents)?;
     Ok(written)
 }

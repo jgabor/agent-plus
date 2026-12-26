@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acp::{
     Answer, Content, Id, Message, Method, Notification, OptionKind, Outcome, Request,
@@ -28,10 +28,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    TracedTurn, UPSTREAM_LINES, extensions, listed, native_hook, next_run, padded_system, pin,
-    plugin, prompt_end_turn, rendered, requests, run_with_upstream, start_proxy_upstream,
-    start_upstream,
+    Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED,
+    NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
+    native_hook, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
+    run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -1556,6 +1556,85 @@ fn a_codex_session_signs_in_with_the_key() {
     let session = client.new_session("codex", &project);
     prompt_end_turn(&mut client, &session, "Run the tool.");
     signed_in_with_the_placeholder(&scratch, &session, &upstream);
+    client.hang_up();
+}
+
+/// Builds a Codex agent whose `MCP` line registers the servers `notes`, which
+/// starts [`LATE`], and `stuck`, which never does.
+fn build_late(scratch: &Scratch, upstream: &Path, proxy: SocketAddr) {
+    let lines = extensions(scratch, "codex");
+    late_servers(
+        &scratch.root.join("codex/mcp"),
+        SERVER_SCRIPT,
+        &[("notes", LATE), ("stuck", NEVER)],
+    );
+    build_with_key(scratch, upstream, proxy, lines);
+}
+
+/// Checks that the first request to the model, which had its answer `waited`
+/// after a time before Codex started, names the late server of
+/// [`build_late`], and not the one that held it for the whole limit. Codex
+/// names a server there, and not each of its tools.
+fn saw_late_server(upstream: &Path, waited: Duration) {
+    let first: String = (requests(upstream).into_iter())
+        .filter(|text| text.contains("/responses") && !text.contains("_call_output\""))
+        .collect();
+    assert!(first.contains("mcp__notes"), "{first}");
+    assert!(!first.contains("mcp__stuck"), "{first}");
+    assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Codex): From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the adapter sets `mcp_optional_startup_grace_ms` to `15000` in `/etc/codex/config.toml` in a headless run and in a session.
+#[test]
+fn a_headless_codex_run_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("codex-mcp-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_late(&scratch, &upstream, proxy);
+    let started = Instant::now();
+    let ran = (scratch.ap_command(&["run", "codex", "-p", "Run the tool."]))
+        .env("CODEX_API_KEY", FAKE_KEY)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    saw_late_server(&upstream, started.elapsed());
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
+// spec(MCP under Codex): From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the adapter sets `mcp_optional_startup_grace_ms` to `15000` in `/etc/codex/config.toml` in a headless run and in a session.
+// spec(MCP under Codex): Codex reads that file first, so a value in a project's `.codex/config.toml` wins.
+#[test]
+fn a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("codex-session-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_late(&scratch, &upstream, proxy);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut acp = scratch.ap_command(&["acp", "codex"]);
+    acp.env("CODEX_API_KEY", FAKE_KEY);
+    let mut client = Client::start(&mut acp);
+    let opened = Instant::now();
+    let session = client.new_session("codex", &project);
+    prompt_end_turn(&mut client, &session, "Run the tool.");
+    saw_late_server(&upstream, opened.elapsed());
+
+    // A project's own value wins. It is a longer one, because a busy machine
+    // can't make a wait shorter than its limit.
+    let patient = scratch.root.join("patient");
+    fs::create_dir_all(patient.join(".codex")).unwrap();
+    let limit = 2 * guest::session::SERVERS_WITHIN;
+    let own = format!("mcp_optional_startup_grace_ms = {}\n", limit.as_millis());
+    fs::write(patient.join(".codex/config.toml"), own).unwrap();
+    let opened = Instant::now();
+    let session = client.new_session("codex", &patient);
+    prompt_end_turn(&mut client, &session, "Run the tool.");
+    let waited = opened.elapsed();
+    assert!(waited >= limit, "{waited:?}");
     client.hang_up();
 }
 

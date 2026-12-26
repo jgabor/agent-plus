@@ -750,6 +750,7 @@ pub(super) fn prepare_run(
     files.extend(plugin_files);
     Ok(PreparedRun {
         files,
+        env: Vec::new(),
         prompt,
         adapter_prompt: None,
     })

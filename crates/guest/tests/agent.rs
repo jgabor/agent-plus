@@ -493,6 +493,13 @@ fn a_file_the_host_gives_is_written_in_the_root() {
 }
 
 #[test]
+fn a_file_the_host_gives_gets_the_directories_above_it() {
+    let root = fresh_root("place-directories");
+    agent::place(&root, &guest_file("/etc/codex/config.toml", b"in")).unwrap();
+    assert_eq!(fs::read(root.join("etc/codex/config.toml")).unwrap(), b"in");
+}
+
+#[test]
 fn a_file_the_host_gives_replaces_what_the_root_held() {
     let root = fresh_root("place-replaces");
     fs::create_dir_all(root.join("home/agent")).unwrap();

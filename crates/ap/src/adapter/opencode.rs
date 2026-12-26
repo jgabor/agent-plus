@@ -992,6 +992,7 @@ pub(super) fn prepare_run(
     ];
     Ok(PreparedRun {
         files,
+        env: Vec::new(),
         prompt,
         adapter_prompt: option,
     })

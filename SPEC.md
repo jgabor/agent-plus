@@ -2747,6 +2747,11 @@ Rules:
   error names the server and its line, because `ap`'s own server has that
   name.
 - `NETWORK` applies to every MCP server the harness loads on its own.
+- In a headless run and in a session, the first prompt sees each MCP server
+  that starts within 15 seconds of the harness starting its servers, whatever
+  the harness, unless the harness's section under [Harnesses](#harnesses) says
+  otherwise. A server that neither starts nor fails holds the first prompt for
+  at least those 15 seconds, and then the harness goes on without it.
 - `ap build` captures the source's directory. A stdio server's `command`
   with a `/` that starts with neither `/` nor `$` names a file in it, and a
   bare name is looked up on `PATH`, as the harness does. A relative
@@ -4580,6 +4585,14 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 - Claude Code ignores a `cwd` in its configuration, so the adapter starts a
   stdio server with a `cwd` through `/bin/sh`, which changes to the directory
   first.
+- When `--mcp-config` gives Claude Code no server, the adapter sets
+  `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a
+  session, so the first prompt waits for the servers that Claude Code finds on
+  its own, such as a plugin's. When it gives one, Claude Code waits longer than
+  that for every server, so the adapter leaves the variable out.
+- Unlike the other variables that the adapter sets,
+  `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value
+  stands.
 
 #### ENV under Claude Code
 
@@ -4637,6 +4650,7 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
 | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
 | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
+| `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | A headless run or a session of `claude` with no server from `--mcp-config` (see [MCP under Claude Code](#mcp-under-claude-code)) |
 | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 
@@ -4849,6 +4863,10 @@ the Codex version it locks again.
   letters, digits, and `_`.
   A server with any other `${VAR}` produces a build warning that names it,
   and gets the text as it is. `ap build --strict` makes that an error.
+- From Codex 0.151.0, which otherwise holds the first prompt for 1 second, the
+  adapter sets `mcp_optional_startup_grace_ms` to `15000` in
+  `/etc/codex/config.toml` in a headless run and in a session. Codex reads that
+  file first, so a value in a project's `.codex/config.toml` wins.
 
 #### WORKDIR under Codex
 
@@ -5458,6 +5476,8 @@ The only channel for `antigravity` is `latest`.
   nothing, `${VAR:-default}` expands to the default when the variable isn't
   set or is empty, any other `${` stays as written, and what a variable
   expands to isn't expanded again.
+- A headless Antigravity run holds the first prompt for longer than those 15
+  seconds, because Antigravity does so by itself.
 - In an Antigravity session, the first prompt sees every server in that file
   that starts within 15 seconds of Antigravity opening its session, because `ap`
   holds the prompt until Antigravity lists each server's tools in

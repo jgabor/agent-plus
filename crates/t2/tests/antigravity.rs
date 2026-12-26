@@ -18,9 +18,9 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds, forget_requests,
-    listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn,
-    rendered, requests, start_recording_session, start_upstream, wait_for_exit,
+    Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds,
+    forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text,
+    prompt_end_turn, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -1970,7 +1970,7 @@ fn held_manifest(hold: u32, stuck: bool) -> String {
     };
     let mut servers = vec![server("notes", hold)];
     if stuck {
-        servers.push(server("stuck", 100_000));
+        servers.push(server("stuck", NEVER));
     }
     format!(
         r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{{}}}}}"#,
@@ -1985,6 +1985,8 @@ fn lists_server(requests: &str, name: &str) -> bool {
 }
 
 // spec(MCP under Antigravity): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP): A server that neither starts nor fails holds the first prompt for at least those 15 seconds, and then the harness goes on without it.
 // spec(MCP under Antigravity): A server that doesn't start holds the first prompt until those 15 seconds have passed.
 #[test]
 fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
@@ -2032,6 +2034,28 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     assert!(lists_server(&first, "notes"), "{first}");
     assert!(!lists_server(&first, "stuck"), "{first}");
     client.hang_up();
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP under Antigravity): A headless Antigravity run holds the first prompt for longer than those 15 seconds, because Antigravity does so by itself.
+#[test]
+fn a_headless_antigravity_run_s_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("antigravity-headless-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    write_mcp_fixture(
+        &scratch.root.join("agy-late/mcp"),
+        &held_manifest(LATER, false),
+    );
+    build_antigravity(&scratch, port, "agy-late", "MODE full\nMCP ./mcp\n");
+    let ran = headless(&scratch, &upstream, "agy-late");
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    // The first request holds no tool's output yet.
+    let first: String = (ran.requests.iter())
+        .filter(|request| !request.contains("functionResponse"))
+        .map(String::as_str)
+        .collect();
+    assert!(lists_server(&first, "notes"), "{first}");
 }
 
 // spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt too for each server in the `mcp_config.json` of a plugin in `~/.gemini/config/plugins`, so the prompt sees each one that starts within those 15 seconds.

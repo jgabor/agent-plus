@@ -6,8 +6,16 @@
 //! heuristics, the indent heuristic, three lines of context, and git's
 //! default function names in the hunk headers. Where the output could
 //! differ, it is git's, and tests compare it with `git diff --no-index`.
+//!
+//! Two texts with more lines than [`MAX_LINES`] differ by one change, so that
+//! no text takes much more memory than it is long.
 
 use std::collections::HashMap;
+use std::io::{self, Write};
+
+/// How many lines two texts can have in all and still be compared line by
+/// line, which takes many times the memory of a short line.
+const MAX_LINES: usize = 4_000_000;
 
 /// How many lines of context a hunk has.
 const CONTEXT: usize = 3;
@@ -39,8 +47,8 @@ const INDENT_WEIGHT: i32 = 60;
 const INDENT_HEURISTIC_MAX_SLIDING: usize = 100;
 
 /// A text's lines, each with its `\n`, but a last one that has none.
-fn lines(text: &[u8]) -> Vec<&[u8]> {
-    text.split_inclusive(|&byte| byte == b'\n').collect()
+fn lines(text: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    text.split_inclusive(|&byte| byte == b'\n')
 }
 
 /// One side of the diff.
@@ -80,10 +88,52 @@ impl Side<'_> {
 /// The hunks of a unified diff from `old` to `new`, each with its header,
 /// or nothing when the two are the same.
 pub fn hunks(old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_hunks(&mut out, old, new).expect("memory takes every write");
+    out
+}
+
+/// Writes what [`hunks`] returns, line by line.
+pub fn write_hunks(out: &mut impl Write, old: &[u8], new: &[u8]) -> io::Result<()> {
+    write_within(MAX_LINES, out, old, new)
+}
+
+/// Writes the hunks from `old` to `new`, which are one change if the two have
+/// more than `most` lines in all.
+fn write_within(most: usize, out: &mut impl Write, old: &[u8], new: &[u8]) -> io::Result<()> {
+    let lens = [old, new].map(|text| lines(text).count());
+    let changes = match lens[0] + lens[1] <= most {
+        true => shortest(old, new),
+        false => Vec::from_iter(whole(old, new, lens)),
+    };
+    emit(out, [old, new], lens, &changes)
+}
+
+/// The change from the first line that differs to the last, if one does.
+fn whole(old: &[u8], new: &[u8], [len1, len2]: [usize; 2]) -> Option<Change> {
+    fn same((one, two): &(&[u8], &[u8])) -> bool {
+        one == two
+    }
+    let start = lines(old).zip(lines(new)).take_while(same).count();
+    let end = (lines(old).rev().zip(lines(new).rev()))
+        .take(len1.min(len2) - start)
+        .take_while(same)
+        .count();
+    let change = Change {
+        i1: start,
+        len1: len1 - end - start,
+        i2: start,
+        len2: len2 - end - start,
+    };
+    (change.len1 + change.len2 > 0).then_some(change)
+}
+
+/// The changes git finds between two texts.
+fn shortest(old: &[u8], new: &[u8]) -> Vec<Change> {
     let mut classes: HashMap<&[u8], usize> = HashMap::new();
     let mut counts: Vec<[usize; 2]> = Vec::new();
     let mut sides = [old, new].map(|text| Side {
-        lines: lines(text),
+        lines: lines(text).collect(),
         class: Vec::new(),
         changed: Vec::new(),
         reference: Vec::new(),
@@ -105,7 +155,7 @@ pub fn hunks(old: &[u8], new: &[u8]) -> Vec<u8> {
     compare(&mut one, &mut two);
     compact(&mut one, &mut two);
     compact(&mut two, &mut one);
-    emit(&one, &two, &changes(&one, &two))
+    changes(&one, &two)
 }
 
 /// Trims the lines both sides start and end with, and leaves out of the
@@ -818,11 +868,40 @@ fn func_name(line: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
-fn emit(one: &Side, two: &Side, changes: &[Change]) -> Vec<u8> {
-    let mut out = Vec::new();
+/// A place in a text that only moves on, so that no line's place is held.
+struct Cursor<'a> {
+    rest: &'a [u8],
+    line: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(text: &'a [u8]) -> Cursor<'a> {
+        Cursor {
+            rest: text,
+            line: 0,
+        }
+    }
+
+    /// Moves on to `line`, and returns the lines before it that it passed.
+    fn to(&mut self, line: usize) -> &'a [u8] {
+        let len = (lines(self.rest).take(line - self.line).map(<[u8]>::len)).sum();
+        let (passed, rest) = self.rest.split_at(len);
+        (self.rest, self.line) = (rest, line);
+        passed
+    }
+}
+
+/// Writes the hunks that hold `changes`, from a text of `len1` lines to one
+/// of `len2`.
+fn emit(
+    out: &mut impl Write,
+    [old, new]: [&[u8]; 2],
+    [len1, len2]: [usize; 2],
+    changes: &[Change],
+) -> io::Result<()> {
+    // The lines `names` passed were searched for an earlier hunk's name.
+    let (mut names, mut old, mut new) = (Cursor::new(old), Cursor::new(old), Cursor::new(new));
     let mut name = None;
-    // The lines before this one were searched for an earlier hunk's name.
-    let mut searched = 0;
     let mut first = 0;
     while first < changes.len() {
         let mut last = first;
@@ -835,47 +914,39 @@ fn emit(one: &Side, two: &Side, changes: &[Change]) -> Vec<u8> {
         let s1 = start.i1.saturating_sub(CONTEXT);
         let s2 = start.i2.saturating_sub(CONTEXT);
         let context = CONTEXT
-            .min(one.len() - (end.i1 + end.len1))
-            .min(two.len() - (end.i2 + end.len2));
+            .min(len1 - (end.i1 + end.len1))
+            .min(len2 - (end.i2 + end.len2));
         let e1 = end.i1 + end.len1 + context;
         let e2 = end.i2 + end.len2 + context;
-        out.extend(format!("@@ -{} +{} @@", range(s1, e1 - s1), range(s2, e2 - s2)).bytes());
+        write!(out, "@@ -{} +{} @@", range(s1, e1 - s1), range(s2, e2 - s2))?;
         // With no name since the previous hunk's start, that hunk's name stays.
-        name = (one.lines[searched..s1].iter().rev())
-            .find_map(|line| func_name(line))
-            .or(name);
-        searched = s1;
+        name = lines(names.to(s1)).rev().find_map(func_name).or(name);
         if let Some(name) = name {
-            out.push(b' ');
-            out.extend(name);
+            out.write_all(b" ")?;
+            out.write_all(name)?;
         }
-        out.push(b'\n');
-        let line = |out: &mut Vec<u8>, prefix: u8, text: &[u8]| {
-            out.push(prefix);
-            out.extend(text);
-            if !text.ends_with(b"\n") {
-                out.extend(b"\n\\ No newline at end of file\n");
+        out.write_all(b"\n")?;
+        let mut print = |prefix: &[u8], text| {
+            for line in lines(text) {
+                out.write_all(prefix)?;
+                out.write_all(line)?;
+                if !line.ends_with(b"\n") {
+                    out.write_all(b"\n\\ No newline at end of file\n")?;
+                }
             }
+            io::Result::Ok(())
         };
-        let mut at = s2;
+        new.to(s2);
         for change in &changes[first..=last] {
-            for context in &two.lines[at..change.i2] {
-                line(&mut out, b' ', context);
-            }
-            for removed in &one.lines[change.i1..change.i1 + change.len1] {
-                line(&mut out, b'-', removed);
-            }
-            for added in &two.lines[change.i2..change.i2 + change.len2] {
-                line(&mut out, b'+', added);
-            }
-            at = change.i2 + change.len2;
+            print(b" ", new.to(change.i2))?;
+            old.to(change.i1);
+            print(b"-", old.to(change.i1 + change.len1))?;
+            print(b"+", new.to(change.i2 + change.len2))?;
         }
-        for context in &two.lines[at..e2] {
-            line(&mut out, b' ', context);
-        }
+        print(b" ", new.to(e2))?;
         first = last + 1;
     }
-    out
+    Ok(())
 }
 
 /// A hunk header's range: its first line, counted from 1, and how many
@@ -910,5 +981,44 @@ mod tests {
         assert_eq!(headers.count(), lines / 40);
         let read = NAMES_READ.get();
         assert!(read <= lines, "read {read} lines of {lines}");
+    }
+
+    #[test]
+    fn texts_of_more_lines_than_the_most_differ_by_one_change() {
+        let within = |most, old: &str, new: &str| {
+            let mut out = Vec::new();
+            write_within(most, &mut out, old.as_bytes(), new.as_bytes()).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let (old, new) = (
+            "a\n1\n2\n3\n4\n5\n6\n7\nb\n8",
+            "c\n1\n2\n3\n4\n5\n6\n7\nd\n8",
+        );
+        assert_eq!(
+            within(20, old, new),
+            concat!(
+                "@@ -1,4 +1,4 @@\n-a\n+c\n 1\n 2\n 3\n",
+                "@@ -6,5 +6,5 @@ a\n 5\n 6\n 7\n-b\n+d\n 8\n\\ No newline at end of file\n",
+            )
+        );
+        assert_eq!(
+            within(19, old, new),
+            concat!(
+                "@@ -1,10 +1,10 @@\n",
+                "-a\n-1\n-2\n-3\n-4\n-5\n-6\n-7\n-b\n",
+                "+c\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+d\n",
+                " 8\n\\ No newline at end of file\n",
+            )
+        );
+        // One contiguous change is the same either way, and so is none.
+        for (old, new) in [
+            ("", "a\na\nb"),
+            ("a\na\nb", ""),
+            ("a\nb\n", "a\nb"),
+            ("a\nb\nc\n", "a\nx\ny\nc\n"),
+            ("a\n", "a\n"),
+        ] {
+            assert_eq!(within(0, old, new), within(20, old, new), "{old:?} {new:?}");
+        }
     }
 }

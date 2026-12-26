@@ -1099,11 +1099,17 @@ fn noted(ran: &Ran) -> String {
     noted_in(&ran.requests).unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
 }
 
-/// Checks that `ap`'s `list_agents` told the model in `requests` of the agent
-/// `callable`, which no error names.
+/// Checks that `ap`'s `list_agents` answered the model in `requests` with the
+/// agent `callable`, and nothing else. An error has no `output`.
 fn assert_agents_listed(requests: &[String], callable: &str, what: &str) {
-    let told = json::text(&Value::Array(told(requests)), Layout::Compact);
-    assert!(told.contains(callable), "{what}: {told}");
+    let told = told(requests);
+    let listed = format!("[{}]", json::string(callable));
+    assert!(
+        (told.iter())
+            .any(|response| at(response, &["response", "output"]).as_ref() == Some(&listed)),
+        "{what}: {}",
+        json::text(&Value::Array(told), Layout::Compact)
+    );
 }
 
 /// `call_mcp_tool` call JSON for `server` and `tool`.
@@ -1553,8 +1559,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     }
   }
 }"#;
-    // An agent for each mode, which has the same servers, and may call one of
-    // the others, so that `list_agents` has a name to answer with.
+    // An agent for each mode, which has the same servers. Each allows `callable`,
+    // which is in the store, so that `list_agents` has a name to answer with.
     let callable = "agy-mcp-edit";
     for mode in ["full", "read", "ask", "edit"] {
         let name = format!("agy-mcp-{mode}");
@@ -2269,13 +2275,10 @@ fn antigravity_session_writes_ask_question_as_text_and_next_prompt_answers_it() 
         second.iter().all(|msg| msg.get("id").is_none()),
         "follow-up turn must not send a permission or form request: {second:?}"
     );
-    let answered_in_model_req = (second_req_list.iter())
-        .flat_map(|request| function_responses(request))
-        .any(|response| {
-            at(&response, &["name"]).as_deref() == Some("ask_question")
-                && at(&response, &["response", "output"])
-                    .is_some_and(|output| output.contains(answer))
-        });
+    let answered_in_model_req = told(&second_req_list).iter().any(|response| {
+        at(response, &["name"]).as_deref() == Some("ask_question")
+            && at(response, &["response", "output"]).is_some_and(|output| output.contains(answer))
+    });
     assert!(
         answered_in_model_req,
         "follow-up prompt did not reach fake Gemini model as ask_question functionResponse: {second_reqs}"

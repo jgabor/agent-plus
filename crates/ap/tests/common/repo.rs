@@ -432,7 +432,8 @@ pub fn bytes_read(command: &Command, trace: &Path, paths: &[PathBuf]) -> (Output
         .output()
         .expect("this test runs `ap` under strace, which must be on PATH");
     let read = fs::read_to_string(trace).unwrap();
-    // A call that another thread interrupts has a line with no result too.
+    // A call that another thread interrupts has two lines, the first with no
+    // result.
     let read = (read.lines().filter_map(|line| line.rsplit_once(" = "))).map(|(_, result)| {
         match result.starts_with('-') {
             true => 0,

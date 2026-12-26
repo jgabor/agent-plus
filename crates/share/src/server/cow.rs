@@ -1701,12 +1701,17 @@ impl Cow {
     /// The path that leads to `node`, or `ESTALE` once it leads to another
     /// node, and then the guest's kernel looks its name up again.
     fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
-        let found = self.nodes.get(&node).ok_or(libc::ESTALE)?;
-        let path = found.path.as_ref().ok_or(libc::ENOENT)?;
+        let path = self.last_path(node)?;
         match self.paths.get(path) == Some(&node) {
-            true => Ok(path.clone()),
+            true => Ok(path.to_vec()),
             false => Err(libc::ESTALE),
         }
+    }
+
+    /// The path that led to `node` last, which may lead to another by now.
+    fn last_path(&self, node: u64) -> Result<&[u8], i32> {
+        let found = self.nodes.get(&node).ok_or(libc::ESTALE)?;
+        found.path.as_deref().ok_or(libc::ENOENT)
     }
 
     /// Each handle the guest has open on the file `node`.
@@ -2263,7 +2268,11 @@ impl Cow {
     /// opens the agent's copy, which it makes first.
     fn open_path(&mut self, node: u64, path: &[u8], flags: i32) -> Result<u64, i32> {
         let view = self.view(path)?;
-        let mode = view.stat()?.st_mode;
+        let stat = view.stat()?;
+        if self.reads_another(node, &stat)? {
+            return Err(libc::ESTALE);
+        }
+        let mode = stat.st_mode;
         if !is(mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
         }
@@ -3065,14 +3074,8 @@ impl Cow {
     /// Gives each handle the guest has open on `node` the mode `mode`, for
     /// when its node is gone.
     fn set_handle_modes(&mut self, node: u64, mode: u32) {
-        for handle in self.handles.values_mut() {
-            if let Handle::File {
-                node: open,
-                mode: old,
-                ..
-            } = handle
-                && *open == node
-            {
+        for (_, id) in self.open_files.range((node, 0)..=(node, u64::MAX)) {
+            if let Some(Handle::File { mode: old, .. }) = self.handles.get_mut(id) {
                 *old = mode;
             }
         }
@@ -3187,9 +3190,11 @@ impl Cow {
         let (dev, ino) = file_id(fd.as_fd())?;
         let key = (node, owner, dev, ino);
         if !self.locks.contains_key(&key) {
-            match self.path(node).and_then(|path| self.view(&path)) {
-                // You replaced the file, which the handle still reads.
-                Err(libc::ESTALE) if reads_yours => {}
+            let path = self.last_path(node)?.to_vec();
+            match self.view(&path) {
+                // You may have replaced the file, which the handle still
+                // reads.
+                Ok(_) | Err(libc::ESTALE) if reads_yours => {}
                 view => {
                     if !is(view?.stat()?.st_mode, libc::S_IFREG) {
                         return Err(libc::EINVAL);
@@ -3198,7 +3203,7 @@ impl Cow {
             }
             let fd = match reads_yours {
                 true => self.open_again(fd.as_fd(), READ_FLAGS)?,
-                false => self.open_upper(&self.path(node)?, LOCK_FLAGS)?,
+                false => self.open_upper(&path, LOCK_FLAGS)?,
             };
             self.locks.insert(key, Locks::new(fd));
         }

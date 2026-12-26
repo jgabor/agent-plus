@@ -200,10 +200,7 @@ fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
     // What was open still shows, reads, and locks the file it opened, and
     // nothing is pending. A `stat` or an `fstat` names no handle.
-    let (error, attr) = guest.call(GETATTR, hello, &[0; 16]);
-    assert_eq!(error, 0);
-    let size = u64::from_le_bytes(attr[24..32].try_into().unwrap());
-    assert_eq!(size, INSIDE.len() as u64);
+    assert_eq!(size_of(&mut guest, hello, None), Ok(INSIDE.len() as u64));
     assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
     assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
@@ -870,6 +867,12 @@ fn a_reader_of_a_file_you_replaced_with_a_symlink_reads_the_file_it_opened() {
     let reader = guest.open(hello, 0).unwrap();
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink("dir/nested.txt", &path).unwrap();
+    // An open that raced the replacement looks the name up again, and a lock
+    // is taken on the file it opened.
+    for flags in [0, O_RDWR] {
+        assert_eq!(guest.open(hello, flags), Err(ESTALE), "{flags}");
+    }
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
     // Renaming it makes the agent's copy, a symlink. The guest's kernel looks
     // a name up before it renames it.
     guest.walk("hello.txt").unwrap();
@@ -912,6 +915,8 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     let opened = tree.root.join("hello.txt~");
     fs::rename(&path, &opened).unwrap();
     fs::write(&path, b"yours, again").unwrap();
+    // A lock through the reader is taken on the file it opened.
+    assert_eq!(guest.lock(SETLK, reader, 9, F_RDLCK, 0).0, 0);
     // Renaming it makes the agent's copy, of the file that replaced it, once
     // the guest looks its name up again, as its kernel does for `ESTALE`.
     assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), ESTALE);
@@ -928,8 +933,8 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     assert_eq!(guest.lock(SETLK, writer, 7, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, EAGAIN);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
-    // A lock through the reader is taken on the file it opened.
-    assert_eq!(guest.lock(SETLK, reader, 9, F_RDLCK, 0).0, 0);
+    // The name it was opened by is gone.
+    assert_eq!(guest.lock(SETLK, reader, 10, F_RDLCK, 0).0, ENOENT);
 }
 
 /// The size the guest sees of `node`: by itself, as an `fstat` or a `stat`

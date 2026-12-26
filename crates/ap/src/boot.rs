@@ -2161,13 +2161,20 @@ fn send_answer(
     Some(sent)
 }
 
+/// The most presses and releases that the host types a text with. The guest's
+/// kernel takes each from the keyboard at once, with the `SYN_REPORT` after
+/// it, and keeps 64 events for the compositor to read. It drops them all when
+/// that many wait, and the host can't tell when the compositor reads some.
+pub const MAX_TYPED: usize = 31;
+
 /// Why the host doesn't carry out a computer-use tool.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unfit {
     /// It can't be carried out, for this reason.
     Refused(String),
     /// The text to type has a character that the host has no key for, or
-    /// takes too many, as [`ToGuest::NoKey`] says.
+    /// takes more than [`MAX_TYPED`], so the guest's compositor types it, as
+    /// [`ToGuest::NoKey`] asks it to.
     NoKey,
 }
 
@@ -2246,7 +2253,12 @@ pub fn computer_reports(
             [moved].into_iter().chain(turned).collect()
         }
         Computer::Key(keys) => each_key(layout.key_events(keys)?),
-        Computer::Type(text) => each_key(layout.type_events(text).ok_or(Unfit::NoKey)?),
+        Computer::Type(text) => {
+            let events = (layout.type_events(text))
+                .filter(|events| events.len() <= MAX_TYPED)
+                .ok_or(Unfit::NoKey)?;
+            each_key(events)
+        }
     })
 }
 
@@ -4881,9 +4893,13 @@ mod tests {
         let typed = |text: &str| {
             let request = Computer::Type(text.to_owned());
             let reports = computer_reports(&request, &input.layout())?;
-            Ok::<_, Unfit>(reports.into_iter().flat_map(|(_, events)| events).collect())
+            Ok::<Vec<_>, Unfit>(reports.into_iter().flat_map(|(_, events)| events).collect())
         };
         assert_eq!(*input.layout(), Layout::default());
+        // The compositor types a text of more presses than the guest is sure
+        // to keep, Shift's too.
+        assert_eq!(typed("AAAAAAAa").map(|events| events.len()), Ok(30));
+        assert_eq!(typed("AAAAAAAA"), Err(Unfit::NoKey));
         // A keymap whose only key, A on a US keyboard, gives q.
         let keymap = "xkb_keymap { xkb_keycodes { <AC01> = 38; }; \
             xkb_symbols { key <AC01> { [ 0x71 ] }; }; };";
@@ -4895,8 +4911,6 @@ mod tests {
         };
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
         assert_eq!(typed("a"), Err(Unfit::NoKey));
-        // The compositor types a text of more presses than the guest is sure
-        // to keep, too.
         assert_eq!(
             typed(&"q".repeat(15)),
             Ok([pressed(1), pressed(0)].repeat(15))

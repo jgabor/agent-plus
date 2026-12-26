@@ -249,10 +249,7 @@ impl Input {
                 break;
             };
             let mut event = [0; Event::BYTES];
-            let sent = chain.buffers.first().is_some_and(|buffer| {
-                buffer.len as usize >= Event::BYTES
-                    && memory.read(buffer.address, &mut event).is_ok()
-            });
+            let sent = chain.read(memory, 0, &mut event);
             let event = Event::from_bytes(event);
             if sent && (event.kind, event.code) == (EV_LED, LED_CAPSL) {
                 self.caps_lock = event.value != 0;

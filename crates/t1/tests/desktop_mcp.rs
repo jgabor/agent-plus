@@ -1385,10 +1385,12 @@ off.writeUInt16LE(0x11, 16);
 off.writeUInt16LE(1, 18);
 for (const name of readdirSync("/dev/input")) writeFileSync(`/dev/input/${name}`, off);
 await call("key", { keys: "b" });
+console.log(`title ${await title(1, "HelloB - Chromium")}`);
 await call("type", { text: "yE" });
 console.log(`title ${await title(1, "HelloByE - Chromium")}`);
 await call("key", { keys: "Caps_Lock" });
 await call("key", { keys: "b" });
+console.log(`title ${await title(1, "HelloByEb - Chromium")}`);
 await call("type", { text: "yE" });
 console.log(`title ${await title(1, "HelloByEbyE - Chromium")}`);
 "#;
@@ -1410,7 +1412,9 @@ fn chromium_s_text_field_gets_an_emoji_and_with_caps_lock_on_each_letter_as_type
             "漢字 😀 ok - Chromium",
             "a👩‍💻 - Chromium",
             "Hello - Chromium",
+            "HelloB - Chromium",
             "HelloByE - Chromium",
+            "HelloByEb - Chromium",
             "HelloByEbyE - Chromium",
         ],
         "{stdout}{stderr}"

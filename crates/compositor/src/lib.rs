@@ -651,6 +651,8 @@ impl Socket {
                 // The caller may have stopped waiting for an answer, which
                 // isn't ours to report.
                 channel::Event::Msg(Request::Windows(reply)) => {
+                    // The host reads the LED once this is answered.
+                    state.catch_up();
                     let _ = reply.send(state.windows());
                 }
                 channel::Event::Msg(Request::Pixels(id, reply)) => {
@@ -1603,6 +1605,18 @@ impl State {
                 eprintln!("compositor: can't set the Caps Lock LED: {error}");
             }
         }
+    }
+
+    /// Takes what the input devices have waiting, and then sets the Caps
+    /// Lock LED, so that the LED counts every key pressed so far.
+    fn catch_up(&mut self) {
+        for index in 0..self.inputs.len() {
+            // The event loop reads the device too, and reports its error.
+            for event in input::read(&self.inputs[index]).unwrap_or_default() {
+                self.input(event);
+            }
+        }
+        self.light_caps_lock();
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.
@@ -3161,6 +3175,60 @@ mod tests {
         // comes once that copy has gone too.
         assert_eq!(reader.read(&mut number).unwrap(), 0);
         assert!(hung_up(reader.as_fd()));
+    }
+
+    #[test]
+    fn the_caps_lock_led_is_the_keymap_s_whatever_the_kernel_or_a_text_does() {
+        use std::io::{Read, Write};
+        const KEY_CAPSLOCK: u16 = 58;
+        let display = Display::new().unwrap();
+        let mut state = State::new(&display, None, Arc::default(), None).unwrap();
+        // The other end stands in for the keyboard and the kernel.
+        let (device, mut keyboard) = UnixStream::pair().unwrap();
+        for end in [&device, &keyboard] {
+            end.set_nonblocking(true).unwrap();
+        }
+        state.inputs.push(File::from(OwnedFd::from(device)));
+        let report = (EV_SYN, SYN_REPORT, 0);
+        let press = [
+            (EV_KEY, KEY_CAPSLOCK, 1),
+            report,
+            (EV_KEY, KEY_CAPSLOCK, 0),
+            report,
+        ];
+        let led = |on| [(EV_LED, LED_CAPSL, on), report];
+        // What the compositor writes once it has read `events`.
+        let mut answer = |state: &mut State, events: &[(u16, u16, i32)]| {
+            for (kind, code, value) in events {
+                let mut event = [0; input::EVENT];
+                event[16..18].copy_from_slice(&kind.to_le_bytes());
+                event[18..20].copy_from_slice(&code.to_le_bytes());
+                event[20..].copy_from_slice(&value.to_le_bytes());
+                keyboard.write_all(&event).unwrap();
+            }
+            state.catch_up();
+            let mut written = [0; input::EVENT * 4];
+            let len = match keyboard.read(&mut written) {
+                Ok(len) => len,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(error) => panic!("{error}"),
+            };
+            input::Event::parse(&written[..len])
+                .map(|event| (event.kind, event.code, event.value))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(answer(&mut state, &[]), led(0), "as it starts");
+        assert_eq!(answer(&mut state, &press), led(1));
+        assert_eq!(answer(&mut state, &led(1)), [], "the kernel's echo");
+        assert_eq!(answer(&mut state, &led(0)), led(1), "the kernel's count");
+        // Caps Lock is off in a text's own keymap, and on again after it.
+        for part in typing::parts("é") {
+            state.type_part(&part).unwrap();
+        }
+        assert!(!state.keyboard.modifier_state().caps_lock);
+        assert_eq!(answer(&mut state, &[]), [], "after a text");
+        assert_eq!(answer(&mut state, &press), led(0));
     }
 
     // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.

@@ -3,16 +3,18 @@
 //!
 //! Its tests read `SPEC.md`.
 //!
-//! [`answer`] and [`answer_http`] read one JSON-RPC 2.0 message, pick the
-//! protocol version from [`VERSIONS`] per request, list the tools that
-//! [`Offered`] enables, validate tool arguments, run `batch` steps in order,
-//! and format each tool's [`Carried`] result or error as JSON. Transport
-//! framing (HTTP in the guest, stdio in `ap mcp`) and tool execution live in
-//! the callers, which supply [`Host`].
+//! [`answer`] and [`read_http`] read one JSON-RPC 2.0 message, and pick the
+//! protocol version from [`VERSIONS`] per request. [`Request::answer`] lists
+//! the tools that [`Offered`] enables, validates tool arguments, runs `batch`
+//! steps in order, and formats each tool's [`Carried`] result or error as
+//! JSON. Transport framing (HTTP in the guest, stdio in `ap mcp`), tool
+//! execution, and what a client's [`Message::Cancelled`] stops live in the
+//! callers, which supply [`Host`].
 
 #![forbid(unsafe_code)]
 
-use acp::{Envelope, Error, Id};
+pub use acp::Id;
+use acp::{Envelope, Error};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
@@ -457,18 +459,75 @@ impl Answer {
 /// takes none: a notification, or a client's answer. Used by transports
 /// without HTTP headers, such as stdio (`ap mcp`).
 pub fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
-    respond(body, None, offered, host)
+    match read(body, None) {
+        Message::Request(request) => Some(request.answer(offered, host)),
+        Message::Answered(answer) => Some(answer),
+        Message::Cancelled(_) | Message::Quiet => None,
+    }
 }
 
-/// The answer to the JSON-RPC message in `body` from an HTTP `POST` carrying
-/// `headers`, or `None` for a notification or client answer that takes none.
-pub fn answer_http(
-    body: &[u8],
-    headers: HttpHeaders<'_>,
-    offered: Offered,
-    host: Host,
-) -> Option<Answer> {
-    respond(body, Some(headers), offered, host)
+/// Reads the JSON-RPC message in `body` from an HTTP `POST` carrying
+/// `headers`.
+pub fn read_http(body: &[u8], headers: HttpHeaders<'_>) -> Message {
+    read(body, Some(headers))
+}
+
+/// What a client's JSON-RPC message is to the server.
+#[derive(Debug)]
+pub enum Message {
+    /// A request, which [`Request::answer`] answers.
+    Request(Request),
+    /// A message that this answers, whatever the server offers, because it
+    /// can't be served.
+    Answered(Answer),
+    /// `notifications/cancelled`, by which a client gives up on its request
+    /// with this ID. It takes no answer.
+    Cancelled(Id),
+    /// Any other message that takes no answer.
+    Quiet,
+}
+
+/// A request that the server serves.
+#[derive(Debug)]
+pub struct Request {
+    pub id: Id,
+    /// Whether it is served as `2026-07-28` says, and not as the older
+    /// versions do.
+    pub modern: bool,
+    method: String,
+    params: Option<Value>,
+}
+
+impl Request {
+    /// Whether it asks for `initialize`, with which a client of an older
+    /// version starts.
+    pub fn initializes(&self) -> bool {
+        !self.modern && self.method == "initialize"
+    }
+
+    /// The answer, with the tools `offered`, which `host` carries out.
+    pub fn answer(&self, offered: Offered, host: Host) -> Answer {
+        let (id, method, params) = (&self.id, self.method.as_str(), self.params.as_ref());
+        let result = match (method, self.modern) {
+            ("server/discover", true) => Ok(discover()),
+            ("initialize", false) => Ok(initialize(params)),
+            ("ping", false) => Ok("{}".to_owned()),
+            ("tools/list", modern) => Ok(tools(offered, modern)),
+            ("tools/call", modern) => call(params, offered, host, modern),
+            (_, modern) => {
+                let message = format!("no method is named {method:?}");
+                let error = error(id, Error::METHOD_NOT_FOUND, &message);
+                return match modern {
+                    true => Answer::NotFound(error),
+                    false => Answer::Result(error),
+                };
+            }
+        };
+        Answer::Result(match result {
+            Ok(result) => ok(id, &result),
+            Err((code, message)) => error(id, code, &message),
+        })
+    }
 }
 
 /// What `_meta` in `params` says about `io.modelcontextprotocol/protocolVersion`.
@@ -500,48 +559,58 @@ fn read_meta_version(params: Option<&Value>) -> MetaVersion<'_> {
     }
 }
 
-fn respond(
-    body: &[u8],
-    http: Option<HttpHeaders<'_>>,
-    offered: Offered,
-    host: Host,
-) -> Option<Answer> {
+/// The ID of the request that `notifications/cancelled` with `params` gives
+/// up on, if it names one.
+fn cancelled(params: Option<&Value>) -> Option<Id> {
+    match params?.get("requestId")? {
+        Value::String(id) => Some(Id::String(id.clone())),
+        Value::Number(id) => id.parse().ok().map(Id::Number),
+        _ => None,
+    }
+}
+
+/// Reads the message in `body`, which came with the headers `http` if it came
+/// over HTTP.
+fn read(body: &[u8], http: Option<HttpHeaders<'_>>) -> Message {
+    let refused = |answer| Message::Answered(Answer::Refused(answer));
     let http_version = http.map(|h| h.protocol_version).unwrap_or(Header::Missing);
     let message = std::str::from_utf8(body).ok().and_then(json::parse);
     let Some(message) = message else {
         let error = error(&Id::Null, Error::PARSE, "the body isn't JSON");
-        return Some(Answer::Refused(error));
+        return refused(error);
     };
     // MCP's IDs are never null.
     let (id, method, params) = match Envelope::read(message) {
         Ok(Envelope::Request { id, method, params }) if id != Id::Null => (id, method, params),
         Ok(Envelope::Notification { method, params }) => {
             if let Some(refusal) = refuse_bad_http_version(&Id::Null, http_version) {
-                return Some(refusal);
+                return Message::Answered(refusal);
             }
             if http_version == Header::Present(MODERN)
                 && let Some(headers) = http
                 && let Err(reason) =
                     validate_modern_headers(headers, &method, params.as_ref(), true)
             {
-                return Some(Answer::Refused(error(&Id::Null, HEADER_MISMATCH, &reason)));
+                return refused(error(&Id::Null, HEADER_MISMATCH, &reason));
             }
-            return None;
+            return match method.as_str() {
+                "notifications/cancelled" => {
+                    cancelled(params.as_ref()).map_or(Message::Quiet, Message::Cancelled)
+                }
+                _ => Message::Quiet,
+            };
         }
         Ok(Envelope::Response { id, .. }) if id != Id::Null => {
-            return refuse_bad_http_version(&Id::Null, http_version);
+            return refuse_bad_http_version(&Id::Null, http_version)
+                .map_or(Message::Quiet, Message::Answered);
         }
         _ => {
             let message = "the body isn't a JSON-RPC 2.0 message";
-            return Some(Answer::Refused(error(
-                &Id::Null,
-                Error::INVALID_REQUEST,
-                message,
-            )));
+            return refused(error(&Id::Null, Error::INVALID_REQUEST, message));
         }
     };
     if let Some(refusal) = refuse_bad_http_version(&id, http_version) {
-        return Some(refusal);
+        return Message::Answered(refusal);
     }
     let http_modern = http_version == Header::Present(MODERN);
     match &params {
@@ -549,16 +618,15 @@ fn respond(
         Some(Value::Object(members)) if json::repeated(members).is_none() => {}
         Some(_) => {
             let err = error(&id, Error::INVALID_PARAMS, "params is an object");
-            return Some(if http_modern {
+            return Message::Answered(if http_modern {
                 Answer::Refused(err)
             } else {
                 Answer::Result(err)
             });
         }
     }
-    let params = params.as_ref();
     let version_mismatch = |header: &str, body: &str| {
-        Answer::Refused(error(
+        refused(error(
             &id,
             HEADER_MISMATCH,
             &format!(
@@ -566,69 +634,48 @@ fn respond(
             ),
         ))
     };
-    let modern = match (http_version, read_meta_version(params)) {
+    let modern = match (http_version, read_meta_version(params.as_ref())) {
         (Header::Present(MODERN), MetaVersion::Named(MODERN)) => true,
         (Header::Present(MODERN), MetaVersion::Named(other)) => {
-            return Some(version_mismatch(MODERN, other));
+            return version_mismatch(MODERN, other);
         }
         (Header::Present(MODERN), MetaVersion::Absent | MetaVersion::NotObject) => {
-            return Some(Answer::Refused(error(
+            return refused(error(
                 &id,
                 Error::INVALID_PARAMS,
                 "params._meta needs io.modelcontextprotocol/protocolVersion",
-            )));
+            ));
         }
         (_, MetaVersion::Invalid(reason)) => {
-            return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
+            return refused(error(&id, Error::INVALID_PARAMS, reason));
         }
         (Header::Present(legacy), MetaVersion::Named(MODERN)) => {
-            return Some(version_mismatch(legacy, MODERN));
+            return version_mismatch(legacy, MODERN);
         }
         (Header::Missing, MetaVersion::Named(MODERN)) => true,
         (_, MetaVersion::Named(other)) => {
-            return Some(Answer::Refused(unsupported_version(&id, other)));
+            return refused(unsupported_version(&id, other));
         }
         (_, MetaVersion::Absent | MetaVersion::NotObject) => false,
     };
 
     if modern {
-        if let Err(reason) = validate_client_capabilities(params) {
-            return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
+        if let Err(reason) = validate_client_capabilities(params.as_ref()) {
+            return refused(error(&id, Error::INVALID_PARAMS, reason));
         }
         if let Some(headers) = http
-            && let Err(reason) = validate_modern_headers(headers, &method, params, http_modern)
+            && let Err(reason) =
+                validate_modern_headers(headers, &method, params.as_ref(), http_modern)
         {
-            return Some(Answer::Refused(error(&id, HEADER_MISMATCH, &reason)));
+            return refused(error(&id, HEADER_MISMATCH, &reason));
         }
-        Some(match method.as_str() {
-            "server/discover" => Answer::Result(ok(&id, &discover())),
-            "tools/list" => Answer::Result(ok(&id, &tools(offered, true))),
-            "tools/call" => match call(params, offered, host, true) {
-                Ok(result) => Answer::Result(ok(&id, &result)),
-                Err((code, message)) => Answer::Result(error(&id, code, &message)),
-            },
-            _ => Answer::NotFound(error(
-                &id,
-                Error::METHOD_NOT_FOUND,
-                &format!("no method is named {method:?}"),
-            )),
-        })
-    } else {
-        let result = match method.as_str() {
-            "initialize" => Ok(initialize(params)),
-            "ping" => Ok("{}".to_owned()),
-            "tools/list" => Ok(tools(offered, false)),
-            "tools/call" => call(params, offered, host, false),
-            _ => Err((
-                Error::METHOD_NOT_FOUND,
-                format!("no method is named {method:?}"),
-            )),
-        };
-        Some(Answer::Result(match result {
-            Ok(result) => ok(&id, &result),
-            Err((code, message)) => error(&id, code, &message),
-        }))
     }
+    Message::Request(Request {
+        id,
+        modern,
+        method,
+        params,
+    })
 }
 
 /// Refuses an HTTP request whose `MCP-Protocol-Version` header is malformed
@@ -2812,6 +2859,28 @@ mod tests {
                 None,
                 "{sent}"
             );
+        }
+    }
+
+    #[test]
+    fn a_cancelled_notification_names_the_request_it_gives_up_on() {
+        let read = |params: &str| {
+            let body = format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled"{params}}}"#);
+            assert_eq!(
+                answer(body.as_bytes(), DESKTOP, &|tool| panic!("{tool:?}")),
+                None
+            );
+            match read_http(body.as_bytes(), HttpHeaders::default()) {
+                Message::Cancelled(id) => Some(id),
+                Message::Quiet => None,
+                other => panic!("{other:?}"),
+            }
+        };
+        let text = Id::String("7".to_owned());
+        assert_eq!(read(r#","params":{"requestId":"7"}"#), Some(text));
+        assert_eq!(read(r#","params":{"requestId":7}"#), Some(Id::Number(7)));
+        for none in ["", r#","params":{}"#, r#","params":{"requestId":null}"#] {
+            assert_eq!(read(none), None, "{none}");
         }
     }
 

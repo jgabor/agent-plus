@@ -26,9 +26,15 @@
 //! holds at most [`CONNECTIONS`] at once.
 //!
 //! The server answers each message with one JSON response, never a stream,
-//! and offers no stream of its own, so a `GET` is refused. It keeps no
-//! session. A bad argument, and a refusal from the host, are tool errors,
-//! which the model sees.
+//! and offers no stream of its own, so a `GET` is refused. A bad argument,
+//! and a refusal from the host, are tool errors, which the model sees.
+//!
+//! A call stops once its client gives up on it, as [`Client`] says. A client
+//! of MCP's `2026-07-28` hangs up. One of an older version sends
+//! `notifications/cancelled` on another connection, with the session ID that
+//! the server gave it in its answer to `initialize`, because two clients can
+//! use one request ID. The server keeps nothing of a session but its calls
+//! under way, in [`Calls`].
 
 use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
@@ -37,15 +43,16 @@ use crate::protocol::{
     MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::ffi::c_int;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -144,8 +151,26 @@ pub enum Carried {
     Stopped,
 }
 
-/// Carries out a tool, or says why it wasn't.
-pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
+/// Whoever waits for a call's answer: a socket whose other end hangs up once
+/// they give up on the call, or `None` if they can't.
+#[derive(Debug, Clone, Copy)]
+pub struct Client<'a>(pub Option<BorrowedFd<'a>>);
+
+impl Client<'_> {
+    /// Fails once the client has given up on the call.
+    fn still_waits(self) -> Result<(), String> {
+        match self.0 {
+            Some(socket) if linux::hung_up(socket).unwrap_or(false) => Err(GAVE_UP.to_owned()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Why a call that its client gave up on isn't carried out.
+const GAVE_UP: &str = "the client gave up on the call";
+
+/// Carries out a tool for a client, or says why it wasn't.
+pub type Host<'a> = &'a dyn Fn(&Tool, Client) -> Result<Carried, String>;
 
 /// Starts a program, from its name and its arguments, in a process group of
 /// its own, and returns that group's ID, and where the program's status
@@ -153,14 +178,60 @@ pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
 pub type Launch<'a> = &'a dyn Fn(&[String]) -> io::Result<(u32, Receiver<io::Result<ExitStatus>>)>;
 
 /// What carries out each tool for every connection.
-type Shared = Arc<dyn Fn(&Tool) -> Result<Carried, String> + Send + Sync>;
+type Shared = Arc<dyn Fn(&Tool, Client) -> Result<Carried, String> + Send + Sync>;
+
+/// The calls under way of the older versions' clients: each one's session,
+/// its request's ID, and the socket that hangs up its [`Client`] when it is
+/// dropped.
+#[derive(Default)]
+pub struct Calls(Mutex<Vec<(String, mcp::Id, UnixStream)>>);
+
+impl Calls {
+    /// Adds the call `id` of `session`, until what this returns drops.
+    fn begin<'a>(&'a self, session: &'a str, id: &'a mcp::Id) -> io::Result<UnderWay<'a>> {
+        let (ours, socket) = UnixStream::pair()?;
+        self.lock().push((session.to_owned(), id.clone(), ours));
+        Ok(UnderWay {
+            calls: self,
+            session,
+            id,
+            socket,
+        })
+    }
+
+    /// Ends the call `id` of `session`, if it is under way, because it was
+    /// answered, or because its client gave up on it. MCP lets a session use
+    /// an ID once.
+    fn end(&self, session: &str, id: &mcp::Id) {
+        self.lock()
+            .retain(|(of, call, _)| (of.as_str(), call) != (session, id));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<(String, mcp::Id, UnixStream)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A call in [`Calls`], until it drops, with its [`Client`]'s socket.
+struct UnderWay<'a> {
+    calls: &'a Calls,
+    session: &'a str,
+    id: &'a mcp::Id,
+    socket: UnixStream,
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.calls.end(self.session, self.id);
+    }
+}
 
 /// Listens on [`PORT`] of the guest's loopback, and serves each connection
 /// from a thread of its own, as the module says, with the tools `offered`,
 /// and `host` carrying out each one.
 pub fn start(
     offered: Offered,
-    host: impl Fn(&Tool) -> Result<Carried, String> + Send + Sync + 'static,
+    host: impl Fn(&Tool, Client) -> Result<Carried, String> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))?;
     let host: Shared = Arc::new(host);
@@ -179,6 +250,7 @@ impl Drop for Held {
 
 fn accept(listener: &TcpListener, offered: Offered, host: &Shared) {
     let open = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Calls::default());
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
@@ -200,14 +272,14 @@ fn accept(listener: &TcpListener, offered: Offered, host: &Shared) {
             continue;
         }
         let held = Held(Arc::clone(&open));
-        let host = Arc::clone(host);
+        let (host, calls) = (Arc::clone(host), Arc::clone(&calls));
         // A thread that can't start drops `held` with its closure.
         let _ = thread::Builder::new().spawn(move || {
             let _held = held;
             let timed = (stream.set_read_timeout(Some(IDLE)))
                 .and_then(|()| stream.set_write_timeout(Some(IDLE)));
             if timed.is_ok() {
-                serve(&mut stream, offered, &*host);
+                serve(&mut &stream, Some(stream.as_fd()), &calls, offered, &*host);
                 linger(&mut stream);
             }
         });
@@ -225,13 +297,20 @@ fn linger(stream: &mut TcpStream) {
 
 /// Answers each request on `stream`, as the module says, with the tools
 /// `offered`, until the client hangs up, asks to close, or sends a request
-/// the server refuses.
-pub fn serve(stream: &mut (impl Read + Write), offered: Offered, host: Host) {
+/// the server refuses. `socket` is the stream's, if it has one, and `calls`
+/// is what every connection shares.
+pub fn serve(
+    stream: &mut (impl Read + Write),
+    socket: Option<BorrowedFd>,
+    calls: &Calls,
+    offered: Offered,
+    host: Host,
+) {
     let mut held = Vec::new();
     loop {
         let (answer, close) = match read_request(stream, &mut held) {
             Ok(Some(request)) => (
-                respond(&request.body, request.headers.as_headers(), offered, host),
+                respond(&request, socket, calls, offered, host),
                 request.close,
             ),
             Ok(None) | Err(Refused::Ended) => return,
@@ -287,6 +366,7 @@ struct OwnedHeaders {
     protocol_version: OwnedHeader,
     method: OwnedHeader,
     name: OwnedHeader,
+    session: OwnedHeader,
 }
 
 impl OwnedHeaders {
@@ -487,6 +567,7 @@ fn head(request: &httparse::Request) -> Result<(usize, bool, OwnedHeaders), Refu
             "mcp-protocol-version" => headers.protocol_version.record(value),
             "mcp-method" => headers.method.record(value),
             "mcp-name" => headers.name.record(value),
+            "mcp-session-id" => headers.session.record(value),
             _ => {}
         }
     }
@@ -504,20 +585,78 @@ fn head(request: &httparse::Request) -> Result<(usize, bool, OwnedHeaders), Refu
     }
 }
 
-/// The HTTP answer to a JSON-RPC message.
-fn respond(body: &[u8], headers: mcp::HttpHeaders<'_>, offered: Offered, host: Host) -> Vec<u8> {
-    let carry = |tool: &mcp::Tool| host(&guest_tool(tool)).map(mcp_carried);
-    let (status, json) = match mcp::answer_http(body, headers, offered, &carry) {
-        None => return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec(),
-        Some(mcp::Answer::Result(json)) => ("200 OK", json),
-        Some(mcp::Answer::Refused(json)) => ("400 Bad Request", json),
-        Some(mcp::Answer::NotFound(json)) => ("404 Not Found", json),
+/// The HTTP answer to a message that takes none.
+const ACCEPTED: &[u8] = b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n";
+
+/// The HTTP answer to the JSON-RPC message in `request`, which came on
+/// `socket`. A call that its client gives up on carries out nothing more, and
+/// its answer is a tool error, which a client that hung up never gets.
+fn respond(
+    request: &Request,
+    socket: Option<BorrowedFd>,
+    calls: &Calls,
+    offered: Offered,
+    host: Host,
+) -> Vec<u8> {
+    let session = match &request.headers.session {
+        OwnedHeader::Present(session) => Some(session.as_str()),
+        OwnedHeader::Missing | OwnedHeader::Malformed => None,
+    };
+    let mut begun = String::new();
+    let answer = match mcp::read_http(&request.body, request.headers.as_headers()) {
+        mcp::Message::Answered(answer) => answer,
+        mcp::Message::Request(asked) if asked.modern => {
+            answer(&asked, Client(socket), offered, host)
+        }
+        mcp::Message::Request(asked) => {
+            if asked.initializes()
+                && let Ok(session) = new_session()
+            {
+                begun = format!("Mcp-Session-Id: {session}\r\n");
+            }
+            // A call that can't be added goes on, and can't be given up on.
+            let call = session.and_then(|session| calls.begin(session, &asked.id).ok());
+            let client = Client(call.as_ref().map(|call| call.socket.as_fd()));
+            answer(&asked, client, offered, host)
+        }
+        mcp::Message::Cancelled(id) => {
+            if let Some(session) = session {
+                calls.end(session, &id);
+            }
+            return ACCEPTED.to_vec();
+        }
+        mcp::Message::Quiet => return ACCEPTED.to_vec(),
+    };
+    let (status, json) = match answer {
+        mcp::Answer::Result(json) => ("200 OK", json),
+        mcp::Answer::Refused(json) => ("400 Bad Request", json),
+        mcp::Answer::NotFound(json) => ("404 Not Found", json),
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{begun}Content-Length: {}\r\n\r\n",
         json.len()
     );
     (head + &json).into_bytes()
+}
+
+/// The answer to `request`, whose tools `host` carries out until `client`
+/// gives up on it. A step of a `batch` that isn't carried out fails, which
+/// ends the batch.
+fn answer(request: &mcp::Request, client: Client, offered: Offered, host: Host) -> mcp::Answer {
+    let carry = |tool: &mcp::Tool| {
+        client.still_waits()?;
+        host(&guest_tool(tool), client)
+            .map(mcp_carried)
+            .map_err(|reason| client.still_waits().err().unwrap_or(reason))
+    };
+    request.answer(offered, &carry)
+}
+
+/// A session ID that no other client has, and none can guess.
+fn new_session() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 
 fn guest_point(point: mcp::Point) -> Point {
@@ -628,23 +767,22 @@ fn mcp_carried(carried: Carried) -> mcp::Carried {
 /// compositor says which window it opened first, unless the program, and
 /// every process in its group, ends before the compositor answers. It runs
 /// as root, as the init does, because the compositor answers only root.
-pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
+/// A pixel-level tool whose `client` gives up on it before its turn does
+/// nothing, and a call of an agent ends when its `client` does. Any other
+/// tool that has begun finishes, so none leaves a key or a button pressed.
+pub fn carry_out(tool: &Tool, client: Client, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => {
             // A compositor that can't start says why itself, and the host
             // carries out the tool without it.
             let _ = ask_compositor(&ToCompositor::Windows, || None);
-            // The host carries out one at a time, but it doesn't know how
-            // long the compositor types.
-            static ONE: Mutex<()> = Mutex::new(());
-            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-            ask_host(request)
+            in_turn(client, || ask_host(request))
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
         Tool::Call(call) => {
-            let mut host = linux::connect_to_host(CALL_PORT)
+            let host = linux::connect_to_host(CALL_PORT)
                 .map_err(|error| format!("can't ask the host: {error}"))?;
-            call_host(&mut host, call)
+            call_host(&mut Answering(host, client), call)
         }
         Tool::Launch(command) => {
             let (group, reaped) = launch(command)
@@ -660,6 +798,40 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
             };
             ask_compositor(&ToCompositor::Launched(group), ended)
         }
+    }
+}
+
+/// Carries out `act`, a pixel-level tool, once no other one runs, unless its
+/// `client` has given up on it by then. The host carries out one at a time,
+/// but it doesn't know how long the compositor types.
+fn in_turn<T>(client: Client, act: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    client.still_waits()?;
+    act()
+}
+
+/// A connection to the host for a client's call, which reads nothing more
+/// once the client gives up on it.
+struct Answering<'a, S>(S, Client<'a>);
+
+impl<S: Read + AsFd> Read for Answering<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Client(Some(socket)) = self.1 {
+            linux::wait_readable_or_hung_up(self.0.as_fd(), socket)?;
+            (self.1.still_waits()).map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        }
+        self.0.read(buffer)
+    }
+}
+
+impl<S: Write> Write for Answering<'_, S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -983,7 +1155,7 @@ mod tests {
     /// Serves what a client sends, `step` bytes a read, with a desktop's
     /// tools, and returns each answer's status and body.
     fn exchange_in_steps(sent: &str, step: usize, host: &FakeHost) -> Vec<(u16, String)> {
-        exchange_offering(sent, step, DESKTOP, &|request| host.carry_out(request))
+        exchange_offering(sent, step, DESKTOP, &|request, _| host.carry_out(request))
     }
 
     /// Serves what a client sends, `step` bytes a read, with the tools
@@ -999,7 +1171,7 @@ mod tests {
             step,
             answered: Vec::new(),
         };
-        serve(&mut connection, offered, host);
+        serve(&mut connection, None, &Calls::default(), offered, host);
         let mut answered = &connection.answered[..];
         let mut answers = Vec::new();
         while !answered.is_empty() {
@@ -1074,7 +1246,7 @@ mod tests {
             step: 3,
             answered: Vec::new(),
         });
-        let host = |tool: &Tool| match tool {
+        let host = |tool: &Tool, _: Client| match tool {
             Tool::Call(call) => call_host(&mut *channel.borrow_mut(), call),
             other => panic!("{other:?}"),
         };
@@ -1123,7 +1295,7 @@ mod tests {
             call(21, "wait_agent", r#"{"run":"r"}"#),
             call(22, "stop_agent", r#"{"run":"r"}"#),
         ];
-        let results = results_offering(&calls.concat(), both, &|tool| host.carry_out(tool));
+        let results = results_offering(&calls.concat(), both, &|tool, _| host.carry_out(tool));
         assert_eq!(results.len(), calls.len());
         let at = |x, y| Point { x, y };
         assert_eq!(
@@ -1238,7 +1410,7 @@ mod tests {
             call(3, "key", &format!(r#"{{"keys":"{longest}a"}}"#)),
             call(4, "type", &format!(r#"{{"text":"{longest}a"}}"#)),
         ];
-        let results = results_offering(&sent.concat(), DESKTOP, &|tool| host.carry_out(tool));
+        let results = results_offering(&sent.concat(), DESKTOP, &|tool, _| host.carry_out(tool));
         assert_eq!(
             *host.0.borrow(),
             [
@@ -2001,5 +2173,318 @@ mod tests {
         }
         let good_notif = post_with(&h_2026("notifications/cancelled"), notif_body);
         assert_eq!(exchange(&good_notif, &host), [(202, String::new())]);
+    }
+
+    /// What a client that gives up on a call stops. The kernel of a guest
+    /// tells of a hang-up in a way that macOS's doesn't.
+    #[cfg(target_os = "linux")]
+    mod giving_up {
+        use super::*;
+        use std::sync::mpsc::{Sender, channel};
+
+        /// A request of `2026-07-28` to call `tool`.
+        fn modern_call(tool: &str, arguments: &str) -> String {
+            let headers = [
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", tool),
+            ];
+            let meta = concat!(
+                r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+                r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+            );
+            post_with(
+                &headers,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{meta}}}}}"#
+                ),
+            )
+        }
+
+        /// A batch's three steps, and what they ask the host for.
+        const STEPS: &str = r#"{"steps":[{"name":"key","arguments":{"keys":"a"}},{"name":"key","arguments":{"keys":"b"}},{"name":"key","arguments":{"keys":"c"}}]}"#;
+
+        fn keys(keys: &[&str]) -> Vec<Tool> {
+            let key = |keys: &&str| Tool::Host(Computer::Key((*keys).to_owned()));
+            keys.iter().map(key).collect()
+        }
+
+        /// The tools that the host is asked for when the client sends `sent`, and
+        /// closes the connection during the first.
+        fn asked_of_a_client_that_hangs_up(sent: &str) -> Vec<Tool> {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            // A guard against a hang.
+            server.set_read_timeout(Some(IDLE)).unwrap();
+            client.write_all(sent.as_bytes()).unwrap();
+            let (client, asked) = (RefCell::new(Some(client)), RefCell::default());
+            let host = |tool: &Tool, _: Client| {
+                Vec::push(&mut asked.borrow_mut(), tool.clone());
+                if let Some(client) = client.take() {
+                    drop(client);
+                    // Nothing is ever sent here, so this waits for the hang-up.
+                    let (quiet, _open) = UnixStream::pair().unwrap();
+                    linux::wait_readable_or_hung_up(quiet.as_fd(), server.as_fd()).unwrap();
+                }
+                Ok(Carried::Settled)
+            };
+            serve(
+                &mut &server,
+                Some(server.as_fd()),
+                &Calls::default(),
+                DESKTOP,
+                &host,
+            );
+            asked.into_inner()
+        }
+
+        // spec(Agents calling agents): A tool call stops once its client gives up on it.
+        // spec(Agents calling agents): In version `2026-07-28`, a client gives up on a call by closing the connection that it came on.
+        // spec(Agents calling agents): Once a client has given up on a call, the server carries out no later step of its `batch`.
+        #[test]
+        fn a_2026_07_28_batch_ends_at_the_step_during_which_its_client_hangs_up() {
+            let batch = modern_call("batch", STEPS);
+            assert_eq!(asked_of_a_client_that_hangs_up(&batch), keys(&["a"]));
+            // A request that the client sent behind it, still unread, doesn't
+            // hide the hang-up, and isn't carried out.
+            let behind = modern_call("key", r#"{"keys":"d"}"#);
+            assert_eq!(
+                asked_of_a_client_that_hangs_up(&(batch + &behind)),
+                keys(&["a"])
+            );
+        }
+
+        // spec(Agents calling agents): In the other two versions, a closed connection stops nothing.
+        #[test]
+        fn an_older_version_s_batch_goes_on_after_its_client_hangs_up() {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"batch","arguments":{STEPS}}}}}"#
+            );
+            for version in ["2025-11-25", "2025-06-18"] {
+                let headers = [("MCP-Protocol-Version", version), ("Mcp-Session-Id", "s")];
+                let batch = post_with(&headers, &body);
+                assert_eq!(
+                    asked_of_a_client_that_hangs_up(&batch),
+                    keys(&["a", "b", "c"]),
+                    "{version}"
+                );
+            }
+        }
+
+        /// Everything that the server answers to `sent`, on a connection that
+        /// shares `calls` with others.
+        fn answered(sent: &str, calls: &Calls, offered: Offered, host: Host) -> String {
+            let mut connection = Connection {
+                sent: io::Cursor::new(sent.as_bytes().to_vec()),
+                step: usize::MAX,
+                answered: Vec::new(),
+            };
+            serve(&mut connection, None, calls, offered, host);
+            String::from_utf8(connection.answered).unwrap()
+        }
+
+        /// The session that the server gives a client that starts with
+        /// `initialize` in `version`.
+        fn session(version: &str) -> String {
+            let initialize = post(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
+            ));
+            let calls = Calls::default();
+            let answer = answered(&initialize, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
+            let (_, after) = answer.split_once("Mcp-Session-Id: ").unwrap();
+            after.split_once("\r\n").unwrap().0.to_owned()
+        }
+
+        /// Calls the tool that `call` names, with the headers `ours`. During its
+        /// first step, a `notifications/cancelled` with the params `cancelled`
+        /// comes with the headers `theirs`, on a connection of its own. Returns
+        /// the tools that the host is asked for, and the call's answer.
+        fn cancelled(
+            ours: &[(&str, &str)],
+            call: &str,
+            theirs: &[(&str, &str)],
+            cancelled: &str,
+        ) -> (Vec<Tool>, String) {
+            let calls = Calls::default();
+            let asked = RefCell::new(Vec::new());
+            let host = |tool: &Tool, _: Client| {
+                asked.borrow_mut().push(tool.clone());
+                if asked.borrow().len() == 1 {
+                    let cancel = format!(
+                        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
+                    );
+                    let cancel = post_with(theirs, &cancel);
+                    let taken = answered(&cancel, &calls, DESKTOP, &|tool, _| panic!("{tool:?}"));
+                    assert_eq!(taken.as_bytes(), ACCEPTED);
+                }
+                Ok(Carried::Settled)
+            };
+            let call = format!(r#"{{"jsonrpc":"2.0","method":"tools/call",{call}}}"#);
+            let answer = answered(&post_with(ours, &call), &calls, DESKTOP, &host);
+            assert!(calls.lock().is_empty(), "a call is kept after its answer");
+            (asked.into_inner(), answer)
+        }
+
+        // spec(Agents calling agents): There, a client gives up on a call by sending `notifications/cancelled` with the call's ID, and with the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
+        // spec(Agents calling agents): A call that this stops is answered with an error.
+        // spec(Agents calling agents): A computer-use tool that has begun finishes.
+        #[test]
+        fn an_older_version_s_batch_ends_when_its_client_cancels_it_and_no_other_client_can() {
+            for version in ["2025-11-25", "2025-06-18"] {
+                let (ours, theirs) = (session(version), session(version));
+                assert_ne!(ours, theirs);
+                let version = ("MCP-Protocol-Version", version);
+                let ours = [version, ("Mcp-Session-Id", ours.as_str())];
+                let theirs = [version, ("Mcp-Session-Id", theirs.as_str())];
+                let batch = format!(r#""params":{{"name":"batch","arguments":{STEPS}}}"#);
+
+                for id in ["7", r#""a""#] {
+                    let batch = format!(r#""id":{id},{batch}"#);
+                    let cancel = format!(r#""requestId":{id}"#);
+                    let (asked, answer) = cancelled(&ours, &batch, &ours, &cancel);
+                    assert_eq!(asked, keys(&["a"]), "{id}");
+                    assert!(answer.contains(r#""isError":true"#), "{answer}");
+                    assert!(answer.contains(GAVE_UP), "{answer}");
+                }
+
+                let batch = format!(r#""id":7,{batch}"#);
+                for (from, cancel) in [
+                    // Another client's call can have the same ID.
+                    (&theirs[..], r#""requestId":7"#),
+                    (&[version], r#""requestId":7"#),
+                    // Another call of the client's, and none.
+                    (&ours, r#""requestId":8"#),
+                    (&ours, r#""requestId":"7""#),
+                    (&ours, r#""reason":"no ID""#),
+                ] {
+                    let (asked, answer) = cancelled(&ours, &batch, from, cancel);
+                    assert_eq!(asked, keys(&["a", "b", "c"]), "{from:?} {cancel}");
+                    assert!(!answer.contains("isError"), "{answer}");
+                }
+
+                // The one tool of this call has begun, so it finishes.
+                let key = r#""id":7,"params":{"name":"key","arguments":{"keys":"a"}}"#;
+                let (asked, answer) = cancelled(&ours, key, &ours, r#""requestId":7"#);
+                assert_eq!(asked, keys(&["a"]));
+                assert!(answer.contains("Done. The screen settled."), "{answer}");
+                assert!(!answer.contains("isError"), "{answer}");
+            }
+        }
+
+        /// A host that is asked for a call, and never answers it. It gives the
+        /// test its end of the connection.
+        fn never_answers(
+            asked: &Sender<UnixStream>,
+            tool: &Tool,
+            client: Client,
+        ) -> Result<Carried, String> {
+            let Tool::Call(call) = tool else {
+                panic!("{tool:?}");
+            };
+            let (guest, host) = UnixStream::pair().unwrap();
+            asked.send(host).unwrap();
+            call_host(&mut Answering(guest, client), call)
+        }
+
+        /// Reads the call on `host`, a host's end of a connection, and then waits
+        /// until the server hangs up on it.
+        fn await_hang_up(mut host: UnixStream) {
+            // A guard against a hang.
+            host.set_read_timeout(Some(IDLE)).unwrap();
+            assert!(matches!(
+                ToHost::read(&mut host),
+                Ok(Some(ToHost::Call(Call::Wait { .. })))
+            ));
+            assert_eq!(host.read(&mut [0]).unwrap(), 0);
+        }
+
+        // spec(Agents calling agents): It no longer waits for a called agent's turn either.
+        #[test]
+        fn a_2026_07_28_wait_agent_ends_when_its_client_hangs_up_and_frees_its_connection() {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let (asked, hosts) = channel();
+            let host: Shared =
+                Arc::new(move |tool: &Tool, client: Client| never_answers(&asked, tool, client));
+            thread::spawn(move || accept(&listener, CALLING, &host));
+            let wait = modern_call("wait_agent", r#"{"run":"ab12cd34"}"#);
+            let mut waiting: Vec<_> = (0..CONNECTIONS)
+                .map(|_| {
+                    let mut client = TcpStream::connect(address).unwrap();
+                    client.write_all(wait.as_bytes()).unwrap();
+                    (client, hosts.recv_timeout(IDLE).unwrap())
+                })
+                .collect();
+            let mut refused = String::new();
+            let mut next = TcpStream::connect(address).unwrap();
+            next.read_to_string(&mut refused).unwrap();
+            assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+
+            let (client, host) = waiting.pop().unwrap();
+            drop(client);
+            await_hang_up(host);
+            // The connection is free a little after the call ends, so this asks
+            // again until the server takes another in its place.
+            let ping = post(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+            let ping = ping.replacen("Host:", "Connection: close\r\nHost:", 1);
+            let deadline = Instant::now() + IDLE;
+            loop {
+                let mut next = TcpStream::connect(address).unwrap();
+                let mut answer = String::new();
+                let _ = next.write_all(ping.as_bytes());
+                let _ = next.read_to_string(&mut answer);
+                if answer.starts_with("HTTP/1.1 200 ") {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{answer}");
+            }
+        }
+
+        #[test]
+        fn a_call_of_an_agent_reads_the_host_s_answer_until_its_client_gives_up() {
+            let calls = Calls::default();
+            let id = mcp::Id::Number(1);
+            let under_way = calls.begin("session", &id).unwrap();
+            let client = Client(Some(under_way.socket.as_fd()));
+            let call = Call::Wait {
+                run: "ab12cd34".to_owned(),
+            };
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let turn = ToGuest::Turn {
+                run: "ab12cd34".to_owned(),
+                stop: None,
+            };
+            turn.write(&mut host).unwrap();
+            assert_eq!(
+                call_host(&mut Answering(guest, client), &call),
+                Ok(Carried::Turn {
+                    run: "ab12cd34".to_owned(),
+                    stop: None,
+                    text: String::new(),
+                })
+            );
+
+            let (asked, hosts) = channel();
+            thread::scope(|scope| {
+                let waits =
+                    scope.spawn(|| never_answers(&asked, &Tool::Call(call.clone()), client));
+                let host = hosts.recv_timeout(IDLE).unwrap();
+                calls.end("session", &id);
+                await_hang_up(host);
+                assert!(waits.join().unwrap().is_err());
+            });
+        }
+
+        #[test]
+        fn a_pixel_level_tool_does_nothing_if_its_client_gave_up_before_its_turn() {
+            assert_eq!(in_turn(Client(None), || Ok(1)), Ok(1));
+            let (ours, socket) = UnixStream::pair().unwrap();
+            let client = Client(Some(socket.as_fd()));
+            assert_eq!(in_turn(client, || Ok(1)), Ok(1));
+            drop(ours);
+            let act = || -> Result<(), String> { panic!("the client gave up") };
+            assert_eq!(in_turn(client, act), Err(GAVE_UP.to_owned()));
+        }
     }
 }

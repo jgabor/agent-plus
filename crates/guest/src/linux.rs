@@ -31,6 +31,7 @@ const AF_VSOCK: c_int = 40;
 const SOCK_STREAM: c_int = 1;
 const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
+const POLLRDHUP: c_short = 0x2000;
 const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
@@ -520,7 +521,7 @@ pub fn program_has_ended(pipe: BorrowedFd, ended: BorrowedFd) -> io::Result<bool
 /// accept. Returns which of them can.
 pub fn readable<const N: usize>(fds: [BorrowedFd; N]) -> io::Result<[bool; N]> {
     let mut fds = fds.map(waiting_on);
-    poll_retrying(&mut fds)?;
+    poll_retrying(&mut fds, FOREVER)?;
     Ok(fds.map(|fd| fd.revents != 0))
 }
 
@@ -540,16 +541,19 @@ pub fn inherit_as(fd: BorrowedFd, target: RawFd) -> io::Result<()> {
 /// Whether `fd` can be read without blocking, which includes having closed,
 /// within `milliseconds`.
 pub fn readable_within(fd: BorrowedFd, milliseconds: c_int) -> io::Result<bool> {
-    let mut fds = [waiting_on(fd)];
-    loop {
-        // SAFETY: the pointer and count describe `fds`, which outlives the call.
-        let polled = unsafe { poll(fds.as_mut_ptr(), 1, milliseconds) };
-        match checked(polled) {
-            Ok(ready) => return Ok(ready != 0),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
+    poll_retrying(&mut [waiting_on(fd)], milliseconds)
+}
+
+/// Whether the other end of `socket` has closed it, or has ended what it
+/// sends. What it sent before that, and is still unread, doesn't hide it.
+pub fn hung_up(socket: BorrowedFd) -> io::Result<bool> {
+    poll_retrying(&mut [hang_up_of(socket)], 0)
+}
+
+/// Waits until `fd` can be read without blocking, which includes having
+/// closed, or `socket` has [`hung_up`].
+pub fn wait_readable_or_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Result<()> {
+    poll_retrying(&mut [waiting_on(fd), hang_up_of(socket)], FOREVER).map(drop)
 }
 
 /// A watch on what programs in the guest do to the files of some directories.
@@ -645,15 +649,25 @@ fn waiting_on(fd: BorrowedFd) -> PollFd {
     }
 }
 
-fn poll_retrying(fds: &mut [PollFd]) -> io::Result<()> {
+/// A hang-up of the other end. The kernel tells of one, and of an error,
+/// whether or not it is asked to, but of an end that only stops sending just
+/// when it is.
+fn hang_up_of(socket: BorrowedFd) -> PollFd {
+    PollFd {
+        events: POLLRDHUP,
+        ..waiting_on(socket)
+    }
+}
+
+/// Whether any of `fds` is ready within `milliseconds`.
+fn poll_retrying(fds: &mut [PollFd], milliseconds: c_int) -> io::Result<bool> {
     loop {
         // SAFETY: the pointer and count describe `fds`, which outlives the call.
-        let polled = unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, FOREVER) };
-        let Err(error) = checked(polled) else {
-            return Ok(());
-        };
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+        let polled = unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, milliseconds) };
+        match checked(polled) {
+            Ok(ready) => return Ok(ready != 0),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
 }
@@ -1228,7 +1242,7 @@ mod oracle {
     constants! {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
-        POLLIN F_SETFD FIONREAD
+        POLLIN POLLRDHUP F_SETFD FIONREAD
         IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH

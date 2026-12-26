@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -108,57 +107,57 @@ pub fn wait_until(met: impl Fn() -> bool, failure: &str) {
 /// Whether every thread of process `pid` is stopped, as `SIGSTOP` or Ctrl-Z
 /// stops it. One that has ended, or that waits to be reaped, has stopped too.
 pub fn stopped(pid: u32) -> bool {
-    entries(&format!("/proc/{pid}/task")).all(|task| matches!(state(&task), None | Some('T' | 'Z')))
+    let tasks = format!("/proc/{pid}/task");
+    ids(&tasks).all(|id| matches!(state(&format!("{tasks}/{id}")), None | Some('T' | 'Z')))
 }
 
 /// Whether process `pid` is still there, and every thread of it stopped, as
 /// [`stopped`] says. Unlike there, one that has ended hasn't stopped.
 pub fn still_stopped(pid: u32) -> bool {
-    state(Path::new(&format!("/proc/{pid}"))) == Some('T') && stopped(pid)
+    state(&format!("/proc/{pid}")) == Some('T') && stopped(pid)
 }
 
 /// The state of the process or thread whose directory in `/proc` is `dir`,
 /// as `ps` shows it, such as `T` for stopped, or `None` once it has gone.
-fn state(dir: &Path) -> Option<char> {
-    let stat = fs::read_to_string(dir.join("stat")).ok()?;
+fn state(dir: &str) -> Option<char> {
+    let stat = fs::read_to_string(format!("{dir}/stat")).ok()?;
     let (_, after) = stat.rsplit_once(") ")?;
     after.chars().next()
 }
 
-/// What the directory `dir` holds, or nothing once it has gone.
-fn entries(dir: &str) -> impl Iterator<Item = PathBuf> {
-    let entries = fs::read_dir(dir).into_iter().flatten();
-    entries.flatten().map(|entry| entry.path())
+/// The processes or threads that the directory `dir` in `/proc` lists, read
+/// as the caller takes them, or none once it has gone.
+fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
 }
 
 /// The processes that process `pid` started, from each of its threads, and
 /// that are still unreaped.
 pub fn children(pid: u32) -> Vec<u32> {
-    children_among(entries(&format!("/proc/{pid}/task")), pid)
+    children_among(ids(&format!("/proc/{pid}/task")), pid)
 }
 
-fn children_among(tasks: impl Iterator<Item = PathBuf>, _pid: u32) -> Vec<u32> {
-    tasks
-        .flat_map(|task| {
-            let children = fs::read_to_string(task.join("children")).unwrap_or_default();
-            let children = children
-                .split_whitespace()
-                .map(|child| child.parse().unwrap());
-            children.collect::<Vec<u32>>()
-        })
+/// The children of process `pid` that its threads `tasks` list.
+fn children_among(tasks: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
+    let listed = |task| fs::read_to_string(format!("/proc/{pid}/task/{task}/children"));
+    let lists: Vec<String> = tasks.map(|task| listed(task).unwrap_or_default()).collect();
+    (lists.iter().flat_map(|list| list.split_whitespace()))
+        .map(|child| child.parse().unwrap())
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::process;
     use std::sync::mpsc;
 
     use super::*;
 
-    /// Linux gives a child to another thread of its process when the thread
-    /// that started it ends, which here is after the walk has read one entry
-    /// and before it reads the next.
+    /// Linux gives a child to another thread of its process once the thread
+    /// that started it has ended, which here is after the walk has read one
+    /// entry, and before it reads the next.
     #[test]
     fn a_child_whose_starting_thread_ends_during_the_walk_is_found() {
         let (tell, told) = mpsc::channel();
@@ -172,15 +171,13 @@ mod tests {
         let (sleeper, thread) = told.recv().unwrap();
 
         let mut end = Some(end);
-        let walk = entries(&format!("/proc/{}/task", process::id()))
-            .enumerate()
-            .map(|(read, entry)| {
-                if read == 1 {
-                    drop(end.take());
-                    wait_until(|| !thread.exists(), "the starting thread didn't end");
-                }
-                entry
-            });
+        let walk = ids("/proc/self/task").enumerate().map(|(read, id)| {
+            if read == 1 {
+                drop(end.take());
+                wait_until(|| !thread.exists(), "the starting thread didn't end");
+            }
+            id
+        });
         let found = children_among(walk, process::id());
 
         assert!(!thread.exists(), "the walk ended before the thread did");

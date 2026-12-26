@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
-use std::io;
+use std::io::{self, PipeWriter, Write};
 use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
@@ -221,9 +221,12 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
     let _ = UnixStream::connect(socket);
 }
 
-/// What the control API needs of your host: the store at `root`.
+/// What the control API needs of your host: the store at `root`, and where
+/// its warnings and its sessions' processes write to standard error, if that
+/// isn't this process's own.
 pub(super) struct Api {
     pub(super) root: PathBuf,
+    pub(super) stderr: Option<PipeWriter>,
 }
 
 impl Api {
@@ -235,7 +238,7 @@ impl Api {
             home.as_deref(),
         )
         .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
-        Ok(Api { root })
+        Ok(Api { root, stderr: None })
     }
 }
 
@@ -297,10 +300,25 @@ impl Host for Api {
     }
 
     fn start(&self, start: &Start) -> Result<Started<Session>, Error> {
-        ap::session::start(Command::new("/proc/self/exe"), start)
+        let mut command = Command::new("/proc/self/exe");
+        if let Some(stderr) = &self.stderr {
+            command.stderr(stderr.try_clone().map_err(|error| Error {
+                code: Error::INTERNAL,
+                message: format!("can't start the session's run: {error}"),
+                data: None,
+            })?);
+        }
+        ap::session::start(command, start)
     }
 
     fn warn(&self, warning: &str) {
-        output::eprintln(format_args!("ap: {warning}"));
+        match &self.stderr {
+            // As with standard error, a write that fails changes nothing.
+            Some(stderr) => {
+                let mut stderr: &PipeWriter = stderr;
+                let _ = stderr.write_all(format!("ap: {warning}\n").as_bytes());
+            }
+            None => output::eprintln(format_args!("ap: {warning}")),
+        }
     }
 }

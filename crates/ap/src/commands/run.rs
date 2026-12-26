@@ -128,7 +128,7 @@
 //! that doesn't carry its placeholder. A token is visible. `AUTH login`
 //! reads nothing, and keeps the sign-in as above.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
@@ -193,7 +193,8 @@ const KEYS: usize = 4096;
 const LEAVE: u8 = 0x1d;
 
 /// The most of the guest's output that is held back while `ap run` asks you
-/// about a URL. Past it, the question closes as a no.
+/// about a URL. Past it, the question closes as a no. It is also the most
+/// that [`HeldBack`] holds.
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
@@ -1026,6 +1027,12 @@ fn run_agent(
             Turns::Session(log, client, models)
         }
     };
+    // A guest's calls are answered even when `POLICY` allows none.
+    let (held_back, called_stderr) = interactive
+        .then(HeldBack::start)
+        .transpose()
+        .map_err(fail("can't start the run"))?
+        .unzip();
     let raw = match interactive {
         true => {
             // Raw mode comes first, so a signal taken from here on finds the
@@ -1049,6 +1056,7 @@ fn run_agent(
             };
             let host = Api {
                 root: root.to_owned(),
+                stderr: called_stderr,
             };
             let asker = asker(asking.as_ref(), turns.client());
             (first, host, Arc::clone(&writer), asker)
@@ -1123,6 +1131,10 @@ fn run_agent(
         // As with the run's own output, a failed write doesn't change how
         // the run ends.
         let _ = output::stderr().write_all(report.as_bytes());
+    }
+    // Last, so that nothing of this run's own reads as a called run's.
+    if let Some(held_back) = held_back {
+        held_back.show(&mut output::stderr());
     }
     ended
 }
@@ -1875,6 +1887,90 @@ fn relay<W: Write>(
             (None, false) => show(log, false, &shown, &mut output::stdout()),
             (None, true) => show(log, true, &shown, &mut output::stderr()),
         }
+    }
+}
+
+/// What the called runs of an interactive run write to standard error, and
+/// what `ap` warns of as it answers a call, held back while the agent has
+/// your terminal, as SPEC.md's `Agents calling agents` says.
+struct HeldBack {
+    said: runs::Said,
+    lines: Arc<Mutex<LastLines>>,
+}
+
+impl HeldBack {
+    /// Holds back what is written to the pipe this returns, which each called
+    /// run takes as its standard error.
+    fn start() -> io::Result<(HeldBack, io::PipeWriter)> {
+        let lines = Arc::<Mutex<LastLines>>::default();
+        let (said, saying) = runs::Said::start(Holding(Arc::clone(&lines)))?;
+        Ok((HeldBack { said, lines }, saying))
+    }
+
+    /// Shows on `terminal` what it holds, once your terminal is back as it
+    /// was, and each called run has ended.
+    fn show(self, terminal: &mut impl Write) {
+        // Nothing writes any more, so this waits only for the rest to be read.
+        drop(self.said);
+        let lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = lines.show(terminal);
+    }
+}
+
+/// Adds each line that [`runs::Said`] shows, in one write, to the lines.
+struct Holding(Arc<Mutex<LastLines>>);
+
+impl Write for Holding {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        lines.add(line);
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The last lines of some output, up to [`HELD`] bytes.
+#[derive(Default)]
+struct LastLines {
+    kept: VecDeque<u8>,
+    /// How many bytes the older lines held.
+    left_out: usize,
+}
+
+impl LastLines {
+    /// Adds `line`, which ends with a line feed, and leaves out the oldest
+    /// lines past [`HELD`].
+    fn add(&mut self, line: &[u8]) {
+        self.kept.extend(line);
+        let Some(past) = self.kept.len().checked_sub(HELD + 1) else {
+            return;
+        };
+        let end = (self.kept.iter().skip(past)).position(|byte| *byte == b'\n');
+        let left_out = end.map_or(self.kept.len(), |end| past + end + 1);
+        self.kept.drain(..left_out);
+        self.left_out += left_out;
+    }
+
+    /// Writes the lines on `terminal`, if there are any, after one that says
+    /// what they are.
+    fn show(&self, terminal: &mut impl Write) -> io::Result<()> {
+        if self.kept.is_empty() {
+            return Ok(());
+        }
+        let left_out = match self.left_out {
+            0 => String::new(),
+            bytes => format!(", less the first {bytes} bytes"),
+        };
+        writeln!(
+            terminal,
+            "ap: held back while the agent had your terminal{left_out}:"
+        )?;
+        let (first, rest) = self.kept.as_slices();
+        terminal.write_all(first)?;
+        terminal.write_all(rest)
     }
 }
 
@@ -4761,6 +4857,38 @@ mod tests {
     /// The bottom row of [`SIZE`], cleared, with `text` on it.
     fn on_the_bottom_row(text: &str) -> String {
         on_row(24, text)
+    }
+
+    // spec(Agents calling agents): Past 1 MiB of it, the oldest lines are left out, and that line says how many bytes they held.
+    #[test]
+    fn what_called_runs_write_is_held_back_up_to_a_bound() {
+        let shown = |written: &[u8]| {
+            let (held_back, mut saying) = HeldBack::start().unwrap();
+            saying.write_all(written).unwrap();
+            drop(saying);
+            let mut terminal = Vec::new();
+            held_back.show(&mut terminal);
+            String::from_utf8(terminal).unwrap()
+        };
+        let says = "ap: held back while the agent had your terminal";
+        assert_eq!(shown(b""), "");
+        let written = b"\x1b]52;c;aGk=\x07one\ntwo";
+        let escaped = "\\u{1b}]52;c;aGk=\\u{7}one\ntwo\n";
+        assert_eq!(shown(written), format!("{says}:\n{escaped}"));
+
+        // Lines of 16 bytes fill it exactly. A line of 17 more leaves out the
+        // first two, and all of both, and an empty one after it leaves out
+        // none. One more line of 16 leaves out another.
+        let full: String = (0..HELD / 16).map(|line| format!("{line:015}\n")).collect();
+        assert_eq!(shown(full.as_bytes()), format!("{says}:\n{full}"));
+        let past = format!("{full}{0:016}\n\n{0:015}\n", 0);
+        for (written, left_out) in [(HELD + 17, 32), (HELD + 18, 32), (HELD + 34, 48)] {
+            let kept = &past[left_out..written];
+            assert_eq!(
+                shown(&past.as_bytes()[..written]),
+                format!("{says}, less the first {left_out} bytes:\n{kept}")
+            );
+        }
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.

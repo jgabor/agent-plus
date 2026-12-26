@@ -307,16 +307,6 @@ fn a_model_that_opencode_doesnt_offer_is_opencodes_error() {
     }
 }
 
-/// OpenCode 2.5.1 sends an interactive run's prompt while its plugins still
-/// load, and a provider from a configuration loads after them. This one takes
-/// ten seconds, so the prompt comes first unless OpenCode takes longer to
-/// draw its first screen.
-const SLOW_PLUGIN: &str = r#"export default {
-  id: "slow",
-  setup: () => new Promise((resolve) => setTimeout(resolve, 10000)),
-}
-"#;
-
 // spec(MODEL under OpenCode): With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter turns OpenCode's free models off, because an interactive OpenCode could otherwise send its first prompt to one of them, when the provider that `MODEL` names loads late.
 // spec(Run under OpenCode): **Sending your prompt.** An interactive run sends its prompt once OpenCode has a model, which can be after you sign in, even a prompt that opens a menu in OpenCode's own input, such as a slash command, or one that ends OpenCode there, such as `exit`.
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
@@ -325,14 +315,12 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     let scratch = Scratch::new("opencode-prompt");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let dir = scratch.root.join("opencode");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("slow.js"), SLOW_PLUGIN).unwrap();
+    write_wait_plugin(&scratch);
     build_with_provider(
         &scratch,
         port,
         "fake",
-        "ADD ./slow.js ~/.opencode/plugins/slow.js\nMODEL fake/fake\n\
+        "ADD ./wait.js ~/.opencode/plugins/wait.js\nMODEL fake/fake\n\
          PROMPT \"-x the built one\"\n",
     );
     for (given, prompt) in [
@@ -351,7 +339,21 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
             command.args(["-p", given]);
         }
         let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        run.wait_until("OpenCode to draw before it lists `fake`", WITHIN, |shown| {
+            plain_text(shown).contains("ctrl+p")
+        });
+        let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+        assert_eq!(released.status.code(), Some(0), "{released:?}");
         reaches(&mut run, &upstream, (prompt, ""), ("fake", None));
+        // `first_prompt` would hide a free model from the turn above. OpenCode
+        // lists those before `fake`, so they would be here by now.
+        let models = api_list(&scratch, &name, "/api/model");
+        assert!(
+            models.iter().all(|one| field(one, "providerID") == "fake"),
+            "{models:?}"
+        );
+        stop(&scratch, &name);
     }
 }
 

@@ -774,7 +774,7 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
     let dir = fresh_root("servers-workspace");
     let mut servers = servers_in(&dir);
     let file = Path::new(&servers.config).join("mcp_config.json");
-    for repo in ["a", "a-b", "a b", "repo"] {
+    for repo in ["a", "a-b", "a b", "a$b", "repo"] {
         fs::create_dir_all(dir.join(repo).join(".git")).unwrap();
     }
     for (directory, names) in [
@@ -783,6 +783,8 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
         ("a/_agent", ["own", "under"]),
         ("a-b/.agents", ["dash", "all"]),
         ("a b/_agents", ["space", "all"]),
+        // As text, `$` comes after a space, but not in a `file` URL.
+        ("a$b/.agents", ["dollar", "all"]),
         ("repo/.agent", ["top", "all"]),
     ] {
         let config = dir.join(directory).join("mcp_config.json");
@@ -805,7 +807,7 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
         write_at(config, &naming("plugin", &[server]));
     }
     // The working directory is a share here too, as it often is.
-    servers.directories = (["a", "repo/sub", "a-b", "a b"].iter())
+    servers.directories = (["a", "repo/sub", "a-b", "a b", "a$b"].iter())
         .map(|directory| dir.join(directory).to_str().unwrap().to_owned())
         .collect();
     let added = agent::add_project_servers(&servers, &dir.join("a"));
@@ -815,8 +817,9 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
         [
             "notes",
             "ap",
+            "dollar=a$b/.agents",
+            "all=a$b/.agents",
             "space=a b/_agents",
-            "all=a b/_agents",
             "dash=a-b/.agents",
             "own=a/.agents",
             "under=a/_agent",

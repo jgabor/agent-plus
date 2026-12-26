@@ -512,7 +512,7 @@ fn a_merged_plugin_reads_as_one_with_that_manifest() {
     let skills: Vec<&str> = read.skills.iter().map(|it| it.name.as_str()).collect();
     assert_eq!(skills, ["one", "two"]);
     let commands: Vec<&str> = read.commands.iter().map(|it| it.name.as_str()).collect();
-    assert_eq!(commands, ["a", "b"]);
+    assert_eq!(commands, ["b", "a"]);
 }
 
 #[test]

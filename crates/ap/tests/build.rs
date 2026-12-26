@@ -15802,6 +15802,8 @@ fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() 
     assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
 
     // 3. With `OS desktop` and `POLICY -`: computer-use tools pass; agent tools and unknown warn.
+    // The last rebuild freed the OS layers that no agent uses.
+    common::seed_os_layers(&scratch.store());
     fs::write(
         dir.join("Agentfile"),
         "AGENT claude:2.1.323\n\

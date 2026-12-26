@@ -116,7 +116,7 @@ impl Layers {
 
     /// The digest of every layer in the store, with a lock that keeps builds
     /// from taking a hold until it closes, or `None` while one has it, as
-    /// [`Layers::hold`] says, or before any was put.
+    /// [`Layers::hold`] says, or if the store has no directory for them yet.
     pub(crate) fn unheld(&self) -> io::Result<Option<(File, Vec<String>)>> {
         let dir = match File::open(&self.dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

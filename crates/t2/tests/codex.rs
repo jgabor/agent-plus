@@ -1739,3 +1739,45 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
         )
     );
 }
+
+#[test]
+fn probe_auth_login() {
+    let scratch = Scratch::new("codex-probe");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    for persist in ["", "PERSIST sessions\n"] {
+        let lines = format!("AUTH login\n{persist}");
+        let (mut run, name) = start_codex(&scratch, &upstream, "full", &lines);
+        let sh = |script: &str| {
+            let ran = scratch.ap(&["exec", &name, "sh", "-c", script]);
+            println!(
+                "=== [{persist:?}] $ {script}\n{:?}\n{}{}",
+                ran.status.code(),
+                String::from_utf8_lossy(&ran.stdout),
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        };
+        let arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+        println!("{}", exec_codex(&scratch, &name, port, arguments));
+        println!("SCREEN {}", common::plain_text(&run.shown()));
+        sh("mount | grep codex; env | grep CODEX; ls -laR ~/.codex | head -60; ls -la /tmp");
+        let answers = app_server(
+            &scratch,
+            &name,
+            Mode::Full,
+            &[
+                ("thread/list", r#"{"useStateDbOnly":true,"sourceKinds":["exec"]}"#),
+                ("thread/list", r#"{"sourceKinds":["exec"]}"#),
+            ],
+        );
+        println!("ANSWERS {answers:#?}");
+        sh("RUST_LOG=info codex -c model_provider=fake exec --help >/dev/null; for f in ~/.codex/*.sqlite /tmp/*.sqlite; do echo $f; head -c 20 $f | od -c | head -2; done; ls -la ~/.codex /tmp; cat ~/.codex/log/* | tail -20");
+        scratch.ap(&["stop", &name]);
+        run.wait_until("exit", ENDS, |_| scratch.ap(&["ps"]).stdout.iter().filter(|b| **b == b'\n').count() < 2);
+        drop(run);
+        let state = std::process::Command::new("find").arg(scratch.root.join("home/.local/share/ap/state")).output().unwrap();
+        println!("STATE {}", String::from_utf8_lossy(&state.stdout));
+    }
+}
+const ENDS: Duration = Duration::from_secs(100);

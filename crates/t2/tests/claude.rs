@@ -1653,3 +1653,89 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn probe_auth_login() {
+    let scratch = Scratch::new("claude-probe");
+    let pin = pin("claude");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    let directory = scratch.root.join("signed");
+    fs::create_dir_all(directory.join("market/.claude-plugin")).unwrap();
+    fs::write(
+        directory.join("market/.claude-plugin/marketplace.json"),
+        r#"{"name":"m","owner":{"name":"o"},"plugins":[]}"#,
+    )
+    .unwrap();
+    fs::copy(upstream.join("ca.pem"), directory.join("ca.pem")).unwrap();
+    for persist in ["", "PERSIST sessions\n"] {
+        scratch.build(
+            "signed",
+            &format!(
+                "AGENT claude:{}\nOS minimal\nMODE auto\nAUTH login\nNETWORK -\nNETWORK +{}\nNETWORK -anthropic.com\nNETWORK -claude.ai\nNETWORK -claude.com\nSYSTEM Be careful.\nADD ./market\nADD ./ca.pem /opt/ca.pem\n{persist}",
+                pin.version, proxy.ip()
+            ),
+            &pin.lock,
+        );
+        let sh = |name: &str, script: &str| {
+            let started = Instant::now();
+            let ran = scratch.ap(&["exec", name, "sh", "-c", script]);
+            println!(
+                "=== [{persist:?}] {name} $ {script}\n{:?} after {:?}\n{}{}",
+                ran.status.code(),
+                started.elapsed(),
+                String::from_utf8_lossy(&ran.stdout),
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        };
+        let mut a = Interactive::start(scratch.run("signed"));
+        let one = listed(&scratch, &mut a);
+        a.wait_until("prompt", STARTS_WITHIN, |shown| {
+            visible(shown).contains("⏵⏵automodeon")
+        });
+        println!("SCREEN {}", visible(&a.shown()));
+        let mut b = Interactive::start(scratch.run("signed"));
+        let mut two = String::new();
+        b.wait_until("second", STARTS_WITHIN, |shown| {
+            let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+            let other = (ps.lines().skip(1))
+                .map(|row| row.split_whitespace().next().unwrap().to_owned())
+                .find(|name| *name != one);
+            two = other.unwrap_or_default();
+            !two.is_empty() && visible(shown).contains("⏵⏵automodeon")
+        });
+        sh(&one, "ls -laR ~/.claude | head -80; hostname; cat /etc/machine-id; readlink /proc/self/ns/pid; mount | grep claude");
+        sh(&two, "hostname; cat /etc/machine-id; readlink /proc/self/ns/pid");
+        sh(&one, "claude mcp add --scope user left -- /bin/true; grep -c left ~/.claude/.claude.json");
+        sh(&two, "grep -c left ~/.claude/.claude.json");
+        sh(&one, "claude --debug-file /tmp/d plugin marketplace add ~/market; cat ~/.claude/settings.json; grep -i 'rename\\|atomic\\|EBUSY\\|fail' /tmp/d | head -20; ls -la ~/.claude");
+        sh(&one, "mkdir ~/.claude/.claude.json.lock && touch -d '2099-01-01' ~/.claude/.claude.json.lock; ls -la ~/.claude | grep lock");
+        sh(&two, "ls -la ~/.claude | grep lock; claude --debug-file /tmp/d mcp add --scope user right -- /bin/true; grep -c right ~/.claude/.claude.json; grep -i lock /tmp/d");
+        sh(&one, "claude --debug-file /tmp/d mcp add --scope user same -- /bin/true; grep -c same ~/.claude/.claude.json; grep -i lock /tmp/d; rmdir ~/.claude/.claude.json.lock");
+        let creds = FAKE_SIGN_IN.replace("4102444800000", "1");
+        sh(&one, &format!("printf %s '{creds}' > ~/.claude/.credentials.json"));
+        let refresh = format!("HTTPS_PROXY=http://{proxy} NODE_EXTRA_CA_CERTS=/opt/ca.pem claude --debug-file /tmp/r -p hi; grep -i 'lock\\|refresh\\|oauth' /tmp/r | head -40; ls -la ~/.claude");
+        sh(&one, "mkdir ~/.claude/.oauth_refresh.lock && touch -d '2099-01-01' ~/.claude/.oauth_refresh.lock");
+        for (who, run) in [("other", &two), ("same", &one)] {
+            common::forget_requests(&upstream);
+            sh(run, &refresh);
+            for request in requests(&upstream) {
+                println!("{who} REQUEST {}", request.lines().next().unwrap());
+            }
+        }
+        sh(&one, "rmdir ~/.claude/.oauth_refresh.lock");
+        common::forget_requests(&upstream);
+        sh(&two, &refresh);
+        for request in requests(&upstream) {
+            println!("free REQUEST {}", request.lines().next().unwrap());
+        }
+        sh(&two, "find ~/.claude/projects | head; cat ~/.claude/.credentials.json | cut -c1-80");
+        for name in [&one, &two] {
+            scratch.ap(&["stop", name]);
+        }
+        drop((a, b));
+        let state = Command::new("find").arg(scratch.root.join("home/.local/share/ap/state")).output().unwrap();
+        println!("STATE {}", String::from_utf8_lossy(&state.stdout));
+    }
+}

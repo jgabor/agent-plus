@@ -429,13 +429,13 @@ impl Agents {
         Ok(freed)
     }
 
-    /// Removes each of these layers, and each other layer while no build holds
-    /// them, that no record names, and that no repository in a persisted home
-    /// depends on. The caller holds the lock. When any valid-named agent record in the store is
-    /// unreadable, or what a home depends on is, freeing is skipped so no
-    /// layer it may still use is removed, and this returns `false`; stray
-    /// files with invalid names can't be agent records and don't block
-    /// freeing.
+    /// Removes each of these layers, and every other layer unless a build
+    /// holds them, that no record names, and that no repository in a persisted
+    /// home depends on. The caller holds the lock. When any valid-named agent
+    /// record in the store is unreadable, or what a home depends on is,
+    /// freeing is skipped so no layer it may still use is removed, and this
+    /// returns `false`; stray files with invalid names can't be agent records
+    /// and don't block freeing.
     fn free_unused(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
         let listed = self.list()?;
         if listed.unreadable.iter().any(|item| valid_name(&item.name)) {

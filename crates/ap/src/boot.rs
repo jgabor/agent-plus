@@ -3574,7 +3574,7 @@ mod tests {
         }
     }
 
-    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
+    // spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
     fn a_failed_command_ends_the_machine_with_its_reason_escaped() {
         let memory = memory();

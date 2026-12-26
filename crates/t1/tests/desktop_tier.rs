@@ -735,12 +735,11 @@ fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) 
 }
 
 // spec(Run): **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the agent's desktop to `<path>` as AV1 video in a WebM container.
-// spec(Run): `ap` reads the guest's framebuffer and encodes the video on your host, outside the guest.
 // spec(Run): Recording starts when the desktop starts, and not before, so `--record=<path>` alone doesn't start the desktop.
 // spec(Run): If the compositor ends and starts again during the run, recording continues in the same file, and its clock runs through the gap.
 // spec(Run): `--record=<path>` works on headless and interactive runs, with or without `--gui`, and needs no Wayland session on your host.
 // spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
-// spec(Run): When it stops, such a recording writes one more frame, which shows its last picture again and isn't a keyframe, so the video lasts until then, even when the screen settled long before.
+// spec(Run): Unless something cuts it short, such as a signal or a full disk, a recording lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
 #[test]
 fn ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop() {
     let scratch = scratch("record");

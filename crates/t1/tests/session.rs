@@ -549,7 +549,7 @@ fn a_session_applies_a_relative_permissions_rule_where_it_starts_and_where_the_a
 /// context, which reaches nothing that a session's rules don't allow.
 const SHARING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE data /data\n";
 
-// spec(Grants): A session asks its control API client instead (see [Questions](#questions)).
+// spec(Grants): Without a terminal, a build or run that needs approval fails, unless the run is a session, which asks its client (see [Questions](#questions)).
 // spec(Questions): Three questions reach the client as ACP's `session/request_permission`.
 // spec(Questions): | A grant that needs approval at a run's start, such as a share that now resolves somewhere new (see [Grants](#grants)) | In the session's first turn, before the VM starts |
 // spec(Questions): For a grant or a URL, `ap` names a tool call of its own, whose title shows what is asked, escaped as approval prompts are.

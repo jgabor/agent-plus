@@ -345,17 +345,15 @@ How approval works:
 - A later build that **widens** a grant asks again and shows what changed.
   It doesn't matter who edited the Agentfile, so a wider grant that arrives
   through `git pull` or `ap apply` is caught at your next
-  build. <!-- waived: intro -->These changes widen a grant.
-  - a host path outside the build context that you haven't approved,
-    including an approved path whose canonical location changed
-  - write access (`rw`) to a path that didn't have it
-  - a new host environment variable
-  - a new secret, a new bound host, or a secret that becomes `visible` or
-    moves from `SECRET` to `SEAL`
-  - adding `AUTH key` or `AUTH token`, or changing one to the other
+  build. A grant widens when the Agentfile asks for anything in the table, other
+  than network policy, that the approval doesn't hold, such as a new path, write
+  access to an approved one, or a secret that becomes
+  `visible`. <!-- waived: intro -->These changes widen a grant too.
+  - an approved path whose canonical location changed
+  - moving a secret from `SECRET` to `SEAL`
+  - changing `AUTH key` to `AUTH token`, or `AUTH token` to `AUTH key`
   - removing `AUTH key`, or changing it to `AUTH login`, because the agent can
     then send data to the key's hosts with a key it brought itself
-  - a source that newly needs your git credentials
   - any network change other than adding a `-` rule or removing a `+` rule
     outside the next two cases, including a change in the harness hosts that
     stay allowed under `NETWORK -`
@@ -363,7 +361,6 @@ How approval works:
   - removing a `+` rule with a narrower `-` rule under it, when a connection
     that the `+` rule covered stays allowed, and the proxy no longer decrypts
     it for a rule
-  - a `POLICY` change that lets the agent call an agent it couldn't before
 
   A build that only narrows grants does not ask, and neither does a change
   that touches no grant, such as a new `PLUGIN`.
@@ -376,51 +373,42 @@ How approval works:
   doesn't ask.
 - The build context is pinned. `ap build` records its canonical path, and
   a run with a relative `SHARE` fails if that path no longer canonicalizes
-  to itself, for example because a directory in it became a symlink.
-  Otherwise, an agent that can write to the directory above it could
-  replace the build context with a link to `~`, and `SHARE .` would share
-  your home without asking.
-- Without a terminal, a build or run that needs approval fails. A session
-  asks its control API client instead (see [Questions](#questions)).
+  to itself, for example because a directory in it became a
+  symlink. <!-- waived: why -->Otherwise, an agent that can write to the
+  directory above it could replace the build context with a link to `~`, and
+  `SHARE .` would share your home without asking.
+- Without a terminal, a build or run that needs approval fails, unless the run
+  is a session, which asks its client (see [Questions](#questions)).
   `--approve=<file>`, on `ap build` and `ap run`, approves exactly the
   grants listed in `<file>`, in the format that `ap inspect --grants`
   prints, and fails if the Agentfile asks for more. <!-- waived: advice -->In
   CI, keep that file where the code under test can't change it.
 - Approval prompts escape control characters and bidirectional overrides
-  in paths, names, and hosts, so a grant shows as it is. `ap diff`,
-  `ap logs`, and `ap trace` do the same for names that an agent chose. The
-  reason that a guest gives when the harness or an `ap exec` command can't
-  start is escaped the same way. So are the reason that `ap` gives a client
-  for a session it refuses to start, and what the processes behind a run's
-  VM, network, and shares write to standard error.
-- A run that another agent starts never rebuilds (see
-  [Agents calling agents](#agents-calling-agents)). When it needs approval,
-  `ap` asks you, on the terminal or control API client that started the
-  first run, never the calling agent.
+  in paths, names, and hosts, so a grant shows as it is. `ap` does the same with
+  any name, path, host, or reason that it shows and that a source, an agent, or
+  a guest chose, with the reason that it gives a client for a session it refuses
+  to start, and with what the processes behind a run's VM, network, and shares
+  write to standard error.
 - Options you type on the command line (for example, `ap run --share .`)
-  are already your decision and need no approval. An agent that starts
-  another agent can pass a prompt, but no options.
+  are already your decision and need no approval.
 - Images that weren't built from a local Agentfile (pulled or exported)
   have no build context. They ask for approval on their first run, and the
   approval is stored with the image's digest. Every `SHARE` in such an image
   is a grant, approved by the path it resolves to, and a relative `SHARE`
   resolves against the directory you start them from. Persisted state lives
   in the local store under the image's digest, never under a local agent's
-  name, so such an image never sees a local agent's sign-in. A new version
-  of the image starts with empty state. `ap reset` also takes a digest, so
-  you can delete an old version's state. The question about such an
-  image's grants shows its digest.
+  name, so such an image never sees a local agent's sign-in. `ap reset` also
+  takes a digest, so you can delete an old version's state.
 - Such an image asks only for what its runs use, so its grants leave out
   what only its build read, such as an `ADD` source and your git
   credentials.
 - An image's digest covers its layers, the instructions its Agentfile
   declared, whether each `SHARE` was a file or a directory, and the guest
-  path of each `ADD`, `SHARE`, and `REPO`. So a change to any of them, such
-  as to a `SHARE` or `MODEL` line, makes a new version. The agent's name, and
+  path of each `ADD`, `SHARE`, and `REPO`. The agent's name, and
   the directory it was built from, change nothing in the digest, unless a
   guest path has that directory's name (see [Paths](#paths)).
-- Where `ap` names the agent of such an image's run, as `ap ps` does, it
-  shows the digest.
+- Where `ap` names such an image or the agent of its run, as the question about
+  its grants and `ap ps` do, it shows the digest.
 
 ## Build
 
@@ -453,109 +441,85 @@ directory) and writes an image into the local store.
 - **Store.** Layers are stored by the digest of their uncompressed content
   and shared across every agent in the store. A kernel, OS, or harness layer
   is downloaded once, however many agents use it. When the connection ends
-  before a download is complete, `ap` starts the download over from its
-  first byte, at most 3 more times. If the last try ends early too, it fails
-  with that try's error. When a server answers a download with status 618,
-  which GitHub sends for a download link that has expired, `ap` asks for it
-  again from its first URL, at most 3 more times. If the last try gets
-  status 618 too, the error says that the download link expired. When a
-  connected server sends nothing for too long, the download fails, and the
-  error says how long that was and names the URL `ap` asked for first. `ap rm`
-  and rebuilds free a layer only when no agent or active run still needs it,
-  and no repository an agent kept still depends on it (see [REPO](#repo)). A
-  run reads each layer from an uncompressed copy in the store, which the
-  first run that needs the layer makes, after checking the layer against its
-  digest. Later runs read the copy as it is, without checking it again. A
-  layer's copy is freed with the layer. `ap rm`, and a rebuild that changes
-  the agent, also remove each agent's layer, or copy of one, that a killed
-  `ap` left unfinished in the store. Only you can read a store that `ap`
-  makes, because its directory has mode `0700`. `ap` makes each missing
-  directory above it with that mode too, and a directory that is already
-  there keeps its mode.
+  before a download is complete, or a server answers with status 618, which
+  GitHub sends for a download link that has expired, `ap` starts the download
+  over from its first URL and its first byte, at most 3 more times. If the last
+  try fails too, the error is that try's, and says so when the link expired.
+  When a connected server sends nothing for too long, the download fails, and
+  the error says how long that was and names the URL `ap` asked for first.
+  `ap rm` and rebuilds free a layer only when no agent or active run still needs
+  it, and no repository an agent kept still depends on it (see [REPO](#repo)).
+  `ap` checks a layer against its digest before the first run that needs it, and
+  later runs don't check it again. `ap rm`, and a rebuild that changes the
+  agent, also remove each layer, of any agent, that a killed `ap` left
+  unfinished in the store. Only you can read a store that `ap` makes, because
+  its directory has mode `0700`. `ap` makes each missing directory above it with
+  that mode too, and a directory that is already there keeps its mode.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
-  commit for every source, and the digest of every file `ap` downloads. Its
-  first line is `LOCK 1`. A headerless lockfile is accepted as legacy input
-  and converted to `LOCK 1` on the next successful build or lockfile write
-  without discarding valid pins. A `LOCK` line is valid only as the first
-  record and at most once, with a positive base-10 integer version without
-  leading zeros. Before resolving anything or replacing the file, `ap build`
-  and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a
-  malformed record, leaving `Agentfile.lock` unchanged. When a running session
-  adds a `MODEL` line, it writes `LOCK 1` as the first line; when it
-  encounters an unsupported `LOCK <n>`, an unknown record, or a malformed
-  record, it leaves `Agentfile.lock` unchanged, reports the error on standard
-  error, and continues running. For each file that the harness is installed
-  from, and for each layer of the OS image, the lockfile records a digest for
-  x86_64 and one for arm64, whichever your host is. <!-- waived: summary -->So
-  a lockfile that has both pins a build on Linux and on a Mac. `ap build`
-  downloads the harness and the OS image for its own architecture only. The
-  other architecture's digests are part of no layer's key. A lockfile that has
-  a digest for only one architecture gets the other's at the next build, for
-  the version it records, and keeps the one it has. When a build has no digest
-  for its own architecture and can't get one, as when the harness's publisher
-  has no file for it, the build fails, and says which file and which
-  architecture. When that file is a layer of the OS image, and `ap` pins a
-  version with a digest for that architecture, the error says to run
+  commit for every source, and the digest of every file `ap`
+  downloads. <!-- waived: pointer -->[Compatibility](#compatibility) says how
+  `ap` reads and writes its first line, `LOCK 1`, and what it refuses. A `LOCK`
+  line is valid only as the first record and at most once, with a positive
+  base-10 integer version without leading zeros. For each file that the harness
+  is installed from, and for each layer of the OS image, the lockfile records a
+  digest for x86_64 and one for arm64, whichever your host
+  is. <!-- waived: summary -->So a lockfile that has both pins a build on Linux
+  and on a Mac. `ap build` downloads the harness and the OS image for its own
+  architecture only. The other architecture's digests are part of no layer's
+  key. A lockfile that has a digest for only one architecture gets the other's
+  at the next build, for the version it records, and keeps the one it has. When
+  a build has no digest for its own architecture and can't get one, as when the
+  harness's publisher has no file for it, the build fails, and says which file
+  and which architecture. When that file is a layer of the OS image, and `ap`
+  pins a version with a digest for that architecture, the error says to run
   `ap update`. When a build can't get the other architecture's digest, it goes
   on without it, and prints nothing about it. Apart from the harness's own
   program, a file that a release publishes for neither architecture, such as
-  bubblewrap in an older Codex release, needs no digest.
-  A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
-  A lockfile that records another tier's OS image, because `OS` changed,
-  gets the image `ap` pins for the new tier. A build refuses a lockfile that
-  records an OS image older than the oldest one `ap` builds with, and says to
-  run `ap update`. Unless it is killed, a build or an update that fails keeps
-  the OS image that the lockfile recorded.
-  Builds reuse locked resolutions; `ap update` resolves them again and
-  rebuilds the agent. An `AGENT` that names an exact version keeps the
-  digest the lockfile records for it. A session can add a `MODEL` line,
-  such as `MODEL opus claude-opus-5-5` (see [MODEL](#model)). It holds the
-  name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with
-  none, and then the model that the agent's harness reported. A lockfile
-  holds one `MODEL` line at most, and a build records no model. The line is
-  part of no layer's key, so a build after a session adds it builds no layer
-  again. A build keeps the line while its name is the one that the
-  Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's
-  harness is the one that `AGENT` names, at any version. Otherwise, the
-  build drops the line. `ap update` drops it too, so the next session
-  records the model again. A layer that captures the lockfile, such as one
-  from `ADD .`, holds it as the build leaves it, so the next build with
-  nothing changed builds no layer again. <!-- waived: advice -->Commit the
-  lockfile for reproducible builds. <!-- waived: summary -->Apart from the
-  model that a session records, the lockfile covers what `ap` installs at
-  build time, not what the agent downloads while it runs.
-- **No compiler.** `ap build` assembles layers. It never invokes a
-  compiler. An Agentfile with no remote source needs nothing beyond the
-  `ap` binary to build (see [Host requirements](#host-requirements)).
+  bubblewrap in an older Codex release, needs no digest. A lockfile that records
+  no OS image for the agent's tier, because it is from before `ap` recorded one
+  or because `OS` changed, gets the one that `ap` pins for that tier. A build
+  refuses a lockfile that records an OS image older than the oldest one `ap`
+  builds with, and says to run `ap update`. Unless it is killed, a build or an
+  update that fails keeps the OS image that the lockfile recorded. Builds reuse
+  locked resolutions; `ap update` resolves them again and rebuilds the agent. An
+  `AGENT` that names an exact version keeps the digest the lockfile records for
+  it. The `MODEL` line that a session adds (see [MODEL](#model)), such as
+  `MODEL opus claude-opus-5-5`, holds the name that the Agentfile's `MODEL`
+  gives, or `-` for an Agentfile with none, and then the model that the agent's
+  harness reported. A lockfile holds one `MODEL` line at most, and a build
+  records no model. The line is part of no layer's key, so a build after a
+  session adds it builds no layer again. A build keeps the line only while its
+  name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while
+  the lockfile's harness is the one that `AGENT` names, at any version.
+  `ap update` drops it, so the next session records the model again. A layer
+  that captures the lockfile, such as one from `ADD .`, holds it as the build
+  leaves it, so the next build with nothing changed builds no layer
+  again. <!-- waived: advice -->Commit the lockfile for reproducible
+  builds. <!-- waived: summary -->Apart from the model that a session records,
+  the lockfile covers what `ap` installs at build time, not what the agent
+  downloads while it runs.
+- **No compiler.** `ap build` never invokes a compiler. An Agentfile with no
+  remote source needs nothing beyond the `ap` binary to build (see [Host
+  requirements](#host-requirements)).
 - **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`,
   and `MCP` into the harness's own files. Anything it cannot translate is a
   build warning. `ap build --strict` turns warnings into errors.
-- **Escaping.** Build warnings and errors escape control characters and
-  bidirectional overrides in text that a source names, as approval prompts
-  do.
 - **Lint.** `ap build` prints no finding of [ap lint](#ap-lint)'s rules.
 - **Network hints.** `ap build` lists the hosts that plugins and MCP servers
-  declare, such as a remote MCP server's URL. For each one the network
-  policy would deny, it suggests a host rule for that exact host, such as
-  `NETWORK +mcp.context7.com`. It never adds rules itself. It prints the
-  list on standard output, after a line for each layer, as a line for each
-  host in alphabetical order, such as `host mcp.example.com`. A host that
-  the policy would deny gets its rule on its line, such as
-  `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK
-  +mcp.context7.com`. Where no rule for the host alone would allow it,
-  such as under `NETWORK -mcp.context7.com`, its line says so. A host on
-  the guest's own loopback, `localhost` or a loopback or unspecified
-  address, gets no rule, because a connection to it never leaves the
+  declare, such as a remote MCP server's URL. It prints the list on standard
+  output, after a line for each layer, as a line for each host in alphabetical
+  order, such as `host mcp.example.com`. For each one that the network policy
+  would deny, the line suggests a host rule for that exact host, such as `host
+  mcp.context7.com, which NETWORK denies. Allow it with NETWORK
+  +mcp.context7.com`. `ap build` never adds rules itself. Where no rule for the
+  host alone would allow it, such as under `NETWORK -mcp.context7.com`, its line
+  says so. A host on the guest's own loopback, `localhost` or a loopback or
+  unspecified address, gets no rule, because a connection to it never leaves the
   guest. A host that a variable stands for, as in
   `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
   Neither is the host of a server that the harness doesn't register, such
   as an `sse` server on Codex.
-  <!-- waived: pointer -->
-- **Working directory.** The working directory can depend on how many
-  directories an Agentfile has (see [Run](#run)). To tell directories from
-  files, `ap build` checks every share source, so a missing source is a
-  build error (see [SHARE](#share)).
 
 ## Run
 
@@ -578,8 +542,7 @@ directory) and writes an image into the local store.
   any reason, including a closed terminal or a killed `ap run` process, and
   its VM stops with it.
 - **Suspended.** While job control suspends `ap run`, the whole run is
-  paused: the harness and its VM, its shares, and its network. When
-  `ap run` resumes, the run goes on from where it was.
+  paused: the harness and its VM, its shares, and its network.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
 - **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
@@ -590,15 +553,13 @@ directory) and writes an image into the local store.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, `--record=<path>`, and
   `--approve=<file>`. Of these, only `-p`, `--share`, and `--network` change
-  what the Agentfile says, and only for that run. Nothing else in an
-  Agentfile can be overridden at run time.
+  what the Agentfile says, and only for that run.
 - **Headless or interactive.** A run is headless when it has a non-empty
   prompt, either `PROMPT` or `-p`/`--prompt` on the command line. A headless
-  run streams the harness's output and exits with the harness's status. A
-  run that another agent started stays open instead (see
-  [Agents calling agents](#agents-calling-agents)). A run without a prompt
-  opens the harness's interactive interface in your terminal. `ap run -i`
-  forces interactive and submits the prompt as the first message.
+  `ap run` streams the harness's output and exits with the harness's status. A
+  run without a prompt opens the harness's interactive interface in your
+  terminal. `ap run -i` forces interactive and submits the prompt as the first
+  message.
 - **Exit status.** If `ap` fails before the harness starts, for example on
   a missing secret or a refused approval, it exits with status 125.
 - **Agentfile edition.** A built agent records the Agentfile edition it was
@@ -639,35 +600,29 @@ directory) and writes an image into the local store.
   changes only through the Agentfile and the lockfile.
 - **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
   The harness asks through `xdg-open`, which `ap` puts first on its `PATH`
-  and names in `BROWSER`. It asks only for a URL that starts with
-  `https://` and a host, and refuses any other URL without asking. A URL
-  with a character that RFC 3986 doesn't allow, such as a space, a control
-  character, or a backslash, is refused too, and so is one that names a
-  user before its host. The question shows the URL escaped as approval
-  prompts are (see [Grants](#grants)), on one line at the bottom of your
-  terminal, and no is the default. The question first ends any string
-  sequence, such as an OSC, that the guest hasn't finished, because your
-  terminal could read the question as the rest of it. What the guest then
-  sends of a sequence that the question ended shows as text. The question is
-  white on black, in exact colors that output from the guest can't change.
-  The question is in your terminal's primary font, whatever font the guest
-  selected, because the Linux console can draw the letters of another font as
-  other characters. `ap` doesn't select the guest's font again after the
-  question, so that console keeps its primary font until the guest selects one.
-  The question shows at once, even when the guest has begun a synchronized
-  update, which holds back what your terminal draws. The first key you type
-  answers it, and reaches nothing else. While it is open, the harness's
-  output waits, so that nothing draws over the question. Past 1 MiB of it,
-  the question closes as a no. One question is open at a time, and a request
-  that arrives while one is open is dropped. A program in the guest that
-  starts to ask to open a URL, and hasn't finished asking 5 seconds later, is
-  refused, so it blocks other requests to open one for 5 seconds at most. On
-  yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as
-  its one argument and no shell. On macOS, the opener is `open`. When `ap run`
-  has no terminal, it opens nothing. A headless run opens nothing either,
-  because it reads none of your keys. <!-- waived: vendor -->Sign-in pages
-  often redirect to a local callback (`http://localhost:<port>` or
-  `http://127.0.0.1:<port>`). When the URL
+  and names in `BROWSER`. `ap run` asks only for a URL that starts with
+  `https://` and a host, names no user before the host, and has no character
+  that RFC 3986 doesn't allow, such as a space, a control character, or a
+  backslash. It refuses any other URL without asking. The question shows the URL
+  escaped as approval prompts are (see [Grants](#grants)), on one line at the
+  bottom of your terminal, and no is the default. The question is white on
+  black, in your terminal's primary font, and nothing that the guest sends can
+  hide, restyle, delay, or draw over it: not a string sequence that it hasn't
+  finished, such as an OSC, not a color or a font that it set, not a
+  synchronized update that it began, and not the harness's output, which waits
+  while the question is open. What the guest then sends of a sequence that the
+  question ended shows as text. The terminal keeps its primary font after the
+  question, until the guest selects another. The first key you type answers it,
+  and reaches nothing else. Past 1 MiB of waiting output, the question closes as
+  a no. One question is open at a time, and a request that arrives while one is
+  open is dropped. A program in the guest that starts to ask to open a URL, and
+  hasn't finished asking 5 seconds later, is refused, so it blocks other
+  requests to open one for 5 seconds at most. On yes, `ap` starts your host's
+  opener, `xdg-open` on Linux, with the URL as its one argument and no shell. On
+  macOS, the opener is `open`. `ap run` opens nothing when it has no terminal,
+  or when the run is headless, because then it reads none of your
+  keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
+  (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in
   page and an MCP server's OAuth page do, `ap` binds that callback
   port on the host's `127.0.0.1` and forwards one connection into the
@@ -709,54 +664,43 @@ directory) and writes an image into the local store.
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each
   host once, and at most 100 hosts, and then says that it left others out.
-  It leaves out UDP that a host's URL rules deny, which no rule can allow.
-  It also leaves out TCP that a host's URL rules refuse because it isn't
-  HTTP. It leaves out a connection to a name that gets no address. Where no
+  It leaves out what a host's URL rules refuse because it isn't HTTP, UDP
+  included. It leaves out a connection to a name that gets no address. Where no
   rule for a host alone would allow what it blocked, such as a request that a
   `-` URL rule denies, it says so.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
   desktop in a native window. On Linux, the window needs a Wayland session, and
   `ap` draws it through Wayland alone. On a session with no Wayland socket,
   `--gui` fails with status 125 before the run starts, and says that it needs
-  one. With any tier but `desktop`, `--gui` fails with status 125 before the run
-  starts, and names the agent's tier. If the window can't open, `ap` says why,
-  and the run goes on without it. The window's title is the agent's name and
-  the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
-  The window scales the screen to its own size. Your pointer and keys in the
-  window reach the desktop, which uses your keyboard layout. While the guest
-  takes no input, what you do in the window waits for it, and once too much
-  waits, `ap` leaves out places that your pointer passed, and then new presses
-  and scrolling, but never a release or your pointer's last place. If your
-  layout's keymap is larger than 256 KiB, `ap` says so, and the desktop uses its
-  default layout. `ap` draws no title bar of its own, so where your desktop
-  draws none, the window has none. Closing the window leaves the run running,
-  and the run's end closes the window. Nothing is copied between your clipboard
-  and the guest's.
+  one. With any tier but `desktop`, `--gui` and `--record=<path>` fail with
+  status 125 before the run starts, and name the agent's tier. If the window
+  can't open, `ap` says why, and the run goes on without it. The window's title
+  is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and
+  nothing the guest chose. The window scales the screen to its own size. Your
+  pointer and keys in the window reach the desktop, which uses your keyboard
+  layout. While the guest takes no input, what you do in the window waits for
+  it, and once too much waits, `ap` leaves out places that your pointer passed,
+  and then new presses and scrolling, but never a release or your pointer's last
+  place. If your layout's keymap is larger than 256 KiB, `ap` says so, and the
+  desktop uses its default layout. `ap` draws no title bar of its own, so where
+  your desktop draws none, the window has none. Closing the window leaves the
+  run running, and the run's end closes the window. Nothing is copied between
+  your clipboard and the guest's.
 - **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records
-  the agent's desktop to `<path>` as AV1 video in a WebM container. `ap`
-  reads the guest's framebuffer and encodes the video on your host, outside
-  the guest. With any tier but `desktop`, `--record=<path>` fails with status
-  125 before the run starts, and names the agent's tier. `<path>` resolves
-  against your current directory, with no `~` expansion. An empty `<path>`,
-  or a second `--record=<path>`, is bad usage. If `<path>` already exists,
-  including as a symlink, or can't be created, `--record=<path>` fails with
-  status 125 before the run starts. Recording starts when the desktop starts,
-  and not before, so `--record=<path>` alone doesn't start the desktop. If
-  the desktop never starts during the run, no file is left at `<path>`. If
+  the agent's desktop to `<path>` as AV1 video in a WebM container. `<path>`
+  resolves against your current directory, with no `~` expansion. An empty
+  `<path>`, or a second `--record=<path>`, is bad usage. If `<path>` already
+  exists, including as a symlink, or can't be created, `--record=<path>` fails
+  with status 125 before the run starts. Recording starts when the desktop
+  starts, and not before, so `--record=<path>` alone doesn't start the desktop.
+  If the desktop never starts during the run, no file is left at `<path>`. If
   the compositor ends and starts again during the run, recording continues in
-  the same file, and its clock runs through the gap. A recording writes a
-  frame when the screen first draws and at variable frame rate as it changes,
-  with each frame's time from the start of the recording, and writes none
-  while the screen is settled (see [OS](#os)). When the screen settles, a
-  recording writes at most one higher-quality frame for what changed, and
-  writes no more until the screen changes again. A recording's first frame is
-  a keyframe, and so is the next frame it writes once 10 seconds have passed
-  since its last keyframe, at that higher quality. A recording that nothing
-  cuts short, such as a signal or a full disk, holds a cue for each keyframe,
-  so a player can seek in it without decoding it from the start. When it
-  stops, such a recording writes one more frame, which shows its last picture
-  again and isn't a keyframe, so the video lasts until then, even when the
-  screen settled long before.
+  the same file, and its clock runs through the gap. A recording shows what
+  changes on the screen at its time from the start of the recording. Its first
+  frame is a keyframe, and so is the next frame once 10 seconds have passed
+  since its last keyframe. Unless something cuts it short, such as a signal or a
+  full disk, a recording lasts until it stops, even when the screen settled long
+  before, and a player can seek in it without decoding it from the start.
   `--record=<path>` works on headless and interactive runs, with or without
   `--gui`, and needs no Wayland session on your host. A recording holds at most
   256 MiB, and `ap` writes no frame that would take it past that, keeping what
@@ -2331,8 +2275,7 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 - `<source>` is a [source](#sources). A source with a subdirectory is an
   error, because `REPO` clones a whole repository.
 - Without `<dest>`, the repository lands in `~/git/<repository name>`. A
-  trailing `.git` is not part of the name. Two repositories with the same
-  name are an error; give one a destination.
+  trailing `.git` is not part of the name.
 - By default, `REPO` stores only the pinned commit (depth 1), leaves Git LFS
   pointers unresolved, and does not fetch submodules. `history` stores
   the full history.
@@ -2345,17 +2288,16 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   of 4 KiB, and at least one.
 - In the guest, the repository belongs to the user `agent`. A directory
   that `REPO` makes above it, outside `/home/agent`, belongs to root.
-- The clone's `origin` is the source's repository. When the ref names a
-  branch, the clone is on that branch, and it tracks the branch on
-  `origin`. Otherwise its `HEAD` is detached at the commit.
+- The clone is on the branch that the ref names, or that a local repository's
+  `HEAD` names. When that names no branch, the clone's `HEAD` is detached at the
+  commit.
+- The `origin` of a remote source's clone is the source's repository, and the
+  clone's branch tracks the branch on `origin`. The clone of a local repository
+  has no `origin`, because the agent can't reach a path on your host.
 - A local path is the top directory of a git repository on your host, or a
   bare repository. Any other local path is an error that names it.
 - `REPO` clones the commit that a local repository's `HEAD` names when
   `ap build` runs. What you haven't committed stays behind.
-- The clone of a local repository is on the branch that `HEAD` names there.
-  When `HEAD` names no branch, the clone's `HEAD` is detached at the commit.
-  The clone has no `origin`, because the agent can't reach a path on your
-  host.
 - The lockfile records nothing for a local repository, and each build reads
   its `HEAD` again. A change in the repository makes a new layer only when
   `HEAD` names another commit or another branch, or when a `REPO` with
@@ -2378,10 +2320,8 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   path, as the Agentfile writes it. `.` is named after the Agentfile's
   directory. A path that ends in `..`, or that holds no name, needs a
   destination.
-- The repository is image content. Changes the agent makes disappear when
-  the run ends, unless `PERSIST home` keeps them. To keep work, have the
-  agent push it (where `NETWORK` and a `SECRET` allow), or work in a `SHARE`
-  instead.
+- To keep work, have the agent push it (where `NETWORK` and a `SECRET` allow),
+  or work in a `SHARE` instead.
 - With `PERSIST home`, a persisted repository is replaced or kept whole,
   never file by file. When a rebuild moves a `REPO` to a new commit, the
   next run starts from the new commit, unless the agent left work in its
@@ -2390,20 +2330,18 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   the agent keeps its copy at the old commit: `ap` moves the old repository
   into the persisted home, so it no longer depends on the old layer. To
   move to the new commit, have the agent pull it, or delete all persisted
-  state with `ap reset <agent>`. `ap` checks for work the way it reads any
-  repository an agent wrote (see [SHARE](#share)). What git ignores here is
-  what the repository's `.gitignore` and `.git/info/exclude` files name, and
-  a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git
-  config. Commits that the agent only fetched count as new commits. A
-  repository that `ap` can't read within its limits counts as one with work,
-  and so does one with files in a submodule or with a linked worktree. Once
-  `ap` has moved a repository into the persisted home, it stays the agent's
-  copy through every later rebuild. A repository that the agent keeps hides a
-  new one beneath it. A repository that the agent deleted stays deleted. A run
-  that would start in that repository fails, and the error names it. When a
-  rebuild removes a `REPO`, its repository leaves the persisted home too,
-  unless the agent left work in it. Files that the agent itself made at a new
-  `REPO`'s path stay in the repository's place.
+  state with `ap reset <agent>`. What git ignores here is what the repository's
+  `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore`
+  that the agent wrote, because `ap` reads no git config. Commits that the agent
+  only fetched count as new commits. A repository that `ap` can't read within
+  its limits counts as one with work, and so does one with files in a submodule
+  or with a linked worktree. Once `ap` has moved a repository into the persisted
+  home, it stays the agent's copy through every later rebuild. A repository that
+  the agent keeps hides a new one beneath it. A repository that the agent
+  deleted stays deleted. A run that would start in that repository fails, and
+  the error names it. When a rebuild removes a `REPO`, its repository leaves the
+  persisted home too, unless the agent left work in it. Files that the agent
+  itself made at a new `REPO`'s path stay in the repository's place.
 
 ### PLUGIN
 

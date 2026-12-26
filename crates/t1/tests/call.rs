@@ -132,8 +132,6 @@ fn label(agent: &str, run: &str) -> String {
 // spec(Agents calling agents): A called run's first turn is the caller's prompt, never its own `PROMPT`, as in any session (see [Sessions](#sessions)).
 // spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
 // spec(Variables): They expand at run time, from the host environment of the `ap` process that starts the run (see [Agents calling agents](#agents-calling-agents)).
-// spec(Grants): A run that another agent starts never rebuilds (see [Agents calling agents](#agents-calling-agents)).
-// spec(Run): A run that another agent started stays open instead (see [Agents calling agents](#agents-calling-agents)).
 #[test]
 fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     let scratch = scratch("talk");
@@ -500,7 +498,6 @@ fn options(question: &Value) -> String {
 // spec(Agents calling agents): Approvals for a called run, such as a share that now resolves somewhere new or a request under `MODE ask`, go to you, never to the calling agent (see [Grants](#grants) and [MODE](#mode)).
 // spec(Agents calling agents): When the chain's first run is a session, its client gets a called run's questions, in the first run's session, with a tool call of `ap`'s own whose title names the called agent and its run (see [Questions](#questions)).
 // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
-// spec(Grants): When it needs approval, `ap` asks you, on the terminal or control API client that started the first run, never the calling agent.
 // spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
 // spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
 // spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.

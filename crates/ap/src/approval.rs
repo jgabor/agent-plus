@@ -517,8 +517,8 @@ mod tests {
         assert!(open_with("true", &url).unwrap().is_none());
     }
 
-    // spec(Run): It asks only for a URL that starts with `https://` and a host, and refuses any other URL without asking.
-    // spec(Run): A URL with a character that RFC 3986 doesn't allow, such as a space, a control character, or a backslash, is refused too, and so is one that names a user before its host.
+    // spec(Run): `ap run` asks only for a URL that starts with `https://` and a host, names no user before the host, and has no character that RFC 3986 doesn't allow, such as a space, a control character, or a backslash.
+    // spec(Run): It refuses any other URL without asking.
     #[test]
     fn only_a_url_that_starts_with_https_and_a_host_is_asked_about() {
         for url in [

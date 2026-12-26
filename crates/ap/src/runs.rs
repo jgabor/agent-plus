@@ -3198,7 +3198,7 @@ mod tests {
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
-    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
+    // spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
     fn a_reason_from_the_run_process_reads_back_escaped() {
         // As a VMM that the guest took over could send it.
@@ -3215,7 +3215,7 @@ mod tests {
         assert_eq!(failed, Some(FromRun::End(expected)));
     }
 
-    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
+    // spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
     fn what_the_run_s_processes_say_shows_a_line_at_a_time_escaped() {
         let said = "\x1b]52;c;aGk=\x07\u{202e}clipped\n\nthread 'vcpu' panicked\r\nunended";

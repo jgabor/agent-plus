@@ -300,7 +300,6 @@ fn start_agent_with_any_other_name_is_one_error_and_starts_nothing() {
 // spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
 // spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
 // spec(Agents calling agents): It starts a run with a prompt only, never with run options such as `--share` or `--network`.
-// spec(Grants): An agent that starts another agent can pass a prompt, but no options.
 // spec(Agents calling agents): The label is a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
 // spec(Agents calling agents): A called run is a session.
 // spec(Agents calling agents): It stays open after it answers, so the caller can message it again.

@@ -135,7 +135,7 @@ impl Scratch {
     }
 }
 
-// spec(Grants): Where `ap` names the agent of such an image's run, as `ap ps` does, it shows the digest.
+// spec(Grants): Where `ap` names such an image or the agent of its run, as the question about its grants and `ap ps` do, it shows the digest.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_ps_shows_the_digest_of_an_image_with_no_local_agentfile() {

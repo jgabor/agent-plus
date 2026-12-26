@@ -201,7 +201,7 @@ fn bad_arguments_print_usage_and_exit_2() {
     }
 }
 
-// spec(Run): Nothing else in an Agentfile can be overridden at run time.
+// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, `--record=<path>`, and `--approve=<file>`.
 #[test]
 fn run_takes_no_flag_beyond_the_ones_it_lists() {
     let scratch = Scratch::new("listed-flags");
@@ -588,7 +588,7 @@ fn approve_with_a_file_approves_a_share_that_resolves_somewhere_new() {
 }
 
 // spec(Run): On a session with no Wayland socket, `--gui` fails with status 125 before the run starts, and says that it needs one.
-// spec(Run): With any tier but `desktop`, `--gui` fails with status 125 before the run starts, and names the agent's tier.
+// spec(Run): With any tier but `desktop`, `--gui` and `--record=<path>` fail with status 125 before the run starts, and name the agent's tier.
 #[cfg(target_os = "linux")]
 #[test]
 fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
@@ -633,7 +633,7 @@ fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
     fs::remove_file(&short).unwrap();
 }
 
-// spec(Run): With any tier but `desktop`, `--record=<path>` fails with status 125 before the run starts, and names the agent's tier.
+// spec(Run): With any tier but `desktop`, `--gui` and `--record=<path>` fail with status 125 before the run starts, and name the agent's tier.
 #[cfg(target_os = "linux")]
 #[test]
 fn record_needs_the_desktop_tier() {
@@ -1444,7 +1444,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
 }
 
 // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
-// spec(REPO): `ap` checks for work the way it reads any repository an agent wrote (see [SHARE](#share)).
+// spec(SHARE): It never runs that repository's hooks or uses its config or attributes, because those can run commands.
 // spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2239,7 +2239,7 @@ fn a_relative_share_fails_once_the_build_context_is_a_link() {
     past_checks(&scratch.ap(&["run", "tilde", "-p", "hi"], &[]));
 }
 
-// spec(Grants): Otherwise, an agent that can write to the directory above it could replace the build context with a link to `~`, and `SHARE .` would share your home without asking.
+// spec(Grants): `ap build` records its canonical path, and a run with a relative `SHARE` fails if that path no longer canonicalizes to itself, for example because a directory in it became a symlink.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {

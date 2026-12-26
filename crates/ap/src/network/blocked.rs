@@ -557,8 +557,7 @@ mod tests {
         );
     }
 
-    // spec(Run): It leaves out UDP that a host's URL rules deny, which no rule can allow.
-    // spec(Run): It also leaves out TCP that a host's URL rules refuse because it isn't HTTP.
+    // spec(Run): It leaves out what a host's URL rules refuse because it isn't HTTP, UDP included.
     #[cfg(target_os = "linux")]
     #[test]
     fn traffic_that_url_rules_refuse_as_not_http_is_no_blocked_host() {

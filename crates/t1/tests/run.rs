@@ -512,7 +512,7 @@ fn has_env(report: &str, name: &str) -> bool {
 
 // spec(Run): `ap run <agent> [-p <prompt>]` starts an agent in a new Linux microVM.
 // spec(Run): **Headless or interactive.** A run is headless when it has a non-empty prompt, either `PROMPT` or `-p`/`--prompt` on the command line.
-// spec(Run): A headless run streams the harness's output and exits with the harness's status.
+// spec(Run): A headless `ap run` streams the harness's output and exits with the harness's status.
 // spec(Run): `/home/agent`
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(Run): **User.** The agent runs as the non-root user `agent`, with `HOME=/home/agent`.
@@ -2299,8 +2299,7 @@ fn port_with_a_host_port_that_is_taken_fails_the_run() {
     drop(held);
 }
 
-// spec(Run): When `ap run` has no terminal, it opens nothing.
-// spec(Run): A headless run opens nothing either, because it reads none of your keys.
+// spec(Run): `ap run` opens nothing when it has no terminal, or when the run is headless, because then it reads none of your keys.
 #[test]
 fn a_headless_run_opens_nothing() {
     let scratch = scratch("open-headless");
@@ -2756,7 +2755,6 @@ fn the_run_process_holds_the_run_s_record_only_to_read() {
 }
 
 // spec(Run): **Suspended.** While job control suspends `ap run`, the whole run is paused: the harness and its VM, its shares, and its network.
-// spec(Run): When `ap run` resumes, the run goes on from where it was.
 #[test]
 fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
     let scratch = scratch("paused");
@@ -4462,9 +4460,8 @@ fn cached_commit(scratch: &Scratch, url: &str, name: &str) -> (String, String) {
     (commit, line)
 }
 
-// spec(REPO): The repository is image content.
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(REPO): Changes the agent makes disappear when the run ends, unless `PERSIST home` keeps them.
+// spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(Guest environment): | `~/git/<repo>` | Repositories from `REPO` |
 #[test]
 fn a_repo_is_clean_at_its_commit_in_every_run() {

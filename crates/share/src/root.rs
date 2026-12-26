@@ -551,7 +551,7 @@ mod tests {
             (b". .config", Some("config")),
             (b"co nfig..", Some("config")),
             // Some code pages take these letters for an `i`. In another
-            // character set, one byte that isn't UTF-8 can be such a letter.
+            // character set, bytes that aren't UTF-8 can be such a letter.
             ("conf\u{131}g".as_bytes(), Some("config")),
             ("conf\u{130}g".as_bytes(), Some("config")),
             (b"g\xfdtd\x98r", Some("gitdir")),
@@ -567,6 +567,7 @@ mod tests {
             (b"g\xddt", None),
             (b"Agentf\xddle2", None),
             (b"caf\xe9", None),
+            (b"\x80config", None),
             (b"mod ules", Some("modules")),
             (b"H EAD", Some("HEAD")),
             // A dot after a name starts an extension.

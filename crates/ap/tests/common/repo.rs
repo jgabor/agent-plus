@@ -428,9 +428,11 @@ pub fn bytes_read(command: &Command, trace: &Path, paths: &[PathBuf]) -> (Output
     limit_memory(&mut strace, 2 << 30);
     // `strace` writes a line for each read, which can be millions of them.
     limit_file_size(&mut strace, 256 << 20);
-    let output = strace.output().unwrap();
+    let output = strace
+        .output()
+        .expect("this test runs `ap` under strace, which must be on PATH");
     let read = fs::read_to_string(trace).unwrap();
-    // A call that another thread's interrupts has a line with no result.
+    // A call that another thread interrupts has a line with no result too.
     let read = (read.lines().filter_map(|line| line.rsplit_once(" = "))).map(|(_, result)| {
         match result.starts_with('-') {
             true => 0,

@@ -676,12 +676,15 @@ directory) and writes an image into the local store.
   question, so that console keeps its primary font until the guest selects one.
   The question shows at once, even when the guest has begun a synchronized
   update, which holds back what your terminal draws. The first key you type
-  answers it, and reaches nothing else. While it is open, the harness's
-  output waits, so that nothing draws over the question. Past 1 MiB of it,
-  the question closes as a no. One question is open at a time, and a request
-  that arrives while one is open is dropped. A program in the guest that
-  starts to ask to open a URL, and hasn't finished asking 5 seconds later, is
-  refused, so it blocks other requests to open one for 5 seconds at most. On
+  answers it, and reaches nothing else. What your terminal sends on its own,
+  such as the reply to a guest's query or a report of the focus or the mouse,
+  doesn't answer the question, and is dropped while it is open. While it is
+  open, the harness's output waits, so that nothing draws over the question.
+  Past 1 MiB of it, the question closes as a no. One question is open at a
+  time, and a request that arrives while one is open is dropped. A program in
+  the guest that starts to ask to open a URL, and hasn't finished asking 5
+  seconds later, is refused, so it blocks other requests to open one for 5
+  seconds at most. On
   yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as
   its one argument and no shell. On macOS, the opener is `open`. When `ap run`
   has no terminal, it opens nothing. A headless run opens nothing either,
@@ -724,9 +727,11 @@ directory) and writes an image into the local store.
   except the query `701;?` that BEL or `ESC \` ends, because the locale it sets
   can switch your terminal to such an encoding. Any OSC 50 is removed too,
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
-  xterm could make the question about a URL unreadable. Any OSC 21 is removed
-  too, because kitty 0.48.2 and older can answer it with text that the guest
-  chose, such as a command for your shell.
+  xterm could make the question about a URL unreadable. ENQ (0x05) is removed,
+  because PuTTY replies to it with text that looks typed, which could answer
+  that question.
+  Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with
+  text that the guest chose, such as a command for your shell.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

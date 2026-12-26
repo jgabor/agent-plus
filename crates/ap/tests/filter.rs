@@ -676,6 +676,16 @@ fn kittys_color_control_is_removed() {
     assert_passes(b"\x1b]210;nonsense=?\x07");
 }
 
+// spec(Run): ENQ (0x05) is removed, because PuTTY replies to it with text that looks typed, which could answer that question.
+#[test]
+fn enq_is_removed_wherever_it_is() {
+    assert_filters(b"a\x05\x05b", b"ab");
+    // PuTTY replies to one inside a sequence, or after a cut character, too.
+    assert_filters(b"\x1b\x05[3\x051m", b"\x1b[31m");
+    assert_filters(b"\x1b]0;ti\x05tle\x07", b"\x1b]0;title\x07");
+    assert_filters(b"\xe2\x98\x05", "\u{fffd}".as_bytes());
+}
+
 #[test]
 fn a_query_for_the_locale_ends_the_string_only_at_st() {
     let removed = b"\x1b]52;c;aGk=\x07";

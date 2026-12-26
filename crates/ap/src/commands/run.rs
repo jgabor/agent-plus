@@ -5274,6 +5274,152 @@ mod tests {
         assert_eq!(run.answered().as_deref(), Some("reject_once"));
     }
 
+    /// What terminals send on their own: replies to a guest's queries, and
+    /// reports. Each holds a `y`, or is one of the forms that a terminal can
+    /// choose.
+    const REPORTS: &[&[u8]] = &[
+        // DECRQM, for a private mode and an ANSI one.
+        b"\x1b[?1;2$y",
+        b"\x1b[4;1$y",
+        // The cursor's position, the attributes, and the terminal's size.
+        b"\x1b[12;40R",
+        b"\x1b[?62;22c",
+        b"\x1b[8;24;80t",
+        b"\x1b[0n",
+        // The kitty keyboard protocol's flags.
+        b"\x1b[?1u",
+        // A color, ended both ways, and a terminal's name.
+        b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+        b"\x1b]4;1;gray\x1b\\",
+        b"\x1bP>|kitty(0.42.1)\x1b\\",
+        // foot repeats what the guest asked for, control characters too.
+        b"\x1bP0+r\ry\x07y\xc2\x9cy\x1b\\",
+        b"\x1b_Gi=1;ENOENT:not your file\x1b\\",
+        // With 8-bit controls, alone and in UTF-8.
+        b"\x9b?1;2$y",
+        b"\xc2\x9b?1;2$y",
+        b"\x90>|Emacs yy\x9c",
+        // The focus, and the mouse in each encoding. A coordinate can be a
+        // `y`, a NUL, or an 8-bit control.
+        b"\x1b[I",
+        b"\x1b[O",
+        b"\x1b[<0;10;5M",
+        b"\x1b[<0;10;5m",
+        b"\x1b[32;10;5M",
+        b"\x1b[M yy",
+        b"\x1b[M \x00y",
+        b"\x1b[M \x9by",
+        b"\x1b[M \xc2\x9by",
+        b"\x1b[M \x7fy",
+    ];
+
+    // spec(Run): What your terminal sends on its own, such as the reply to a guest's query or a report of the focus or the mouse, doesn't answer the question, and is dropped while it is open.
+    #[test]
+    fn a_reply_that_waits_when_a_question_opens_doesn_t_answer_it_wherever_a_read_starts() {
+        for reply in REPORTS {
+            let waiting = reply.repeat(4);
+            // From the end, where a read of the first one starts at its `y`.
+            for start in (0..reply.len()).rev() {
+                let asking = Asking::new(Sent::default(), Sent::default(), None);
+                let run = Arc::default();
+                // The harness gets the start of a reply, and then the
+                // question opens.
+                assert!(!asking.answer(&waiting[..start]));
+                asking.ask_called(called_question(&run), SIZE);
+                for read in waiting[start..].chunks(reply.len()) {
+                    assert!(asking.answer(read));
+                    assert_eq!(run.answered(), None, "{start} of {reply:?}: {read:?}");
+                }
+                assert!(asking.answer(b"y"));
+                assert_eq!(run.answered().as_deref(), Some("allow_once"), "{reply:?}");
+            }
+        }
+    }
+
+    // spec(Run): What your terminal sends on its own, such as the reply to a guest's query or a report of the focus or the mouse, doesn't answer the question, and is dropped while it is open.
+    #[test]
+    fn a_focus_or_mouse_report_leaves_the_question_open_for_your_key() {
+        for (key, option) in [(b'y', "allow_once"), (b'n', "reject_once")] {
+            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let run = Arc::default();
+            asking.ask_called(called_question(&run), SIZE);
+            for report in [&b"\x1b[O"[..], b"\x1b[I", b"\x1b[<35;12;7M"] {
+                assert!(asking.answer(report));
+                assert_eq!(run.answered(), None, "{report:?}");
+            }
+            // In the same read as one, too.
+            assert!(asking.answer(&[b"\x1b[<0;12;7M", &[key][..], b"\x1b[I"].concat()));
+            assert_eq!(run.answered().as_deref(), Some(option));
+            assert!(!asking.answer(b"y"));
+        }
+    }
+
+    // spec(Run): The first key you type answers it, and reaches nothing else.
+    // spec(Agents calling agents): On a terminal, `y` or `Y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
+    #[test]
+    fn each_key_answers_whatever_you_typed_before_the_question() {
+        let answered = |before: &[&[u8]], typed: &[u8]| {
+            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let run = Arc::default();
+            for read in before {
+                assert!(!asking.answer(read));
+            }
+            asking.ask_called(called_question(&run), SIZE);
+            assert!(asking.answer(typed));
+            run.answered()
+        };
+        // What starts a sequence is also a key: Esc, or Alt with a
+        // character.
+        let before: [&[&[u8]]; 12] = [
+            &[],
+            &[b"\x1b"],
+            &[b"\x1bO"],
+            &[b"\x1b["],
+            &[b"\x1b]"],
+            &[b"\x1bP"],
+            &[b"\x1b_"],
+            &[b"\x1by"],
+            &[b"\x1b[A"],
+            &[b"\x1b", b"P"],
+            &[b"\x1b[200~pasted\x1b[201~"],
+            &["w ś 웛".as_bytes()],
+        ];
+        for before in before {
+            for yes in [&b"y"[..], b"Y", b"yes", b"y\x1b[I"] {
+                assert_eq!(
+                    answered(before, yes).as_deref(),
+                    Some("allow_once"),
+                    "{before:?} {yes:?}"
+                );
+            }
+            for no in [
+                &b"n"[..],
+                b"\r",
+                b"\x03",
+                b"\x7f",
+                "é".as_bytes(),
+                "ny".as_bytes(),
+                // Esc twice, then Alt with a character, and keys that are
+                // sequences.
+                b"\x1b\x1b",
+                b"\x1by",
+                b"\x1b[A",
+                b"\x1bOA",
+                b"\x1b[15~",
+                b"\x1b[1;5C",
+                b"\x1b[200~y\x1b[201~",
+                b"\x1b[121;5u",
+                b"\x1b[27;5;121~",
+            ] {
+                assert_eq!(
+                    answered(before, no).as_deref(),
+                    Some("reject_once"),
+                    "{before:?} {no:?}"
+                );
+            }
+        }
+    }
+
     /// The message that `client` sent, as one ACP request for permission:
     /// its ID, and what it asks.
     fn asked_of(client: &Sent) -> (acp::Id, acp::RequestPermission) {

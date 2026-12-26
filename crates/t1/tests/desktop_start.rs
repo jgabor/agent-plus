@@ -134,6 +134,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, and `DISPLAY` names `:0`, its display for X11 apps, for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): When the compositor ends, the next program that opens the display, over Wayland or X11, starts it again.
+// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click, or 3 for a triple click) | Moves the pointer there and clicks |
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
 // spec(Guest environment): | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
 #[test]
@@ -206,6 +207,17 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     let named = lines[4].strip_prefix("x11 window ").map(str::parse::<u32>);
     assert!(matches!(named, Some(Ok(_))), "{said}\n{stderr}");
     assert_eq!(lines[5], "second shown 640 200", "{said}\n{stderr}");
+
+    // The kernel reports only an axis that changes, so no event tells this
+    // compositor where the pointer already was. A click there lands there.
+    assert_eq!(
+        lines[6..],
+        [
+            "second button 272 1 at 100 50",
+            "second button 272 0 at 100 50"
+        ],
+        "{said}\n{stderr}"
+    );
     let screen = booted.screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(640, 200)),

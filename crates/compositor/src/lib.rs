@@ -516,7 +516,7 @@ impl Headless {
 /// The guest's display, and its keyboard and pointer.
 pub struct Devices {
     screen: Screen,
-    input: Vec<File>,
+    input: Vec<(File, Vec<input::Event>)>,
 }
 
 impl Devices {
@@ -622,7 +622,10 @@ impl Socket {
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
-        for device in inputs {
+        for (device, axes) in inputs {
+            for event in axes {
+                state.input(event);
+            }
             handle
                 .insert_source(
                     readable(device),

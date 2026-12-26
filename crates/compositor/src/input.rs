@@ -3,6 +3,8 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::mem;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -50,8 +52,11 @@ impl Event {
     }
 }
 
-/// Opens each event device in `directory`, so that a read never waits.
-pub fn open(directory: &Path) -> io::Result<Vec<File>> {
+/// Opens each event device in `directory`, so that a read never waits, and
+/// gives each with the events that say where its axes are. The kernel
+/// reports an axis only when it changes, so no read says where one was
+/// before.
+pub fn open(directory: &Path) -> io::Result<Vec<(File, Vec<Event>)>> {
     let mut devices = Vec::new();
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
@@ -62,10 +67,42 @@ pub fn open(directory: &Path) -> io::Result<Vec<File>> {
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&path)?;
-            devices.push(device);
+            let axes = axes(&device)?;
+            devices.push((device, axes));
         }
     }
     Ok(devices)
+}
+
+/// Where `device`'s axes are, as the events that would say so, or none if it
+/// has no axes, as a keyboard has none.
+fn axes(device: &File) -> io::Result<Vec<Event>> {
+    let mut axes = Vec::new();
+    for code in [ABS_X, ABS_Y] {
+        // `struct input_absinfo`, whose first number is the axis's value.
+        let mut info = [0_i32; 6];
+        // `EVIOCGABS(code)`, which is `_IOR('E', 0x40 + code, info)`.
+        let request =
+            2 << 30 | (mem::size_of_val(&info) as u64) << 16 | 0x45 << 8 | u64::from(0x40 + code);
+        // SAFETY: the request writes at most the size its number gives, which
+        // is `info`'s. Its type differs between C libraries, and the kernel
+        // reads its bits.
+        let result = unsafe { libc::ioctl(device.as_raw_fd(), request as _, info.as_mut_ptr()) };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINVAL) {
+                break;
+            }
+            return Err(error);
+        }
+        axes.push(Event {
+            kind: EV_ABS,
+            code,
+            value: info[0],
+            time: 0,
+        });
+    }
+    Ok(axes)
 }
 
 /// Every event that `device` has waiting.

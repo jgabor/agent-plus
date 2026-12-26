@@ -3854,23 +3854,23 @@ for such a host still wins. The hosts follow from `AGENT`, so the grants you
 approve name the harness, not its hosts. <!-- waived: pointer -->Under
 OpenCode, this differs, as [NETWORK under OpenCode](#network-under-opencode)
 says. A build that changes the harness under `NETWORK -` asks
-again, and names the hosts the new harness adds. It leaves out a host that
-an approved host rule already allows on every connection, unless it has a URL
-rule, a narrower `-` rule beneath a `+` rule that covers it, or a secret bound
-to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only
+again, and names the hosts the new harness adds. It leaves out a host when an
+approved host rule allows it on every port and no `-` rule, such as one for IP
+addresses, denies a connection to it, unless it has a URL rule, a narrower `-`
+rule beneath a `+` rule that covers it, or a secret bound to it, so with
+`+api.openai.com` approved, a change to `AGENT codex` names only
 `auth.openai.com` and `chatgpt.com`. When the approved rules allow every host
 that the new harness adds, the build doesn't ask. These hosts are an
-exfiltration path: code in the agent can send data to them with a key it
-brought itself. With `AUTH key`, the proxy allows only requests that carry the
-key's placeholder on the key's hosts. There, each header on the adapter's
-allowlist that a request carries must hold only the placeholder, which in an
+exfiltration path: code in the agent can send data to them with a key it brought
+itself. With `AUTH key`, the proxy allows only requests that carry the key's
+placeholder on the key's hosts. There, each header on the adapter's allowlist
+that a request carries must hold only the placeholder, which in an
 `Authorization` header can follow `Bearer` in any case, but never `Basic`. The
 proxy also refuses a request there with an `x-goog-api-key` header that isn't on
 the allowlist, because `opencode.ai` reads a key from it. The proxy also refuses
-a chunked request with trailers there, because they can hold
-a key of their own. The server can get what came before the last chunk of such
-a request, but never that chunk or the trailers. The other harness hosts stay
-an exfiltration path.
+a chunked request with trailers there, because they can hold a key of their own.
+The server can get what came before the last chunk of such a request, but never
+that chunk or the trailers. The other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -3922,21 +3922,21 @@ address that a name resolves to as one of them.
   SSH. A connection to an address in the pool that no name has is refused.
   If the pool runs out, a name that has no address yet gets a server
   failure, and every name keeps the address it has.
-- **Name checks.** When a connection's name decides it, by a host or URL rule or
-  as a harness host, the attributed name must agree with whatever the protocol
-  shows without decrypting: the TLS server name (SNI), or the `Host` header of
-  plain HTTP. Any other connection skips this check, so under `NETWORK +`,
-  clients that resolve names on their own (DNS over HTTPS, hard-coded addresses)
-  keep working. For an address from the pool, the proxy resolves the name itself
-  and connects only to the addresses it gets. It resolves through your host's
-  resolver configuration as it is at each connection, which on Linux is
-  `/etc/hosts` and the servers in `/etc/resolv.conf`, so a run follows your host
-  to another network. On Linux, a name that your host resolves only through
-  another source, such as a `.local` name through mDNS, gets no address. On a
-  Mac, `ap` asks macOS's own resolver, so a name gets the addresses that other
-  programs there get for it, such as those in `/etc/hosts`. There, a `.local`
-  name gets the addresses that mDNS has for it, if macOS lets `ap` use the local
-  network.
+- **Name checks.** When a host or URL rule decides a connection, or when no rule
+  decides one to a harness host, the attributed name must agree with whatever
+  the protocol shows without decrypting: the TLS server name (SNI), or the
+  `Host` header of plain HTTP. Any other connection skips this check, so under
+  `NETWORK +`, clients that resolve names on their own (DNS over HTTPS,
+  hard-coded addresses) keep working. For an address from the pool, the proxy
+  resolves the name itself and connects only to the addresses it gets. It
+  resolves through your host's resolver configuration as it is at each
+  connection, which on Linux is `/etc/hosts` and the servers in
+  `/etc/resolv.conf`, so a run follows your host to another network. On Linux, a
+  name that your host resolves only through another source, such as a `.local`
+  name through mDNS, gets no address. On a Mac, `ap` asks macOS's own resolver,
+  so a name gets the addresses that other programs there get for it, such as
+  those in `/etc/hosts`. There, a `.local` name gets the addresses that mDNS has
+  for it, if macOS lets `ap` use the local network.
 - **What the name check reads.** The proxy refuses plain HTTP that it can't
   check request by request: a request with no `Host` header or more than one, a
   `CONNECT` request or one whose target names a host, an `Upgrade` request, and
@@ -4107,7 +4107,7 @@ agents that [`POLICY`](#policy) allows. <!-- waived: pointer -->[OS](#os) says
 which other tools it has in the `desktop` tier. The server is named `ap`, and
 serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the
 guest. It refuses a request that carries an `Origin` header, as a web page's
-request does, so a page in the guest's browser can't use it. It speaks the
+request does, so a page in the guest's browser can't use it. It speaks the three
 versions of MCP that [ap mcp](#ap-mcp) does, advertises the same capabilities,
 and picks a version for each request as `ap mcp` does, unless the request's
 `MCP-Protocol-Version` header names `2026-07-28`. Such a request is served or

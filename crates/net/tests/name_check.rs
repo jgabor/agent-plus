@@ -73,7 +73,7 @@ fn refused(input: &[u8]) {
     refused_after(input, b"");
 }
 
-// spec(NETWORK): **Name checks.** When a connection's name decides it, by a host or URL rule or as a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
 #[test]
 fn a_hello_for_the_name_passes_and_one_for_another_is_refused() {
     passes(&hello(NAME));
@@ -447,7 +447,7 @@ fn checked(lines: &str, name: Option<&str>, address: &str) -> bool {
     decided.by_name()
 }
 
-// spec(NETWORK): **Name checks.** When a connection's name decides it, by a host or URL rule or as a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
 // spec(NETWORK): Any other connection skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
 #[test]
 fn only_a_connection_a_name_decides_is_checked() {
@@ -457,6 +457,7 @@ fn only_a_connection_a_name_decides_is_checked() {
         "1.2.3.4"
     ));
     assert!(checked("NETWORK -\n", Some("api.anthropic.com"), "1.2.3.4"));
+    assert!(checked("NETWORK +\n", Some("api.anthropic.com"), "1.2.3.4"));
     assert!(checked(
         "NETWORK +\nNETWORK +kagi.com\n",
         Some("kagi.com"),

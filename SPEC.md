@@ -3417,9 +3417,10 @@ those can run commands.
     encoded, so what the agent made in `x` and in `X.` counts as in one
     directory.
   - Where your filesystem takes two other names for one directory, as vfat
-    does a long name and its short one, `ap apply` skips each file that would
-    complete a bare repository there. `ap diff` can't tell before anything
-    lands, and shows that file as a change.
+    does a long name and its short one, `ap apply` counts what already landed
+    there under either name, so it completes no bare repository. As an
+    exception, `ap diff` shows a file skipped for that reason as a change,
+    because it can't tell before anything lands.
   - Symlinks are never followed. A symlink is applied only if its target
     stays inside the share. `ap apply` skips a symlink whose target has `..`
     after a name, such as `a/../b`, and says why, because a later run could

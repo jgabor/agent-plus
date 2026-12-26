@@ -55,12 +55,13 @@ fn assert_formats_well(source: &str) {
 }
 
 /// Hand-written Agentfiles, formatted and not.
-const FIXTURES: [&str; 6] = [
+const FIXTURES: [&str; 7] = [
     "AGENT claude\n",
     "agent  claude\r\nshare\t./out rw  \r\n\r\n\r\n# keep\r\n",
     "\n\n  # top  \nAGENT claude\nSYSTEM ```md\nBe brief.  \n\n\n# not a comment\n```\nPROMPT \"/review\"\n\n\n",
     "AGENT claude\nSYSTEM\n````\nAnswer like this:\n\n```json\n{}\n```\n````  \nENV  A \"b  c\"   \n",
     "AGENT claude\rSYSTEM You are a careful reviewer.   \rsystem ./\"My Prompts\"/system.md\r",
+    "\u{feff}agent claude\r\nOS  minimal\r\n",
     "AGENT claude\n  NETWORK   +github.com\n\tSHARE \"./My Notes\"\n",
 ];
 
@@ -122,6 +123,19 @@ fn blank_lines_collapse_outside_fenced_blocks() {
         formatted("\n \n\t\nAGENT claude\n\n\n  \nOS minimal\nSYSTEM\n```\na\n\n\n\nb\n```\n\n\n"),
         "AGENT claude\n\nOS minimal\nSYSTEM\n```\na\n\n\n\nb\n```\n"
     );
+}
+
+// spec(ap fmt): A byte order mark at the start of the file is removed.
+#[test]
+fn a_byte_order_mark_at_the_start_is_removed() {
+    assert_eq!(formatted("\u{feff}AGENT claude\n"), "AGENT claude\n");
+    assert_eq!(
+        formatted("\u{feff}# top\nAGENT claude\n"),
+        "# top\nAGENT claude\n"
+    );
+    // Any other U+FEFF is content.
+    let inside = "AGENT claude\nSYSTEM\n```\n\u{feff}a\n```\n";
+    assert_eq!(formatted(inside), inside);
 }
 
 // spec(ap fmt): The end-of-line fence form becomes the next-line form, as [Text values](#text-values) says.

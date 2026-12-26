@@ -181,6 +181,17 @@ fn line_endings_are_normalized_to_lf() {
     assert_eq!(lines_of(&errors), [2, 3], "{errors:?}");
 }
 
+// spec(Format): A byte order mark at the start of the file is ignored.
+#[test]
+fn a_byte_order_mark_at_the_start_is_ignored() {
+    for source in ["AGENT claude\n", "# top\n\nAGENT claude\r\nOS minimal\r\n"] {
+        let marked = format!("\u{feff}{source}");
+        assert_eq!(parse(&marked), Ok(parse(source).unwrap()), "{source:?}");
+    }
+    let errors = errors("AGENT claude\n\u{feff}OS minimal\n");
+    assert_eq!(lines_of(&errors), [2], "{errors:?}");
+}
+
 #[test]
 fn every_error_is_reported_with_its_line() {
     let source = "OS minimal\nAGENT claude\nBOGUS\nSHARE \"./out\nOS standard\n";

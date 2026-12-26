@@ -37,7 +37,8 @@ unset variable, fail the run.
 ## Format
 
 An Agentfile is a UTF-8 text file. The default name is `Agentfile`. Line
-endings are normalized to LF when the file is read.
+endings are normalized to LF when the file is read. A byte order mark at the
+start of the file is ignored.
 
 ```
 # Comment
@@ -852,6 +853,7 @@ Formatting makes these changes:
 - Line endings become LF, and the file ends with exactly one newline.
 - Outside fenced blocks, a run of blank lines becomes one, and blank lines at
   the start of the file are removed.
+- A byte order mark at the start of the file is removed.
 - The end-of-line fence form becomes the next-line form, as
   [Text values](#text-values) says.
 

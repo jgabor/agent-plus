@@ -106,7 +106,7 @@ fn an_interactive_claude_code_run_reaches_its_prompt_with_no_dialog() {
         ),
         &pin.lock,
     );
-    reaches_its_prompt(Interactive::start(scratch.run("claude")));
+    reaches_its_prompt(&mut Interactive::start(scratch.run("claude")));
 }
 
 // Claude Code 2.1.323 counts no trust record above a repository's root, so
@@ -131,7 +131,7 @@ fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
     repository(&project);
     let mut run = scratch.run("claude");
     run.arg("--share").arg(&project);
-    reaches_its_prompt(Interactive::start(run));
+    reaches_its_prompt(&mut Interactive::start(run));
 }
 
 // Claude Code 2.1.323 looks up its trust records by the path the kernel
@@ -142,7 +142,7 @@ fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
 fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_its_prompt() {
     let scratch = Scratch::new("symlink-dialog");
     linked(&scratch);
-    reaches_its_prompt(Interactive::start(scratch.run("linked")));
+    reaches_its_prompt(&mut Interactive::start(scratch.run("linked")));
 }
 
 // Claude Code 2.1.323 loads the MCP servers and hooks that a project's agent
@@ -276,11 +276,11 @@ fn an_interactive_run_with_auth_key_doesnt_ask_whether_to_use_it() {
     );
     let mut run = scratch.run("keyed");
     run.env("ANTHROPIC_API_KEY", FAKE_KEY);
-    reaches_its_prompt(Interactive::start(run));
+    reaches_its_prompt(&mut Interactive::start(run));
 }
 
 /// Fails unless Claude Code shows its prompt, with no dialog before it.
-fn reaches_its_prompt(mut run: Interactive) {
+fn reaches_its_prompt(run: &mut Interactive) {
     // The prompt's status line names the mode. Claude Code draws it only
     // once no dialog is in the way.
     run.wait_until("Claude Code's prompt", STARTS_WITHIN, |shown| {
@@ -1715,6 +1715,7 @@ fn claude_code_saves_its_files_with_auth_login() {
 
         let mut first = Interactive::start(scratch.run("signed"));
         let name = listed(&scratch, &mut first);
+        reaches_its_prompt(&mut first);
         let kept = format!("printf %s '{FAKE_SIGN_IN}' > ~/.claude/.credentials.json");
         assert_eq!(sh(&name, &kept), "");
         let added = sh(&name, "claude mcp add --scope user left -- /bin/true");
@@ -1742,10 +1743,10 @@ fn claude_code_saves_its_files_with_auth_login() {
     }
 }
 
-// One run takes each lock as Claude Code does, by making a directory, and
-// holds it with a time of change to come, so it never counts as one that a
-// dead process left.
-// spec(PERSIST): File locks pass through to the host, so a harness's own locks work across runs.
+// One run takes each lock as Claude Code does, by making a directory. It sets
+// the lock's time of change far in the future, so the lock never counts as one
+// that a dead process left. Each run's own Claude Code is at its prompt by
+// then, because it saves its state as it starts.
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code's locks for saving `.claude.json` and for refreshing the sign-in are kept beside those files, so while one run of an agent holds either, no other run of the agent does what it guards.
 // spec(PERSIST across harnesses): | Locks between runs | `AUTH login` | `~/.claude/.claude.json.lock` and `~/.claude/.oauth_refresh.lock` | `~/.codex/auth.lock` and `~/.codex/auth.json.lock` | None | None |
 #[cfg(target_os = "linux")]
@@ -1770,6 +1771,8 @@ fn claude_code_s_locks_hold_between_runs() {
             true
         })
     });
+    reaches_its_prompt(&mut first);
+    reaches_its_prompt(&mut second);
 
     // A sign-in that expired long ago, so Claude Code refreshes it first.
     let expired = FAKE_SIGN_IN.replace("4102444800000", "1");

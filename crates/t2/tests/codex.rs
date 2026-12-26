@@ -1741,9 +1741,10 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
     );
 }
 
-// Codex answers from its database alone with `useStateDbOnly`. Each `codex`
-// is a process of its own, so the second reads what the first left in the
-// write-ahead log, through the index that both map.
+// Codex answers from its database alone with `useStateDbOnly`, and the
+// `codex` that answers isn't the one that ran the thread. Bytes 18 and 19 of a
+// SQLite database are 2 when it has a write-ahead log, whose index each
+// process maps to share it.
 // spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 // spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
@@ -1769,9 +1770,11 @@ fn codex_saves_its_files_with_auth_login() {
         let list = r#"{"useStateDbOnly":true,"modelProviders":[],"sourceKinds":["exec"]}"#;
         let listed = app_server(&scratch, &name, Mode::Full, &[("thread/list", list)]);
         assert!(listed[0].contains(&thread), "{persist}: {listed:?}");
-        let logged = format!("ls {database}/state_*.sqlite-wal");
-        let found = scratch.ap(&["exec", &name, "sh", "-c", &logged]);
-        assert_eq!(found.status.code(), Some(0), "{persist}: {found:?}");
+        let logs = format!("od -An -tu1 -j18 -N2 {database}/state_*.sqlite");
+        let found = scratch.ap(&["exec", &name, "sh", "-c", &logs]);
+        let versions = String::from_utf8_lossy(&found.stdout);
+        let versions: Vec<&str> = versions.split_whitespace().collect();
+        assert_eq!(versions, ["2", "2"], "{persist}: {found:?}");
         let stopped = scratch.ap(&["stop", &name]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         drop(run);

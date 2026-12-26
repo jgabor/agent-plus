@@ -2137,12 +2137,13 @@ fn os_layers(scratch: &Scratch, name: &str) -> Vec<(String, String)> {
 #[test]
 fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
     let scratch = Scratch::new("os-same");
-    common::seed_os_layers(&scratch.store());
     for (word, os) in [
         ("minimal", Os::Minimal),
         ("standard", Os::Standard),
         ("desktop", Os::Desktop),
     ] {
+        // A rebuild frees each layer that no agent uses.
+        common::seed_os_layers(&scratch.store());
         let pinned: Vec<(String, String)> = (ap::lock::pinned(os).into_iter())
             .map(|image| (format!("OS {}", image.layer.name()), image.sha256))
             .collect();

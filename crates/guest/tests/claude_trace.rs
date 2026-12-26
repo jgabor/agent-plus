@@ -374,7 +374,7 @@ fn a_session_that_claude_code_forks_is_in_the_transcript_once() {
     received.iter().for_each(&mut take);
 
     let got = answers(&lines);
-    let output = |(_, meta): &(_, acp::TranscriptMeta)| meta.usage.clone()?.output_tokens;
+    let output = |(_, meta): &(_, acp::TranscriptMeta)| meta.usage?.output_tokens;
     assert_eq!(
         got.iter().map(output).collect::<Vec<_>>(),
         [Some(2), Some(3)]

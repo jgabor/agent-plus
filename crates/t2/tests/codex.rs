@@ -1785,3 +1785,47 @@ fn codex_saves_its_files_with_auth_login() {
         assert_eq!(found.status.success(), keeps_sessions, "{found:?}");
     }
 }
+
+// Codex makes a session's lock and writes in its home as the guest's
+// `transcript` relies on.
+// spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, the session is still in the transcript.
+// spec(ap trace under Codex): The other run's sessions aren't.
+#[test]
+fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
+    let scratch = Scratch::new("codex-shared-day");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_with_key(&scratch, &upstream, proxy, "PERSIST sessions\n");
+    let mut waiting = scratch.run("codex");
+    waiting.env("CODEX_API_KEY", FAKE_KEY);
+    let mut waiting = Interactive::start(waiting);
+    let name = listed(&scratch, &mut waiting);
+    // Codex has started a session, which has no file until its first prompt.
+    waiting.wait_until("Codex to lock its session", ANSWERS_WITHIN, |_| {
+        let locks = "/home/agent/.codex/thread-writer-locks";
+        !scratch.ap(&["exec", &name, "ls", locks]).stdout.is_empty()
+    });
+
+    let mut seen = vec![name.clone()];
+    let ran = (scratch.ap_command(&["run", "codex", "-p", "Run the tool."]))
+        .env("CODEX_API_KEY", FAKE_KEY)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let other = TracedTurn::read(&scratch, &next_run(&scratch, "codex", &mut seen));
+    assert_eq!(other.prompt, [Content::Text("Run the tool.".to_owned())]);
+
+    waiting.send(b"Say it.");
+    waiting.wait_until("Codex to show the prompt", ANSWERS_WITHIN, |shown| {
+        shown.contains("Say it.")
+    });
+    waiting.send(b"\r");
+    // The turn comes while the run goes on.
+    waiting.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
+        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
+        String::from_utf8_lossy(&traced).contains("stopReason")
+    });
+    let turn = TracedTurn::read(&scratch, &name);
+    assert_eq!(turn.prompt, [Content::Text("Say it.".to_owned())]);
+}

@@ -177,8 +177,8 @@ pub fn answers(messages: &[Vec<u8>]) -> Vec<(Result<StopReason, String>, Transcr
 }
 
 /// Starts a run that keeps its sessions in the directory `watched` of the
-/// directory it returns, which nothing else uses. The run goes on until the
-/// pipe drops.
+/// directory it returns, which nothing else uses. Codex's locks go beside it.
+/// The run goes on until the pipe drops.
 #[cfg(target_os = "linux")]
 pub fn followed(
     name: &str,
@@ -191,6 +191,7 @@ pub fn followed(
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("watched")).unwrap();
+    fs::create_dir(dir.join(guest::codex_trace::LOCKS)).unwrap();
     let (running, received) = follow(&dir.join("watched"), format);
     (dir, running, received)
 }

@@ -53,6 +53,23 @@ pub fn is_session_file(name: &OsStr) -> bool {
     timed && ids.is_some_and(|ids| ids.splitn(2, |byte| *byte == b'_').all(is_uuid))
 }
 
+/// The directory in `~/.codex` where Codex makes `<id>.lock` for each session
+/// that it starts or resumes, before it writes the session's file.
+pub const LOCKS: &str = "thread-writer-locks";
+
+/// The ID of the session that the lock named `name` is for.
+pub fn locked(name: &OsStr) -> Option<&[u8]> {
+    let id = name.as_bytes().strip_suffix(b".lock")?;
+    is_uuid(id).then_some(id)
+}
+
+/// The ID of the session in the file named `name`, which [`is_session_file`]
+/// says is one: the first of its IDs.
+pub fn session_id(name: &OsStr) -> Option<&[u8]> {
+    let start = "rollout-2026-12-22T11-42-46-".len();
+    name.as_bytes().get(start..start + 36)
+}
+
 /// The types of the lines that hold no part of a turn that another line
 /// doesn't: each one that Codex 0.171.0 keeps and that [`Reader`] doesn't
 /// read.

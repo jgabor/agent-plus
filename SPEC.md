@@ -5521,15 +5521,21 @@ The only channel for `antigravity` is `latest`.
   Antigravity starts none of its servers.
 - In an Antigravity session, the first prompt sees the project's servers in the
   same way: those in `.agents/mcp_config.json`, and those of each plugin in
-  `.agents/plugins`, in the working directory, and in each directory above it
-  up to the one that holds `.git`, if one does. Antigravity starts these only
-  once it takes a prompt, so `ap` lists them in
-  `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them
-  out before the first prompt.
+  `.agents/plugins`, in each directory of the harness's workspace (see
+  [MODE](#mode)), and in each directory above one of those up to the one that
+  holds `.git`, if one does. Antigravity starts these only once it takes a
+  prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while
+  Antigravity starts, and takes them out before the first prompt. Antigravity
+  reads `.agent`, `_agent`, and `_agents` as it reads `.agents`, and so does
+  `ap`.
 - In an Antigravity session, where several of these have a server of the same
   name, the one in `~/.gemini/config` runs. Without one there, an
-  `.agents/mcp_config.json` comes before a plugin, and then the directory
-  nearest the root comes first.
+  `.agents/mcp_config.json` comes before a plugin, and then the `.agents`
+  whose path sorts first comes first. Antigravity sorts these paths as a
+  `file` URL has them, with `%20` for a space, so `/srv/a b/.agents` comes
+  before `/srv/a-b/.agents`, which comes before `/srv/a/.agents`.
+- Of the project's plugins whose manifests give the same name, Antigravity
+  loads only the first in that order, so `ap` lists no server of the others.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.
@@ -5537,10 +5543,6 @@ The only channel for `antigravity` is `latest`.
   so it lists no server from a file that only root can read, even through a
   symlink in the project. It lists none from a file that isn't a regular one,
   such as a FIFO.
-- In an Antigravity session, the servers in any other `SHARE` or `REPO`
-  directory start only once Antigravity takes the first prompt, so that prompt
-  may not see them. One with the same name as a server that `ap` lists doesn't
-  start.
 - When `ap` replays an Antigravity run into its [transcript](#ap-trace), it
   starts none of the agent's MCP servers.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a

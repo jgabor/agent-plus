@@ -25,8 +25,11 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use ::net::h2::{Frame, PREFACE, Reader};
+use ::net::hpack::{Encoder, Header};
 use agentfile::{Network, parse};
 use ap::network::{Authority, Decryption, Hidden, Injection, Proxy};
+use counting_alloc::{Counting, peak};
 use guest::linux::readable_within;
 use guest::net;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -37,6 +40,9 @@ use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr};
 use tokio::io::{AsyncRead, AsyncWriteExt, DuplexStream, ReadBuf, duplex};
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
 
 const NAME: &str = "host.ap.internal";
 /// How long the guest waits for an answer.
@@ -98,8 +104,9 @@ struct Guest {
     /// The run's certificate authority.
     authority: CertificateDer<'static>,
     port: u16,
-    /// It returns how many sockets its stack still had.
-    proxy: Option<thread::JoinHandle<usize>>,
+    /// It returns how many sockets its stack still had, and the most bytes it
+    /// held at once.
+    proxy: Option<thread::JoinHandle<(usize, usize)>>,
 }
 
 impl Drop for Guest {
@@ -217,8 +224,9 @@ impl Guest {
             let mut proxy = configure(Proxy::new(network, harness, lookups).decrypting(decryption));
             let mut stack = ap::network::stack();
             // It ends once the guest's end closes.
-            let _ = proxy.serve(&File::from(theirs), &mut stack, &mut resolver);
-            stack.sockets()
+            let link = File::from(theirs);
+            let (_, held) = peak(|| proxy.serve(&link, &mut stack, &mut resolver));
+            (stack.sockets(), held)
         });
         let (host, authority) = got.recv().unwrap();
         let socket = UnixDatagram::from(mine);
@@ -274,7 +282,13 @@ impl Guest {
 
     /// Ends the proxy after a [`Guest::turn`], and returns how many sockets
     /// its stack still had, one of which is that turn's.
-    fn end(mut self) -> usize {
+    fn end(self) -> usize {
+        self.end_counting().0
+    }
+
+    /// Ends the proxy as [`Guest::end`] does, and returns the most bytes it
+    /// held at once too.
+    fn end_counting(mut self) -> (usize, usize) {
         self.turn();
         let _ = self.link.0.shutdown(Shutdown::Both);
         self.proxy.take().unwrap().join().unwrap()
@@ -917,6 +931,97 @@ fn each_request_on_a_reused_http2_connection_is_checked() {
         settled(seen),
         paths.map(|path| format!("POST {path} whole"))
     );
+}
+
+/// What a client sends over HTTP/2 whose first request puts a header of
+/// 65,300 bytes in the HPACK table, and whose `count` requests after it each
+/// name it by its index.
+fn repeating(count: u32) -> Vec<u8> {
+    let fields = [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", NAME),
+        (":path", "/allowed"),
+        // Huffman coding makes an `X` no shorter.
+        ("x", &"X".repeat(65_300)),
+    ]
+    .map(|(name, value)| Header {
+        name: name.into(),
+        value: value.into(),
+        never_indexed: false,
+    });
+    let mut encoder = Encoder::new(1 << 16);
+    let mut out = PREFACE.to_vec();
+    // SETTINGS that change nothing.
+    out.extend([0, 0, 0, 0x4, 0, 0, 0, 0, 0]);
+    for request in 0..=count {
+        // The first block starts by growing the table to 65,536 bytes.
+        let mut block = match request {
+            0 => vec![0x3f, 0xe1, 0xff, 0x03],
+            _ => Vec::new(),
+        };
+        encoder.encode(&fields, &mut block);
+        out.extend(&(block.len() as u32).to_be_bytes()[1..]);
+        // HEADERS, with END_STREAM and END_HEADERS.
+        out.extend([0x1, 0x5]);
+        out.extend((2 * request + 1).to_be_bytes());
+        out.extend(block);
+    }
+    out
+}
+
+#[test]
+fn small_http2_requests_wait_for_a_server_that_reads_late() {
+    const COUNT: u32 = 300;
+    const LIMIT: usize = 4 << 20;
+    let (root, config) = server();
+    let (gate, gated) = mpsc::channel::<()>();
+    let gated = Mutex::new(gated);
+    // It reads nothing past the handshake until the test drops `gate`, and
+    // then notes how many requests came whole, and how the connection ended.
+    let (port, seen) = serving(move |mut stream, noted| {
+        let mut tls = ServerConnection::new(Arc::clone(&config)).unwrap();
+        while tls.is_handshaking() {
+            // A connection that only takes a turn has no handshake.
+            if tls.complete_io(&mut stream).is_err() {
+                return;
+            }
+        }
+        let _ = gated.lock().unwrap().recv();
+        let mut tls = rustls::StreamOwned::new(tls, stream);
+        let mut reader = Reader::client(1 << 20);
+        let mut buffer = vec![0; 1 << 16];
+        let mut whole = 0;
+        let ended = loop {
+            match tls.read(&mut buffer) {
+                Ok(0) => break Ok(()),
+                Ok(n) => reader.push(&buffer[..n]),
+                Err(error) => break Err(error.kind()),
+            }
+            while let Some(frame) = reader.frame().unwrap() {
+                if let Frame::Headers { headers, .. } = frame {
+                    whole += usize::from(headers[4].value.len() == 65_300);
+                }
+            }
+        };
+        (noted.lock().unwrap()).push(format!("{whole} whole, {ended:?}"));
+    });
+    let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
+    let mut guest = Guest::new(&rules, vec![root], port);
+    let handle = guest.connect();
+    let mut tls = Guest::tls(&guest.authority.clone());
+    handshake(&mut guest, handle, &mut tls);
+    assert_eq!(tls.alpn_protocol(), Some(&b"h2"[..]));
+    // The guest ends its side while its last requests still wait.
+    tls.set_buffer_limit(None);
+    tls.writer().write_all(&repeating(COUNT)).unwrap();
+    tls.send_close_notify();
+    send_raw(&mut guest, handle, &flight(&mut tls));
+    drop(gate);
+    until_noted(&mut guest, &seen, 1);
+    let (_, held) = guest.end_counting();
+    assert_eq!(settled(seen), [format!("{} whole, Ok(())", COUNT + 1)]);
+    assert!(held < LIMIT, "the proxy held {held} bytes");
 }
 
 #[test]

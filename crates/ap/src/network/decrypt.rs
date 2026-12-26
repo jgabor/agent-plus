@@ -346,11 +346,14 @@ impl Decrypted {
             let mut moved = false;
             // From the guest.
             if self.takes_from_guest() {
+                // What the check held goes before more is read.
+                let held = self.check.taken();
                 let n = match closed {
+                    _ if held => 0,
                     true => self.left.read(&mut buffer)?,
                     false => stack.recv(self.id, &mut buffer),
                 };
-                if n > 0 {
+                if n > 0 || held {
                     moved = true;
                     self.guest_sent(&buffer[..n], decryption, injection, decide)?;
                 } else if stack.received_all(self.id) {
@@ -453,7 +456,8 @@ impl Decrypted {
     /// gone on, and, once the rules allowed a request, only once the
     /// destination's handshake is done. Until then, the check holds at most
     /// a head, or as much of an HTTP/2 header block or frame, so a denied
-    /// request or a close is seen however long the destination takes.
+    /// request or a close is seen however long the destination takes. After
+    /// that, it can also hold the HTTP/2 frames of one read, once it is full.
     fn takes_from_guest(&self) -> bool {
         let waiting = match &self.stage {
             Stage::Tls(guest, client) => {
@@ -476,6 +480,8 @@ impl Decrypted {
         self.allowed = true;
     }
 
+    /// Takes `input`, which the guest sent next. It is empty only when what
+    /// the check held may go on.
     fn guest_sent(
         &mut self,
         mut input: &[u8],
@@ -585,7 +591,7 @@ impl Decrypted {
                 }
                 let guest = self.guest_tls(accepted, decryption, HTTP1)?;
                 self.stage = Stage::Tls(guest, Box::new(client));
-                self.decrypted(injection, &mut allows)
+                self.decrypted(false, injection, &mut allows)
             }
             Stage::Upstream(.., after) => {
                 after.extend_from_slice(input);
@@ -594,6 +600,7 @@ impl Decrypted {
                     false => Ok(()),
                 }
             }
+            Stage::Tls(..) if input.is_empty() => self.decrypted(true, injection, &mut allows),
             Stage::Tls(..) => {
                 while !input.is_empty() {
                     let Stage::Tls(guest, _) = &mut self.stage else {
@@ -604,7 +611,7 @@ impl Decrypted {
                         break;
                     }
                     guest.process_new_packets().map_err(io::Error::other)?;
-                    self.decrypted(injection, &mut allows)?;
+                    self.decrypted(false, injection, &mut allows)?;
                 }
                 Ok(())
             }
@@ -659,9 +666,11 @@ impl Decrypted {
     }
 
     /// Passes what the guest's side decrypted, as far as the rules allow,
-    /// with the secrets of `injection` put in each head.
+    /// with the secrets of `injection` put in each head. If the check `held`
+    /// frames, they go first.
     fn decrypted(
         &mut self,
+        mut held: bool,
         injection: &Injection,
         allows: &mut dyn FnMut(Scheme, &str) -> bool,
     ) -> io::Result<()> {
@@ -703,42 +712,43 @@ impl Decrypted {
         // before any.
         let granted = Cell::new(false);
         loop {
-            match guest.reader().read(&mut buffer) {
-                Ok(0) if self.check.holding() => {
-                    return Err(refused("the guest closed before its check"));
-                }
-                Ok(0) => {
-                    self.guest_closed = true;
-                    break;
-                }
-                Ok(n) => {
-                    let mut decide = |target: &str| {
-                        let allowed = allows(Scheme::Https, target);
-                        granted.set(granted.get() || allowed);
-                        allowed
-                    };
-                    let fed = (self.check).feed_rewriting(
-                        &buffer[..n],
-                        &mut passed,
-                        &mut decide,
-                        &mut rewrite,
-                    );
-                    // What came before the refused head still goes.
-                    let without = refused_at.get();
-                    if let Some(at) = without {
-                        passed.truncate(at);
+            let n = if std::mem::take(&mut held) {
+                0
+            } else {
+                match guest.reader().read(&mut buffer) {
+                    // The guest's end is read again once the check goes on.
+                    Ok(0) if self.check.full() => break,
+                    Ok(0) if self.check.holding() => {
+                        return Err(refused("the guest closed before its check"));
                     }
-                    client.writer().write_all(&passed)?;
-                    self.allowed |= granted.get();
-                    passed.clear();
-                    if without.is_some() {
-                        return Err(refused("a request without its key"));
+                    Ok(0) => {
+                        self.guest_closed = true;
+                        break;
                     }
-                    fed.map_err(|_| not_http("a request the check can't read, or the rules deny"))?;
+                    Ok(n) => n,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error),
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error),
+            };
+            let mut decide = |target: &str| {
+                let allowed = allows(Scheme::Https, target);
+                granted.set(granted.get() || allowed);
+                allowed
+            };
+            let fed =
+                (self.check).feed_rewriting(&buffer[..n], &mut passed, &mut decide, &mut rewrite);
+            // What came before the refused head still goes.
+            let without = refused_at.get();
+            if let Some(at) = without {
+                passed.truncate(at);
             }
+            client.writer().write_all(&passed)?;
+            self.allowed |= granted.get();
+            passed.clear();
+            if without.is_some() {
+                return Err(refused("a request without its key"));
+            }
+            fed.map_err(|_| not_http("a request the check can't read, or the rules deny"))?;
         }
         Ok(())
     }

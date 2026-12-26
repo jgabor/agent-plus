@@ -7,7 +7,7 @@
 
 use counting_alloc::{Counting, peak};
 use net::h2::{Frame, PREFACE, Priority, Reader, Writer};
-use net::hpack::Header;
+use net::hpack::{Encoder, Header};
 use net::{NameCheck, Refused};
 
 #[global_allocator]
@@ -87,7 +87,8 @@ struct Passed {
 }
 
 /// What passes of `input`, fed in pieces of `piece` bytes, to an HTTP/2
-/// check that allows a path under `/allowed`.
+/// check that allows a path under `/allowed`. The server takes what passes
+/// after each piece.
 fn fed(input: &[u8], piece: usize) -> Passed {
     let mut check = NameCheck::http2(NAME);
     let mut out = Vec::new();
@@ -99,6 +100,9 @@ fn fed(input: &[u8], piece: usize) -> Passed {
     let mut fed = Ok(());
     for chunk in input.chunks(piece) {
         fed = check.feed_deciding(chunk, &mut out, &mut allows);
+        while fed.is_ok() && check.taken() {
+            fed = check.feed_deciding(&[], &mut out, &mut allows);
+        }
         if fed.is_err() {
             break;
         }
@@ -591,6 +595,7 @@ fn an_unfinished_http2_frame_takes_little_memory() {
             while left > 0 {
                 let piece = left.min(payload.len());
                 out.clear();
+                check.taken();
                 check.feed(&payload[..piece], &mut out)?;
                 left -= piece;
             }
@@ -611,4 +616,98 @@ fn an_unfinished_http2_frame_takes_little_memory() {
         assert_eq!(check.feed(&[0], &mut Vec::new()), Ok(()));
         assert!(!check.holding());
     }
+}
+
+/// Ordinary headers, which the client sends once and then names by their
+/// index, take the server several turns to read, and all of them pass but a
+/// denied one that waited behind them.
+#[test]
+fn many_http2_requests_that_reuse_their_headers_pass_until_a_denied_one() {
+    let mut fields = request("/allowed");
+    fields.push(header("user-agent", "git/2.52.0"));
+    fields.push(header("cookie", &"session=0123456789".repeat(50)));
+    let mut sent: Vec<Frame> = (0..500)
+        .map(|request| headers(2 * request + 1, fields.clone(), true))
+        .collect();
+    let allowed = client(&sent).len();
+    fields[3] = header(":path", "/denied");
+    sent.push(headers(1001, fields, true));
+    let input = client(&sent);
+    sent.pop();
+    assert!(input.len() < FRAME, "{}", input.len());
+    for piece in [input.len(), 100] {
+        let passed = fed(&input[..allowed], piece);
+        assert_eq!(passed.fed, Ok(()));
+        assert!(!passed.holding);
+        assert_eq!(passed.asked.len(), sent.len());
+        assert!(passed.frames[1..] == sent, "in pieces of {piece}");
+        let passed = fed(&input, piece);
+        assert_eq!(passed.fed, Err(Refused));
+        assert_eq!(passed.asked.last().unwrap(), "/denied");
+        assert!(passed.frames[1..] == sent, "in pieces of {piece}");
+    }
+}
+
+/// What a client sends whose first request puts a header of 65,300 bytes in
+/// the HPACK table, then 16 KiB of requests that each name it by its index,
+/// and how many those are.
+fn repeating() -> (Vec<u8>, Vec<u8>, usize) {
+    let mut fields = request("/allowed");
+    // Huffman coding makes an `X` no shorter.
+    fields.push(header("x", &"X".repeat(65_300)));
+    let mut encoder = Encoder::new(1 << 16);
+    let mut frame = |stream: usize, mut block: Vec<u8>| {
+        encoder.encode(&fields, &mut block);
+        let mut frame = (block.len() as u32).to_be_bytes()[1..].to_vec();
+        // HEADERS, with END_STREAM and END_HEADERS.
+        frame.extend([0x1, 0x5]);
+        frame.extend((stream as u32).to_be_bytes());
+        [frame, block].concat()
+    };
+    let mut started = client(&[]);
+    // Its block starts by growing the table to 65,536 bytes.
+    started.extend(frame(1, vec![0x3f, 0xe1, 0xff, 0x03]));
+    let mut requests = Vec::new();
+    let mut count = 0;
+    while requests.len() < FRAME {
+        count += 1;
+        requests.extend(frame(2 * count + 1, Vec::new()));
+    }
+    (started, requests, count)
+}
+
+/// A guest's small requests become large ones, so only so much passes until
+/// the server has taken it.
+#[test]
+fn small_http2_requests_pass_only_as_the_server_takes_them() {
+    const LIMIT: usize = 1 << 19;
+    let (started, requests, count) = repeating();
+    assert!(count > 1000, "{count}");
+    let mut check = NameCheck::http2(NAME);
+    let mut out = Vec::new();
+    check.feed(&started, &mut out).unwrap();
+    // The server takes nothing, however the requests come.
+    let (_, held) = peak(|| {
+        for piece in requests.chunks(1000) {
+            check.feed(piece, &mut out).unwrap();
+        }
+    });
+    assert!(held < LIMIT, "{held}");
+    // Each time it has taken what passed, more does, until all have.
+    let mut reader = Reader::client(1 << 20);
+    let mut passed = 0;
+    loop {
+        assert!(out.len() < LIMIT, "{}", out.len());
+        reader.push(&out);
+        while let Some(frame) = reader.frame().unwrap() {
+            passed += usize::from(matches!(frame, Frame::Headers { .. }));
+        }
+        out.clear();
+        if !check.taken() {
+            break;
+        }
+        check.feed(&[], &mut out).unwrap();
+    }
+    assert_eq!(passed, 1 + count);
+    assert!(!check.holding());
 }

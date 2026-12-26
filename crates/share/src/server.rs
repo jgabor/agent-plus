@@ -732,7 +732,8 @@ impl Share {
     }
 
     /// The error SPEC.md's `SHARE` gives `request`, if it refuses it, for a
-    /// request that `PERMISSIONS` refuses. It changes nothing.
+    /// request that `PERMISSIONS` refuses. It changes nothing. A `CREATE`
+    /// counts as making a file, because the guest opens one that is there.
     fn refusal(&self, request: &Request) -> Option<i32> {
         let Request { node, body, .. } = *request;
         if self.refuses_as_read_only(request) {
@@ -746,9 +747,10 @@ impl Share {
             let name = entry_name(body.get(at..).ok_or(libc::EINVAL)?)?;
             self.makes(node, &name, lands).map(drop)
         };
+        let first = u32_at(body, 0).unwrap_or(0);
         let checked = match request.opcode {
-            OPEN => self.opens(node, body),
-            SETATTR => self.sets(node, body),
+            OPEN => self.opens(node, first as i32).map(drop),
+            SETATTR => self.sets(node, first).map(drop),
             MKNOD => Err(libc::EPERM),
             // An `rw` share has no extended attributes.
             SETXATTR | REMOVEXATTR => return Some(libc::ENOSYS),
@@ -1037,22 +1039,22 @@ impl Share {
         }
     }
 
-    /// Refuses an `OPEN` that would change a file the share protects.
-    fn opens(&self, node: u64, body: &[u8]) -> Result<(), i32> {
-        let found = self.node(node)?;
-        match writes(u32_at(body, 0).ok_or(libc::EINVAL)? as i32) {
-            true => found.changes(found.fd.as_fd()),
-            false => Ok(()),
-        }
-    }
-
-    fn open(&mut self, node: u64, body: &[u8]) -> Answer {
-        let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
+    /// The file that an `OPEN` with `flags` opens, unless that would change
+    /// one the share protects.
+    fn opens(&self, node: u64, flags: i32) -> Result<&Node, i32> {
         let found = self.node(node)?;
         if !is(found.mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
         }
-        self.opens(node, body)?;
+        if writes(flags) {
+            found.changes(found.fd.as_fd())?;
+        }
+        Ok(found)
+    }
+
+    fn open(&mut self, node: u64, body: &[u8]) -> Answer {
+        let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
+        let found = self.opens(node, flags)?;
         // The name may have moved on to another file since the lookup, so
         // the file is truncated only once it is known to be this one.
         let fd = self.reopen(found, open_flags(flags) & !libc::O_TRUNC)?;
@@ -1237,13 +1239,15 @@ impl Share {
         Ok(out)
     }
 
-    /// Refuses a `SETATTR` of an owner, or of a file the share protects.
-    fn sets(&self, node: u64, body: &[u8]) -> Result<(), i32> {
-        if u32_at(body, 0).ok_or(libc::EINVAL)? & (FATTR_UID | FATTR_GID) != 0 {
+    /// The file whose fields `valid` a `SETATTR` sets, unless one is its
+    /// owner, or the share protects the file.
+    fn sets(&self, node: u64, valid: u32) -> Result<&Node, i32> {
+        let found = self.node(node)?;
+        if valid & (FATTR_UID | FATTR_GID) != 0 {
             return Err(libc::EPERM);
         }
-        let found = self.node(node)?;
-        found.changes(found.fd.as_fd())
+        found.changes(found.fd.as_fd())?;
+        Ok(found)
     }
 
     /// `struct fuse_setattr_in`. Owners don't change, because the agent's
@@ -1252,8 +1256,7 @@ impl Share {
         let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         let valid = word(0)?;
-        self.sets(node, body)?;
-        let found = self.node(node)?;
+        let found = self.sets(node, valid)?;
         let directory = is(found.mode, libc::S_IFDIR);
         let mut own = None;
         let fd = if valid & FATTR_FH != 0 {
@@ -1834,7 +1837,9 @@ impl Server {
                 };
                 let exempt = setting_up && cow.is_some_and(cow::Cow::kept);
                 let refused = match rules.as_ref() {
-                    // What `SHARE` refuses too fails with its error.
+                    // What `SHARE` refuses too fails with its error, except
+                    // in a copy-on-write share, where that error can tell a
+                    // tool to copy the file instead.
                     Some(rules) if !exempt => {
                         rules.refuse(&request, cow).map_err(|denied| match &*found {
                             Served::Direct(found) => found.refusal(&request).unwrap_or(denied),

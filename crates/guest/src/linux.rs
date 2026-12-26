@@ -512,7 +512,8 @@ fn reap() {
 }
 
 /// Waits until `pipe` can be read without blocking, which includes having
-/// closed, or until `ended` closes. Returns whether `ended` has closed.
+/// closed, or until `ended` can, which tells of the program's end. Returns
+/// whether `ended` can.
 pub fn program_has_ended(pipe: BorrowedFd, ended: BorrowedFd) -> io::Result<bool> {
     readable([pipe, ended]).map(|[_, ended]| ended)
 }

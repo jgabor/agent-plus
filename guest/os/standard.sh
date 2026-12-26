@@ -45,9 +45,26 @@ work=/tmp/standard
 mkdir "$work"
 mkdir -p "$HOME"
 
+# Downloads $1 to $2. A 5xx answer or a lost connection can be over in a
+# moment, so it asks up to 5 times, for half a minute. A 4xx fails at once.
+# curl's own --retry leaves out a connection lost in the middle of a file, and
+# with --retry-all-errors it also asks again after a 404.
+download() {
+  for delay in 2 4 8 16 0; do
+    status=0
+    answer=$(curl -fsSL --proto =https -w '%{http_code}' -o "$2" "$1") ||
+      status=$?
+    case $status/$answer in
+      0/* | 22/4*) return "$status" ;;
+    esac
+    sleep "$delay"
+  done
+  return "$status"
+}
+
 # Downloads $1 to $work/$3, and checks it against the SHA-256 $2.
 fetch() {
-  curl -fsSL --proto =https -o "$work/$3" "$1"
+  download "$1" "$work/$3"
   if ! echo "$2  $work/$3" | sha256sum -c --status; then
     echo "build.sh: $1 doesn't match its SHA-256" >&2
     exit 1
@@ -82,7 +99,7 @@ grep -o "https://static.rust-lang.org/dist/[^\"]*-$rust-x86_64-unknown-linux-gnu
   while read -r url; do
     path=$mirror/${url#https://static.rust-lang.org/}
     mkdir -p "$(dirname "$path")"
-    curl -fsSL --proto =https -o "$path" "$url"
+    download "$url" "$path"
   done
 RUSTUP_DIST_SERVER=file://$mirror "$work/rustup-init" -y --quiet \
   --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2

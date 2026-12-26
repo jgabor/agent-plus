@@ -45,12 +45,13 @@ work=/tmp/standard
 mkdir "$work"
 mkdir -p "$HOME"
 
-# Downloads $1 to $2. A 5xx answer or a lost connection can be over in a
-# moment, so it asks up to 5 times, for half a minute. A 4xx fails at once.
+# Downloads $1 to $2. After a 5xx answer or a lost connection it asks again, up
+# to 7 times in all over 5 minutes, because raw.githubusercontent.com has
+# answered a build with 503 for more than half a minute. A 4xx fails at once.
 # curl's own --retry leaves out a connection lost in the middle of a file, and
 # with --retry-all-errors it also asks again after a 404.
 download() {
-  for delay in 2 4 8 16 0; do
+  for delay in 5 10 20 40 80 160 0; do
     status=0
     answer=$(curl -fsSL --proto =https -w '%{http_code}' -o "$2" "$1") ||
       status=$?

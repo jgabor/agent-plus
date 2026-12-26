@@ -189,8 +189,9 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
         let by = format!("-{v6}");
         decides(&rules, connection(None, "::ffff:1.1.1.1", 443), DENY, &by);
     }
-    // An IPv6 rule wider than the IPv4-mapped block isn't an IPv4 rule.
-    for v6 in ["[::]/0", "[::fffe:0:0]/95"] {
+    // An IPv6 rule wider than the IPv4-mapped block, or beside it, isn't an
+    // IPv4 rule.
+    for v6 in ["[::]/0", "[::fffe:0:0]/95", "[::]/96"] {
         let rules = format!("NETWORK +\nNETWORK -{v6}\n");
         decides(&rules, connection(None, "1.1.1.1", 443), ALLOW, "default");
     }

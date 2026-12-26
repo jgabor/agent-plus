@@ -10160,7 +10160,7 @@ mod tests {
     fn the_lock_corpus_round_trips_and_refuses_malformed_models() {
         let lock = TARGETS.iter().find(|t| t.name == "lock").unwrap();
         let read: Vec<bool> = lock.corpus.iter().map(|i| lock_input(i)).collect();
-        assert_eq!(read, [true, true, true, true, false, false]);
+        assert_eq!(read, [true, true, true, true, true, false, false]);
         let mut random = Random::new(42);
         for _ in 0..2048 {
             let input = generate(lock, &mut random);

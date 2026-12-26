@@ -415,7 +415,10 @@ fn a_prompt_too_large_to_send_fails_before_the_run_is_recorded() {
     const LIMIT: usize = 60 * 1024;
     let scratch = Scratch::new("too-large");
     scratch.build("runnable", RUNNABLE);
-    scratch.build("greets", &format!("{RUNNABLE}ENV GREETING $GREETING\n"));
+    scratch.build(
+        "greets",
+        &format!("{RUNNABLE}PROMPT Look around.\nENV GREETING $GREETING\n"),
+    );
     let long = |length: usize| "x".repeat(length);
     let run = |length: usize| scratch.ap(&["run", "runnable", "-p", &long(length)], &[]);
     let limit = format!("at most {LIMIT} fit");
@@ -425,10 +428,13 @@ fn a_prompt_too_large_to_send_fails_before_the_run_is_recorded() {
     refused(&output, &limit);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stderr.contains("lost the run"), "{stderr}");
-    // The environment can be too large too, with a prompt or without one.
+    // The environment can be too large too, with a prompt from `-p` or not.
     let greeting = [("GREETING", &*long(70_000))];
     let output = scratch.ap(&["run", "greets", "-p", "hi"], &greeting);
     refused(&output, "a prompt of 2 bytes");
+    refused(&output, &limit);
+    let output = scratch.ap(&["run", "greets"], &greeting);
+    refused(&output, "ap: the arguments, environment, and files");
     refused(&output, &limit);
     // None of them left a run behind.
     let listed = scratch.ap(&["ps", "-a"], &[]);

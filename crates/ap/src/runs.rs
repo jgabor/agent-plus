@@ -127,7 +127,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost,
+    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest,
+    ToHost,
 };
 
 use vmm::gpu::Shared;
@@ -151,6 +152,11 @@ pub const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The largest body either side reads, but for a harness's ACP message.
 const MAX_BODY: usize = 1 << 20;
+
+/// The most bytes that the request to start a harness takes, as
+/// [`request_size`] counts them. The run's certificate authority joins the
+/// request later, and this leaves room for it in the guest's frame.
+pub const LONGEST_REQUEST: usize = guest::protocol::MAX_BODY - crate::network::LONGEST_AUTHORITY;
 
 const LAYER: u8 = 1;
 const START: u8 = 2;
@@ -404,6 +410,22 @@ pub fn read_log(log: &mut impl Read) -> io::Result<Option<Logged>> {
     }
 }
 
+/// The bytes that the guest's request to start this harness takes, even if
+/// they are too many to send.
+pub fn request_size(run: (Start, Option<Driver>)) -> io::Result<usize> {
+    let mut frame = Vec::new();
+    match boot::request(run).write(&mut frame) {
+        // The frame's length comes before what it holds.
+        Ok(()) => Ok(frame.len() - size_of::<u32>()),
+        Err(ProtocolError::TooLarge(size)) => Ok(size),
+        Err(error) => Err(unsendable(error)),
+    }
+}
+
+fn unsendable(error: ProtocolError) -> io::Error {
+    io::Error::other(format!("can't send the run: {error:?}"))
+}
+
 /// Sends the run process what to run: the harness that `start` says, in a
 /// session that `driver` runs if it has one.
 pub fn send_request(
@@ -418,9 +440,7 @@ pub fn send_request(
     }
     let request = crate::boot::request((start, driver));
     let mut start_frame = Vec::new();
-    request
-        .write(&mut start_frame)
-        .map_err(|error| io::Error::other(format!("can't send the run: {error:?}")))?;
+    request.write(&mut start_frame).map_err(unsendable)?;
     push_frame(&mut message, START, &start_frame);
     stream.write_all(&message)
 }

@@ -1691,13 +1691,15 @@ mod tests {
     }
 
     /// The scan finds that a test of `waits.rs` reads `HARNESS.md`, and that
-    /// `tokens.rs` declares `README.md`, which a helper in it reads.
+    /// `tokens.rs` declares `README.md` and `docs/`, which a helper in it
+    /// reads.
     #[test]
     fn no_test_reads_a_path_on_the_untested_list() {
         let read = read_by_tests();
         for (file, path) in [
             ("xtask/src/waits.rs", "HARNESS.md"),
             ("crates/lint/tests/tokens.rs", "README.md"),
+            ("crates/lint/tests/tokens.rs", "docs"),
         ] {
             let found = (file.to_string(), path.to_string());
             assert!(read.contains(&found), "{found:?} isn't in {read:?}");
@@ -1714,9 +1716,9 @@ mod tests {
     }
 
     /// Each file in the workspace, and each path in the tree that it can read
-    /// in a test. A test program that `testrun` confines reads what its root
-    /// file declares, and nothing else. For one that declares the whole tree,
-    /// only its strings say what it reads.
+    /// in a test. A test program that runs under `confine` reads only what its
+    /// root file declares, and what every test reads. For any other, such as
+    /// one that declares the whole tree, only its strings say what it reads.
     ///
     /// A test reads the tree from a path that `workspace::root()`,
     /// `CARGO_MANIFEST_DIR`, `include_str!`, or `include_bytes!` starts, or
@@ -1725,8 +1727,8 @@ mod tests {
     /// root, from its package, and from its file's directory, and so is a
     /// string that starts with `..` anywhere. A function that reads through a
     /// helper or a constant that another function or the module holds isn't
-    /// seen in a program that declares the whole tree, because many of those
-    /// name these paths in the trees they make.
+    /// seen in a program that doesn't run under `confine`, because many of
+    /// those name these paths in the trees they make.
     fn read_by_tests() -> Vec<(String, String)> {
         let root = workspace::root().unwrap().canonicalize().unwrap();
         let mut read = Vec::new();

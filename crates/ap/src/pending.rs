@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -29,12 +29,15 @@ mod branch;
 mod kept;
 mod symlinks;
 
-pub use branch::{Import, commits_line, land};
+use branch::commits_line;
+pub use branch::{Import, land};
 pub use kept::settle;
 pub use symlinks::Symlinks;
 
 /// How much of a file git reads to decide whether it is binary.
 const BINARY_PROBE: usize = 8000;
+/// How much of a diff [`Held`] holds, in bytes.
+const HELD: usize = 16 << 20;
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 
@@ -1119,13 +1122,79 @@ pub struct Share<'a> {
     pub dir: &'a Path,
 }
 
-/// What `ap diff` prints for one share, how many git-ignored files it left
-/// out, and, for a share whose root holds a `.git` directory, how many
-/// commits the branch would carry, or why they can't be counted.
-pub struct Shown {
-    pub text: Vec<u8>,
-    pub ignored: usize,
-    pub commits: Option<Result<usize, String>>,
+/// Holds the end of what `ap diff` prints to `out`, so that a diff of no more
+/// than [`HELD`] prints whole, once every share is read, or not at all. A
+/// longer one prints as it grows, so that it never takes more memory.
+pub struct Held<'a> {
+    out: &'a mut dyn Write,
+    text: Vec<u8>,
+    /// How many times it has printed.
+    prints: usize,
+}
+
+impl<'a> Held<'a> {
+    pub fn new(out: &'a mut dyn Write) -> Held<'a> {
+        Held {
+            out,
+            text: Vec::new(),
+            prints: 0,
+        }
+    }
+
+    /// Whether any of the diff is out.
+    pub fn printed(&self) -> bool {
+        self.prints > 0
+    }
+
+    /// The end of the diff so far, for [`Held::rewind`].
+    fn mark(&self) -> (usize, usize) {
+        (self.prints, self.text.len())
+    }
+
+    /// Forgets what was written since `mark`, or returns whether it is too
+    /// late, because some of it is out.
+    fn rewind(&mut self, (prints, len): (usize, usize)) -> bool {
+        let held = prints == self.prints;
+        if held {
+            self.text.truncate(len);
+        }
+        held
+    }
+
+    /// Prints what it holds.
+    fn print(&mut self) -> io::Result<()> {
+        self.prints += 1;
+        self.out.write_all(&self.text)?;
+        self.text.clear();
+        Ok(())
+    }
+}
+
+impl Write for Held<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.text.len() + bytes.len() > HELD {
+            self.print()?;
+        }
+        match bytes.len() > HELD {
+            true => self.out.write_all(bytes)?,
+            false => self.text.extend(bytes),
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.print()?;
+        self.out.flush()
+    }
+}
+
+/// What of a share's changes `ap diff` has written, which it doesn't write
+/// again when it reads the share again.
+#[derive(Default)]
+struct Shown {
+    /// Whether the lines that come before the first change are written.
+    title: bool,
+    paths: BTreeSet<Vec<u8>>,
 }
 
 /// Says in `dir`, the pending directory of a share, that the share is of
@@ -1145,11 +1214,32 @@ impl Share<'_> {
         }
     }
 
-    /// The changes the agent made to this share, as `ap diff` prints them.
+    /// Writes the changes the agent made to this share, as `ap diff` prints
+    /// them, and returns how many git-ignored files it left out. If there
+    /// are any, `title` comes first, and then, for a share whose root holds
+    /// a `.git` directory, how many commits the branch of `run` would carry,
+    /// or why they can't be counted. `agent` is the run's, if it has a
+    /// record.
+    ///
     /// While the run is active, the agent can move a file between reading
-    /// the records and reading the file, so it reads the share again.
-    pub fn diff(&self) -> io::Result<Shown> {
-        again(PATIENCE, || self.attempt())
+    /// the records and reading the file, so it reads the share again. It
+    /// starts over, unless some of the share is out already. Then it goes on
+    /// with what isn't.
+    pub fn diff(
+        &self,
+        out: &mut Held,
+        title: &[u8],
+        agent: Option<&str>,
+        run: &str,
+    ) -> io::Result<usize> {
+        let mark = out.mark();
+        let mut shown = Shown::default();
+        again(PATIENCE, || {
+            if out.rewind(mark) {
+                shown = Shown::default();
+            }
+            self.attempt(out, &mut shown, title, agent, run)
+        })
     }
 
     /// What the file `name` in the share's pending directory holds, or
@@ -1185,10 +1275,18 @@ impl Share<'_> {
         Ok(landed)
     }
 
-    /// The share's changes, or why they couldn't be read this time: a file
-    /// its records name was gone. Git moves each object and ref into place
+    /// Writes the share's changes that aren't in `shown`, as [`Share::diff`]
+    /// says, or returns why they couldn't be read this time: a file its
+    /// records name was gone. Git moves each object and ref into place
     /// whole, so history it can't read now is no better a moment later.
-    fn attempt(&self) -> io::Result<Result<Shown, String>> {
+    fn attempt(
+        &self,
+        out: &mut Held,
+        shown: &mut Shown,
+        title: &[u8],
+        agent: Option<&str>,
+        run: &str,
+    ) -> io::Result<Result<usize, String>> {
         let records = self.read()?;
         let landed = self.landed()?;
         let (directory, one_file) = self.directory()?;
@@ -1222,11 +1320,17 @@ impl Share<'_> {
             },
             false => None,
         };
-        let mut shown = Shown {
-            text: Vec::new(),
-            ignored: 0,
-            commits,
-        };
+        if let Some(commits) = &commits
+            && !shown.title
+        {
+            let agent = agent.ok_or_else(|| {
+                io::Error::other("the run has no record, so its branch would have no name")
+            })?;
+            out.write_all(title)?;
+            out.write_all(commits_line(agent, run, commits).as_bytes())?;
+            shown.title = true;
+        }
+        let mut ignored = 0;
         let bare;
         let landing = match &replacing {
             Some(replacing) => Landing::Branch(replacing),
@@ -1247,50 +1351,70 @@ impl Share<'_> {
             paths.remove(temp);
         }
         for path in paths {
-            match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
-                Verdict::History | Verdict::Landed => continue,
-                Verdict::Ignored => {
-                    shown.ignored += 1;
-                    continue;
-                }
-                Verdict::Skipped { why, .. } => {
-                    line(&mut shown.text, "skipped", &path, &why);
-                    continue;
-                }
-                Verdict::Change => {}
+            if shown.paths.contains(&path) {
+                continue;
             }
-            let theirs = match records.view(&path) {
-                View::Agent(Entry::File { mode }) => {
-                    let file = File::open(tree_file(self.dir, &path));
-                    match file.and_then(branch::read_at_most) {
-                        Ok(data) => Theirs::File { mode: *mode, data },
-                        // The agent moved, replaced, or grew it since.
-                        Err(error)
-                            if matches!(
-                                error.raw_os_error(),
-                                Some(libc::ENOENT | libc::EISDIR | libc::ENOTDIR)
-                            ) || error.kind() == io::ErrorKind::FileTooLarge =>
-                        {
-                            return Ok(Err(
-                                "the agent kept changing files while they were read, so try again"
-                                    .to_owned(),
-                            ));
-                        }
-                        Err(error) => return Err(error),
-                    }
+            let mut lines = Vec::new();
+            let mut texts = None;
+            match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
+                Verdict::History | Verdict::Landed => {}
+                Verdict::Ignored => ignored += 1,
+                Verdict::Skipped { why, .. } => line(&mut lines, "skipped", &path, &why),
+                Verdict::Change => {
+                    let theirs = match self.theirs(&records, &path)? {
+                        Ok(theirs) => theirs,
+                        Err(why) => return Ok(Err(why)),
+                    };
+                    let yours = match host.yours(&path) {
+                        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => host
+                            .stat(&path)?
+                            .map_or(Yours::None, |now| Yours::Unreadable(now.mode())),
+                        yours => yours?,
+                    };
+                    texts = render(&mut lines, &path, yours, theirs);
                 }
-                View::Agent(Entry::Symlink { target }) => Theirs::Symlink(target.clone()),
-                _ => Theirs::None,
-            };
-            let yours = match host.yours(&path) {
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => host
-                    .stat(&path)?
-                    .map_or(Yours::None, |now| Yours::Unreadable(now.mode())),
-                yours => yours?,
-            };
-            render(&mut shown.text, &path, yours, theirs);
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            if !shown.title {
+                out.write_all(title)?;
+                shown.title = true;
+            }
+            out.write_all(&lines)?;
+            if let Some((old, new)) = texts {
+                unified::write_hunks(out, &old, &new)?;
+            }
+            shown.paths.insert(path);
         }
-        Ok(Ok(shown))
+        Ok(Ok(ignored))
+    }
+
+    /// The agent's file at `path`, or why it couldn't be read this time.
+    fn theirs(&self, records: &Records, path: &[u8]) -> io::Result<Result<Theirs, String>> {
+        Ok(Ok(match records.view(path) {
+            View::Agent(Entry::File { mode }) => {
+                let file = File::open(tree_file(self.dir, path));
+                match file.and_then(branch::read_at_most) {
+                    Ok(data) => Theirs::File { mode: *mode, data },
+                    // The agent moved, replaced, or grew it since.
+                    Err(error)
+                        if matches!(
+                            error.raw_os_error(),
+                            Some(libc::ENOENT | libc::EISDIR | libc::ENOTDIR)
+                        ) || error.kind() == io::ErrorKind::FileTooLarge =>
+                    {
+                        return Ok(Err(
+                            "the agent kept changing files while they were read, so try again"
+                                .to_owned(),
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            View::Agent(Entry::Symlink { target }) => Theirs::Symlink(target.clone()),
+            _ => Theirs::None,
+        }))
     }
 
     /// Whether the share's root on your host holds a `.git` directory, so
@@ -1531,7 +1655,7 @@ impl Share<'_> {
             .truncate(true)
             .mode(0o600)
             .open(&new)?;
-        io::Write::write_all(&mut file, text)?;
+        file.write_all(text)?;
         file.sync_all()?;
         fs::rename(&new, self.dir.join(name))?;
         File::open(self.dir)?.sync_all()
@@ -2027,10 +2151,16 @@ fn leaves(
     Ok(None)
 }
 
-/// Prints one path's change: a unified diff for a text file, and one line
-/// for a binary file, a mode change, a symlink, or a file of yours that is
-/// special or that you can't read.
-fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
+/// Prints one path's change, if there is one: a unified diff for a text file,
+/// and one line for a binary file, a mode change, a symlink, or a file of
+/// yours that is special or that you can't read. It leaves the diff's hunks
+/// to its caller, and returns the two texts they are between.
+fn render(
+    out: &mut Vec<u8>,
+    path: &[u8],
+    yours: Yours,
+    theirs: Theirs,
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let delete = |out: &mut Vec<u8>, what: &str| {
         out.extend(format!("delete {what} ").bytes());
         quote(out, b"", path);
@@ -2050,7 +2180,7 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
     let yours = match yours {
         Yours::Symlink(old) => {
             match &theirs {
-                Theirs::Symlink(new) if *new == old => return,
+                Theirs::Symlink(new) if *new == old => return None,
                 Theirs::Symlink(_) => {}
                 _ => delete(out, "symlink"),
             }
@@ -2083,11 +2213,11 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
         Theirs::None => None,
     };
     let (old, new) = match (yours, theirs) {
-        (None, None) => return,
+        (None, None) => return None,
         (Some((old_mode, old)), Some((new_mode, new))) => {
             mode_change(out, old_mode, new_mode);
             if old.as_ref() == Some(&new) {
-                return;
+                return None;
             }
             (
                 Some((git_mode(old_mode), old)),
@@ -2118,7 +2248,7 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
         out.extend(b" and ");
         side(out, b"b/", new.is_some());
         out.extend(b" differ\n");
-        return;
+        return None;
     };
     out.extend(b"diff --git ");
     quote(out, b"a/", path);
@@ -2130,16 +2260,18 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
         (Some((mode, _)), None) => out.extend(format!("deleted file mode {mode:o}\n").bytes()),
         _ => {}
     }
-    let hunks = unified::hunks(old_data, new_data);
-    if hunks.is_empty() {
-        return;
+    // An empty file that was added or deleted has no hunks.
+    if old_data == new_data {
+        return None;
     }
     out.extend(b"--- ");
     side(out, b"a/", old.is_some());
     out.extend(b"\n+++ ");
     side(out, b"b/", new.is_some());
     out.push(b'\n');
-    out.extend(hunks);
+    let old = old.and_then(|(_, data)| data);
+    let new = new.map(|(_, data)| data);
+    Some((old.unwrap_or_default(), new.unwrap_or_default()))
 }
 
 /// Prints `prefix` and `path` as git does, in double quotes with C escapes

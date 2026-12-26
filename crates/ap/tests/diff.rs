@@ -1330,6 +1330,180 @@ fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {
     );
 }
 
+/// What `ap diff` prints for a text file the agent added at `path`.
+fn added(path: &str, lines: &str, text: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +{lines} @@\n"
+    )
+    .into_bytes();
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        out.push(b'+');
+        out.extend(line);
+    }
+    if !text.ends_with(b"\n") {
+        out.extend(b"\n\\ No newline at end of file\n");
+    }
+    out
+}
+
+/// From #3422: each file starts as text and ends in a hole, so it takes
+/// almost no disk. The limit holds one of them, and never all of them.
+// spec(SHARE): It holds at most 16 MiB of the diff in memory, and prints a longer one as it reads the share.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_diff_of_many_large_files_takes_the_memory_of_one() {
+    let scratch = Scratch::new("many-large-files");
+    let (run, pending) = scratch.run("notes", 1);
+    let paths = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let len = 24 << 20;
+    let mut text = b"line\n".repeat(1600);
+    for path in paths {
+        write(&pending, path, 0o644, &text);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(pending.join("tree").join(path));
+        file.unwrap().set_len(len).unwrap();
+    }
+    text.resize(len as usize, 0);
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_memory(&mut command, 128 << 20);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = paths.map(|path| added(path, "1,1601", &text)).concat();
+    assert!(output.stdout == expected, "{} bytes", output.stdout.len());
+}
+
+/// From #3422: a line costs far more to compare than the byte it is here.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_only_newlines_takes_little_more_memory_than_it_is_long() {
+    let scratch = Scratch::new("newlines");
+    let (run, pending) = scratch.run("notes", 1);
+    let text = vec![b'\n'; 4_500_000];
+    write(&pending, "a", 0o644, &text);
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_memory(&mut command, 96 << 20);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = added("a", "1,4500000", &text);
+    assert!(output.stdout == expected, "{} bytes", output.stdout.len());
+}
+
+// spec(SHARE): When your version of a text file and the agent's hold more than 4,000,000 lines in all, the diff shows one change, from the first line that differs to the last.
+#[cfg(target_os = "linux")]
+#[test]
+fn files_of_too_many_lines_to_compare_show_one_change() {
+    let scratch = Scratch::new("many-lines");
+    let same = "\n".repeat(2_000_000);
+    let text = |edge: &str| {
+        format!("{same}fn x() {{\n1\n2\n3\n{edge}\n4\n5\n6\n7\n8\n9\n{edge}\n10\n11\n12\n13\n")
+    };
+    yours(&scratch.share, "a", text("old").as_bytes());
+    let (run, pending) = scratch.run("notes", 1);
+    record(&pending, &base(&scratch.share, "a"));
+    write(&pending, "a", 0o644, text("new").as_bytes());
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_memory(&mut command, 96 << 20);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n",
+            "@@ -2000002,14 +2000002,14 @@ fn x() {\n",
+            " 1\n 2\n 3\n",
+            "-old\n-4\n-5\n-6\n-7\n-8\n-9\n-old\n",
+            "+new\n+4\n+5\n+6\n+7\n+8\n+9\n+new\n",
+            " 10\n 11\n 12\n",
+        )
+    );
+}
+
+/// Runs `ap diff` on a run whose agent wrote `a`, 17 MiB of text, and `b`,
+/// and makes `change` once part of `a` is out. The rest of `a` doesn't fit
+/// in the pipe, so `ap` can't have read `b` yet. Returns what `ap` printed
+/// after `a`, and its whole output.
+#[cfg(target_os = "linux")]
+fn diff_once_printing(scratch: &Scratch, change: impl FnOnce(&Path)) -> (String, Output) {
+    use std::io::Read;
+    let (run, pending) = scratch.run("notes", 1);
+    let text = [vec![b'x'; 1023], b"\n".to_vec()].concat().repeat(17 << 10);
+    write(&pending, "a", 0o644, &text);
+    write(&pending, "b", 0o644, b"y\n");
+    let _held = scratch.runs().hold(&run).unwrap();
+    let mut diff = (scratch.command(&["diff", &run]))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0];
+    let stdout = diff.stdout.as_mut().unwrap();
+    stdout.read_exact(&mut first).unwrap();
+    change(&pending);
+    let mut output = diff.wait_with_output().unwrap();
+    output.stdout.insert(0, first[0]);
+    let a = added("a", "1,17408", &text);
+    assert!(output.stdout.starts_with(&a), "{}", stderr(&output));
+    let rest = String::from_utf8(output.stdout[a.len()..].to_vec()).unwrap();
+    (rest, output)
+}
+
+/// The new name comes before `a`, which is out already.
+// spec(SHARE): It holds at most 16 MiB of the diff in memory, and prints a longer one as it reads the share.
+// spec(SHARE): If it reads the share again after that, it shows only what it hasn't shown yet.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_share_read_again_while_its_diff_prints_shows_each_change_once() {
+    let scratch = Scratch::new("renaming-while-printing");
+
+    let (rest, output) = diff_once_printing(&scratch, |pending| {
+        let tree = pending.join("tree");
+        fs::rename(tree.join("b"), tree.join("0")).unwrap();
+        record(pending, "FILE \"0\" 644");
+        record(pending, "DELETE \"b\"");
+    });
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(rest.as_bytes(), added("0", "1", b"y\n"));
+}
+
+// spec(SHARE): When it can't read a share, it prints nothing if none of the diff is out yet, and otherwise ends after a whole change.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_diff_that_fails_once_it_prints_ends_after_a_whole_file() {
+    let scratch = Scratch::new("failing-while-printing");
+
+    let (rest, output) = diff_once_printing(&scratch, |pending| {
+        fs::remove_file(pending.join("tree/b")).unwrap();
+    });
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(rest, "");
+    let why = "the agent kept changing files while they were read";
+    assert!(stderr(&output).contains(why), "{}", stderr(&output));
+}
+
+// spec(SHARE): When it can't read a share, it prints nothing if none of the diff is out yet, and otherwise ends after a whole change.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_short_diff_that_fails_prints_nothing() {
+    let scratch = Scratch::new("failing-short");
+    let (run, pending) = scratch.run("notes", 1);
+    write(&pending, "a", 0o644, b"x\n");
+    record(&pending, "FILE \"b\" 644");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+}
+
 /// What the agent named, such as a pack, reaches your terminal only with
 /// its control characters escaped.
 #[cfg(target_os = "linux")]

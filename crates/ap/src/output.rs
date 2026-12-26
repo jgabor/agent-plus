@@ -49,7 +49,12 @@ pub fn println(text: impl Display) {
 /// so that is no failure. What it writes shows as it is, as with [`stdout`].
 pub fn write(bytes: impl AsRef<[u8]>) -> Result<(), String> {
     let mut stdout = stdout().lock();
-    match (stdout.write_all(bytes.as_ref())).and_then(|()| stdout.flush()) {
+    written((stdout.write_all(bytes.as_ref())).and_then(|()| stdout.flush()))
+}
+
+/// What came of a write to standard output, as [`write`] says it.
+pub fn written(written: io::Result<()>) -> Result<(), String> {
+    match written {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
             Err(format!("can't write to standard output: {error}"))
         }

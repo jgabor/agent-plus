@@ -12,6 +12,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::rc::Rc;
 
+use ap::pending::{Held, Share};
+
 const ROOT: u64 = 1;
 const RENAME: u32 = 12;
 const WRITE: u32 = 16;
@@ -96,11 +98,14 @@ fn a_rename_stopped_part_way_lands_the_agent_s_file_at_one_of_its_names() {
         drop(server);
         share::when_a_move_steps(None);
 
-        let share = ap::pending::Share {
+        let share = Share {
             root: &root,
             dir: &pending,
         };
-        share.diff().unwrap();
+        let mut out = std::io::sink();
+        share
+            .diff(&mut Held::new(&mut out), b"", None, "notes-1")
+            .unwrap();
         share.apply().unwrap();
         let landed = (text(&notes), text(&new));
         if let Ok(answer) = renamed {

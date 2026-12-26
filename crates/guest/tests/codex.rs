@@ -157,6 +157,31 @@ fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
+// spec(ap acp under Codex): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
+// spec(ap acp under Codex): A call that messages or interrupts a subagent of Codex's is a tool call in a session too.
+#[test]
+fn a_call_of_codex_s_newer_tools_for_subagents_is_a_tool_call() {
+    let sent = golden("subagents");
+    let calls: Vec<(String, String)> = (updates(&sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some((call.id, call.title)),
+            _ => None,
+        })
+        .collect();
+    let call = |id: &str, title: &str| (id.to_string(), title.to_string());
+    assert_eq!(
+        calls,
+        [
+            call("call_spawn_agent_0", "spawnAgent"),
+            call("call_send_message_2", "sendMessage"),
+            call("call_wait_agent_3", "wait"),
+            call("call_spawn_agent_4", "spawnAgent"),
+            call("call_interrupt_agent_5", "interruptAgent"),
+        ]
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
 /// A command that writes more than [`SHOWN`] bytes shows the last of them,
 /// cut where a character starts, and its result is what Codex kept.
 // spec(ap acp under Codex): While a Codex command runs, its tool call shows at most the last 4 KiB of what the command has written so far, cut where a character starts.

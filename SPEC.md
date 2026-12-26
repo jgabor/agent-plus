@@ -4766,6 +4766,8 @@ it there too.
 - Codex reports a call that starts a subagent as a tool call, and none of
   the subagent's own text, reasoning, or tool calls. A question that the
   subagent asks still goes to the client.
+- A call that messages or interrupts a subagent of Codex's is a tool call in a
+  session too.
 - When Codex asks about a patch, and names a directory that it also asks to
   write in for the rest of the session, the question's `rawInput` holds that
   directory as `grantRoot`.

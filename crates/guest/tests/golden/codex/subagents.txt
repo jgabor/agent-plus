@@ -1,0 +1,53 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-6.2-sol","cwd":"/work","approvalPolicy":"on-request"}}
+  model: gpt-6.2-sol
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Ask a helper"}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Ask a helper","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Ask a helper","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Ask a helper","text_elements":[]}]}}}
+# The newer tools for subagents: Codex sends a call of one once it succeeded, as its start and its end.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":"gpt-6.2-sol","reasoningEffort":"low","id":"call_spawn_agent_0","kind":"started","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_spawn_agent_0","title":"spawnAgent","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":"gpt-6.2-sol","reasoningEffort":"low","id":"call_spawn_agent_0","kind":"started","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_spawn_agent_0","status":"completed","content":[]}}}
+# What the subagent does goes nowhere.
+codex> {"method":"turn/started","params":{"threadId":"thr_2","turn":{"id":"turn_2","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_2","turnId":"turn_2","item":{"type":"agentMessage","moderation":null,"id":"msg_3","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_2","turnId":"turn_2","item":{"type":"agentMessage","moderation":null,"id":"msg_3","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_2","turn":{"id":"turn_2","rootTurnId":"turn_1","items":[{"type":"agentMessage","moderation":null,"id":"msg_3","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+# A subagent that ended is no call.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"subagent-completed-turn_2","kind":"completed","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"subagent-completed-turn_2","kind":"completed","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+# Codex said nothing of a second `spawn_agent` that failed, because the name was taken.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"call_send_message_2","kind":"interacted","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_send_message_2","title":"sendMessage","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"call_send_message_2","kind":"interacted","agentThreadId":"thr_2","agentPath":"/root/helper"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_send_message_2","status":"completed","content":[]}}}
+# Codex sends a wait as it does the older tools.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"collabAgentToolCall","id":"call_wait_agent_3","tool":"wait","status":"inProgress","senderThreadId":"thr_1","receiverThreadIds":[],"prompt":null,"model":null,"reasoningEffort":null,"agentsStates":{}}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_wait_agent_3","title":"wait","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"collabAgentToolCall","id":"call_wait_agent_3","tool":"wait","status":"completed","senderThreadId":"thr_1","receiverThreadIds":[],"prompt":null,"model":null,"reasoningEffort":null,"agentsStates":{}}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_wait_agent_3","status":"completed","content":[]}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":"gpt-6.2-sol","reasoningEffort":"low","id":"call_spawn_agent_4","kind":"started","agentThreadId":"thr_3","agentPath":"/root/slow"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_spawn_agent_4","title":"spawnAgent","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":"gpt-6.2-sol","reasoningEffort":"low","id":"call_spawn_agent_4","kind":"started","agentThreadId":"thr_3","agentPath":"/root/slow"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_spawn_agent_4","status":"completed","content":[]}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_3","turn":{"id":"turn_3","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+# An interrupt. Codex said nothing of the one after it that failed, because no subagent had that name.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"call_interrupt_agent_5","kind":"interrupted","agentThreadId":"thr_3","agentPath":"/root/slow"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_interrupt_agent_5","title":"interruptAgent","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"call_interrupt_agent_5","kind":"interrupted","agentThreadId":"thr_3","agentPath":"/root/slow"}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_interrupt_agent_5","status":"completed","content":[]}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_3","turn":{"id":"turn_3","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_9","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_9","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[{"type":"agentMessage","moderation":null,"id":"msg_9","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+host>
+  end

@@ -12,7 +12,12 @@
 //!
 //! Codex keeps its files in a directory for each day, below the one that the
 //! host names, so each of those is watched too, and one that the harness makes
-//! is watched as soon as it is there.
+//! is watched as soon as it is there. The kernel doesn't tell of one that
+//! another run made on a share. So the guest also watches where Codex makes a
+//! lock for each session that it starts, which says which sessions are this
+//! run's. While it knows of one with no file yet, it looks for new directories
+//! whenever Codex writes in `~/.codex`, as an interactive one does with each
+//! prompt that it takes, and once more as the run ends.
 //!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
@@ -20,7 +25,7 @@
 //! of it, and reads each message again.
 
 use crate::agent::{ID, open_unfollowed};
-use crate::linux::{Changes, MADE, WRITTEN, Watch, program_has_ended};
+use crate::linux::{Changes, MADE, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended};
 use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
 use crate::session::{Out, call_update, reported};
 use crate::{claude_trace, codex_trace};
@@ -165,10 +170,46 @@ pub struct Follower {
     watched: BTreeMap<i32, PathBuf>,
     format: SessionFormat,
     files: BTreeMap<PathBuf, Followed>,
+    /// What says which sessions the harness starts, if it keeps that.
+    starts: Option<Starts>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
     /// How much more can be read.
     left: u64,
+}
+
+/// The sessions that the run's Codex started, from the locks that it made.
+struct Starts {
+    /// `~/.codex`, held open.
+    home: fs::File,
+    /// The number of the watch on the directory of the locks.
+    locks: i32,
+    /// The number of the watch on `home`, until it told of a change, which
+    /// ends it.
+    woken: Option<i32>,
+    /// The ID of each session, and whether its file is found.
+    found: BTreeMap<Vec<u8>, bool>,
+}
+
+impl Starts {
+    /// Watches where the Codex that keeps its sessions in `sessions` makes its
+    /// locks, also through a symlink, as Codex goes there.
+    fn new(sessions: &Path, watch: &Watch) -> io::Result<Starts> {
+        let home = sessions.parent().unwrap_or(sessions);
+        let locks = home.join(codex_trace::LOCKS);
+        make(&locks)?;
+        Ok(Starts {
+            home: fs::File::open(home.join("."))?,
+            locks: watch.add(&locks, MADE)?,
+            woken: None,
+            found: BTreeMap::new(),
+        })
+    }
+
+    /// Whether the session in the file at `path` is one of the run's.
+    fn has(&self, path: &Path) -> bool {
+        codex_trace::session_id(name_of(path)).is_some_and(|id| self.found.contains_key(id))
+    }
 }
 
 /// A file of the run's.
@@ -214,15 +255,22 @@ impl Follower {
     /// started writes there, translating files according to `format`.
     pub fn before_run(directory: &Path, format: SessionFormat) -> io::Result<Follower> {
         make(directory)?;
+        let watch = Watch::new()?;
+        // Without it, the kernel still tells of what the harness makes.
+        let starts = match format {
+            SessionFormat::PassThrough | SessionFormat::Claude => None,
+            SessionFormat::Codex => Starts::new(directory, &watch).ok(),
+        };
         // The dot refuses what another run puts there instead, such as a FIFO,
         // whose opening would wait.
         let directory = fs::File::open(directory.join("."))?;
         let mut follower = Follower {
             directory,
-            watch: Watch::new()?,
+            watch,
             watched: BTreeMap::new(),
             format,
             files: BTreeMap::new(),
+            starts,
             next_id: 0,
             left: MOST_READ,
         };
@@ -260,6 +308,45 @@ impl Follower {
             }
         }
         Ok(found)
+    }
+
+    /// Watches each directory that the watch isn't on yet, because the kernel
+    /// didn't tell of it. Returns the session files there that can be the
+    /// run's.
+    fn look_again(&mut self) -> BTreeSet<PathBuf> {
+        let known: BTreeSet<PathBuf> = self.watched.values().cloned().collect();
+        let mut found = BTreeSet::new();
+        for path in &known {
+            if path.components().count() >= depth(self.format) {
+                continue;
+            }
+            // What can't be read holds no session that could be.
+            let entries = self.open(path).and_then(|at| fs::read_dir(path_of(&at)));
+            for entry in entries.into_iter().flatten().flatten() {
+                let below = path.join(entry.file_name());
+                if !known.contains(&below) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    found.extend(self.look(below).unwrap_or_default().into_keys());
+                }
+            }
+        }
+        self.ours(found)
+    }
+
+    /// What says which sessions the harness started, once it started one.
+    fn started(&self) -> Option<&Starts> {
+        self.starts
+            .as_ref()
+            .filter(|starts| !starts.found.is_empty())
+    }
+
+    /// Those of the session files `found` in a new directory that can be the
+    /// run's. Another run that shares the directory can have put one there
+    /// already. Each can, if nothing says which sessions the harness started.
+    fn ours(&self, mut found: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+        if let Some(starts) = self.started() {
+            found.retain(|path| starts.has(path));
+        }
+        found
     }
 
     /// Opens what is at `path` below the directory held open, through no
@@ -311,6 +398,13 @@ impl Follower {
     /// harness exits. A file of the run's that is gone was moved elsewhere,
     /// with the turns that came after.
     fn finish<F: FnMut(ToHost) -> bool>(&mut self, taker: &mut Taker<F>) -> Result<(), Gone> {
+        let found = self.look_again();
+        if self.started().is_some() {
+            self.read_files(found, taker)?;
+        } else if !found.is_empty() && !self.files.values().any(|file| file.written) {
+            // Nothing says whose they are.
+            taker.left_out()?;
+        }
         let mut files = mem::take(&mut self.files);
         for (path, file) in &mut files {
             if file.written && self.open(path).is_err() {
@@ -318,16 +412,6 @@ impl Follower {
             }
             if let Some(reader) = &mut file.reader {
                 taker.take(reader.finish())?;
-            }
-        }
-        // The kernel doesn't tell of a directory that another run made on a
-        // share, so nothing the harness writes there is seen.
-        if depth(self.format) > 0 && !files.values().any(|file| file.written) {
-            let watched: BTreeSet<PathBuf> = self.watched.values().cloned().collect();
-            let found = self.look(PathBuf::new()).unwrap_or_default();
-            let unseen = |path: &PathBuf| path.parent().is_some_and(|at| !watched.contains(at));
-            if found.keys().any(unseen) {
-                taker.left_out()?;
             }
         }
         Ok(())
@@ -346,6 +430,22 @@ impl Follower {
             paths.extend(self.files.keys().cloned());
             taker.left_out()?;
         }
+        // The lock of a session comes before its file, so this knows whose
+        // each file is that the changes lead to.
+        let mut told = lost;
+        if let Some(starts) = &mut self.starts {
+            for (number, name) in &names {
+                told |= starts.woken.take_if(|woken| woken == number).is_some();
+                if *number == starts.locks
+                    && let Some(id) = codex_trace::locked(name)
+                {
+                    told = true;
+                    let of = |path: &PathBuf| codex_trace::session_id(name_of(path)) == Some(id);
+                    let found = self.files.keys().any(of);
+                    starts.found.insert(id.to_vec(), found);
+                }
+            }
+        }
         for (number, name) in names {
             let Some(directory) = self.watched.get(&number) else {
                 continue;
@@ -355,7 +455,7 @@ impl Follower {
                 paths.insert(path);
             } else if path.components().count() <= depth(self.format) {
                 match self.look(path) {
-                    Ok(found) => paths.extend(found.into_keys()),
+                    Ok(found) => paths.extend(self.ours(found.into_keys().collect())),
                     // It is gone again, or it is a file, which holds no
                     // session there.
                     Err(error)
@@ -367,7 +467,33 @@ impl Follower {
                 }
             }
         }
+        self.read_files(paths, taker)?;
+        if told
+            && let Some(starts) = &mut self.starts
+            && starts.found.values().any(|found| !found)
+        {
+            // Before the guest looks, so that it is told of what comes after.
+            let home = path_of(&starts.home);
+            starts.woken = self.watch.add(&home, WRITTEN_ONCE).ok();
+            let found = self.look_again();
+            self.read_files(found, taker)?;
+        }
+        Ok(())
+    }
+
+    /// Reads on in each file of the run's at `paths`.
+    fn read_files<F: FnMut(ToHost) -> bool>(
+        &mut self,
+        paths: BTreeSet<PathBuf>,
+        taker: &mut Taker<F>,
+    ) -> Result<(), Gone> {
         for path in paths {
+            if let Some(starts) = &mut self.starts
+                && let Some(id) = codex_trace::session_id(name_of(&path))
+                && let Some(found) = starts.found.get_mut(id)
+            {
+                *found = true;
+            }
             let opened = self.open(&path);
             let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
@@ -577,6 +703,16 @@ mod tests {
             Sessions(path)
         }
 
+        /// The directory that Codex keeps its sessions in, below its home,
+        /// and that home, where it locks each session that it starts.
+        fn of_codex(name: &str) -> (Sessions, Sessions) {
+            let home = Sessions::new(name);
+            let sessions = Sessions(home.0.join("sessions"));
+            fs::create_dir(&sessions.0).unwrap();
+            fs::create_dir(home.0.join(codex_trace::LOCKS)).unwrap();
+            (sessions, home)
+        }
+
         /// Adds `text` to the file `name`, in one write.
         fn add(&self, name: &str, text: impl AsRef<[u8]>) {
             (fs::File::options().append(true).create(true))
@@ -768,7 +904,7 @@ mod tests {
     fn a_session_in_a_new_directory_is_read_whenever_the_guest_looks() {
         // The guest looks once everything is there, and then after each step.
         for each in [false, true] {
-            let sessions = Sessions::new("days");
+            let (sessions, _home) = Sessions::of_codex("days");
             let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
             let mut got = Vec::new();
             let mut look = |follower: &mut Follower, last: bool| {
@@ -792,7 +928,7 @@ mod tests {
 
     #[test]
     fn a_first_line_that_comes_in_parts_says_whose_session_it_is() {
-        let sessions = Sessions::new("parts");
+        let (sessions, _home) = Sessions::of_codex("parts");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
         let name = ROLLOUT.replace(".acp", "");
@@ -817,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_link_to_a_directory_is_left_out() {
-        let sessions = Sessions::new("linked-day");
+        let (sessions, _home) = Sessions::of_codex("linked-day");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
         let other = Sessions::new("linked-day-other");
         fs::create_dir_all(other.0.join("12/22")).unwrap();
@@ -826,19 +962,143 @@ mod tests {
         assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
     }
 
-    // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
-    // spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, `ap` doesn't see the session.
-    // spec(ap trace under Codex): If it saw no other of the run's, `ap trace` says on standard error that the transcript leaves something out.
-    #[test]
-    fn a_session_in_a_directory_that_another_run_made_is_left_out() {
-        let sessions = Sessions::new("shared-day");
-        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
-        // The kernel tells of nothing that another machine does on a share.
-        follower.watch = Watch::new().unwrap();
+    /// The name of the lock that Codex makes for the session in [`ROLLOUT`].
+    const LOCK: &str = "thread-writer-locks/01a29d8f-a657-7a42-bf1e-b1ed5ff646c5.lock";
+    /// The file that an interactive Codex writes each prompt to, just before
+    /// the session's. It writes nothing else beside its sessions then.
+    const HISTORY: &str = "history.jsonl";
+    /// The session file of another run.
+    const OTHER: &str =
+        "rollout-2026-12-22T11-42-47-01a29d8f-a657-7a42-bf1e-b1ed5ff646c6.acp.jsonl";
+
+    /// Has another run, which shares the `sessions` of the run that `follower`
+    /// is for, make the day's directory, with a session in it. The kernel
+    /// tells of nothing that another machine does on a share, so what it told
+    /// of that is dropped.
+    fn another_run_starts(sessions: &Sessions, follower: &mut Follower) {
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        let session = format!("2026/12/22/{OTHER}");
+        sessions.add(&session, format!("{PROMPT}\n{SAID}\n"));
+        follower.watch.changes().unwrap();
+    }
+
+    // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
+    // spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, the session is still in the transcript.
+    // spec(ap trace under Codex): The other run's sessions aren't.
+    #[test]
+    fn a_session_in_a_directory_that_another_run_made_is_followed() {
+        // Codex writes a session's file once it is prompted, which can be long
+        // after it made the lock. The other run makes the directory before the
+        // lock, or between the two. The guest can look at the lock and at the
+        // prompt, or only once all of it is there.
+        for (before_lock, at_lock, at_prompt) in [
+            (true, true, true),
+            (false, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let case = format!("{before_lock}, {at_lock}, {at_prompt}");
+            let (sessions, home) = Sessions::of_codex("shared-day");
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+            if before_lock {
+                another_run_starts(&sessions, &mut follower);
+            }
+            home.add(LOCK, "");
+            if at_lock {
+                assert_eq!(sent(&mut follower), [], "{case}");
+            }
+            if !before_lock {
+                another_run_starts(&sessions, &mut follower);
+            }
+            home.add(HISTORY, "x");
+            if at_prompt {
+                assert_eq!(sent(&mut follower), [], "{case}");
+            }
+            let session = format!("2026/12/22/{ROLLOUT}");
+            sessions.add(&session, format!("{PROMPT}\n"));
+            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
+            sessions.add(&session, format!("{ANSWER}\n"));
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{case}");
+        }
+    }
+
+    // spec(ap trace under Codex): Until the run ends, `ap trace` can leave out turns of the run's session there.
+    #[test]
+    fn a_session_that_another_run_s_directory_got_last_is_read_as_the_run_ends() {
+        let (sessions, home) = Sessions::of_codex("shared-end");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        home.add(LOCK, "");
+        assert_eq!(sent(&mut follower), []);
+        // Nothing that the kernel tells of comes after the lock, as in a
+        // headless run.
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        for (name, text) in [(ROLLOUT, PROMPT), (OTHER, SAID)] {
+            sessions.add(&format!("2026/12/22/{name}"), format!("{text}\n"));
+        }
+        follower.watch.changes().unwrap();
+        assert_eq!(sent(&mut follower), []);
         let (ended, running) = io::pipe().unwrap();
         let (send, received) = channel();
+        follower.follow(ended, move |message| send.send(message).is_ok());
+        assert_eq!(end((running, received)), [acp(PROMPT)]);
+    }
+
+    #[test]
+    fn another_run_s_session_in_a_directory_of_this_run_s_stays_out() {
+        let (sessions, home) = Sessions::of_codex("own-day");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        // The other run's file is there by the time the guest looks.
+        home.add(LOCK, "");
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        for (name, text) in [(OTHER, SAID), (ROLLOUT, PROMPT)] {
+            sessions.add(&format!("2026/12/22/{name}"), format!("{text}\n"));
+        }
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+    }
+
+    #[test]
+    fn what_codex_writes_beside_a_session_that_is_followed_wakes_nothing() {
+        let (sessions, home) = Sessions::of_codex("idle");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        another_run_starts(&sessions, &mut follower);
+        // Whether the guest wakes for a write to a file beside the sessions.
+        let wakes = |follower: &mut Follower| {
+            home.add(HISTORY, "x");
+            let changes = follower.watch.changes().unwrap();
+            let woken = !changes.names.is_empty();
+            let send = |message| panic!("{message:?}");
+            assert!(
+                follower
+                    .read(changes, &mut Taker { send, said: false })
+                    .is_ok()
+            );
+            woken
+        };
+        assert!(!wakes(&mut follower), "before a session starts");
+        // Codex makes this one first, and it is no session's.
+        for lock in ["thread-writer-locks/.coordination.lock", LOCK] {
+            home.add(lock, "");
+        }
+        assert_eq!(sent(&mut follower), []);
+        for _ in 0..2 {
+            assert!(wakes(&mut follower), "while its file isn't found");
+        }
         sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        // The watch from before ends with one more change.
+        wakes(&mut follower);
+        assert!(!wakes(&mut follower), "once it is found");
+    }
+
+    /// A Codex that is older than its locks keeps its sessions in a format
+    /// that no transcript is read from.
+    #[test]
+    fn a_session_that_codex_made_no_lock_for_is_left_out() {
+        let (sessions, _home) = Sessions::of_codex("no-lock");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+        another_run_starts(&sessions, &mut follower);
+        let (ended, running) = io::pipe().unwrap();
+        let (send, received) = channel();
         follower.follow(ended, move |message| send.send(message).is_ok());
         assert_eq!(end((running, received)), [ToHost::LeftOut]);
     }

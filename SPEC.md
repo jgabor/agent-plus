@@ -2314,8 +2314,9 @@ ADD ./prompts /opt/prompts
 - Inside a directory, symlinks are copied as symlinks and never followed.
   Special files (devices, sockets, FIFOs) are skipped with a warning.
 - When `<src>` is a directory, files ignored by git (according to the
-  `.gitignore` files inside it) are skipped. A file named explicitly is
-  always copied.
+  `.gitignore` files inside it) are skipped. A `.gitignore` never applies to
+  a `.git` or to what is in it, but an ignored directory is skipped with the
+  `.git` in it. A file named explicitly is always copied.
 
 <!-- waived: advice -->
 Never use `ADD` for credentials; use [`SECRET`](#secret).

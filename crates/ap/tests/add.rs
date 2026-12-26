@@ -424,6 +424,52 @@ fn a_symlinked_gitignore_and_one_inside_git_are_not_read() {
     );
 }
 
+// spec(ADD): A `.gitignore` never applies to a `.git` or to what is in it, but an ignored directory is skipped with the `.git` in it.
+#[test]
+fn a_gitignore_never_applies_to_git() {
+    let s = Scratch::new("ignored-not-git");
+    write(&s.context.join("data/.gitignore"), "build\nlogs\ntags\n");
+    write(&s.context.join("data/.git/refs/heads/build"), "b");
+    write(&s.context.join("data/.git/logs/HEAD"), "l");
+    write(&s.context.join("data/.git/refs/tags/v1"), "t");
+    write(&s.context.join("data/build/out.bin"), "out");
+    write(&s.context.join("data/build/.git/config"), "c");
+    let image = s.read("./data", "/home/agent/data").image().unwrap();
+    assert_eq!(
+        under_home(&image).into_keys().collect::<Vec<_>>(),
+        [
+            "data",
+            "data/.git",
+            "data/.git/logs",
+            "data/.git/logs/HEAD",
+            "data/.git/refs",
+            "data/.git/refs/heads",
+            "data/.git/refs/heads/build",
+            "data/.git/refs/tags",
+            "data/.git/refs/tags/v1",
+            "data/.gitignore",
+        ]
+    );
+
+    // A pattern that matches everything leaves `.git` whole. In a linked
+    // worktree it is a file.
+    write(&s.context.join("all/.gitignore"), "*\n!tree\n");
+    write(&s.context.join("all/.git/config"), "c");
+    write(&s.context.join("all/a.txt"), "a");
+    write(&s.context.join("all/tree/.git"), "gitdir: elsewhere\n");
+    let image = s.read("./all", "/home/agent/all").image().unwrap();
+    assert_eq!(
+        under_home(&image).into_keys().collect::<Vec<_>>(),
+        [
+            "all",
+            "all/.git",
+            "all/.git/config",
+            "all/tree",
+            "all/tree/.git",
+        ]
+    );
+}
+
 /// A directory it can't look into might hold a `.gitignore`, so it can't
 /// tell what git ignores there.
 #[test]

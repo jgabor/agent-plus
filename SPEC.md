@@ -2945,11 +2945,11 @@ the real value only under both of these conditions.
 - in request headers on the adapter's allowlist (for example,
   `Authorization` and `x-api-key`), never in query strings or bodies
 
-The allowlist is `Authorization` and `x-api-key` for every adapter but
-Antigravity's, which adds `x-goog-api-key`. A value that holds a line break
-replaces the placeholder only in `Basic` credentials, where it is encoded,
-so the proxy never puts a line break in a header. A value that holds a NUL
-byte is treated as one that holds a line break is.
+The allowlist is `Authorization` and `x-api-key` for every adapter, and
+Antigravity's and OpenCode's add `x-goog-api-key`. A value that holds a line
+break replaces the placeholder only in `Basic` credentials, where it is
+encoded, so the proxy never puts a line break in a header. A value that holds
+a NUL byte is treated as one that holds a line break is.
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to (see [NETWORK](#network)), its TLS server name, and
@@ -5263,11 +5263,11 @@ the other hosts that OpenCode's own sign-in to that provider needs.
 - Under OpenCode, `AUTH key` with a provider outside the table is a build
   error. The error says to write a `SECRET` line for the provider's key,
   bound to its host, and a `NETWORK` rule for that host, in its place.
+  <!-- waived: vendor -->
 - The `opencode` and `opencode-go` providers send the key for a model in
-  Google's format, such as a Gemini model, only in `x-goog-api-key`, which
-  isn't on the adapter's allowlist (see [SECRET](#secret)). So with
-  `AUTH key`, the proxy refuses such a model's requests, because they carry
-  the placeholder in no header on that list (see [NETWORK](#network)).
+  Google's format, such as a Gemini model, only in `x-goog-api-key`. That
+  header is on the adapter's allowlist (see [SECRET](#secret)), so `AUTH key`
+  works for such a model too.
 
 #### PERSIST under OpenCode
 

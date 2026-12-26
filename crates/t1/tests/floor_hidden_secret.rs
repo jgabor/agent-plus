@@ -266,19 +266,19 @@ fn check_hidden_secret(test_name: &str, harness: &str, swaps_goog: bool) {
 
 // spec(SECRET): `SECRET` gives the agent a credential that, by default, it can use but never read.
 // spec(SECRET): The real value is never sent to any other host.
-// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter, and Antigravity's and OpenCode's add `x-goog-api-key`.
 #[test]
 fn floor_hidden_secret() {
     check_hidden_secret("floor-hidden-secret", "claude:0.0.0", false);
 }
 
-// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter, and Antigravity's and OpenCode's add `x-goog-api-key`.
 #[test]
 fn floor_hidden_secret_codex_leaves_x_goog_api_key_unswapped() {
     check_hidden_secret("floor-hidden-secret-codex", "codex:0.171.0", false);
 }
 
-// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter, and Antigravity's and OpenCode's add `x-goog-api-key`.
 #[test]
 fn floor_hidden_secret_antigravity_swaps_x_goog_api_key() {
     check_hidden_secret(
@@ -288,7 +288,6 @@ fn floor_hidden_secret_antigravity_swaps_x_goog_api_key() {
     );
 }
 
-// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
 #[test]
 fn floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped() {
     check_hidden_secret("floor-hidden-secret-opencode", "opencode:2.5.1", false);

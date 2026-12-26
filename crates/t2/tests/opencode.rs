@@ -769,7 +769,6 @@ fn placeholder_headers(request: &str) -> Vec<String> {
         .collect()
 }
 
-// spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
 #[test]
 fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
     let scratch = Scratch::new("opencode-gemini");

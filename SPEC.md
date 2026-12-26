@@ -3679,7 +3679,8 @@ PERMISSIONS -read:.env
   for anything else.
 - `read` covers reading or running a file and listing a directory. `write`
   covers creating, changing, renaming, and removing. A denied access fails
-  with a permission error.
+  with a permission error. A change that `SHARE` refuses too fails with the
+  error that `SHARE` gives it.
 - Rules apply to a file's real path, so a symlink can't get around them.
   Renaming or hard-linking a denied path fails too. So does renaming a
   directory above it, or creating a symlink at it or above it, because the

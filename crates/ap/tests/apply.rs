@@ -911,12 +911,22 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
     fs::create_dir(&long).unwrap();
     fs::create_dir(&short).unwrap();
     let (run, pending) = scratch.run("notes", 1);
-    write(&pending, "LONGNA~1/a/HEAD", 0o644, b"ref: refs/heads/main\n");
+    write(
+        &pending,
+        "LONGNA~1/a/HEAD",
+        0o644,
+        b"ref: refs/heads/main\n",
+    );
     write(&pending, "LONGNA~1/a/config", 0o644, b"[core]\n");
     write(&pending, "long name/a/objects/a", 0o644, b"a\n");
     write(&pending, "long name/a/refs/a", 0o644, b"0000\n");
     // Only its last entry completes this one.
-    write(&pending, "LONGNA~1/b/HEAD", 0o644, b"ref: refs/heads/main\n");
+    write(
+        &pending,
+        "LONGNA~1/b/HEAD",
+        0o644,
+        b"ref: refs/heads/main\n",
+    );
     write(&pending, "LONGNA~1/b/objects/a", 0o644, b"a\n");
     write(&pending, "long name/b/config", 0o644, b"[core]\n");
     write(&pending, "long name/b/refs/a", 0o644, b"0000\n");

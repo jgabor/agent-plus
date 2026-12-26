@@ -330,7 +330,8 @@ struct Store {
     dir: PathBuf,
     /// The packs, found when an object is first looked for in one.
     packs: OnceLock<Found>,
-    /// The packs, found again when one of those was first gone.
+    /// The packs, found again when one of those was first gone, or when an
+    /// object was first in none of them and another had been written.
     again: OnceLock<Found>,
 }
 
@@ -351,6 +352,8 @@ impl Store {
 
 /// What a look for the packs found.
 struct Found {
+    /// Every index that was listed, in order.
+    indexes: Vec<PathBuf>,
     /// The packs, by the order of their names.
     packs: Vec<Pack>,
     /// An index that was gone before it was read, so that what its pack held
@@ -619,9 +622,9 @@ impl Repository {
 
     /// The object named `id` from the first pack that holds it, or `None`
     /// if no pack does. It finds the packs once, and once more when one is
-    /// gone, so a pack written after the first lookup needs a new
-    /// `Repository`. A bad index or pack is an error, where git would skip
-    /// it.
+    /// gone, or when none holds the object and another has been written. A
+    /// pack written after that needs a new `Repository`. A bad index or pack
+    /// is an error, where git would skip it.
     pub fn packed_object(&self, id: &Id) -> Result<Option<Object>, Error> {
         self.packed(id, |pack, offset| {
             pack.read(offset, self.limit, &self.total, &self.held)
@@ -659,9 +662,10 @@ impl Repository {
 
     /// What [`Repository::look_up`] gives from the packs of `store`. `read`
     /// gives `None` if the pack is gone. Git removes a pack and its index once
-    /// another holds its objects, so when either is gone, the packs are found
-    /// again. That is done once, so an agent that keeps removing packs can't
-    /// keep the read going.
+    /// another holds its objects, and a loose object once a pack holds it. So
+    /// when a pack or its index is gone, or no pack holds the object and there
+    /// is an index that wasn't listed, the packs are found again. That is done
+    /// once, so an agent that keeps packing can't keep the read going.
     fn look_up_in<T>(
         &self,
         store: &Store,
@@ -691,7 +695,10 @@ impl Repository {
                     }
                 }
             }
-            if gone.or(unread).is_none() {
+            if gone.or(unread).is_none()
+                && store.again.get().is_none()
+                && !self.has_new_index(store, found)?
+            {
                 break;
             }
         }
@@ -782,6 +789,15 @@ impl Repository {
         Ok(indexes)
     }
 
+    /// Whether `store` has an index that wasn't listed when `found` was. Most
+    /// objects that aren't in one repository are in another, so a lookup that
+    /// finds nothing doesn't alone mean that git has packed anything.
+    fn has_new_index(&self, store: &Store, found: &Found) -> Result<bool, Error> {
+        let now = self.indexes(&store.dir.join("pack"))?;
+        let is_new = |index: &PathBuf| found.indexes.binary_search(index).is_err();
+        Ok(now.iter().any(is_new))
+    }
+
     /// Every pack with an index in `dir`. An index with no pack is left out,
     /// as git leaves it out.
     fn find_packs(&self, dir: &Path) -> Result<Found, Error> {
@@ -790,12 +806,13 @@ impl Repository {
         let mut all: u64 = 0;
         let mut measured = Vec::new();
         let mut left_out = Vec::new();
-        for index in self.indexes(dir)? {
+        let indexes = self.indexes(dir)?;
+        for index in &indexes {
             if open(&*self.reader, &index.with_extension("pack"))?.is_some()
-                && let Some((_, len)) = open(&*self.reader, &index)?
+                && let Some((_, len)) = open(&*self.reader, index)?
             {
                 if len > self.limit as u64 {
-                    return Err(larger(&index));
+                    return Err(larger(index));
                 }
                 all = all.saturating_add(len);
                 measured.push(index);
@@ -815,7 +832,7 @@ impl Repository {
         let mut left = self.limit;
         let mut packs = Vec::new();
         for index in measured {
-            match Pack::open(&index, left, &self.reader)? {
+            match Pack::open(index, left, &self.reader)? {
                 Some(pack) => {
                     left -= pack.len as usize;
                     packs.push(pack);
@@ -829,11 +846,15 @@ impl Repository {
             true => None,
             false => {
                 let now = self.indexes(dir)?;
-                let is_gone = |index: &PathBuf| now.binary_search(index).is_err();
-                left_out.into_iter().rfind(is_gone)
+                let is_gone = |index: &&PathBuf| now.binary_search(index).is_err();
+                left_out.into_iter().rfind(is_gone).cloned()
             }
         };
-        Ok(Found { packs, gone })
+        Ok(Found {
+            indexes,
+            packs,
+            gone,
+        })
     }
 
     /// The file of the loose object named `hex` and its length, or `None` if

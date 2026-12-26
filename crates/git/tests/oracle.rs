@@ -47,7 +47,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `git` in `root`, reading no configuration but the repository's own.
+/// `git` in `root`, reading no configuration but the repository's own. It
+/// packs nothing on its own, as it otherwise can in the background after a
+/// commit.
 fn git(root: &Path) -> Command {
     let mut git = Command::new("git");
     git.current_dir(root)
@@ -60,7 +62,10 @@ fn git(root: &Path) -> Command {
         .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
         .env("GIT_COMMITTER_NAME", "A")
         .env("GIT_COMMITTER_EMAIL", "a@example.com")
-        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false");
     git
 }
 

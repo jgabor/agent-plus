@@ -60,7 +60,7 @@ pub use blocked::{Reports, report};
 pub use decisions::{Answer, Asked, Keeper, answer};
 pub use decrypt::{Decryption, roots};
 pub use lookup::{Lookups, answer_lookups};
-pub use proxy::Proxy;
+pub use proxy::{NoUdp, Proxy};
 pub use secrets::{Hidden, Injection, same_host};
 
 use std::collections::hash_map::RandomState;

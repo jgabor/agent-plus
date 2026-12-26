@@ -24,6 +24,8 @@ use agentfile::{Destination, Instruction, Network, Scheme, Sign};
 use net::{Blocked, By, Connection, Proxied, Request};
 
 use super::blocked::{self, TAG};
+use super::proxy::{self, NoUdp};
+use super::secrets::Injection;
 
 /// What decided.
 #[derive(Debug, PartialEq, Eq)]
@@ -321,7 +323,8 @@ impl Asked {
         if self.is_guest_loopback() {
             return None;
         }
-        let answer = answer(args, self)?;
+        // What a secret is bound to never changes which rule decides.
+        let answer = answer(args, &Injection::default(), self)?;
         (!answer.allows).then_some(answer.rule)
     }
 }
@@ -345,14 +348,17 @@ pub struct Answer {
     pub allows: bool,
     /// The rule that decides, as `ap logs` names it.
     pub rule: String,
+    /// Why the proxy refuses UDP to a name without a request, if it does: on
+    /// its port, or on some port when it has none.
+    pub no_udp: Option<NoUdp>,
 }
 
 /// Whether the network process with `args`, which [`super::arguments`]
-/// made, allows a connection to `asked`, and the rule that decides. A name
-/// is decided by name alone, as before it resolves, and a destination
-/// without a port on a port that no rule names. `None` when `args` can't
-/// be read.
-pub fn answer(args: &[OsString], asked: &Asked) -> Option<Answer> {
+/// made, allows a connection to `asked`, the rule that decides, and, with
+/// the bound hosts of `injection`, why it refuses UDP. A name is decided by
+/// name alone, as before it resolves, and a destination without a port on a
+/// port that no rule names. `None` when `args` can't be read.
+pub fn answer(args: &[OsString], injection: &Injection, asked: &Asked) -> Option<Answer> {
     let (network, harness) = super::rules(args).ok()?;
     let harness: Vec<&str> = harness.iter().map(String::as_str).collect();
     let any_port = net::any_port(&network);
@@ -387,9 +393,23 @@ pub fn answer(args: &[OsString], asked: &Asked) -> Option<Answer> {
             (proxied.allows(), rule)
         }
     };
+    let no_udp = match asked {
+        Asked::Name {
+            name,
+            port,
+            request: None,
+        } => {
+            // A key's host gets no UDP on any port, and every other host that
+            // the proxy decrypts gets none on QUIC's.
+            let port = port.unwrap_or(Scheme::Https.port());
+            proxy::no_udp(&network, &harness, injection, name, port)
+        }
+        _ => None,
+    };
     Some(Answer {
         allows,
         rule: rule.named(&written(args))?,
+        no_udp,
     })
 }
 

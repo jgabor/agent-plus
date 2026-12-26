@@ -215,12 +215,8 @@ enum Check {
     /// A `+` rule that allows the name has a narrower `-` rule beneath it,
     /// so TLS to it is decrypted, and each request in it must name it.
     Hosts,
-    /// The name has URL rules, and the flow is UDP, which isn't HTTP.
-    NotHttp,
-    /// The proxy decrypts TLS to the name, which has no URL rules, and the
-    /// flow is UDP that it would have to read: QUIC's, or any UDP to a
-    /// host whose every request must carry a placeholder.
-    NotTcp,
+    /// The flow is UDP that the proxy refuses to the name.
+    NoUdp(NoUdp),
     /// The name is a hidden secret's bound host and has no URL rules, so
     /// TLS to it is decrypted, and a name decided it if this says so.
     Injects(bool),
@@ -241,11 +237,42 @@ impl Check {
     /// host's rules say.
     fn refused(self) -> Option<Rule> {
         match self {
-            Check::NotHttp => Some(Rule::NotHttp),
-            Check::NotTcp => Some(Rule::Decryption),
+            Check::NoUdp(NoUdp::UrlRules) => Some(Rule::NotHttp),
+            Check::NoUdp(NoUdp::Decryption) => Some(Rule::Decryption),
             _ => None,
         }
     }
+}
+
+/// Why the proxy refuses UDP to a name, whatever its rules allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoUdp {
+    /// The name has URL rules, and UDP isn't HTTP.
+    UrlRules,
+    /// The proxy decrypts TLS to the name, which has no URL rules, and would
+    /// have to read the UDP: QUIC's, or any to a host whose every request
+    /// must carry a placeholder.
+    Decryption,
+}
+
+/// Why the proxy refuses UDP to `name` on `port`, if it does, where `name`
+/// may be a bound host of a hidden secret of `injection`.
+pub(super) fn no_udp(
+    network: &Network,
+    harness: &[&str],
+    injection: &Injection,
+    name: &str,
+    port: u16,
+) -> Option<NoUdp> {
+    if url_rules(network, name) {
+        return Some(NoUdp::UrlRules);
+    }
+    // QUIC to a host the proxy decrypts would carry what the proxy can't
+    // read: a request for another name, or the placeholder. A host whose
+    // every request must carry a placeholder gets no UDP at all.
+    let quic =
+        port == 443 && (injection.binds(name) || net::narrowed(network, harness, name, port));
+    (quic || injection.requires(name)).then_some(NoUdp::Decryption)
 }
 
 struct UdpFlow {
@@ -1017,21 +1044,14 @@ fn allowed(
     (addresses, yours): (&[IpAddr], &[IpAddr]),
     tcp: bool,
 ) -> (Vec<IpAddr>, Check) {
-    let url = name.is_some_and(|name| url_rules(network, name));
+    if let (false, Some(name)) = (tcp, name)
+        && let Some(why) = no_udp(network, harness, injection, name, port)
+    {
+        return (Vec::new(), Check::NoUdp(why));
+    }
+    let requests = name.is_some_and(|name| url_rules(network, name));
     let bound = name.is_some_and(|name| injection.binds(name));
     let narrowed = name.is_some_and(|name| net::narrowed(network, harness, name, port));
-    // UDP to such a host, QUIC among it, isn't HTTP. QUIC to another host
-    // the proxy decrypts would carry what the proxy can't read: a request
-    // for another name, or the placeholder. A host whose every request must
-    // carry a placeholder gets no UDP at all.
-    let required = name.is_some_and(|name| injection.requires(name));
-    if url && !tcp {
-        return (Vec::new(), Check::NotHttp);
-    }
-    if ((bound || narrowed) && port == 443 || required) && !tcp {
-        return (Vec::new(), Check::NotTcp);
-    }
-    let requests = url;
     let mut by_name = false;
     let allowed = addresses
         .iter()

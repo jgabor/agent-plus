@@ -140,7 +140,7 @@ const IGNORED_TYPES: &[&str] = &[
 ];
 
 /// The most entries whose `uuid` is kept, so that no number of them fills the
-/// guest's memory. They take 9 MiB at most.
+/// guest's memory. They take 9 MiB, and 13 MiB while the set last grows.
 const MOST_KEPT: usize = 1 << 18;
 
 /// What tells an entry that Claude Code copied from another session from one

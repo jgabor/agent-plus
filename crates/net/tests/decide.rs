@@ -166,6 +166,8 @@ fn an_ip_rule_matches_its_addresses_on_its_port() {
 }
 
 // spec(NETWORK): An IPv4-mapped IPv6 address, such as `::ffff:1.1.1.1`, meets the rules for its IPv4 address as well as its own.
+// spec(NETWORK): A plain IPv4 address meets an IPv6 rule only when the rule is inside `::ffff:0:0/96`, so `10.9.0.1` meets `+[::ffff:10.0.0.0]/104`, but `1.1.1.1` doesn't meet `-[::]/0`.
+// spec(NETWORK): Prefixes compare in IPv6 bits, so an IPv4 `/8` is as long as an IPv6 `/104`.
 #[test]
 fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
     let rules = "NETWORK +\nNETWORK -1.1.1.0/24\n";
@@ -187,9 +189,14 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
         let by = format!("-{v6}");
         decides(&rules, connection(None, "::ffff:1.1.1.1", 443), DENY, &by);
     }
-    // An IPv6 rule that holds no IPv4-mapped address isn't an IPv4 rule.
-    let rules = "NETWORK +\nNETWORK -[::]/0\n";
-    decides(rules, connection(None, "1.1.1.1", 443), ALLOW, "default");
+    // An IPv6 rule wider than the IPv4-mapped block isn't an IPv4 rule.
+    for v6 in ["[::]/0", "[::fffe:0:0]/95"] {
+        let rules = format!("NETWORK +\nNETWORK -{v6}\n");
+        decides(&rules, connection(None, "1.1.1.1", 443), ALLOW, "default");
+    }
+    let rules = "NETWORK +\nNETWORK -[::ffff:0:0]/96\n";
+    let by = "-[::ffff:0:0]/96";
+    decides(rules, connection(None, "1.1.1.1", 443), DENY, by);
     // The longest prefix still wins, counted in IPv6 bits.
     let rules = "NETWORK -\nNETWORK -[::]/0\nNETWORK +10.0.0.0/8\n";
     decides(
@@ -202,6 +209,16 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
     let by = "-[::ffff:10.1.0.0]/112";
     decides(rules, connection(None, "10.1.0.1", 443), DENY, by);
     decides(rules, connection(None, "::ffff:10.1.0.1", 443), DENY, by);
+    // An IPv4 `/8` and an IPv6 `/104` tie, so the `-` rule wins either way.
+    for (allow, deny) in [
+        ("10.0.0.0/8", "[::ffff:10.0.0.0]/104"),
+        ("[::ffff:10.0.0.0]/104", "10.0.0.0/8"),
+    ] {
+        let rules = format!("NETWORK +\nNETWORK -{deny}\nNETWORK +{allow}\n");
+        let by = format!("-{deny}");
+        decides(&rules, connection(None, "10.0.0.1", 443), DENY, &by);
+        decides(&rules, connection(None, "::ffff:10.0.0.1", 443), DENY, &by);
+    }
 }
 
 /// `Network::denies` on an address agrees with what the proxy decides for a

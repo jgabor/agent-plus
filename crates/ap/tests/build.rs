@@ -4424,7 +4424,7 @@ fn a_repo_keeps_one_commit_unless_it_asks_for_history() {
 
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 // spec(Build): An `AGENT` that names an exact version keeps the digest the lockfile records for it.
-// spec(ap update): `dir` defaults to the current directory.
+// spec(Commands): Where a command takes `[dir]`, it defaults to the current directory.
 #[test]
 fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     let scratch = Scratch::new("repo-locked");

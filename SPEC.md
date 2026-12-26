@@ -779,6 +779,8 @@ directory) and writes an image into the local store.
 This section lists every `ap` command. <!-- waived: intro -->Where another
 section specifies a command, its entry points there.
 
+Where a command takes `[dir]`, it defaults to the current directory.
+
 When the agent or the run that a command acts on doesn't exist, the command
 says so on standard error. It exits with status 125 if it is `ap run`,
 `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with
@@ -856,15 +858,13 @@ standalone executable.
 [Build](#build) specifies `ap update`.
 
 `ap update [dir]` updates the agent whose Agentfile is in `dir`, and rewrites
-`Agentfile.lock` there. `dir` defaults to the current directory. `ap update`
-takes `-t <name>`, `--strict`, `--replace`, and `--approve=<file>`, as
-`ap build` does.
+`Agentfile.lock` there. `ap update` takes `-t <name>`, `--strict`, `--replace`,
+and `--approve=<file>`, as `ap build` does.
 
 ### ap fmt
 
-`ap fmt [dir]` rewrites the Agentfile in `dir` in place. `dir` defaults to
-the current directory. `ap fmt --check` writes nothing, and exits 1 if the
-file would change.
+`ap fmt [dir]` rewrites the Agentfile in `dir` in place. `ap fmt --check`
+writes nothing, and exits 1 if the file would change.
 
 Formatting makes these changes:
 
@@ -889,8 +889,7 @@ names, as approval prompts do.
 
 `ap lint [--strict] [--cost] [dir]` reads the Agentfile in `dir`, its
 instructions, and its extensions, without building the agent, and flags what
-wastes the agent's context or contradicts itself. `dir` defaults to the
-current directory.
+wastes the agent's context or contradicts itself.
 
 ```
 $ ap lint
@@ -1144,8 +1143,8 @@ state. <!-- waived: pointer -->[Build](#build) says which layers it frees, and
 [SHARE](#share) says when it refuses. When it refuses, it lists the runs with
 pending changes, newest first. `ap rm --force` keeps an active run's pending
 changes, as it keeps the run's log. While a run of the agent is active, `ap rm`
-keeps the agent's persisted state, as it keeps the run's log, and a later
-`ap rm <agent>` removes it.
+keeps the agent's persisted state, as it keeps the run's log. Once that run has
+ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 
 ### ap run
 
@@ -1250,6 +1249,8 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   line of its own.
 - A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>`
   deletes it.
+- If what reads its standard output or standard error goes away, `ap logs`
+  stops writing to both.
 - It prints the run's network decisions after its output, on standard
   error. Each line has the time, `allow` or `deny`, the destination, and
   the rule that decided.

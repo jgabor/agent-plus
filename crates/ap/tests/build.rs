@@ -16512,6 +16512,7 @@ fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() 
          PLUGIN ./tools\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let out = scratch.ap(&dir, &["build"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let msg = stderr(&out);

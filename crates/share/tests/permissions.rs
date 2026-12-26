@@ -641,7 +641,7 @@ fn renaming_or_hard_linking_a_file_to_a_denied_path_or_above_one_fails() {
     }
 }
 
-// spec(PERMISSIONS): A change that `SHARE` refuses too fails with the error that `SHARE` gives it.
+// spec(PERMISSIONS): In an `ro` or `rw` share, a change that `SHARE` refuses too fails with the error that `SHARE` gives it.
 #[test]
 fn a_change_that_an_rw_share_refuses_fails_with_its_error_under_a_rule() {
     let tree = protected_tree("permissions-both");
@@ -730,7 +730,7 @@ fn a_change_that_an_rw_share_refuses_fails_with_its_error_under_a_rule() {
     assert_eq!(guest.overwrite("hello.txt", b"agent"), Err(EACCES));
 }
 
-// spec(PERMISSIONS): A change that `SHARE` refuses too fails with the error that `SHARE` gives it.
+// spec(PERMISSIONS): In an `ro` or `rw` share, a change that `SHARE` refuses too fails with the error that `SHARE` gives it.
 #[test]
 fn a_write_to_an_ro_share_fails_read_only_under_a_write_rule() {
     let tree = project("permissions-ro");

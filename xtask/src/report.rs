@@ -365,6 +365,24 @@ impl Size {
         });
         text
     }
+
+    /// Each value under its budget's key, with its change in the last week, and
+    /// the general contract's target.
+    fn json(&self) -> String {
+        let value = |i: usize| {
+            format!(
+                "\"{}\":{{\"now\":{},\"change\":{}",
+                SIZES[i], self.now[i], self.grew[i]
+            )
+        };
+        let target = self.target.map_or("null".to_string(), |t| t.to_string());
+        format!(
+            "{{{}}},{},\"target\":{target}}},{}}}}}",
+            value(0),
+            value(1),
+            value(2)
+        )
+    }
 }
 
 /// A squashed commit's subject without the ` (#n)` GitHub adds to the PR's
@@ -888,6 +906,7 @@ impl Report {
                 s.proven, s.promises, s.passing, s.steps, s.met, s.targets
             )
         });
+        let size = self.size.as_ref().map_or("null".to_string(), Size::json);
         let merged: Vec<String> = self
             .merged
             .iter()
@@ -962,7 +981,7 @@ impl Report {
             })
             .collect();
         format!(
-            "{{\"commit\":{},\"scores\":{scores},\"left_out\":{},\"merged\":[{}],\"regressed\":[{}],\"unrecorded\":[{}],\"waiting\":[{}],\"spec_changes\":[{}],\"rule_changes\":[{}]}}",
+            "{{\"commit\":{},\"scores\":{scores},\"size\":{size},\"left_out\":{},\"merged\":[{}],\"regressed\":[{}],\"unrecorded\":[{}],\"waiting\":[{}],\"spec_changes\":[{}],\"rule_changes\":[{}]}}",
             quoted(&self.commit),
             self.left_out,
             merged.join(","),

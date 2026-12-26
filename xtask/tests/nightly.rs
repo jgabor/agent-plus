@@ -776,9 +776,9 @@ fn assert_json_size(repo: &Repo, size: &str) {
 }
 
 /// The sizes come from the newest record that has them, and each change is
-/// since the newest record from before the last 7 days. The room under the target lasts as
-/// long as the week's growth of the general contract says. The JSON gives the same sizes
-/// and target.
+/// since the newest record from before the last 7 days. The room under the
+/// target lasts as long as the week's growth of the general contract says. The
+/// JSON gives the same sizes and target.
 #[test]
 fn the_report_gives_the_spec_size_and_its_room() {
     let repo = Repo::new("spec-size");
@@ -802,8 +802,8 @@ fn the_report_gives_the_spec_size_and_its_room() {
 }
 
 /// With no record from before the week, each change is since the oldest in
-/// it. With no target there is no line for one, and the JSON's is null. A general contract that
-/// didn't grow gives its room and no days.
+/// it. With no target there is no line for one, and the JSON's is null. A
+/// general contract that didn't grow gives its room and no days.
 #[test]
 fn the_room_needs_a_target_and_its_days_need_growth() {
     let repo = Repo::new("spec-flat");

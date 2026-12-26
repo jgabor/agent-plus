@@ -52,6 +52,9 @@ const ADDRESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the stack waits before it asks for the same address again, which
 /// is how long smoltcp waits before it asks for any.
 const ASK_AGAIN: SmolDuration = SmolDuration::from_secs(1);
+/// The addresses the stack asks for in that time, which is as many as UDP
+/// replies can wait for at once.
+const ASKS: usize = UDP_PORTS * UDP_DATAGRAMS;
 /// The largest Ethernet frame on the link, without its check sequence.
 const MAX_FRAME: usize = 1514;
 /// The largest IP packet that a frame holds.
@@ -231,8 +234,9 @@ impl Stack {
         link.asked.retain(|_, last| at < *last + ASK_AGAIN);
         iface.poll(at, link, &mut self.sockets);
         // smoltcp doesn't say which connection waits, so this asks for the
-        // address of each.
-        if std::mem::take(&mut link.waits) {
+        // address of each. If the stack has asked for none lately, then one
+        // waits only because its address is off the stack's subnets.
+        if std::mem::take(&mut link.waits) && !link.asked.is_empty() {
             for (_, socket) in self.sockets.iter() {
                 if let Socket::Tcp(socket) = socket
                     && let (Some(local), Some(remote)) =
@@ -679,19 +683,23 @@ impl Stack {
     }
 }
 
+/// The stack's addresses, each with its subnet.
+fn subnets(config: &Config) -> [IpCidr; 2] {
+    let ((v4, v4_prefix), (v6, v6_prefix)) = (config.ipv4, config.ipv6);
+    [
+        IpCidr::new(v4.into(), v4_prefix),
+        IpCidr::new(v6.into(), v6_prefix),
+    ]
+}
+
 /// A smoltcp interface that is the stack's place on the guest's link.
 fn interface(config: &Config, link: &mut Link) -> Interface {
     let mac = EthernetAddress(config.mac);
     let mut iface_config = IfaceConfig::new(HardwareAddress::Ethernet(mac));
     iface_config.random_seed = config.seed;
     let mut iface = Interface::new(iface_config, link, SmolInstant::from_millis(0));
-    iface.update_ip_addrs(|addrs| {
-        let (v4, v4_prefix) = config.ipv4;
-        let (v6, v6_prefix) = config.ipv6;
-        // Two addresses fit smoltcp's default IFACE_MAX_ADDR_COUNT.
-        addrs.push(IpCidr::new(IpAddress::Ipv4(v4), v4_prefix)).ok();
-        addrs.push(IpCidr::new(IpAddress::Ipv6(v6), v6_prefix)).ok();
-    });
+    // Two addresses fit smoltcp's default IFACE_MAX_ADDR_COUNT.
+    iface.update_ip_addrs(|addrs| addrs.extend(subnets(config)));
     // Take every destination as the stack's own, so a connection to any
     // address ends here.
     iface.set_any_ip(true);
@@ -863,9 +871,9 @@ struct Link {
     tx: VecDeque<Vec<u8>>,
     /// When the stack last asked for each address.
     asked: BTreeMap<IpAddress, SmolInstant>,
-    /// Whether a socket had a packet that smoltcp made no frame of, because
-    /// it doesn't know the MAC address, and asked for an address too lately
-    /// to ask for this one.
+    /// Whether a socket had a packet that smoltcp made no frame of. Either
+    /// it asked for some address too lately to ask for this one, or this one
+    /// is off the stack's subnets.
     waits: bool,
 }
 
@@ -875,13 +883,15 @@ impl Link {
     /// whichever it is, so one that never answers could take each turn. A
     /// new interface has asked for none yet.
     fn ask(&mut self, config: &Config, at: SmolInstant, from: SocketAddr, to: SocketAddr) {
-        if self.asked.contains_key(&to.ip().into()) {
+        let address = to.ip().into();
+        let near = subnets(config)
+            .iter()
+            .any(|net| net.contains_addr(&address));
+        if !near || self.asked.contains_key(&address) || self.asked.len() >= ASKS {
             return;
         }
         if let Some(mut sockets) = whole(from, to, &[]) {
             interface(config, self).poll_egress(at, self, &mut sockets);
-            // It asks for no address off the stack's subnets.
-            self.waits = false;
         }
     }
 }
@@ -908,6 +918,10 @@ impl phy::TxToken for TxToken<'_> {
         let mut frame = vec![0; len];
         let result = f(&mut frame);
         if let Some(address) = asks_for(&frame) {
+            // smoltcp doesn't know what [`Link::ask`] asked for.
+            if self.link.asked.contains_key(&address) {
+                return result;
+            }
             self.link.asked.insert(address, self.at);
         }
         self.link.tx.push_back(frame);

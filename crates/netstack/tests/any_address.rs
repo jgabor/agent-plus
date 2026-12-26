@@ -1633,9 +1633,9 @@ fn a_silent_address_keeps_the_stack_from_asking_for_no_other() {
     {
         let case = format!("{silent}, TCP {silent_tcp}, and the guest, TCP {guest_tcp}");
         let (to, silent): (SocketAddr, _) = (to.parse().unwrap(), ip(silent));
+        let mut stack = stack();
         let start = Instant::now();
         let mut guest = Guest::new();
-        let mut stack = stack();
         let tcp = guest.connect(to, 49152);
         let udp = guest.udp(40000);
         guest
@@ -1700,7 +1700,85 @@ fn a_silent_address_keeps_the_stack_from_asking_for_no_other() {
             assert!(!often, "{case}: asked for {address} at {times:?} ms");
         }
         assert_eq!(asked[&silent].len(), 10, "{case}: {asked:?}");
+        assert!(asked.contains_key(&query.source.ip()), "{case}: {asked:?}");
     }
+}
+
+/// The addresses that the stack asks for in the frames it has for the guest.
+fn asks_of(stack: &mut Stack) -> Vec<IpAddr> {
+    let sent = transmitted(stack);
+    sent.iter().filter_map(|frame| asks_for(frame)).collect()
+}
+
+#[test]
+fn an_address_just_asked_for_is_not_asked_for_again() {
+    for (hosts, silent, other) in [
+        (["1.1.1.1:53", "1.1.1.1:54"], "10.0.2.99", "10.0.2.98"),
+        (
+            ["[2606:4700::1111]:53", "[2606:4700::1111]:54"],
+            "fd00::99",
+            "fd00::98",
+        ),
+    ] {
+        let to: [SocketAddr; 2] = hosts.map(|to| to.parse().unwrap());
+        let (silent, other) = (ip(silent), ip(other));
+        let (mut stack, start, _, unknown) = asked_by_silent(to[0], silent);
+        let syns = to.map(|to| readdressed(&syn_frame(to), Some(other), None));
+        assert!(stack.send_datagram(to[0], unknown, b"reply"));
+        stack.poll(start);
+        assert_eq!(asks_of(&mut stack), [silent]);
+        // smoltcp may not ask for another address yet.
+        stack.receive(&syns[0], start + Duration::from_millis(950), allow);
+        assert_eq!(asks_of(&mut stack), [other]);
+        // Now it may, and the first that needs one is the other again.
+        stack.receive(&syns[1], start + Duration::from_millis(1000), allow);
+        assert_eq!(asks_of(&mut stack), [silent]);
+    }
+}
+
+#[test]
+fn a_connection_from_off_the_link_has_the_stack_ask_for_no_address() {
+    for (to, off) in [
+        ("1.1.1.1:443", "172.17.0.2"),
+        ("[2606:4700::1111]:443", "2001:db8::2"),
+    ] {
+        let to: SocketAddr = to.parse().unwrap();
+        let start = Instant::now();
+        let mut guest = Guest::new();
+        let mut stack = stack();
+        guest.connect(to, 49152);
+        exchange(&mut guest, &mut stack, start);
+        stack.accept().expect("the stack accepted the connection");
+        let mut now = Instant::now();
+        stack.receive(
+            &readdressed(&syn_frame(to), Some(ip(off)), None),
+            now,
+            allow,
+        );
+        for _ in 0..5 {
+            assert_eq!(asks_of(&mut stack), [] as [IpAddr; 0], "{off}");
+            now += Duration::from_secs(1);
+            stack.poll(now);
+        }
+    }
+}
+
+#[test]
+fn the_addresses_asked_for_in_a_second_stay_within_their_limit() {
+    let to: SocketAddr = "[2606:4700::1111]:53".parse().unwrap();
+    let (mut stack, now, _) = asked(&[to]);
+    let query = datagram_frame(to);
+    let mut asks = 0;
+    for host in 0..1100u16 {
+        let silent = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 1, host);
+        stack.receive(&readdressed(&query, Some(silent.into()), None), now, allow);
+        let unknown = stack.recv_datagram().expect("the stack took the datagram");
+        assert!(stack.send_datagram(to, unknown.source, b"reply"));
+        stack.poll(now);
+        asks += asks_of(&mut stack).len();
+    }
+    // As many replies as wait at once, on 32 ports with 32 each.
+    assert_eq!(asks, 1024);
 }
 
 #[test]
@@ -1709,8 +1787,7 @@ fn a_udp_reply_goes_out_once_its_address_answers() {
     let to: SocketAddr = "1.1.1.1:53".parse().unwrap();
     for size in [30, 3000] {
         let (mut stack, now, _, unknown) = asked_by_silent(to, IpAddr::V4(silent));
-        let asks =
-            |frame: &Vec<u8>| frame[12..14] == [0x08, 0x06] && frame[38..42] == silent.octets();
+        let asks = |frame: &Vec<u8>| asks_for(frame) == Some(silent.into());
         assert!(stack.send_datagram(to, unknown, &payload(size)));
         stack.poll(now);
         let sent = transmitted(&mut stack);

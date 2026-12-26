@@ -104,12 +104,27 @@ impl Scratch {
     /// Records a run of `agent` with a copy-on-write share of `root`, and
     /// returns its name and the share's pending directory.
     fn run_sharing(&self, agent: &str, started: u128, root: &Path) -> (String, PathBuf) {
+        let (run, [pending]) = self.run_sharing_each(agent, started, [root]);
+        (run, pending)
+    }
+
+    /// Records a run of `agent` with a copy-on-write share of each of
+    /// `roots`, and returns its name and each share's pending directory.
+    fn run_sharing_each<const N: usize>(
+        &self,
+        agent: &str,
+        started: u128,
+        roots: [&Path; N],
+    ) -> (String, [PathBuf; N]) {
         let runs = self.runs();
         let run = runs.create(agent, started).unwrap();
         runs.create_pending(&run.name).unwrap();
-        let pending = runs.create_pending_share(&run.name, root).unwrap();
-        fs::create_dir(pending.join("tree")).unwrap();
-        fs::write(pending.join("records"), "").unwrap();
+        let pending = roots.map(|root| {
+            let pending = runs.create_pending_share(&run.name, root).unwrap();
+            fs::create_dir(pending.join("tree")).unwrap();
+            fs::write(pending.join("records"), "").unwrap();
+            pending
+        });
         (run.name, pending)
     }
 
@@ -1735,15 +1750,9 @@ fn each_share_s_changes_start_with_a_line_that_names_it() {
     let scratch = Scratch::new("shares");
     let other = scratch.root.join("other");
     fs::create_dir(&other).unwrap();
-    let runs = scratch.runs();
-    let run = runs.create("notes", 1).unwrap().name;
-    runs.create_pending(&run).unwrap();
-    for (root, file) in [(&scratch.share, "one"), (&other, "two")] {
-        let pending = runs.create_pending_share(&run, root).unwrap();
-        fs::create_dir(pending.join("tree")).unwrap();
-        fs::write(pending.join("records"), "").unwrap();
-        write(&pending, file, 0o644, b"x\n");
-    }
+    let (run, [one, two]) = scratch.run_sharing_each("notes", 1, [&scratch.share, &other]);
+    write(&one, "one", 0o644, b"x\n");
+    write(&two, "two", 0o644, b"x\n");
 
     let output = scratch.ap(&["diff", &run]);
 
@@ -1761,6 +1770,41 @@ fn each_share_s_changes_start_with_a_line_that_names_it() {
             file("one"),
             other.display(),
             file("two")
+        )
+    );
+}
+
+/// The only thing to show of the second share is the commit the agent made
+/// in it, so its commits line is what the line that names its root precedes.
+// spec(SHARE): When a run has more than one copy-on-write share, each share's changes start with a line that names its root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_share_with_only_a_commit_is_named_before_its_branch() {
+    let scratch = Scratch::new("shares-commit");
+    let repository = scratch.root.join("repository");
+    fs::create_dir(&repository).unwrap();
+    repo::run(&repository, &["init", "-q"]);
+    repo::commit(&repository, "README", "hello\n", "start");
+    let (run, [plain, pending]) =
+        scratch.run_sharing_each("notes", 1, [&scratch.share, &repository]);
+    write(&plain, "one", 0o644, b"x\n");
+    repo::capture(&repository, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(&repository, &guest);
+    repo::commit(&guest, "a", "a\n", "one");
+    repo::land(&guest, &repository, &pending);
+    write(&pending, "a", 0o644, b"a\n");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "share {}\n{}share {}\nbranch ap/notes/{run} would carry 1 commit\n",
+            scratch.share.display(),
+            String::from_utf8(added("one", "1", b"x\n")).unwrap(),
+            repository.display()
         )
     );
 }
@@ -2320,21 +2364,16 @@ fn directories_get_no_line_and_ignored_files_count_across_shares() {
     let other = scratch.root.join("other");
     fs::create_dir(&other).unwrap();
     fs::create_dir(scratch.share.join("kept")).unwrap();
-    let runs = scratch.runs();
-    let run = runs.create("notes", 1).unwrap().name;
-    runs.create_pending(&run).unwrap();
-    for root in [&scratch.share, &other] {
+    let roots = [scratch.share.as_path(), &other];
+    let (run, shares) = scratch.run_sharing_each("notes", 1, roots);
+    for (root, pending) in roots.iter().zip(&shares) {
         fs::write(root.join(".gitignore"), "*.log\n").unwrap();
-        let pending = runs.create_pending_share(&run, root).unwrap();
-        fs::create_dir(pending.join("tree")).unwrap();
-        fs::write(pending.join("records"), "").unwrap();
         fs::create_dir(pending.join("tree/new")).unwrap();
-        record(&pending, "DIR \"new\" 700");
-        write(&pending, "out.log", 0o644, b"log\n");
+        record(pending, "DIR \"new\" 700");
+        write(pending, "out.log", 0o644, b"log\n");
     }
-    let pending = runs.pending_shares(&run).unwrap()[0].dir.clone();
-    fs::create_dir(pending.join("tree/kept")).unwrap();
-    record(&pending, "DIR \"kept\" 700");
+    fs::create_dir(shares[0].join("tree/kept")).unwrap();
+    record(&shares[0], "DIR \"kept\" 700");
 
     let output = scratch.ap(&["diff", &run]);
 

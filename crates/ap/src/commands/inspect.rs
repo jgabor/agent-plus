@@ -133,6 +133,8 @@ fn bound(secrets: &Secrets, settings: &Settings) -> Injection {
     };
     let key = (secrets.auth)
         .and_then(|auth| ap::adapter::sign_in(settings.agent.harness, settings.provider(), auth))
+        // A token has none, and the guest gets its value.
+        .filter(|sign_in| !sign_in.hosts.is_empty())
         .map(|sign_in| {
             hidden(
                 sign_in.hosts.iter().map(|host| host.to_string()).collect(),

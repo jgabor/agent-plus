@@ -989,24 +989,29 @@ mod tests {
     fn a_session_in_a_directory_that_another_run_made_is_followed() {
         // Codex writes a session's file once it is prompted, which can be long
         // after it made the lock. The other run makes the directory before the
-        // lock, or between the two. The guest looks after each step, or only
-        // once all of it is there.
-        for (before_lock, looks) in [(true, true), (false, true), (true, false)] {
-            let case = format!("before the lock: {before_lock}, looks: {looks}");
+        // lock, or between the two. The guest can look at the lock and at the
+        // prompt, or only once all of it is there.
+        for (before_lock, at_lock, at_prompt) in [
+            (true, true, true),
+            (false, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let case = format!("{before_lock}, {at_lock}, {at_prompt}");
             let (sessions, home) = Sessions::of_codex("shared-day");
             let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
             if before_lock {
                 another_run_starts(&sessions, &mut follower);
             }
             home.add(LOCK, "");
-            if looks {
+            if at_lock {
                 assert_eq!(sent(&mut follower), [], "{case}");
             }
             if !before_lock {
                 another_run_starts(&sessions, &mut follower);
             }
             home.add(HISTORY, "x");
-            if looks {
+            if at_prompt {
                 assert_eq!(sent(&mut follower), [], "{case}");
             }
             let session = format!("2026/12/22/{ROLLOUT}");
@@ -1017,7 +1022,7 @@ mod tests {
         }
     }
 
-    // spec(ap trace under Codex): Until the run ends, `ap trace` can leave out turns of its own session there.
+    // spec(ap trace under Codex): Until the run ends, `ap trace` can leave out turns of the run's session there.
     #[test]
     fn a_session_that_another_run_s_directory_got_last_is_read_as_the_run_ends() {
         let (sessions, home) = Sessions::of_codex("shared-end");

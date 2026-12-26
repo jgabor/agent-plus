@@ -331,9 +331,22 @@ const CLAUDE_CONFIG_DIR: &str = "/home/agent/.claude";
 /// SPEC.md's `PERSIST` table, which only `AUTH login` keeps.
 const CLAUDE_CREDENTIALS: &[&str] = &[".credentials.json"];
 /// The names in [`CLAUDE_CONFIG_DIR`] that `AUTH login` keeps for Claude Code,
-/// from SPEC.md's `PERSIST` table: the sign-in, and the first-launch state.
-/// Claude Code replaces each by rename.
-const CLAUDE_SIGNED_IN: &[&str] = &[CLAUDE_CREDENTIALS[0], ".claude.json"];
+/// from SPEC.md's `PERSIST` table: the sign-in and the first-launch state,
+/// each of which Claude Code replaces by rename, and the locks it takes to
+/// save that state and to refresh the sign-in, which it makes as directories.
+///
+/// `.oauth_refresh.lock.owner`, where Claude Code 2.1.323 names the process
+/// that holds the second lock, isn't one of them. Claude Code tells machines
+/// apart by the machine's id, the hostname, and the PID namespace, which are
+/// the same in every guest without a desktop. With the file kept, a run could
+/// look for another run's process in its own guest, find none, and break a
+/// lock that is still held.
+const CLAUDE_SIGNED_IN: &[&str] = &[
+    CLAUDE_CREDENTIALS[0],
+    ".claude.json",
+    ".claude.json.lock",
+    ".oauth_refresh.lock",
+];
 
 /// The directory every run of Codex names in `CODEX_HOME`: `~/.codex`, which
 /// Codex uses when `CODEX_HOME` is unset. It holds [`codex::INSTRUCTIONS`]

@@ -4474,6 +4474,7 @@ writing a new copy and moving it over the old one, and writes others in place.
 |---|---|---|---|---|---|
 | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
 | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
+| Locks between runs | `AUTH login` | `~/.claude/.claude.json.lock` and `~/.claude/.oauth_refresh.lock` | `~/.codex/auth.lock` and `~/.codex/auth.json.lock` | None | None |
 | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 
 - For Claude Code and Codex, the adapter maps each name to that harness's
@@ -4651,6 +4652,9 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
   `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)),
   in place of `~/.claude` and `~`. `PERSIST home` then keeps the rest of that
   directory too.
+- With `AUTH login`, Claude Code's locks for saving `.claude.json` and for
+  refreshing the sign-in are kept beside those files, so while one run of an
+  agent holds either, no other run of the agent does what it guards.
 - Claude Code's `.claude.json` isn't a credential file, and the adapter
   prepares it only when it is absent. When the agent keeps a `.claude.json`
   already, a run marks its working directory, the directory it resolves to,

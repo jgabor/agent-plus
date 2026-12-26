@@ -20,6 +20,7 @@ use acp::{
 };
 use agentfile::{Effort, Mode};
 use ap::adapter::Taking;
+use extensions::json;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
 use t1::client::{Client, at};
@@ -1738,4 +1739,49 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
              run: 17 in, 11 out, 28 total, cost -\n"
         )
     );
+}
+
+// Codex answers from its database alone with `useStateDbOnly`, and the
+// `codex` that answers isn't the one that ran the thread. Bytes 18 and 19 of a
+// SQLite database are 2 when it has a write-ahead log, whose index each
+// process maps to share it.
+// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
+// spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
+#[test]
+fn codex_saves_its_files_with_auth_login() {
+    let scratch = Scratch::new("codex-login-files");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    for (persist, database, keeps_sessions) in [
+        ("", "/home/agent/.codex", false),
+        ("PERSIST sessions\n", "/tmp", true),
+    ] {
+        let lines = format!("AUTH login\n{persist}");
+        let (run, name) = start_codex(&scratch, &upstream, "full", &lines);
+        let arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let started = (shown.lines())
+            .find(|line| line.contains(r#""type":"thread.started""#))
+            .and_then(json::parse)
+            .unwrap_or_else(|| panic!("{shown}"));
+        let thread = at(&started, &["thread_id"]).unwrap();
+        let list = r#"{"useStateDbOnly":true,"modelProviders":[],"sourceKinds":["exec"]}"#;
+        let listed = app_server(&scratch, &name, Mode::Full, &[("thread/list", list)]);
+        assert!(listed[0].contains(&thread), "{persist}: {listed:?}");
+        let logs = format!("od -An -tu1 -j18 -N2 {database}/state_*.sqlite");
+        let found = scratch.ap(&["exec", &name, "sh", "-c", &logs]);
+        let versions = String::from_utf8_lossy(&found.stdout);
+        let versions: Vec<&str> = versions.split_whitespace().collect();
+        assert_eq!(versions, ["2", "2"], "{persist}: {found:?}");
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        drop(run);
+
+        let (_later, name) = run_with_upstream(&scratch, "codex", &upstream);
+        let session = format!("find ~/.codex/sessions -name '*{thread}.jsonl' | grep .");
+        let found = scratch.ap(&["exec", &name, "sh", "-c", &session]);
+        assert_eq!(found.status.success(), keeps_sessions, "{found:?}");
+    }
 }

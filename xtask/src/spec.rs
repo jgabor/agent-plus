@@ -74,7 +74,8 @@ fn extract_with(spec: &str, keep_marked: bool) -> Result<Extracted, String> {
         if let Some(open) = opens_fence(trimmed) {
             extractor.flush();
             fence = Some(open);
-        } else if trimmed.is_empty() {
+        } else if matches!(trimmed.trim_end(), "" | ">") {
+            // A bare `>` is a blank line inside a blockquote.
             extractor.flush();
         } else if let Some(title) = heading(line) {
             extractor.flush();
@@ -1045,6 +1046,13 @@ mod tests {
             texts("# A\n\n> Quoted text\n> wraps.\n"),
             ["Quoted text wraps."]
         );
+    }
+
+    #[test]
+    fn a_bare_quote_line_ends_a_paragraph_and_makes_no_unit() {
+        assert_eq!(texts("# A\n\n> One.\n>\n> Two.\n"), ["One.", "Two."]);
+        assert_eq!(texts("# A\n\n> One\n> \n> two.\n"), ["One", "two."]);
+        assert!(texts("# A\n\n>\n").is_empty());
     }
 
     /// HARNESS.md says what each kind means, in a table.

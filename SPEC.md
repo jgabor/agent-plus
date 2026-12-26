@@ -293,6 +293,11 @@ resolves the objects it fetches one at a time, whatever your `git`
 configuration says. Beside the one it resolves and its base, it keeps no
 more than 96 MiB of them in memory.
 
+`ap` keeps only the last 64 KiB of the messages that `git` writes, which can
+hold text that the source sends, and an error shows no more of them than
+that. When `git` lists more than 16 MiB of refs for a source, the build fails
+with an error that says so.
+
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential
 helpers in your system and global git configuration. They are used on your

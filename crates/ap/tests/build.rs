@@ -2113,7 +2113,7 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         for (index, image) in images.iter().enumerate() {
             let label = format!("OS {}", image.layer.name());
             assert_eq!(lines[index], ("hit".to_string(), label.clone()), "{out}");
-            assert_eq!(agent.layers[index].digest, image.own());
+            assert_eq!(Some(&*agent.layers[index].digest), image.own());
             assert_eq!(agent.layers[index].instruction, label);
         }
         assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
@@ -2153,7 +2153,7 @@ fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
             .map(|image| {
                 (
                     format!("OS {}", image.layer.name()),
-                    image.own().to_string(),
+                    image.own().unwrap().to_string(),
                 )
             })
             .collect();
@@ -4139,20 +4139,27 @@ fn an_os_layer_without_a_digest_for_this_architecture_fails() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(fs::read_to_string(&path).unwrap(), lock);
 
-    // `ap update` can't help on an architecture that `ap` pins no image for.
+    // `ap update` can't help on an architecture that `ap` pins no layer for,
+    // so there the build says only that.
     for image in ap::lock::pinned(Os::Desktop) {
+        let (name, version) = (image.layer.name(), &image.version);
         for arch in Arch::ALL {
-            let mut image = image.clone();
-            let (name, version) = (image.layer.name(), image.version.clone());
-            let pinned = ap::fetch::os_on(arch, name).is_some();
-            assert_eq!(image.unsupported(arch).is_none(), pinned);
-            image.sha256.x86_64 = None;
-            image.sha256.arm64 = None;
-            let error = image.unsupported(arch).unwrap();
-            let lacks = format!("OS {name} {version} has no digest for {}", arch.name());
-            assert!(error.starts_with(&lacks), "{error}");
-            assert_eq!(error.contains("`ap update`"), pinned, "{error}");
+            assert_eq!(image.unsupported(arch), None);
         }
+        if image.own().is_some() {
+            continue;
+        }
+        fs::write(dir.join("Agentfile"), "AGENT claude:2.1.3\nOS desktop\n").unwrap();
+        fs::write(&path, format!("LOCK 1\n{harness}\n")).unwrap();
+        for command in ["build", "update"] {
+            let output = scratch.ap(&dir, &[command]);
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+            assert_eq!(
+                stderr(&output),
+                format!("ap: OS {name} {version} has no digest for {own}\n")
+            );
+        }
+        break;
     }
 }
 

@@ -43,7 +43,7 @@ pub fn seed_os(root: &Path) {
 pub fn seed_os_layers(root: &Path) {
     // The desktop tier's image holds every layer.
     for image in os_images(Os::Desktop) {
-        seed_layer(root, image.own());
+        seed_layer(root, image.own().unwrap());
     }
 }
 

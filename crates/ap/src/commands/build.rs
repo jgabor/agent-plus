@@ -666,14 +666,8 @@ pub fn read(
         };
     }
     let model_dropped = had_model && lock.model.is_none();
-    for layer in &image {
-        if let Some(error) = layer.unsupported(Arch::HOST) {
-            let locks = |os: &lock::Image| (os.layer, &os.version) == (layer.layer, &layer.version);
-            return Err(match lock.os.iter().any(locks) {
-                true => format!("{}: {error}", lockfile.display()),
-                false => format!("ap: {error}"),
-            });
-        }
+    if let Some(error) = (image.iter()).find_map(|layer| layer.unsupported(Arch::HOST)) {
+        return Err(format!("{}: {error}", lockfile.display()));
     }
     let mut resolved = Resolved {
         context: context.clone(),
@@ -808,6 +802,16 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         mut resolved,
         plan: first,
     } = checked;
+    // The image isn't built for this host yet, which says nothing about the
+    // agent, so [`read`] gives no error for it.
+    if let Some(layer) = image.iter().find(|layer| layer.own().is_none()) {
+        return Err(format!(
+            "ap: OS {} {} has no digest for {}",
+            layer.layer.name(),
+            layer.version,
+            Arch::HOST.name()
+        ));
+    }
 
     let agents = ::store::Agents::new(root);
     let layers = ::store::Layers::new(root);
@@ -1288,7 +1292,9 @@ fn keep_layers(
                 let url = image.url(Arch::HOST);
                 let pin = Pin {
                     url: &url,
-                    sha256: image.own(),
+                    sha256: image
+                        .own()
+                        .expect("the build stops at a layer with no digest"),
                 };
                 let fetched = fetch::layer(layers, &client, &pin, level)
                     .map_err(|error| format!("ap: {label}: {error}"))?;
@@ -3866,7 +3872,7 @@ fn harness_key(locked: &Locked) -> String {
 fn os_key(image: &lock::Image) -> String {
     let mut hash = Sha256Context::new();
     hash.update(format!("OS {}\0", image.layer.name()).as_bytes());
-    hash.update(image.own().as_bytes());
+    hash.update(image.own().unwrap_or_default().as_bytes());
     ::store::hex(hash.finish())
 }
 

@@ -13,7 +13,9 @@
 //! `ESC % G`, because some of them select another coding system, and every OSC
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
 //! take a locale from it. It removes every OSC 50 but such a query too, because
-//! xterm takes a font from it, which could hide a question of `ap`'s.
+//! xterm takes a font from it, which could hide a question of `ap`'s. It removes
+//! ENQ, which PuTTY replies to with text that no sequence frames, so that it
+//! looks typed.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -26,6 +28,7 @@
 //! a new sequence, which is judged here the same way. Removing that sequence
 //! also removes what would have ended the string, so the filter ends it.
 
+const ENQ: u8 = 0x05;
 const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
@@ -159,6 +162,9 @@ impl Filter {
     }
 
     fn byte(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte == ENQ {
+            return;
+        }
         if self.state == State::RemovingEscape {
             self.state = State::Ground;
             if byte == b'\\' {

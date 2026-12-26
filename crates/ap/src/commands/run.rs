@@ -192,6 +192,13 @@ const KEYS: usize = 4096;
 /// sends it unless the harness has asked for keys in another form.
 const LEAVE: u8 = 0x1d;
 
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+
+/// How long an ESC at the end of what your terminal sent waits for the rest
+/// of a sequence, before it counts as the Esc key.
+const ESCAPE_TIME: Duration = Duration::from_millis(50);
+
 /// The most of the guest's output that is held back while `ap run` asks you
 /// about a URL. Past it, the question closes as a no. It is also the most
 /// that [`HeldBack`] holds.
@@ -1564,8 +1571,8 @@ fn restore(modes: &libc::termios) {
 
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
-/// passed on too. While `asking` has a question open, what you type answers
-/// it instead, and the end of your input is a no. With `left`, `Ctrl-]`
+/// passed on too. While `asking` has a question open, your first key answers
+/// it instead, and so does the end of your input, as a no. With `left`, `Ctrl-]`
 /// passes on what you typed before it, sets `left`, and hangs up on the run.
 pub(super) fn pass_keys(
     writer: Arc<Mutex<UnixStream>>,
@@ -1575,7 +1582,7 @@ pub(super) fn pass_keys(
 ) {
     thread::spawn(move || {
         let mut keys = [0; KEYS];
-        let mut leaving = Leaving::default();
+        let mut leaving = Keys::default();
         let mut stdin = io::stdin();
         loop {
             let count = match stdin.read(&mut keys) {
@@ -1590,14 +1597,17 @@ pub(super) fn pass_keys(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if asking
-                .as_ref()
-                .is_some_and(|asking| asking.answer(&keys[..count]))
+            if let Some(asking) = &asking
+                && asking.answer(&keys[..count])
             {
+                // A full read can have more behind it.
+                if asking.may_have_key() && count < keys.len() && !more_comes() {
+                    asking.answer_no();
+                }
                 continue;
             }
             let typed = &keys[..count];
-            let leave = left.and_then(|left| Some((left, leaving.find(typed)?)));
+            let leave = left.and_then(|left| Some((left, leaving.read(typed).leave?)));
             let typed = leave.map_or(typed, |(_, at)| &typed[..at]);
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             if !typed.is_empty() && runs::send_input(&mut *writer, typed).is_err() {
@@ -1616,52 +1626,256 @@ pub(super) fn pass_keys(
     });
 }
 
-/// Finds `Ctrl-]` in what you type. The harness's keyboard modes, which your
-/// terminal takes too, make it a sequence: `CSI 93;5u` in the kitty keyboard
-/// protocol, and `CSI 27;5;93~` with modifyOtherKeys.
-#[derive(Default)]
-struct Leaving {
-    /// What has come of a sequence. It goes on in the next read if the
-    /// terminal's connection split it.
-    sequence: Vec<u8>,
+/// Whether your terminal sends more within [`ESCAPE_TIME`].
+fn more_comes() -> bool {
+    let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let timeout = ESCAPE_TIME.as_millis() as libc::c_int;
+    // SAFETY: `stdin` is one valid `pollfd`, which outlives the call.
+    unsafe { libc::poll(&mut stdin, 1, timeout) != 0 }
 }
 
-impl Leaving {
+/// Tells what you type from what your terminal sends on its own, which is its
+/// replies to queries, and its reports of the focus and the mouse. Both come
+/// in the same reads, and a guest chooses the queries, so this reads every
+/// byte, and a reply that goes on in the next read is still a reply there.
+/// Some terminals repeat what the guest sent in a reply, so only what a
+/// terminal ends a string with ends one here.
+#[derive(Default)]
+struct Keys {
+    reading: Reading,
+    /// The start of a UTF-8 character: its first byte, and how many more it
+    /// takes.
+    character: Option<(u8, u8)>,
+    /// What has come of an escape sequence, up to [`Self::MAX_SEQUENCE`].
+    sequence: Vec<u8>,
+    /// Where in this read the sequence starts, or `None` if it started in an
+    /// earlier one.
+    start: Option<usize>,
+    /// Whether the sequence started with an 8-bit control.
+    eight_bit: bool,
+    /// What this read holds.
+    typed: Typed,
+}
+
+/// What a read holds of what you typed.
+#[derive(Clone, Copy, Default)]
+struct Typed {
+    /// The first key, as the byte it sends, or ESC for a key that sends a
+    /// sequence.
+    key: Option<u8>,
+    /// Where `Ctrl-]` starts, or 0 if it started before.
+    leave: Option<usize>,
+}
+
+/// What [`Keys`] is in the middle of.
+#[derive(Clone, Copy, Default)]
+enum Reading {
+    #[default]
+    Ground,
+    /// After ESC, which ends the string that it is in with a `\`.
+    Escape {
+        string: bool,
+    },
+    Csi,
+    /// After what starts an OSC, a DCS, or an APC.
+    Introducer,
+    /// In one of those.
+    String {
+        osc: bool,
+        eight_bit: bool,
+    },
+    /// In a mouse report with no parameters, before this many characters.
+    Mouse(u8),
+}
+
+impl Keys {
     /// More than any key takes.
     const MAX_SEQUENCE: usize = 64;
 
-    /// Where `Ctrl-]` starts in `typed`, or 0 if it started before.
-    fn find(&mut self, typed: &[u8]) -> Option<usize> {
-        let mut start = 0;
-        for (at, &byte) in typed.iter().enumerate() {
-            match byte {
-                LEAVE => return Some(at),
-                0x1b => {
-                    start = at;
-                    self.sequence.clear();
-                }
-                _ if self.sequence.is_empty() => continue,
-                _ => {}
+    /// Reads the next bytes from your terminal.
+    fn read(&mut self, bytes: &[u8]) -> Typed {
+        self.typed = Typed::default();
+        self.start = None;
+        for (at, &byte) in bytes.iter().enumerate() {
+            if byte == LEAVE {
+                self.typed.leave.get_or_insert(at);
             }
-            self.sequence.push(byte);
-            let ended = match self.sequence.len() {
-                1 => false,
-                2 => byte != b'[',
-                length => matches!(byte, 0x40..=0x7e) || length > Self::MAX_SEQUENCE,
-            };
-            if ended {
-                if is_leave(&self.sequence) {
-                    return Some(start);
+            self.decode(byte, at);
+        }
+        self.typed
+    }
+
+    /// Whether all that has come of a sequence is what a key also sends: Esc,
+    /// or Alt with a character that starts a sequence.
+    fn may_be_key(&self) -> bool {
+        match self.reading {
+            Reading::Escape { .. } | Reading::Introducer => true,
+            Reading::Csi => self.sequence.len() == 2,
+            _ => false,
+        }
+    }
+
+    /// Takes a UTF-8 character as its first byte, and an 8-bit control, alone
+    /// or in UTF-8, as the ESC and the letter that it stands for.
+    fn decode(&mut self, byte: u8, at: usize) {
+        let first = match (self.character.take(), byte) {
+            (Some((0xc2, _)), 0x80..=0x9f) if self.takes_controls() => {
+                return self.control(byte, at);
+            }
+            (Some((first, more @ 2..)), 0x80..=0xbf) => {
+                self.character = Some((first, more - 1));
+                return;
+            }
+            (Some((first, _)), 0x80..=0xbf) => first,
+            (cut_short, _) => {
+                if let Some((first, _)) = cut_short {
+                    self.byte(first, at);
                 }
-                self.sequence.clear();
+                let more = match byte {
+                    0xc2..=0xdf => 1,
+                    0xe0..=0xef => 2,
+                    0xf0..=0xf4 => 3,
+                    0x80..=0x9f if self.takes_controls() => return self.control(byte, at),
+                    _ => return self.byte(byte, at),
+                };
+                self.character = Some((byte, more));
+                return;
+            }
+        };
+        self.byte(first, at);
+    }
+
+    /// Whether an 8-bit control is one here. In a mouse report, it is a
+    /// coordinate, and in a string that started with ESC, it is text.
+    fn takes_controls(&self) -> bool {
+        !matches!(
+            self.reading,
+            Reading::Mouse(_)
+                | Reading::String {
+                    eight_bit: false,
+                    ..
+                }
+        )
+    }
+
+    fn control(&mut self, control: u8, at: usize) {
+        self.byte(ESC, at);
+        self.eight_bit = true;
+        self.byte(control - 0x40, at);
+    }
+
+    fn byte(&mut self, byte: u8, at: usize) {
+        if byte == ESC {
+            self.end_key();
+            self.reading = Reading::Escape {
+                string: matches!(self.reading, Reading::String { .. }),
+            };
+            self.sequence.clear();
+            self.sequence.push(ESC);
+            self.start = Some(at);
+            self.eight_bit = false;
+            return;
+        }
+        match self.reading {
+            Reading::Ground => self.key(byte),
+            Reading::Escape { string: true } if byte == b'\\' => self.reading = Reading::Ground,
+            Reading::Escape { .. } => {
+                self.reading = match byte {
+                    b'[' => Reading::Csi,
+                    b']' | b'P' | b'_' => Reading::Introducer,
+                    _ => return self.key_after(byte),
+                };
+                self.sequence.push(byte);
+            }
+            Reading::Csi => self.csi(byte),
+            Reading::Introducer => {
+                // How each reply starts. An OSC has a number, a DCS has
+                // parameters or a mark, and an APC is kitty's, about graphics.
+                let osc = self.sequence.ends_with(b"]");
+                let reply = match self.sequence.last() {
+                    Some(b']') => byte.is_ascii_digit(),
+                    Some(b'P') => matches!(byte, 0x20..=0x3f),
+                    _ => byte == b'G',
+                };
+                if !reply {
+                    return self.key_after(byte);
+                }
+                let eight_bit = self.eight_bit;
+                self.reading = Reading::String { osc, eight_bit };
+            }
+            Reading::String { osc, .. } => {
+                if osc && byte == BEL {
+                    self.reading = Reading::Ground;
+                }
+            }
+            Reading::Mouse(more) => {
+                self.reading = match more {
+                    ..=1 => Reading::Ground,
+                    _ => Reading::Mouse(more - 1),
+                };
             }
         }
-        None
+    }
+
+    fn csi(&mut self, byte: u8) {
+        let bare = self.sequence.len() == 2;
+        match byte {
+            b'M' if bare => self.reading = Reading::Mouse(3),
+            b'I' | b'O' if bare => self.reading = Reading::Ground,
+            0x20..=0x3f => {
+                if self.sequence.len() < Self::MAX_SEQUENCE {
+                    self.sequence.push(byte);
+                }
+            }
+            0x40..=0x7e if !bare => {
+                self.reading = Reading::Ground;
+                // Only a reply has a private mark, or a character between its
+                // parameters and its end. F3 with a modifier looks like the
+                // cursor's position, and counts as that.
+                let reply = matches!(self.sequence[2], b'<'..=b'?')
+                    || (self.sequence.iter()).any(|byte| matches!(byte, 0x20..=0x2f))
+                    || b"MRcntx".contains(&byte);
+                if reply {
+                    return;
+                }
+                self.key(ESC);
+                self.sequence.push(byte);
+                if is_leave(&self.sequence) {
+                    self.typed.leave.get_or_insert(self.start.unwrap_or(0));
+                }
+            }
+            _ => self.key_after(byte),
+        }
+    }
+
+    fn key(&mut self, key: u8) {
+        self.typed.key.get_or_insert(key);
+    }
+
+    /// Ends a sequence that no reply goes on from as `byte` does, so it was a
+    /// key, and `byte` is another, unless one read has both, as Alt sends.
+    fn key_after(&mut self, byte: u8) {
+        self.end_key();
+        self.reading = Reading::Ground;
+        self.key(byte);
+    }
+
+    /// Counts what [`Self::may_be_key`] as one, if this read has it.
+    fn end_key(&mut self) {
+        if self.may_be_key() && self.start.is_some() {
+            self.key(ESC);
+        }
     }
 }
 
 /// Whether a whole `sequence` is `Ctrl-]`, pressed or repeated, whatever
-/// Caps Lock and Num Lock are.
+/// Caps Lock and Num Lock are. The harness's keyboard modes, which your
+/// terminal takes too, make it one: `CSI 93;5u` in the kitty keyboard
+/// protocol, and `CSI 27;5;93~` with modifyOtherKeys.
 fn is_leave(sequence: &[u8]) -> bool {
     const CTRL: u16 = 4;
     const LOCKS: u16 = 64 | 128;
@@ -1976,14 +2190,17 @@ impl LastLines {
 /// The question about a URL that the guest asked to open, or a called run's
 /// question, as [`Opening`] decides it, on the bottom line of your
 /// terminal. While it is open, the guest's output is held back, so that
-/// nothing draws over it, and what you type next answers it and reaches
-/// nothing else. Output past [`HELD`] bytes closes it as a no, so that the
+/// nothing draws over it, and the first key you type answers it and reaches
+/// nothing else, as [`Keys`] tells it from what your terminal sends on its
+/// own, which is dropped. Output past [`HELD`] bytes closes it as a no, so that the
 /// run never waits for you, and so does the end of your keys. Write errors
 /// are ignored, as [`relay`] says.
 pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
     opening: Opening,
+    /// What has come from your terminal, whether or not a question was open.
+    keys: Keys,
     /// What forwards the callback of a URL you said yes to.
     forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
@@ -2002,6 +2219,7 @@ impl<O: Write, E: Write> Asking<O, E> {
     fn new(stdout: O, stderr: E, forwarding: Option<Arc<runs::Execs>>) -> Self {
         Asking(Mutex::new(Asked {
             opening: Opening::default(),
+            keys: Keys::default(),
             forwarding,
             stdout,
             stderr,
@@ -2073,21 +2291,43 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
     }
 
-    /// Takes `keys`, what you typed, as the answer to the open question, if
-    /// there is one, and returns whether there was. On yes, the URL opens,
-    /// and the callback it names is forwarded to the guest.
-    fn answer(&self, keys: &[u8]) -> bool {
+    /// Takes the next `bytes` from your terminal, and returns whether a
+    /// question was open. The first key in them answers it, and the rest is
+    /// dropped.
+    fn answer(&self, bytes: &[u8]) -> bool {
         let mut asked = self.lock();
-        if !asked.opening.is_open() {
-            return false;
+        let key = asked.keys.read(bytes).key;
+        let open = asked.opening.is_open();
+        if let Some(key) = key {
+            Self::close(asked, key);
         }
-        let url = asked.close(keys.first().copied().unwrap_or_default());
+        open
+    }
+
+    /// Whether a question is open, and what your terminal sent last can be a
+    /// key or the start of a reply.
+    fn may_have_key(&self) -> bool {
+        let asked = self.lock();
+        asked.opening.is_open() && asked.keys.may_be_key()
+    }
+
+    /// Counts what your terminal sent last as the key, which is a no.
+    fn answer_no(&self) {
+        Self::close(self.lock(), ESC);
+    }
+
+    /// Answers the open question, if there is one, with `key`. On yes, the
+    /// URL opens, and the callback it names is forwarded to the guest.
+    fn close(mut asked: MutexGuard<'_, Asked<O, E>>, key: u8) {
+        if !asked.opening.is_open() {
+            return;
+        }
+        let url = asked.close(key);
         let forwarding = asked.forwarding.clone();
         drop(asked);
         if let Some(url) = url {
             open_and_forward(&url, forwarding.as_ref());
         }
-        true
     }
 
     /// Closes any open question as a no, and asks nothing from now on,
@@ -4079,7 +4319,7 @@ mod tests {
     // spec(ap attach): When your terminal sends `Ctrl-]` as a sequence of the kitty keyboard protocol or modifyOtherKeys, a key that types a letter that isn't ASCII, as on a Russian layout, ends `ap attach` only if the sequence also names the key's place on a US keyboard.
     #[test]
     fn ctrl_close_bracket_is_found_in_each_form_that_a_terminal_sends() {
-        let find = |typed: &str| Leaving::default().find(typed.as_bytes());
+        let find = |typed: &str| Keys::default().read(typed.as_bytes()).leave;
         for key in [
             "\x1d",
             "\x1b[93;5u",
@@ -4124,9 +4364,9 @@ mod tests {
         // Wherever the connection splits it.
         for key in ["\x1b[93;5u", "\x1b[27;5;93~"] {
             for at in 1..key.len() {
-                let mut leaving = Leaving::default();
-                assert_eq!(leaving.find(&key.as_bytes()[..at]), None);
-                assert_eq!(leaving.find(&key.as_bytes()[at..]), Some(0), "{at}");
+                let mut keys = Keys::default();
+                assert_eq!(keys.read(&key.as_bytes()[..at]).leave, None);
+                assert_eq!(keys.read(&key.as_bytes()[at..]).leave, Some(0), "{at}");
             }
         }
     }
@@ -5272,6 +5512,78 @@ mod tests {
         asking.ask_called(called_question(&run), SIZE);
         assert!(asking.answer(b"n"));
         assert_eq!(run.answered().as_deref(), Some("reject_once"));
+    }
+
+    /// Whether what `vte` reads holds something you typed, as an oracle for
+    /// [`Keys`] about where each sequence ends.
+    #[derive(Default)]
+    struct Oracle {
+        string: bool,
+        key: bool,
+    }
+
+    impl vte::Perform for Oracle {
+        fn print(&mut self, _: char) {
+            self.key = true;
+        }
+
+        fn execute(&mut self, _: u8) {
+            self.key = true;
+        }
+
+        fn unhook(&mut self) {
+            self.string = true;
+        }
+
+        fn osc_dispatch(&mut self, _: &[&[u8]], bell: bool) {
+            self.string = !bell;
+        }
+
+        fn csi_dispatch(&mut self, _: &vte::Params, marks: &[u8], _: bool, last: char) {
+            self.key |= marks.is_empty() && !"IMORcntx".contains(last);
+        }
+
+        fn esc_dispatch(&mut self, _: &[u8], _: bool, last: u8) {
+            // The rest of what ends a string.
+            self.key |= !(std::mem::take(&mut self.string) && last == b'\\');
+        }
+    }
+
+    #[test]
+    fn a_reply_ends_where_vte_ends_it() {
+        let pieces: [&[u8]; 15] = [
+            b"\x1b[?1;2$y",
+            b"\x1b[4;1$y",
+            b"\x1b[12;40R",
+            b"\x1b[I",
+            b"\x1b[<0;10;5M",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\x1b]4;1;gray\x1b\\",
+            b"\x1bP>|kitty(0.42.1)\x1b\\",
+            b"\x1bP0+r\ry\x07y\x1b\\",
+            b"y",
+            b"\r",
+            "é".as_bytes(),
+            b"\x1b[A",
+            b"\x1b[1;5C",
+            b"\x1by",
+        ];
+        for first in pieces {
+            for second in pieces {
+                for third in pieces {
+                    let input = [first, second, third].concat();
+                    // Up to each place, so that both agree on where the
+                    // first key ends.
+                    for end in 0..=input.len() {
+                        let input = &input[..end];
+                        let mut oracle = Oracle::default();
+                        vte::Parser::new().advance(&mut oracle, input);
+                        let key = Keys::default().read(input).key;
+                        assert_eq!(key.is_some(), oracle.key, "{input:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// What terminals send on their own: replies to a guest's queries, and

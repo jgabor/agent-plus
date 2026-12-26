@@ -108,14 +108,24 @@ fn serve() -> Result<libc::c_int, String> {
     let signals = serving.clone();
     thread::spawn(move || take_signals(&signals, &short));
     thread::scope(|scope| {
-        for stream in listener.incoming() {
+        loop {
+            // The signal's own connection needs a descriptor, so each accept
+            // looks for the signal too, in case none is free.
+            let accepted = runs::accept_next(
+                || {
+                    if lock(&serving).ended_by.is_some() {
+                        return Ok(None);
+                    }
+                    listener.accept().map(Some)
+                },
+                runs::pause_accepting,
+            );
             let mut held = lock(&serving);
-            if held.ended_by.is_some() {
+            let Some((stream, _)) = accepted.filter(|_| held.ended_by.is_none()) else {
                 break;
-            }
+            };
             // A connection that a signal couldn't end isn't served.
-            let with_copy = |stream: UnixStream| Ok((stream.try_clone()?, stream));
-            let Ok((copy, stream)) = stream.and_then(with_copy) else {
+            let Ok(copy) = stream.try_clone() else {
                 continue;
             };
             let number = held.next;

@@ -219,10 +219,10 @@ const LEFT_OUT: u8 = 30;
 /// by **Sign-in** under SPEC.md's Run section.
 pub const CALLBACK_WAIT: Duration = Duration::from_secs(5 * 60);
 
-/// How long the run's socket and a `PORT`'s forward each wait after they
-/// fail to take a connection for a reason that isn't the connection's own,
-/// such as a full table of files, before they try again, so that the failure
-/// doesn't spin them.
+/// How long the run's socket, a `PORT`'s forward, and `ap api`'s socket each
+/// wait after they fail to take a connection for a reason that isn't the
+/// connection's own, such as a full table of files, before they try again, so
+/// that the failure doesn't spin them.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// How often a stop resumes what job control can suspend again while it
@@ -1434,7 +1434,7 @@ impl Execs {
 
 /// The next connection that `accept` takes, however often it fails first. It
 /// calls `pause` after each failure that isn't the connection's own.
-fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, mut pause: impl FnMut()) -> T {
+pub fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, mut pause: impl FnMut()) -> T {
     loop {
         match accept() {
             Ok(connection) => return connection,
@@ -1448,12 +1448,12 @@ fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>, mut pause: impl FnM
     }
 }
 
-/// Waits for `ACCEPT_PAUSE`, as the `pause` of `accept_next`.
+/// Waits for 100 ms, as the `pause` of [`accept_next`].
 #[expect(
     clippy::disallowed_methods,
     reason = "a failure that isn't the connection's own, such as a full table of files, passes, so the accept waits for it rather than spin"
 )]
-fn pause_accepting() {
+pub fn pause_accepting() {
     thread::sleep(ACCEPT_PAUSE);
 }
 

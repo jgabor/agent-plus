@@ -134,7 +134,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -1444,51 +1444,14 @@ const REPORTS_WAIT: Duration = Duration::from_secs(2);
 const SERVER_WAIT: Duration = Duration::from_secs(10);
 
 /// Waits for `child` to exit, and kills it if it hasn't by `deadline`.
-/// Without pidfds, it waits as long as `child` takes.
+/// Where the kernel can't time the wait, as Linux can't without pidfds, it
+/// waits as long as `child` takes.
 fn wait_or_kill(child: &mut Child, deadline: Instant) {
-    let fd = pidfd_open(child);
-    if let Ok(fd) = i32::try_from(fd)
-        && fd >= 0
-    {
-        // SAFETY: the kernel just returned this descriptor, and nothing
-        // else owns it.
-        let pidfd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let exited = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let mut poll = libc::pollfd {
-                fd: pidfd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let timeout = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
-            // SAFETY: `poll` reads and writes `poll` alone, which outlives
-            // the call.
-            match unsafe { libc::poll(&mut poll, 1, timeout) } {
-                0 => break false,
-                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                // It exited, or `poll` failed and only `wait` is left.
-                _ => break true,
-            }
-        };
-        if !exited {
-            // Nothing has reaped it, so its process id is still its own.
-            let _ = child.kill();
-        }
+    if let Ok(false) = runs::wait_for_exit(child.id(), Some(deadline)) {
+        // Nothing has reaped it, so its process id is still its own.
+        let _ = child.kill();
     }
     let _ = runs::reap(child);
-}
-
-/// A new pidfd for `child`, or -1 where the kernel has none.
-#[cfg(target_os = "linux")]
-fn pidfd_open(child: &Child) -> libc::c_long {
-    // SAFETY: `pidfd_open` takes and returns plain integers.
-    unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) }
-}
-
-/// macOS has no pidfds, and no stand-in for them yet.
-#[cfg(target_os = "macos")]
-fn pidfd_open(_child: &Child) -> libc::c_long {
-    -1
 }
 
 /// An error from `ap run`'s own work, in this context.
@@ -4197,7 +4160,6 @@ mod tests {
         assert_eq!(forwards(&bound), [(80, free)]);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_share_server_that_hangs_is_killed_at_the_deadline() {
         use std::os::unix::process::ExitStatusExt;

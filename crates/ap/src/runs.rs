@@ -2020,7 +2020,7 @@ pub fn pauses_with(pid: u32) {
 /// while job control holds `child` still resumes it.
 pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
     // If this fails, `wait` still reaps `child`.
-    let _ = wait_for_exit(child.id());
+    let _ = wait_for_exit(child.id(), None);
     let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     paused.retain(|listed| *listed != child.id());
     drop(paused);
@@ -2084,17 +2084,49 @@ fn show_said(said: impl Read, mut terminal: impl Write) {
 }
 
 /// Waits for the child `pid` to exit, and leaves it unreaped, so its id
-/// stays its own.
+/// stays its own. It returns whether the child exited by `deadline`, and
+/// waits as long as the child takes without one.
 #[cfg(target_os = "linux")]
-fn wait_for_exit(pid: u32) -> io::Result<()> {
-    wait_without_reaping(pid, libc::WEXITED)
+pub fn wait_for_exit(pid: u32, deadline: Option<Instant>) -> io::Result<bool> {
+    let Some(deadline) = deadline else {
+        return wait_without_reaping(pid, libc::WEXITED).map(|()| true);
+    };
+    // SAFETY: `pidfd_open` takes and returns plain integers.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel just returned this descriptor, and nothing else
+    // owns it.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let mut exit = libc::pollfd {
+        fd: pidfd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` reads and writes `exit` alone, which outlives the
+        // call.
+        let got = unsafe { libc::poll(&mut exit, 1, timeout) };
+        let error = io::Error::last_os_error();
+        match got {
+            0 => return Ok(false),
+            1 => return Ok(true),
+            _ if error.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+    }
 }
 
 /// Waits for the child `pid` to exit, and leaves it unreaped, so its id
-/// stays its own. Darwin's `waitid` returns for a stop too, so this asks
-/// kqueue, which tells of an exit alone.
+/// stays its own. It returns whether the child exited by `deadline`, and
+/// waits as long as the child takes without one. Darwin's `waitid` returns
+/// for a stop too, and takes no timeout, so this asks kqueue, which tells of
+/// an exit alone.
 #[cfg(target_os = "macos")]
-fn wait_for_exit(pid: u32) -> io::Result<()> {
+pub fn wait_for_exit(pid: u32, deadline: Option<Instant>) -> io::Result<bool> {
     // SAFETY: `kqueue` takes nothing, and returns a new descriptor or -1.
     let queue = unsafe { libc::kqueue() };
     if queue < 0 {
@@ -2114,16 +2146,24 @@ fn wait_for_exit(pid: u32) -> io::Result<()> {
     // SAFETY: all zeroes is a valid `kevent`.
     let mut event: libc::kevent = unsafe { std::mem::zeroed() };
     loop {
-        // SAFETY: the kernel reads `exit` and writes `event`, which both
-        // outlive the call.
-        let got =
-            unsafe { libc::kevent(queue.as_raw_fd(), &exit, 1, &mut event, 1, std::ptr::null()) };
+        let left = deadline.map(|deadline| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            libc::timespec {
+                tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_nsec: left.subsec_nanos().into(),
+            }
+        });
+        let timeout = left.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        // SAFETY: the kernel reads `exit` and `left`, and writes `event`,
+        // which all outlive the call.
+        let got = unsafe { libc::kevent(queue.as_raw_fd(), &exit, 1, &mut event, 1, timeout) };
         let error = io::Error::last_os_error();
         match got {
+            0 => return Ok(false),
             // A child that has exited already is gone from kqueue's view,
             // which says so with `ESRCH`.
             1 if event.flags & libc::EV_ERROR == 0 || { event.data } == libc::ESRCH as isize => {
-                return Ok(());
+                return Ok(true);
             }
             1 => return Err(io::Error::from_raw_os_error(event.data as i32)),
             _ if error.kind() == io::ErrorKind::Interrupted => {}

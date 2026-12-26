@@ -4,10 +4,12 @@
 //! continue, and the block is decoded by HPACK. Every frame the proxy reads
 //! comes from the guest, so the reader is strict: a frame that RFC 9113
 //! calls a connection error is an error, never a guess. After an error, the
-//! reader refuses every later byte. A `Connection` keeps each stream's
-//! state and both sides' flow-control windows, by sections 5.1 and 6.9.
-//! Telling each of them which SETTINGS each side has acknowledged is the
-//! caller's.
+//! reader refuses every later byte. A peer may never finish a frame, so the
+//! reader keeps at most 16,384 bytes of one, or as much as a header block may
+//! take, however long SETTINGS_MAX_FRAME_SIZE lets it be. A `Connection`
+//! keeps each stream's state and both sides' flow-control windows, by
+//! sections 5.1 and 6.9. Telling each of them which SETTINGS each side has
+//! acknowledged is the caller's.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -21,6 +23,9 @@ pub(crate) const MAX_FRAME_SIZE: usize = 1 << 14;
 /// HPACK's table size before SETTINGS change it, by section 6.5.2.
 const TABLE_SIZE: usize = 4096;
 const HEAD: usize = 9;
+/// The most a HEADERS or PUSH_PROMISE payload has besides its block: a Pad
+/// Length byte, the priority fields, and the padding, by section 6.2.
+const BLOCK_FIELDS: usize = 1 + 5 + 255;
 
 const DATA: u8 = 0x0;
 const HEADERS: u8 = 0x1;
@@ -54,7 +59,10 @@ const STREAM_MASK: u32 = 0x7fff_ffff;
 pub enum Frame {
     /// Section 6.1. `padding` is how many bytes of padding it had. Flow
     /// control counts the whole payload: the data, the padding, and the
-    /// Pad Length byte if it has one.
+    /// Pad Length byte if it has one. The reader reads a frame past the
+    /// first SETTINGS_MAX_FRAME_SIZE as several within it, as its bytes
+    /// come. Flow control counts them the same, and only the last has the
+    /// padding and ends the stream.
     Data {
         stream: u32,
         data: Vec<u8>,
@@ -87,7 +95,8 @@ pub enum Frame {
     },
     /// Section 6.7.
     Ping { ack: bool, data: [u8; 8] },
-    /// Section 6.8.
+    /// Section 6.8. The reader drops debug data past the first
+    /// SETTINGS_MAX_FRAME_SIZE.
     GoAway {
         last_stream: u32,
         code: u32,
@@ -115,9 +124,11 @@ pub enum Error {
     /// SETTINGS without ACK, by section 3.4.
     Preface,
     /// A frame past SETTINGS_MAX_FRAME_SIZE, of a length its type doesn't
-    /// allow, or too short for its fields, by section 4.2. Section 6.3
-    /// makes a PRIORITY frame of the wrong length a stream error, and the
-    /// reader makes it a connection error, as section 5.4 allows.
+    /// allow, or too short for its fields, by section 4.2. Or SETTINGS past
+    /// the first SETTINGS_MAX_FRAME_SIZE, which section 10.5 lets the reader
+    /// refuse as load. Section 6.3 makes a PRIORITY frame of the wrong
+    /// length a stream error, and the reader makes it a connection error, as
+    /// section 5.4 allows.
     FrameSize,
     /// Padding as long as what is left of the payload, or longer, by
     /// sections 6.1, 6.2, and 6.6.
@@ -202,8 +213,20 @@ pub struct Reader {
     at: usize,
     /// How much of the preface has come.
     preface: usize,
+    /// How much of the last frame's payload is still to be skipped.
+    skip: usize,
+    long: Option<Long>,
     state: State,
     failed: Option<Error>,
+}
+
+/// What is left of a DATA frame past the first SETTINGS_MAX_FRAME_SIZE.
+struct Long {
+    stream: u32,
+    /// How much data is left, without the padding.
+    left: usize,
+    padding: Option<u8>,
+    end_stream: bool,
 }
 
 /// What the reader knows of the connection.
@@ -255,6 +278,8 @@ impl Reader {
             held: Vec::new(),
             at: 0,
             preface: if from_server { PREFACE.len() } else { 0 },
+            skip: 0,
+            long: None,
             state: State {
                 from_server,
                 push: from_server,
@@ -299,7 +324,8 @@ impl Reader {
     /// block, which more bytes must finish.
     pub fn holding(&self) -> bool {
         let preface = self.preface > 0 && self.preface < PREFACE.len();
-        preface || self.at < self.held.len() || self.state.open.is_some()
+        let payload = self.skip > 0 || self.long.is_some();
+        preface || payload || self.at < self.held.len() || self.state.open.is_some()
     }
 
     /// The next whole frame, or None until more bytes come. A frame of an
@@ -333,7 +359,31 @@ impl Reader {
             }
         }
         loop {
+            let skipped = self.skip.min(self.held.len() - self.at);
+            self.skip -= skipped;
+            self.at += skipped;
             let rest = &self.held[self.at..];
+            if let Some(long) = &mut self.long {
+                let last = flow_length(long.left, long.padding) <= MAX_FRAME_SIZE;
+                let length = long.left.min(MAX_FRAME_SIZE);
+                let padding = long.padding.filter(|_| last);
+                let end = length + padding.map_or(0, usize::from);
+                let Some(payload) = rest.get(..end) else {
+                    return Ok(None);
+                };
+                let frame = Frame::Data {
+                    stream: long.stream,
+                    data: payload[..length].to_vec(),
+                    padding,
+                    end_stream: last && long.end_stream,
+                };
+                long.left -= length;
+                self.at += end;
+                if last {
+                    self.long = None;
+                }
+                return Ok(Some(frame));
+            }
             let Some(head) = rest.first_chunk::<HEAD>() else {
                 return Ok(None);
             };
@@ -341,12 +391,32 @@ impl Reader {
             if length > self.state.max_frame_size {
                 return Err(Error::FrameSize);
             }
-            let Some(payload) = rest[HEAD..].get(..length) else {
+            let (kind, flags) = (head[3], head[4]);
+            let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & STREAM_MASK;
+            if kind == DATA && length > MAX_FRAME_SIZE {
+                let mut payload = Payload(&rest[HEAD..]);
+                if payload.0.is_empty() {
+                    return Ok(None);
+                }
+                // Whether DATA may come here at all.
+                self.state.frame(DATA, 0, stream, &[])?;
+                let padding = payload.padding(flags)?;
+                self.at = self.held.len() - payload.0.len();
+                self.long = Some(Long {
+                    stream,
+                    left: length - flow_length(0, padding),
+                    padding,
+                    end_stream: flags & END_STREAM != 0,
+                });
+                continue;
+            }
+            let kept = self.state.kept(kind, length)?;
+            let Some(payload) = rest[HEAD..].get(..kept) else {
                 return Ok(None);
             };
-            let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & STREAM_MASK;
-            let frame = self.state.frame(head[3], head[4], stream, payload)?;
-            self.at += HEAD + length;
+            let frame = self.state.frame(kind, flags, stream, payload)?;
+            self.at += HEAD + kept;
+            self.skip = length - kept;
             if frame.is_some() {
                 return Ok(frame);
             }
@@ -355,6 +425,24 @@ impl Reader {
 }
 
 impl State {
+    /// How much the reader keeps of a payload of `length`, and it skips the
+    /// rest. `Reader::read` takes a long DATA frame in pieces before this.
+    fn kept(&self, kind: u8, length: usize) -> Result<usize, Error> {
+        match kind {
+            HEADERS | PUSH_PROMISE | CONTINUATION => {
+                let open = self.open.as_ref().map_or(0, |open| open.block.len());
+                match open + length > self.list_limit + BLOCK_FIELDS {
+                    true => Err(Error::ListSize),
+                    false => Ok(length),
+                }
+            }
+            GOAWAY => Ok(length.min(MAX_FRAME_SIZE)),
+            DATA..=WINDOW_UPDATE if length > MAX_FRAME_SIZE => Err(Error::FrameSize),
+            DATA..=WINDOW_UPDATE => Ok(length),
+            _ => Ok(0),
+        }
+    }
+
     /// The frame of this header and payload, or None if it is skipped.
     fn frame(
         &mut self,
@@ -648,7 +736,14 @@ impl Writer {
                 end_stream,
             } => {
                 let flags = flag(*end_stream, END_STREAM) | flag(padding.is_some(), PADDED);
-                head(out, max, flow_length(data, *padding), DATA, flags, *stream);
+                head(
+                    out,
+                    max,
+                    flow_length(data.len(), *padding),
+                    DATA,
+                    flags,
+                    *stream,
+                );
                 let padding = padding.map(usize::from);
                 if let Some(padding) = padding {
                     out.push(padding as u8);
@@ -764,10 +859,11 @@ fn head(out: &mut Vec<u8>, max: usize, length: usize, kind: u8, flags: u8, strea
     out.extend(stream.to_be_bytes());
 }
 
-/// The length of a DATA frame's payload, which flow control counts: the
-/// data, the padding, and the Pad Length byte, by section 6.1.
-fn flow_length(data: &[u8], padding: Option<u8>) -> usize {
-    data.len() + padding.map_or(0, |padding| usize::from(padding) + 1)
+/// The length of the payload of a DATA frame with `data` bytes of data,
+/// which flow control counts: the data, the padding, and the Pad Length
+/// byte, by section 6.1.
+fn flow_length(data: usize, padding: Option<u8>) -> usize {
+    data + padding.map_or(0, |padding| usize::from(padding) + 1)
 }
 
 fn priority_fields(out: &mut Vec<u8>, priority: &Priority) {
@@ -1076,7 +1172,7 @@ impl Connection {
         padding: Option<u8>,
         end_stream: bool,
     ) -> Result<Option<Event>, Refused> {
-        let length = flow_length(&data, padding) as i64;
+        let length = flow_length(data.len(), padding) as i64;
         let padding = length - data.len() as i64;
         let known = self.known(stream);
         match known {
@@ -1289,7 +1385,7 @@ impl Connection {
             return false;
         }
         if let Frame::Data { data, padding, .. } = frame {
-            let length = flow_length(data, *padding);
+            let length = flow_length(data.len(), *padding);
             let window = self.window(stream);
             assert!(
                 length <= window,

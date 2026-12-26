@@ -2020,6 +2020,7 @@ version = "0.0.0"
 dependencies = [
  "agentfile",
  "base64",
+ "counting-alloc",
  "h2",
  "http",
  "httparse",

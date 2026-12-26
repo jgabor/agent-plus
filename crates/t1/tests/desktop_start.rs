@@ -208,7 +208,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     assert!(matches!(named, Some(Ok(_))), "{said}\n{stderr}");
     assert_eq!(lines[5], "second shown 640 200", "{said}\n{stderr}");
 
-    // The kernel reports only an axis that changes, so nothing tells this
+    // The kernel reports only an axis that changes, so no event tells this
     // compositor where the pointer already was. A click there lands there.
     assert_eq!(
         lines[6..],

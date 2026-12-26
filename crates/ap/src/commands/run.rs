@@ -594,9 +594,11 @@ impl<W: Write> Turns<W> {
 /// The most bytes of a session's prompts and answers that wait here for the
 /// run process to take them. Past it, the run ends, so a guest that asks
 /// without end, and reads no answer, holds a bounded amount of your host's
-/// memory. The run process holds up to two messages more, of at most
-/// [`acp::MAX_MESSAGE`] each, and the socket to it holds part of another, so
-/// SPEC.md's Questions says that the run ends between 16 and 32 MiB.
+/// memory. What isn't counted here is up to two messages, of at most
+/// [`acp::MAX_MESSAGE`] each, that the run process holds, and what fits in
+/// the buffers on the way to the guest. With the message that goes past this,
+/// that is less than 16 MiB more, so SPEC.md's Questions says that the run
+/// ends between 16 and 32 MiB.
 const MOST_UNREAD: usize = 16 << 20;
 
 /// Why a run ends whose guest left more than [`MOST_UNREAD`] unread.

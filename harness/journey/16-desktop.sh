@@ -3,13 +3,14 @@ set -eu
 
 # Builds an agent with `OS desktop` on the fake harness, which calls the
 # built-in MCP server's computer-use tools from lines of its prompt. Before
-# the first call, and after the last, the harness serves a page and waits,
-# so that `ap exec` can look for the compositor in the guest. The calls take
-# a screenshot, launch Chromium on a page from an `ADD`, click its button by
-# position, type into its field, and read the window's new title from the
-# window list. Then they close that window, launch another, click and type
-# in it as one batch, and press the button again by its name in the window's
-# UI tree. Nothing needs the internet in the guest, or a display on the host.
+# and after the first call, and after the last, the harness serves a page
+# and waits, so that `ap exec` can look for the compositor in the guest. The
+# calls take a screenshot, launch Chromium on a page from an `ADD`, click
+# its button by position, type into its field, and read the window's new
+# title from the window list. Then they close that window, launch another,
+# click and type in it as one batch, and press the button again by its name
+# in the window's UI tree. Nothing needs the internet in the guest, or a
+# display on the host.
 
 # The journey puts the fake harness next to `ap`. It reaches the agent as its
 # Claude Code, as in step 7.
@@ -90,6 +91,7 @@ second="$chromium,\"--user-data-dir=/home/agent/second\""
 button='"name":"Press"'
 prompt="serve 8016 before
 call ap screenshot {}
+serve 8016 shown
 try ap launch {\"command\":[$chromium]}
 wait ap ui_tree {\"window\":1} holds $button
 call ap click {\"x\":640,\"y\":300}
@@ -122,7 +124,7 @@ trap 'exit 1' HUP INT TERM
 
 # The timeout stops a run that hangs, and with it the VM that its `ap run`
 # holds.
-timeout -k 10 360 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
+timeout -k 10 420 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
 held=$!
 
 # How many times the run has said it serves port 8016, which is 0 before
@@ -194,9 +196,12 @@ if [ -z "$run" ]; then
 fi
 compositors 0 'because nothing has used the desktop yet'
 answer
+serving 2 60
+compositors 1 'because the screenshot started it'
+answer
 # Chromium starts twice, which takes the longest.
-serving 2 200
-compositors 1 'because launching Chromium started it'
+serving 3 200
+compositors 1 'because the calls after the screenshot use the one it started'
 answer
 status=0
 wait "$held" || status=$?

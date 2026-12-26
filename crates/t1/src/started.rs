@@ -120,9 +120,15 @@ pub fn still_stopped(pid: u32) -> bool {
 /// The state of the process or thread whose directory in `/proc` is `dir`,
 /// as `ps` shows it, such as `T` for stopped, or `None` once it has gone.
 fn state(dir: &str) -> Option<char> {
+    stat(dir, 0)?.chars().next()
+}
+
+/// Field `index` of the `stat` file in `dir`, after its command, where 0 is
+/// the state and 1 the parent process, or `None` once it has gone.
+fn stat(dir: &str, index: usize) -> Option<String> {
     let stat = fs::read_to_string(format!("{dir}/stat")).ok()?;
     let (_, after) = stat.rsplit_once(") ")?;
-    after.chars().next()
+    Some(after.split(' ').nth(index)?.to_owned())
 }
 
 /// The processes or threads that the directory `dir` in `/proc` lists, read
@@ -132,18 +138,20 @@ fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
     entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
 }
 
-/// The processes that process `pid` started, from each of its threads, and
-/// that are still unreaped.
+/// The processes that process `pid` started, and that are still unreaped.
+///
+/// Each process names its parent, whichever of the parent's threads started
+/// it. The threads list their children too, but once a thread ends, its
+/// children move to another, which a walk may have read already.
 pub fn children(pid: u32) -> Vec<u32> {
-    children_among(ids(&format!("/proc/{pid}/task")), pid)
+    children_among(ids("/proc"), pid)
 }
 
-/// The children of process `pid` that its threads `tasks` list.
-fn children_among(tasks: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
-    let listed = |task| fs::read_to_string(format!("/proc/{pid}/task/{task}/children"));
-    let lists: Vec<String> = tasks.map(|task| listed(task).unwrap_or_default()).collect();
-    (lists.iter().flat_map(|list| list.split_whitespace()))
-        .map(|child| child.parse().unwrap())
+/// The children of process `pid` among `processes`.
+fn children_among(processes: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
+    let parent = |process: &u32| stat(&format!("/proc/{process}"), 1)?.parse().ok();
+    processes
+        .filter(|process| parent(process) == Some(pid))
         .collect()
 }
 
@@ -171,7 +179,7 @@ mod tests {
         let (sleeper, thread) = told.recv().unwrap();
 
         let mut end = Some(end);
-        let walk = ids("/proc/self/task").enumerate().map(|(read, id)| {
+        let walk = ids("/proc").enumerate().map(|(read, id)| {
             if read == 1 {
                 drop(end.take());
                 wait_until(|| !thread.exists(), "the starting thread didn't end");

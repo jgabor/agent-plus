@@ -59,6 +59,47 @@ done"#;
     lines
 }
 
+/// Whether one OpenCode server runs in the run `name`. The server of the
+/// replay before a resumed run waits for [`WAIT_PLUGIN`] too. Were it left, the
+/// VM could run out of memory. The kernel could then end that server, so this
+/// fails if it ended any process.
+fn has_one_server(scratch: &Scratch, name: &str) -> bool {
+    let processes = opencode_processes(scratch, name);
+    if processes.iter().filter(|one| *one == SERVER).count() != 1 {
+        return false;
+    }
+    let killed = scratch.ap(&["exec", name, "grep", "-w", "oom_kill", "/proc/vmstat"]);
+    assert_eq!(killed.stdout, b"oom_kill 0\n", "{killed:?}");
+    true
+}
+
+/// Prints what OpenCode does in the run `name` if the test fails while this
+/// lives. The terminal can't say whether OpenCode's server still runs, whether
+/// the VM ran out of memory, or which models are listed.
+struct Report<'a> {
+    scratch: &'a Scratch,
+    name: &'a str,
+}
+
+impl Drop for Report<'_> {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let Report { scratch, name } = *self;
+        eprintln!("processes: {:#?}", opencode_processes(scratch, name));
+        let script = "grep MemAvailable /proc/meminfo; grep -w oom_kill /proc/vmstat; ls \"$@\"";
+        let files = [LIST_MODEL, opencode::PROMPT_SESSION];
+        let state = scratch.ap(&[&["exec", name, "sh", "-c", script, "sh"], &files[..]].concat());
+        eprintln!("memory, and the files that the plugins wait for: {state:?}");
+        let models = try_api_list(scratch, name, "/api/model").map(|models| {
+            let id = |one| format!("{}/{}", field(one, "providerID"), field(one, "id"));
+            models.iter().map(id).collect::<Vec<_>>()
+        });
+        eprintln!("models: {models:?}");
+    }
+}
+
 /// Builds the agent `opencode` from the pin, with `lines` after its `OS`.
 fn build(scratch: &Scratch, lines: &str) {
     let pin = pin("opencode");
@@ -2099,7 +2140,15 @@ const LIST_MODEL: &str = "/tmp/list-model";
 /// Holds plugin activation until [`LIST_MODEL`] exists, so an
 /// interactive OpenCode opens its session before the model from `opencode.json`
 /// is listed.
-const WAIT_PLUGIN: &str = r#"import { existsSync } from "node:fs"
+///
+/// The guest replays the session before a resumed run, through `opencode acp`,
+/// whose server loads this too. There it stops `opencode acp`, so the replay
+/// reaches its time limit, as on a slow machine, and the guest has to end that
+/// server. Left alone, OpenCode 2.5.1 waits 5 seconds for a plugin, and then the
+/// replay is done in time, and `opencode acp` ends its own server.
+const WAIT_PLUGIN: &str = r#"import { existsSync, readFileSync } from "node:fs"
+const parent = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0")
+if (parent.includes("acp") && !existsSync(gate)) process.kill(process.ppid, "SIGSTOP")
 export default {
   id: "wait",
   setup: () =>
@@ -2172,6 +2221,10 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         command.args(["--resume", "-i", "-p", prompt]);
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
+        let _report = Report {
+            scratch: &scratch,
+            name: &name,
+        };
         // `other` with `(unavailable)` renders only after the TUI has received
         // its first model list, while `WAIT_PLUGIN` still holds `opencode.json`.
         run.wait_until(
@@ -2182,6 +2235,7 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
                 shown.contains("other")
                     && shown.contains("(unavailable)")
                     && (shown.contains("first words") || shown.contains(ANSWER))
+                    && has_one_server(&scratch, &name)
             },
         );
         let listed_models = api_list(&scratch, &name, "/api/model");
@@ -2276,6 +2330,10 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         command.args(["--resume", "-i", "-p", second_prompt]);
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
+        let _report = Report {
+            scratch: &scratch,
+            name: &name,
+        };
         run.wait_until(
             "the resumed session to open with free models listed before `fake`",
             WITHIN,
@@ -2285,13 +2343,7 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
                 shown.contains(expected_model)
                     && shown.contains(marker)
                     && (shown.contains(first_prompt) || shown.contains(ANSWER))
-                    // The server of the replay before the run waits for the
-                    // same plugin. Were it left, the VM could run out of memory.
-                    && opencode_processes(&scratch, &name)
-                        .iter()
-                        .filter(|process| *process == SERVER)
-                        .count()
-                        == 1
+                    && has_one_server(&scratch, &name)
                     && api_list(&scratch, &name, "/api/model")
                         .iter()
                         .any(|one| field(one, "providerID") == "opencode")

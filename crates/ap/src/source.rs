@@ -18,7 +18,9 @@
 //! downloads no pack from a URI that the remote names. Either way `git` may
 //! use only the `https` and `ssh` transports, asks no other remote for an
 //! object, checks every object it receives, checks nothing out, runs no
-//! hook, and holds no object larger than [`MAX_OBJECT`] in memory.
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory. Of what
+//! `git` writes, `ap` holds the last [`MAX_SAID`] of its messages, and at
+//! most [`MAX_PRINTED`] of the rest.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -61,10 +63,11 @@ use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 use agentfile::printable;
 use git::{Id, Kind, Repository, Target};
@@ -91,6 +94,10 @@ const MAX_READ: u64 = 1 << 40;
 /// The most bytes of a `git`'s messages that [`run`] keeps, which are its
 /// last. `git` passes on any text that the remote sends for you to read.
 const MAX_SAID: usize = 64 << 10;
+
+/// The most bytes that [`run`] reads of what a `git` prints, 16 MiB. `git
+/// ls-remote` prints each ref of the remote's that ends in the one asked for.
+const MAX_PRINTED: usize = 16 << 20;
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
@@ -208,8 +215,8 @@ pub fn resolve(
     // its own pattern matches.
     let peeled = format!("{reference}^{{}}");
     command.args(["ls-remote", "--symref", "--", url, reference, &peeled]);
-    let output = run(command, "ls-remote")?;
-    let listed = String::from_utf8_lossy(&output.stdout);
+    let printed = run(command, "ls-remote")?;
+    let listed = String::from_utf8_lossy(&printed);
     let mut symbolic = None;
     let mut refs = BTreeMap::new();
     for line in listed.lines() {
@@ -561,7 +568,7 @@ impl Work {
         let line = |args: &[&str], what: &str| {
             let mut command = self.git(credentials);
             command.args(args);
-            let mut line = run(command, what)?.stdout;
+            let mut line = run(command, what)?;
             line.truncate(line.trim_ascii_end().len());
             Ok::<_, io::Error>(OsString::from_vec(line))
         };
@@ -606,26 +613,50 @@ impl Drop for Work {
     }
 }
 
-/// What `git <what>` printed, once it succeeded.
-fn run(mut command: Command, what: &str) -> io::Result<Output> {
+/// What `git <what>` printed, once it succeeded. More than [`MAX_PRINTED`]
+/// is an error, and an error holds the last [`MAX_SAID`] of its messages.
+fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
     let none = || {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
             "`ap build` needs `git` on your host to fetch a remote source, and there is none",
         ))
     };
-    let output = match command.output() {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut git = match command.spawn() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return none(),
-        output => output?,
+        git => git?,
     };
-    if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
+    let (Some(stdout), Some(stderr)) = (git.stdout.take(), git.stderr.take()) else {
+        return Err(io::Error::other("git has no output to read"));
+    };
+    let mut printed = Vec::new();
+    let (read, said) = thread::scope(|scope| {
+        let said = scope.spawn(|| last(stderr, MAX_SAID));
+        // This closes the pipe, so a `git` with more to print ends.
+        let read = stdout
+            .take(MAX_PRINTED as u64 + 1)
+            .read_to_end(&mut printed);
+        (read, said.join())
+    });
+    let status = git.wait()?;
+    read?;
+    let (said, cut) = said.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    if printed.len() > MAX_PRINTED {
+        return Err(io::Error::other(format!(
+            "git {what} printed more than {} MiB, the most that `ap` reads",
+            MAX_PRINTED >> 20
+        )));
+    }
+    if !status.success() {
+        let said = String::from_utf8_lossy(&said);
         // [`without_stored_logins`] starts what says this on macOS.
         if said.starts_with("sandbox-exec: execvp() of 'git' failed: No such file") {
             return none();
         }
+        // A line that lost its start may be the remote's.
         let own = || {
-            (said.lines())
+            (said.lines().skip(usize::from(cut)))
                 .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
         };
         let because = match own().any(|line| line.contains(REDIRECTED)) {
@@ -641,7 +672,20 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
         }
         return Err(io::Error::other(message));
     }
-    Ok(output)
+    Ok(printed)
+}
+
+/// The last `max` bytes that `from` gives until it ends, and whether it gave
+/// more. It holds little more than that at once.
+fn last(mut from: impl Read, max: usize) -> io::Result<(Vec<u8>, bool)> {
+    let (mut kept, mut cut) = (Vec::new(), false);
+    while from.by_ref().take(8 << 10).read_to_end(&mut kept)? > 0 {
+        if kept.len() > max {
+            kept.drain(..kept.len() - max);
+            cut = true;
+        }
+    }
+    Ok((kept, cut))
 }
 
 /// The SHA-256 of `fields`, each after its length, so that none can run

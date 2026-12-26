@@ -352,8 +352,8 @@ fn check_digest(digest: &str) -> io::Result<()> {
 }
 
 /// The exclusive lock on a file made for it, such as the one on a layer that
-/// [`Layers::lock`] takes. Dropping it removes the file, so the store keeps
-/// no lock files.
+/// [`Layers::lock`] takes. Dropping it removes the file. Only a lock that was
+/// last held shared leaves its file, until the next exclusive one.
 pub struct FileLock {
     path: PathBuf,
     _file: File,

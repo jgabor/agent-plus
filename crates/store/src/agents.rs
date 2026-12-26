@@ -371,13 +371,16 @@ impl Agents {
     }
 
     /// Frees each layer that the home of the image that `name` names, as
-    /// [`names_image`] says, no longer needs, unless something else does.
+    /// [`names_image`] says, no longer needs, unless something else does. It
+    /// takes the image's lock, so no run that is starting settles the home
+    /// meanwhile.
     pub fn free_left(&self, name: &str) -> io::Result<()> {
         check_image(name)?;
         let state = crate::state(&self.root, name);
         if Repositories::read(&state)?.left.is_empty() {
             return Ok(());
         }
+        let _starting = self.lock(name)?;
         let _lock = self.lock_all()?;
         // `ap reset` may have removed it before this held the lock.
         let mut kept = Repositories::read(&state)?;

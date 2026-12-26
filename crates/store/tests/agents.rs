@@ -496,7 +496,17 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
     let held = agents.hold_layers(&image, &digests).unwrap();
     assert!(matches!(every().try_lock(), Err(TryLockError::WouldBlock)));
     drop(held);
-    assert!(agents.remove("a").unwrap());
+    // A removal holds that lock until what it calls after has returned.
+    let (removed, ()) = agents
+        .remove_then(&agents.lock("a").unwrap(), || {
+            assert!(matches!(
+                every().try_lock_shared(),
+                Err(TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .unwrap();
+    assert!(removed);
     // The agent is gone, and so is one of its layers.
     assert!(agents.hold_layers("a", &digests).unwrap().is_none());
     // Nor does an agent that doesn't name one of them hold them.

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use common::{mkfifo, open_once_read, stderr, stdout, wait_until, waits_for_a_lock};
-use store::{Agents, Approvals, Runs};
+use store::{Agents, Approvals, Repositories, Runs};
 
 /// A test's own directory, with a home directory in it.
 struct Scratch {
@@ -412,6 +412,10 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
     scratch.build(&dir, SIMPLE_GRANTS);
     let other = scratch.project("other", SIMPLE, "other");
     scratch.build(&other, SIMPLE_GRANTS);
+    // It keeps the layers that every agent here shares, whichever command on
+    // `notes` goes first.
+    let kept = scratch.project("kept", SIMPLE, "kept");
+    scratch.build(&kept, SIMPLE_GRANTS);
     let digests = scratch.digests("notes");
     let runs = Runs::new(scratch.store());
     // Pending changes have a lock of their own once the store has a place
@@ -435,10 +439,11 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
     // What waits for the run, because it names its agent, holds up no other
     // agent either.
     let mut rm = scratch.spawn(&["rm", "notes"]);
-    let mut replace = scratch.spawn(&["build", "--replace", "-t", "notes", "./other"]);
+    let mut replace = scratch.spawn(&["build", "--replace", "-t", "notes", "./kept"]);
+    let locked = scratch.store().join("agents/.notes.lock");
     for waits in [&mut rm, &mut replace] {
         wait_until("a command on the run's agent", || {
-            waits.exited() || waits_for_a_lock(waits.id(), None)
+            waits.exited() || waits_for_a_lock(waits.id(), Some(&locked))
         });
         assert!(!waits.exited());
     }
@@ -474,6 +479,40 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
         let output = waited.output();
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     }
+}
+
+// A run that starts settles the agent's home, and writes which layers it
+// needs, so one that ends doesn't write over that.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_ends_frees_its_home_s_layers_once_no_run_is_starting() {
+    let scratch = Scratch::new("ends-while-starting");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let store = scratch.store();
+    let state = store::state(&store, "notes");
+    fs::create_dir_all(&state).unwrap();
+    let left = store::Layers::new(&store).put(b"left", 3).unwrap();
+    let mut kept = Repositories::default();
+    kept.left.insert(left.clone());
+    kept.write(&state).unwrap();
+    let agents = Agents::new(&store);
+    let starting = agents.hold_layers("notes", &[]).unwrap().unwrap();
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| agents.free_left("notes"));
+        let locked = store.join("agents/.notes.lock");
+        wait_until("the run that ends", || {
+            ending.is_finished() || waits_for_a_lock(std::process::id(), Some(&locked))
+        });
+        assert_eq!(Repositories::read(&state).unwrap(), kept);
+        assert!(scratch.has_layer(&left));
+        drop(starting);
+        ending.join().unwrap().unwrap();
+    });
+
+    assert!(Repositories::read(&state).unwrap().left.is_empty());
+    assert!(!scratch.has_layer(&left));
 }
 
 /// Sends `signal` to each process in the job of `ap`, as a terminal does.

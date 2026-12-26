@@ -1131,59 +1131,75 @@ fn walk(from: BorrowedFd, path: &[u8], live: &BTreeSet<Vec<u8>>, out: &mut Seen)
     Ok(())
 }
 
-/// Removes the directory `name` in `directory`, which a capture made, and
-/// everything in it.
+/// Removes the directory `name` in `directory`, and everything in it, which
+/// a capture made or a server that stopped left. It holds no directory open
+/// for each level, because an agent decides how deep what it left goes.
 fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
-    // An empty one goes as it is, as `objects` does, whose mode may not let
-    // it be read.
-    match sys::unlinkat(directory, name, libc::AT_REMOVEDIR) {
-        Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) => {}
-        removed => return removed,
-    }
-    let made = sys::open_beneath(directory, name, libc::O_RDONLY | libc::O_DIRECTORY)?;
-    // The copy can have your mode, which may not let it be changed.
-    sys::fchmod(made.as_fd(), DIR_MODE)?;
-    for (entry, _, _) in names(made.as_fd()).map_err(io::Error::from_raw_os_error)? {
-        let entry = c(&entry);
-        match sys::unlinkat(made.as_fd(), &entry, 0) {
-            Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                remove_tree(made.as_fd(), &entry)?;
+    // Each path, and whether what was in it has been removed.
+    let mut left = vec![(name.to_bytes().to_vec(), false)];
+    while let Some((path, emptied)) = left.pop() {
+        let (above, last) = split(&path);
+        let last = c(last);
+        let above = sys::open_beneath(directory, &c(above), libc::O_PATH | libc::O_DIRECTORY)?;
+        // An empty one goes as it is, as `objects` does, whose mode may not
+        // let it be read.
+        match sys::unlinkat(above.as_fd(), &last, libc::AT_REMOVEDIR) {
+            Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) && !emptied => {}
+            removed => {
+                removed?;
+                continue;
             }
-            removed => removed?,
+        }
+        let made = sys::open_beneath(above.as_fd(), &last, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        // The copy can have your mode, which may not let it be changed.
+        sys::fchmod(made.as_fd(), DIR_MODE)?;
+        // Once everything pushed after it is gone, it is empty.
+        left.push((path.clone(), true));
+        for (entry, _, _) in names(made.as_fd()).map_err(io::Error::from_raw_os_error)? {
+            match sys::unlinkat(made.as_fd(), &c(&entry), 0) {
+                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
+                    left.push((join(&path, &entry), false));
+                }
+                removed => removed?,
+            }
         }
     }
-    sys::unlinkat(directory, name, libc::AT_REMOVEDIR)
+    Ok(())
 }
 
-/// Removes what the tree of a share of kept state holds beneath `path` with
-/// no record, or after its `DELETE`: what a server that stopped between
-/// changing the tree and recording it left there. It leaves what `ours`
-/// refuses alone.
+/// Removes what the tree of a share of kept state holds with no record, or
+/// after its `DELETE`: what a server that stopped between changing the tree
+/// and recording it left there. It leaves what `ours` refuses alone. It holds
+/// no directory open for each level, because the agent decides how deep they
+/// go.
 fn prune(
     tree: BorrowedFd,
-    path: &[u8],
     entries: &BTreeMap<Vec<u8>, Entry>,
     ours: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
-    let dir = sys::open_beneath(tree, &c(path), libc::O_PATH | libc::O_DIRECTORY)?;
-    for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
-        let at = join(path, &name);
-        if !ours(&at) {
-            continue;
-        }
-        match entries.get(&at) {
+    let mut left = vec![Vec::new()];
+    while let Some(path) = left.pop() {
+        let dir = match sys::open_beneath(tree, &c(&path), libc::O_PATH | libc::O_DIRECTORY) {
+            Ok(dir) => dir,
             // A filesystem may not say what kind a name is.
-            Some(Entry::Dir { .. }) => match prune(tree, &at, entries, ours) {
-                Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {}
-                pruned => pruned?,
-            },
-            Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
-                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                    remove_tree(dir.as_fd(), &c(&name))?;
-                }
-                removed => removed?,
-            },
-            Some(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => continue,
+            Err(error) => return Err(error),
+        };
+        for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
+            let at = join(&path, &name);
+            if !ours(&at) {
+                continue;
+            }
+            match entries.get(&at) {
+                Some(Entry::Dir { .. }) => left.push(at),
+                Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
+                    Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
+                        remove_tree(dir.as_fd(), &c(&name))?;
+                    }
+                    removed => removed?,
+                },
+                Some(_) => {}
+            }
         }
     }
     Ok(())
@@ -1391,7 +1407,7 @@ impl Cow {
         let read = kept
             .read(records.as_fd(), tree.as_fd(), &ours)
             .and_then(|deleted| {
-                prune(tree.as_fd(), b"", &kept.entries, &ours)?;
+                prune(tree.as_fd(), &kept.entries, &ours)?;
                 make_whiteouts(tree.as_fd(), &kept.entries)?;
                 Ok(deleted)
             });

@@ -335,8 +335,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         namespace::lower()?;
     }
-    let mut server = Server::new(roots)?;
+    // Before the server copies your `.git`, which can go deep.
     raise_descriptor_limit();
+    let mut server = Server::new(roots)?;
     let access = server.access();
     landlock::restrict(&access)?;
     // SAFETY: standard input is the socket `start` passed, and nothing else

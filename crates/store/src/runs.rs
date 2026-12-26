@@ -50,7 +50,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::ops::Deref;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use std::os::unix::ffi::OsStringExt;
@@ -691,34 +691,96 @@ fn port(text: &str) -> Option<u16> {
     text.parse().ok().filter(|port| *port != 0)
 }
 
+/// `EMFILE`, which has the same number on Linux and macOS. Its
+/// [`io::ErrorKind`] isn't stable.
+const TOO_MANY_OPEN_FILES: i32 = 24;
+
 /// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
-/// does, following no symlink. A directory you can't write to is made
-/// writable first, because a run's copy of your `.git` keeps your modes.
+/// does, following no symlink. That can't empty a directory you can't write
+/// to, and a run's copy of your `.git` keeps your modes. It also holds a
+/// directory open for each level, and an agent's can go deeper than the
+/// limit on open files. And another process can be in [`flatten`] with a
+/// directory beneath `dir`, as when a run that ended cleans up during an
+/// `ap reset`, and move something into it once it was emptied. If one of
+/// these stops it, this makes the directories writable, puts them side by
+/// side, and tries again.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
+    use io::ErrorKind::{DirectoryNotEmpty, PermissionDenied};
     let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            make_writable(dir)?;
+        Err(error)
+            if matches!(error.kind(), DirectoryNotEmpty | PermissionDenied)
+                || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
+        {
+            flatten(dir)?;
             fs::remove_dir_all(dir)
         }
         removed => removed,
     }
 }
 
-/// Lets you read, write, and search `dir` and each directory beneath it,
-/// following no symlink.
-fn make_writable(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(dir)?;
-    if !metadata.is_dir() {
+/// Moves each directory beneath `dir` into `dir` itself, under a name of its
+/// own, and lets you read, write, and search it. It follows no symlink, and
+/// holds one directory open at a time. No path it uses has more than two
+/// names after `dir`, because the longest path in a deep tree is longer than
+/// any the kernel takes. Another process can remove what is in `dir`
+/// meanwhile, so what is gone is left out.
+fn flatten(dir: &Path) -> io::Result<()> {
+    if !make_writable(dir)? {
         return Ok(());
     }
-    let mode = metadata.permissions().mode();
-    fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700))?;
-    for entry in fs::read_dir(dir)? {
-        make_writable(&entry?.path())?;
+    let mut left = directories(dir)?;
+    let mut names = 0_u64..;
+    while let Some(parent) = left.pop() {
+        for directory in directories(&parent)? {
+            let to = (names.by_ref())
+                .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
+                .find(|to| fs::symlink_metadata(to).is_err())
+                .unwrap_or_default();
+            match fs::rename(directory, &to) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                moved => {
+                    moved?;
+                    left.push(to);
+                }
+            }
+        }
     }
     Ok(())
+}
+
+/// The directories in `dir`, once you can read, write, and search each one,
+/// or none if `dir` is gone. You can't move a directory that you can't write
+/// to.
+fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        entries => entries?,
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if make_writable(&path)? {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// Lets you read, write, and search the directory at `path`, and returns
+/// whether there is one.
+fn make_writable(path: &Path) -> io::Result<bool> {
+    let made = fs::symlink_metadata(path).and_then(|metadata| {
+        let mode = metadata.permissions().mode() | 0o700;
+        match metadata.is_dir() {
+            true => fs::set_permissions(path, fs::Permissions::from_mode(mode)).map(|()| true),
+            false => Ok(false),
+        }
+    });
+    match made {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        made => made,
+    }
 }
 
 #[cfg(test)]
@@ -752,6 +814,31 @@ mod tests {
         for bad in ["", "K3X9Q2MF", "k3x9-q2m", ".run.1.0"] {
             assert!(!valid_run_name(bad), "{bad}");
         }
+    }
+
+    /// Every directory ends up in the one that is flattened, with its files,
+    /// beside what was there, even under the name one would get.
+    #[test]
+    fn flatten_puts_each_directory_beside_the_others() {
+        let dir = std::env::temp_dir().join(format!("ap-flatten-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        fs::create_dir(dir.join("a/d")).unwrap();
+        fs::write(dir.join("a/b/c/file"), "deep").unwrap();
+        fs::set_permissions(dir.join("a/b"), fs::Permissions::from_mode(0o500)).unwrap();
+        let taken = dir.join(format!(".flat-{}-0", std::process::id()));
+        std::os::unix::fs::symlink("nowhere", &taken).unwrap();
+        flatten(&dir).unwrap();
+        assert_eq!(fs::read_link(&taken).unwrap(), Path::new("nowhere"));
+        let found = directories(&dir).unwrap();
+        // `a`, `b`, `c`, and `d`.
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|dir| directories(dir).unwrap().is_empty()));
+        let files = found
+            .iter()
+            .filter_map(|dir| fs::read(dir.join("file")).ok());
+        assert_eq!(files.collect::<Vec<_>>(), [b"deep"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

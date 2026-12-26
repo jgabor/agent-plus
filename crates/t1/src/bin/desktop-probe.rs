@@ -20,6 +20,8 @@
 //! - `second shown <width> <height>`, once the probe has killed every
 //!   compositor again, and a second `/window-client`, asking for 640 by
 //!   200, shows its window.
+//! - `second button ...`, twice, as that client says, once the probe has
+//!   clicked at [`AT`], where the pointer was before the compositors ended.
 //!
 //! Then `screenshot <length>`, and the PNG that the host took of the screen
 //! while the first window showed, of that length. The second client keeps
@@ -48,7 +50,7 @@
 //! `asciicircum`, and `Escape`, with the pixel-level tools, and prints
 //! `refused <reason>` for each tool the host refuses. It prints each line the
 //! client prints, until the client says `Escape`'s key is released, and then
-//! clicks the window at 100 by 50, and prints the client's lines until it is
+//! clicks the window at [`AT`], and prints the client's lines until it is
 //! done.
 //!
 //! With `noisy`, it connects to the desktop's Wayland socket, which starts
@@ -80,6 +82,10 @@ use t1::devices::Devices;
 /// Where a command beside the harness writes its variables, and the
 /// harness reads them.
 const FIFO: &str = "/tmp/variables";
+
+/// Where the probe moves the pointer, and clicks. Neither coordinate is 0,
+/// where a new pointer is.
+const AT: Point = Point { x: 100, y: 50 };
 
 /// What the probe writes to its standard error as the compositor: many
 /// times the page that the console's terminal holds.
@@ -229,7 +235,7 @@ fn computer_layout() {
         }
     }
     let click = Computer::Click {
-        at: Point { x: 100, y: 50 },
+        at: AT,
         button: Button::Left,
         count: 1,
     };
@@ -326,7 +332,7 @@ fn main() {
         panic!("the screenshot has no PNG");
     };
     say(&format!("after {}", state()));
-    let moved = match mcp::ask_host(&Computer::PointerMove(Point { x: 10, y: 10 })) {
+    let moved = match mcp::ask_host(&Computer::PointerMove(AT)) {
         Ok(mcp::Carried::Settled) => "settled",
         Ok(mcp::Carried::Unsettled) => "unsettled",
         other => panic!("the pointer moved to {other:?}"),
@@ -348,8 +354,19 @@ fn main() {
     }
     // XWayland went with the compositor, and the window with XWayland.
     let _ = x11.wait();
-    let (_second, _second_said, shown) = show("/window-client", &["640", "200"]);
+    let (_second, second_said, shown) = show("/window-client", &["640", "200"]);
     say(&format!("second {shown}"));
+    let click = Computer::Click {
+        at: AT,
+        button: Button::Left,
+        count: 1,
+    };
+    if let Err(reason) = mcp::ask_host(&click) {
+        panic!("the click was refused: {reason}");
+    }
+    for line in second_said.lines().take(2) {
+        say(&format!("second {}", line.unwrap()));
+    }
 
     say(&format!("screenshot {}", png.len()));
     io::stdout().write_all(&png).unwrap();

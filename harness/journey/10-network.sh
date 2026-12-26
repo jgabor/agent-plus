@@ -51,7 +51,7 @@ build() {
     for rule in "$@"; do echo "NETWORK $rule"; done
     echo 'ENV FAKE_HARNESS_SLEEP 300'
   } >"$agent/Agentfile"
-  echo "HARNESS claude 0.0.0 $digest" >"$agent/Agentfile.lock"
+  echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >"$agent/Agentfile.lock"
   {
     printf 'AGENT claude\nNETWORK -\n'
     for rule in "$@"; do

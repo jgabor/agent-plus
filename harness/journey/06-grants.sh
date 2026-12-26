@@ -25,7 +25,7 @@ else
 fi
 mkdir -p "$XDG_CACHE_HOME/ap"
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
-echo "HARNESS claude 0.0.0 $digest" >notes/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >notes/Agentfile.lock
 
 # Fails unless `ap build` with these arguments fails, with no terminal.
 build_fails() {

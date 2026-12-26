@@ -27,7 +27,7 @@ else
 fi
 mkdir -p "$XDG_CACHE_HOME/ap"
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
-echo "HARNESS claude 0.0.0 $digest" >notes/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >notes/Agentfile.lock
 # The approval of these grants is step 6's.
 printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 

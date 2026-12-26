@@ -500,9 +500,11 @@ directory) and writes an image into the local store.
   architecture. When that file is a layer of the OS image, and `ap` pins a
   version with a digest for that architecture, the error says to run
   `ap update`. When a build can't get the other architecture's digest, it goes
-  on without it, and prints nothing about it. Apart from the harness's own
-  program, a file that a release publishes for neither architecture, such as
-  bubblewrap in an older Codex release, needs no digest.
+  on without it, and prints nothing about it. When the publisher has no file
+  for the other architecture, the lockfile records `-` in place of its digest,
+  and later builds on this architecture don't ask for it again. Apart from the
+  harness's own program, a file that a release publishes for neither
+  architecture, such as bubblewrap in an older Codex release, needs no digest.
   A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that

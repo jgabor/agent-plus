@@ -80,7 +80,7 @@ fn project(root: &Path, home: &Path, name: &str) -> PathBuf {
     fs::write(dir.join("Agentfile"), AGENTFILE).unwrap();
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("HARNESS claude 0.0.0 {EMPTY}\n"),
+        format!("HARNESS claude 0.0.0 x86_64 {EMPTY} arm64 {EMPTY}\n"),
     )
     .unwrap();
     let cache = home.join(".cache/ap");

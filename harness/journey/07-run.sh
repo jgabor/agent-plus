@@ -20,7 +20,7 @@ NETWORK -
 ENV FAKE_HARNESS_WRITE ran
 ENV FAKE_HARNESS_STATUS 3
 EOF
-echo "HARNESS claude 0.0.0 $digest" >fake/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >fake/Agentfile.lock
 printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 ap build --approve=grants fake </dev/null >/dev/null
 

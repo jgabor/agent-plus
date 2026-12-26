@@ -654,12 +654,10 @@ fn the_pins_name_each_os_layer_in_pin_toml() {
                  os-{name}-{arch}{version}/{name}.erofs"
             )
         };
-        for (arch, table) in [
-            (Arch::X86_64, format!("[{name}]")),
-            (Arch::Arm64, format!("[{name}_arm64]")),
-        ] {
+        for arch in Arch::ALL {
             let pin = fetch::os_on(arch, name);
-            assert_eq!(pin.is_some(), toml.contains(&table), "{table}");
+            let built = arch == Arch::X86_64 || toml.contains(&format!("[{name}_arm64]"));
+            assert_eq!(pin.is_some(), built, "{name}");
             let Some(pin) = pin else { continue };
             assert_eq!(pin.url, release(arch, fetch::os_version(name)));
             assert_eq!(image.url(arch), pin.url);

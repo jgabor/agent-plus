@@ -49,7 +49,7 @@ NETWORK +registry.npmjs.org
 ENV FAKE_HARNESS_SLEEP 600
 ADD conformance.yml /home/agent/conformance.yml
 END
-echo "HARNESS claude 0.0.0 $digest" >mcp-suite/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >mcp-suite/Agentfile.lock
 printf 'AGENT claude\nNETWORK -\nNETWORK +registry.npmjs.org\nPOLICY -\n' >grants
 ap build --approve=grants mcp-suite </dev/null
 

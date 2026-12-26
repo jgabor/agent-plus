@@ -78,7 +78,7 @@ NETWORK +host.ap.internal
 SECRET SECRET @host.ap.internal
 ENV FAKE_HARNESS_SLEEP 300
 EOF
-echo "HARNESS claude 0.0.0 $digest" >hidden/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >hidden/Agentfile.lock
 cat >hidden.grants <<'EOF'
 AGENT claude
 SECRET SECRET @host.ap.internal

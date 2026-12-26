@@ -36,7 +36,7 @@ OS minimal
 SHARE ./shared notes
 ENV FAKE_HARNESS_MODEL_FILE model.txt
 EOF
-echo "HARNESS claude 0.0.0 $digest" >traced/Agentfile.lock
+echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >traced/Agentfile.lock
 printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 
 if ! ap build --approve=grants traced </dev/null >traced.build \

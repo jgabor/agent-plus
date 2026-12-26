@@ -15,6 +15,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agentfile::Os;
 use ap::fetch::Arch;
@@ -1135,7 +1136,10 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let new = common::digest(other);
     fs::write(common::cached(&scratch.home, &new), other).unwrap();
     assert!(
-        lock.starts_with(&format!("LOCK 1\nHARNESS claude 2.1.3 {}\n", listed(&old))),
+        lock.starts_with(&format!(
+            "LOCK 1\nHARNESS claude 2.1.3 {}\n",
+            common::per_arch(&old, &old)
+        )),
         "{lock}"
     );
     fs::write(&path, lock.replace(&old, &new)).unwrap();
@@ -3216,6 +3220,7 @@ fn a_lock_reads_and_writes_the_harness_for_each_architecture() {
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(AGENT): | `codex` | OpenAI Codex CLI |
 // spec(AGENT): Open-source harnesses, such as Codex, ship inside images as-is.
+// spec(Build): Apart from the harness's own program, a file that a release publishes for neither architecture, such as bubblewrap in an older Codex release, needs no digest.
 #[test]
 fn codex_latest_resolves_downloads_and_writes_the_lock() {
     let file = common::codex_file();
@@ -3835,10 +3840,12 @@ impl Released {
     }
 
     /// A project with the release as its harness, which settles for a guest of
-    /// `arch`, from `lock` if there is one.
+    /// `arch`, from `lock` if there is one. Calls can share a `name`.
     fn settling(&self, name: &str, arch: Arch, lock: Option<&str>) -> Settling {
         let agentfile = format!("AGENT {}:{}\nOS minimal\n", self.harness, self.version);
-        let name = format!("{name}-{}-{}", self.harness, arch.name());
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{name}-{}-{call}", self.harness);
         let mut settling = Settling::new(&name, &agentfile);
         settling.arch = arch;
         if let Some(lock) = lock {
@@ -4026,8 +4033,11 @@ fn a_publisher_that_cant_be_asked_stops_only_a_build_that_needs_its_answer() {
 #[test]
 fn a_digest_for_the_other_architecture_builds_no_layer_again() {
     let scratch = Scratch::new("arches-key");
-    for agent in ["claude", "codex", "antigravity", "opencode"] {
-        let agentfile = format!("AGENT {agent}\nOS minimal\nSYSTEM Be careful.\n");
+    for Released {
+        harness, version, ..
+    } in &RELEASED
+    {
+        let agentfile = format!("AGENT {harness}:{version}\nOS minimal\nSYSTEM Be careful.\n");
         let dir = scratch.project("notes", &agentfile);
         let lines = layer_lines(&scratch.build(&dir, &[]));
         let layers = scratch.agent("notes").layers;
@@ -4040,7 +4050,7 @@ fn a_digest_for_the_other_architecture_builds_no_layer_again() {
             Arch::Arm64 => (&mut files.x86_64, &mut lock.os[0].sha256.x86_64),
         };
         files.program = Recorded::Digest(another.clone());
-        if agent == "codex" {
+        if *harness == "codex" {
             files.code_mode_host = Recorded::Digest(another.clone());
             files.bwrap = Recorded::Digest(another.clone());
         }
@@ -4111,7 +4121,7 @@ fn a_lock_with_one_architectures_os_image_gets_the_other_ones_that_ap_pins() {
 #[test]
 fn an_os_layer_without_a_digest_for_this_architecture_fails() {
     let scratch = Scratch::new("arches-os-lacked");
-    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
     let harness = common::locked_harness(&lock);

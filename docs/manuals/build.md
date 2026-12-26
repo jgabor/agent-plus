@@ -313,7 +313,9 @@ directory move to the new one.
 build resolved: the harness's exact version and its digest, the OS image,
 each source's commit, and the digest of each file `ap` downloaded. Later
 builds reuse those, so the agent stays the same until you ask for newer
-ones. Commit the lockfile with the Agentfile.
+ones. The digests of the harness and the OS image are there for x86_64 and
+for arm64, so one lockfile serves Linux and a Mac. Commit the lockfile with
+the Agentfile.
 
 [`ap update`](../reference/cli/_index.md) resolves everything again, and
 rebuilds the agent. An `AGENT` line with an exact version keeps the digest

@@ -101,7 +101,7 @@ chmod +x editor/relay
 printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >coder.grants
 printf 'AGENT claude\nPATH %s\nNETWORK -\nPOLICY -\n' "$project" >editor.grants
 for agent in coder editor; do
-  echo "HARNESS claude 0.0.0 $digest" >"$agent/Agentfile.lock"
+  echo "HARNESS claude 0.0.0 x86_64 $digest arm64 $digest" >"$agent/Agentfile.lock"
   if ! ap build --approve="$agent.grants" "$agent" </dev/null >/dev/null \
     2>"$agent.build"; then
     fail "ap build $agent failed:" "$agent.build"

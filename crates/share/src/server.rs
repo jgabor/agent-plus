@@ -747,10 +747,10 @@ impl Share {
             let name = entry_name(body.get(at..).ok_or(libc::EINVAL)?)?;
             self.makes(node, &name, lands).map(drop)
         };
-        let first = u32_at(body, 0).unwrap_or(0);
+        let first = u32_at(body, 0).ok_or(libc::EINVAL);
         let checked = match request.opcode {
-            OPEN => self.opens(node, first as i32).map(drop),
-            SETATTR => self.sets(node, first).map(drop),
+            OPEN => first.and_then(|flags| self.opens(node, flags as i32).map(drop)),
+            SETATTR => first.and_then(|valid| self.sets(node, valid).map(drop)),
             MKNOD => Err(libc::EPERM),
             // An `rw` share has no extended attributes.
             SETXATTR | REMOVEXATTR => return Some(libc::ENOSYS),

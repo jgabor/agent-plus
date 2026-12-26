@@ -186,6 +186,7 @@ fn logs_fails_when_it_cannot_write() {
 }
 
 // spec(Commands): If what reads that output goes away, as `head` does once it has its lines, the command says nothing about it and exits as if it had written it all.
+// spec(ap logs): If what reads its standard output or standard error goes away, `ap logs` stops writing to both.
 #[test]
 fn logs_is_done_when_its_reader_goes_away() {
     let scratch = Scratch::new("unread");

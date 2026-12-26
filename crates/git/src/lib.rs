@@ -22,7 +22,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use miniz_oxide::deflate;
 
@@ -352,8 +352,9 @@ impl Store {
 
 /// What a look for the packs found.
 struct Found {
-    /// When the directory of the packs had last changed before it was listed.
-    changed: Option<(i64, i64)>,
+    /// When the directory of the packs had last changed before it was last
+    /// listed.
+    changed: Mutex<Option<(i64, i64)>>,
     /// Every index that was listed, in order.
     indexes: Vec<PathBuf>,
     /// The packs, by the order of their names.
@@ -795,15 +796,21 @@ impl Repository {
     /// objects that aren't in one repository are in another, so a lookup that
     /// finds nothing doesn't alone mean that git has packed anything. An agent
     /// can fill the directory with files that no limit counts, so it is listed
-    /// only if it has changed.
+    /// once each time it changes.
     fn has_new_index(&self, store: &Store, found: &Found) -> Result<bool, Error> {
         let dir = store.dir.join("pack");
-        if self.changed(&dir) == found.changed {
+        let mut last = found.changed.lock().expect("no holder panics");
+        let changed = self.changed(&dir);
+        if changed == *last {
             return Ok(false);
         }
         let now = self.indexes(&dir)?;
         let is_new = |index: &PathBuf| found.indexes.binary_search(index).is_err();
-        Ok(now.iter().any(is_new))
+        if now.iter().any(is_new) {
+            return Ok(true);
+        }
+        *last = changed;
+        Ok(false)
     }
 
     /// When what is in `dir` last changed, or `None` if there is no `dir`. An
@@ -867,7 +874,7 @@ impl Repository {
             }
         };
         Ok(Found {
-            changed,
+            changed: Mutex::new(changed),
             indexes,
             packs,
             gone,

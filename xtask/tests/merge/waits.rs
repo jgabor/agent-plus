@@ -110,18 +110,53 @@ fn a_pr_that_widens_a_band_waits() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_pr_that_widens_only_the_absolute_part_of_a_band_waits() {
+    let wider = BUDGETS.replace("band_abs = 25.0", "band_abs = 50.0");
+    let repo = changing("waits-band-abs", &[], &[("harness/budgets.toml", &wider)]);
+    assert_waits(
+        &repo,
+        "it widens the band of `version_ms` from 20% and 25 to 20% and 50",
+    );
+}
+
+/// A budget with no band can't fail the bench.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_removes_a_band_waits() {
+    let bare = BUDGETS.replace("band_pct = 20.0\nband_abs = 25.0\n", "");
+    let repo = changing("waits-no-band", &[], &[("harness/budgets.toml", &bare)]);
+    assert_waits(&repo, "it removes the band of `version_ms`");
+}
+
+/// A budget with a target and no band.
+#[cfg(target_os = "linux")]
+const TARGET: &str = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 1000.0\n";
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_pr_that_raises_a_target_waits() {
-    let tight = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 1000.0\n";
-    let loose = tight.replace("1000.0", "2000.0");
+    let loose = TARGET.replace("1000.0", "2000.0");
     let repo = changing(
         "waits-target",
-        &[("harness/budgets.toml", tight)],
+        &[("harness/budgets.toml", TARGET)],
         &[("harness/budgets.toml", &loose)],
     );
     assert_waits(
         &repo,
         "it raises the target of `version_ms` from 1000 to 2000",
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_removes_a_target_waits() {
+    let bare = TARGET.replace("target = 1000.0\n", "");
+    let repo = changing(
+        "waits-no-target",
+        &[("harness/budgets.toml", TARGET)],
+        &[("harness/budgets.toml", &bare)],
+    );
+    assert_waits(&repo, "it removes the target of `version_ms`");
 }
 
 #[cfg(target_os = "linux")]

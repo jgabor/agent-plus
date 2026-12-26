@@ -172,6 +172,7 @@ fn check_gives_no_finding_about_store_download_approval_or_secrets() {
     fs::write(
         bad_dir.join("Agentfile"),
         "AGENT claude\n\
+         OS minimal\n\
          AUTH key\n\
          ENV REGION $REGION\n\
          SECRET TOKEN visible\n\

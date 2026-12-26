@@ -1529,18 +1529,18 @@ fn parse_rfc3339_utc(input: &str) -> Option<(i64, u32)> {
         let b = bytes[at + 1].checked_sub(b'0')?;
         (a <= 9 && b <= 9).then_some((a as u32) * 10 + (b as u32))
     };
-    let year: i64 = input.get(0..4)?.parse().ok()?;
+    let year = i64::from(digit2(0)? * 100 + digit2(2)?);
     let month = digit2(5)?;
     let day = digit2(8)?;
     let hour = digit2(11)?;
     let minute = digit2(14)?;
     let second = digit2(17)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
+    if !(1..=12).contains(&month) || day == 0 || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    // Month 13 is the next year's January.
+    if days >= days_from_civil(year, month + 1, 1) {
         return None;
     }
     let mut pos = 19;
@@ -1576,7 +1576,6 @@ fn parse_rfc3339_utc(input: &str) -> Option<(i64, u32)> {
         }
         _ => return None,
     };
-    let days = days_from_civil(year, month, day);
     let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
         - offset_secs;
     Some((secs, nanos))

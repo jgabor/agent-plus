@@ -532,6 +532,18 @@ fn a_retransmitted_syn_of_a_taken_connection_is_not_asked_about_again() {
     }
 }
 
+#[test]
+fn a_retransmitted_syn_of_a_held_connection_is_not_asked_about_again() {
+    let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), 443);
+    let syn = syn_frame(to);
+    let now = Instant::now();
+    let mut stack = introduced();
+    stack.receive_holding(&syn, now, |_| Verdict::Hold);
+    stack.receive_holding(&syn, now, |flow| panic!("asked again about {flow:?}"));
+    assert_eq!(stack.held(), 1);
+    assert!(stack.transmit().is_none(), "answered a held SYN");
+}
+
 /// The guest's UDP datagram to `to`, as the frame it sends once the stack's
 /// address is resolved.
 fn datagram_frame(to: SocketAddr) -> Vec<u8> {

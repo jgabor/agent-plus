@@ -210,12 +210,9 @@ fn forwarded_to(upstream: TcpStream) -> (Net, SocketHandle) {
     let mut net = Net::new();
     let handle = net.connect();
     net.until("held the SYN", |net| !net.held.is_empty());
-    // While the caller connects, the guest sends its SYN again, and the
-    // stack neither asks again nor answers.
-    for _ in 0..5 {
-        net.step();
-    }
-    assert_eq!(net.asked, 1);
+    // While the caller connects, the stack doesn't answer. The guest would
+    // take an answer in its next step.
+    net.step();
     assert_eq!(net.guest(handle).state(), tcp::State::SynSent);
     net.upstream = Some(upstream);
     let flow = net.held[0];

@@ -361,11 +361,38 @@ fn an_entry_that_names_its_commands_keeps_the_plugin_s_own_names() {
         own(r#"{"go": {"source": "./y.md"}, "t": {"content": "T"}}"#, go),
         format!(r#"{{"y":{{"source":"./y.md"}},"go":{go},"t":{{"content":"T"}}}}"#)
     );
+    // A folder's commands have their own names, whatever the object calls it.
+    let folder = r#"{"source":"./c","description":"Not used."}"#;
+    let plain = r#"{"x":{"source":"./c/x.md"},"y":{"source":"./c/y.md"}}"#;
+    assert_eq!(own(r#"["./c"]"#, folder), plain);
+    assert_eq!(own(r#"["./c/x.md"]"#, folder), plain);
     let twice = r#""commands": {"a": {"source": "./other.md"}}"#;
     let error = merge("./p", twice, &files).unwrap_err().to_string();
     assert!(error.contains("two components are named `a`"), "{error}");
     assert!(error.contains("commands/a.md"), "{error}");
     assert!(error.contains("other.md"), "{error}");
+}
+
+// Claude Code loads the default folder before what an entry lists, but in a
+// manifest that lists both, it loads a listed file first.
+#[test]
+fn an_entry_s_paths_in_the_default_folder_keep_its_names() {
+    let files = [
+        MANIFEST,
+        ("commands/foo/SKILL.md", "S"),
+        ("commands/foo/other.md", "O"),
+        ("commands/x/b.md", "B"),
+        ("more/c.md", "C"),
+        ("more/y/d.md", "D"),
+    ];
+    let own = r#""foo":{"source":"./commands/foo/SKILL.md"},"x:b":{"source":"./commands/x/b.md"}"#;
+    for listed in ["./commands/x/b.md", "./commands/x", "./commands/foo/other.md"] {
+        let entry = format!(r#""commands": "{listed}""#);
+        assert_eq!(value(&entry, &files, "commands"), format!("{{{own}}}"));
+    }
+    let entry = r#""commands": ["./commands", "./more", "./more/y/d.md"]"#;
+    let more = r#""d":{"source":"./more/y/d.md"},"c":{"source":"./more/c.md"}"#;
+    assert_eq!(value(entry, &files, "commands"), format!("{{{own},{more}}}"));
 }
 
 // spec(PLUGIN): An entry's components count only when `ap` reads its plugin in Claude Code's format, so under `AGENT codex`, a plugin with a Codex manifest gets none of them.

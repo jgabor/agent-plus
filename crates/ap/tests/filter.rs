@@ -676,13 +676,25 @@ fn kittys_color_control_is_removed() {
     assert_passes(b"\x1b]210;nonsense=?\x07");
 }
 
-// spec(Run): ENQ (0x05) and `CSI 1337 n` are removed, because PuTTY and iTerm2 reply to them with text that looks typed, which could answer that question.
+// spec(Run): ENQ (0x05), `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some terminals, such as PuTTY and iTerm2, reply to them with text that looks typed, which could answer that question.
 #[test]
 fn a_query_whose_reply_looks_typed_is_removed_wherever_it_is() {
     assert_filters(b"a\x1b[1337nb", b"ab");
     assert_filters(b"a\x9b01337\0nb", b"ab");
     assert_filters(b"a\x1b[6;1337nb", b"ab");
     assert_passes(b"\x1b[?1337n\x1b[13;37n\x1b[1337m");
+    // What follows tmux's control mode is text for the terminal to act on.
+    for start in [
+        &b"\x1bP1000p"[..],
+        b"\x1bP01000p",
+        b"\x1bP1\x00000p",
+        b"\x1bP2000p",
+        b"\x901000p",
+    ] {
+        assert_filters(&[b"a", start, b"%begin 1 1 0\n\x1b\\b"].concat(), b"ab");
+    }
+    // ReGIS graphics.
+    assert_passes(b"\x1bP0pS(E)\x1b\\");
 
     assert_filters(b"a\x05\x05b", b"ab");
     // PuTTY replies to one inside a sequence, or after a cut character, too.

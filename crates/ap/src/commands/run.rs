@@ -1836,7 +1836,7 @@ impl Keys {
             // What xterm sends at the end of its highlight tracking.
             b't' if bare => self.reading = Reading::Mouse(2),
             b'T' if bare => self.reading = Reading::Mouse(6),
-            b'I' | b'O' if bare => self.reading = Reading::Ground,
+            b'I' | b'O' | b'm' if bare => self.reading = Reading::Ground,
             0x20..=0x3f => {
                 if self.sequence.len() < Self::MAX_SEQUENCE {
                     self.sequence.push(byte);
@@ -1890,7 +1890,8 @@ impl Keys {
 /// reply, and not by a list of the known ones, because the text of one that
 /// it took for keys could say yes: an OSC has a number and a `;`, a DCS has a
 /// mark after its parameters, and an APC of the kitty graphics protocol has
-/// keys with values, or a `;`.
+/// keys with values, or a `;`. Another APC starts with a hexadecimal number
+/// and a `;`, as kitty's glyph protocol does.
 fn reply_starts(string: &[u8]) -> Option<bool> {
     let (&kind, text) = string.split_first()?;
     let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
@@ -1904,6 +1905,9 @@ fn reply_starts(string: &[u8]) -> Option<bool> {
         (_, [b'G', key]) => Some(b",;".contains(key)),
         (_, [b'G', _, value]) => Some(*value == b'='),
         (_, [] | [b'G']) => None,
+        (_, [first, ..]) if first.is_ascii_hexdigit() => {
+            (text.iter().find(|byte| !byte.is_ascii_hexdigit())).map(|byte| *byte == b';')
+        }
         _ => Some(false),
     }
 }
@@ -5637,6 +5641,7 @@ mod tests {
         b"\x1b[0n",
         // The colors and styles of a part of the screen.
         b"\x1b[0;1m",
+        b"\x1b[m",
         // The kitty keyboard protocol's flags.
         b"\x1b[?1u",
         // A color, ended both ways, and a terminal's name.
@@ -5651,6 +5656,7 @@ mod tests {
         b"\x1b_Gp=1;ENOENT:not your file\x1b\\",
         b"\x1b_G,p=1;ENOENT:not your file\x1b\\",
         b"\x1b_G;ENOENT:not your file\x1b\\",
+        b"\x1b_25a1;q;reason=malformed_query\x1b\\",
         // With 8-bit controls, alone and in UTF-8.
         b"\x9b?1;2$y",
         b"\xc2\x9b?1;2$y",

@@ -728,13 +728,14 @@ directory) and writes an image into the local store.
   except the query `701;?` that BEL or `ESC \` ends, because the locale it sets
   can switch your terminal to such an encoding. Any OSC 50 is removed too,
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
-  xterm could make the question about a URL unreadable. ENQ (0x05) and
-  `CSI 1337 n` are removed, because PuTTY and iTerm2 reply to them with text
-  that looks typed, which could answer that question. `ESC SP G` and DECSCL are
-  removed, because the 8-bit controls that they make your terminal send could
-  hide a reply from `ap`, which could then answer that question.
-  Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with
-  text that the guest chose, such as a command for your shell.
+  xterm could make the question about a URL unreadable. ENQ (0x05),
+  `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
+  terminals, such as PuTTY and iTerm2, reply to them with text that looks
+  typed, which could answer that question. `ESC SP G` and DECSCL are removed,
+  because the 8-bit controls that they make your terminal send could hide a
+  reply from `ap`, which could then answer that question. Any OSC 21 is removed
+  too, because kitty 0.48.2 and older can answer it with text that the guest
+  chose, such as a command for your shell.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

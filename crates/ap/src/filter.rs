@@ -14,10 +14,10 @@
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
 //! take a locale from it. It removes every OSC 50 but such a query too, because
 //! xterm takes a font from it, which could hide a question of `ap`'s. It removes
-//! ENQ and CSI 1337 n, which PuTTY and iTerm2 reply to with text that no
-//! sequence frames, so that it looks typed, and `ESC SP G` and DECSCL, which
-//! can make a terminal reply with 8-bit controls, which look like the
-//! coordinates in a mouse report.
+//! ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals reply to
+//! with text that no sequence frames, so that it looks typed, and `ESC SP G`
+//! and DECSCL, which can make a terminal reply with 8-bit controls, which look
+//! like the coordinates in a mouse report.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -379,7 +379,12 @@ impl Filter {
                 // older versions skipped any controls before it.
                 let kitty = byte == b'@';
                 let decrqss = byte == b'q' && intermediates(&self.held) == b"$";
-                if kitty || decrqss {
+                // tmux's control mode, and iTerm2's helper for SSH.
+                let control = byte == b'p'
+                    && intermediates(&self.held).is_empty()
+                    && (parameters(&self.held).iter())
+                        .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
+                if kitty || decrqss || control {
                     self.remove(out);
                 } else {
                     self.held.push(byte);
@@ -522,20 +527,24 @@ fn iterm2_key(held: &[u8]) -> Vec<u8> {
 /// DECSCL, which also says whether your terminal sends 8-bit controls.
 fn is_removed(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
-    let parameters: Vec<u8> = body
-        .iter()
-        .copied()
-        .filter(|byte| (0x30..=0x3f).contains(byte))
-        .collect();
-    let mut parameters = parameters
-        .split(|byte| matches!(byte, b';' | b':'))
-        .map(trim_zeros);
     match (final_byte, &intermediates(body)[..]) {
-        (b't', b"") => matches!(parameters.next(), Some(b"20" | b"21")),
-        (b'n', b"") => parameters.any(|parameter| parameter == b"1337"),
+        (b't', b"") => matches!(&parameters(body)[0][..], b"20" | b"21"),
+        (b'n', b"") => parameters(body)
+            .iter()
+            .any(|parameter| parameter == b"1337"),
         (b'p', b"\"") => true,
         _ => false,
     }
+}
+
+/// The parameters of a CSI or a DCS, without the zeros that lead them.
+fn parameters(held: &[u8]) -> Vec<Vec<u8>> {
+    let parameters: Vec<u8> = (held.iter().copied())
+        .filter(|byte| (0x30..=0x3f).contains(byte))
+        .collect();
+    (parameters.split(|byte| matches!(byte, b';' | b':')))
+        .map(|parameter| trim_zeros(parameter).to_vec())
+        .collect()
 }
 
 fn is_intermediate(byte: u8) -> bool {

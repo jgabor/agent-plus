@@ -9,8 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 /// `git -C dir`, with no config but its defaults, and one identity.
 pub fn git(dir: &Path) -> Command {
@@ -335,6 +335,7 @@ enum Resource {
     Cpu,
     Memory,
     Files,
+    FileSize,
 }
 
 /// Limits the CPU time of the process `command` starts to `seconds`, past
@@ -354,11 +355,18 @@ pub fn limit_files(command: &mut Command, files: u64) {
     limit(command, Resource::Files, files);
 }
 
+/// Limits how long a file a command can write to `bytes`, past which the
+/// kernel kills it.
+pub fn limit_file_size(command: &mut Command, bytes: u64) {
+    limit(command, Resource::FileSize, bytes);
+}
+
 fn limit(command: &mut Command, resource: Resource, most: u64) {
     let resource = match resource {
         Resource::Cpu => libc::RLIMIT_CPU,
         Resource::Memory => libc::RLIMIT_AS,
         Resource::Files => libc::RLIMIT_NOFILE,
+        Resource::FileSize => libc::RLIMIT_FSIZE,
     };
     // SAFETY: `setrlimit` is async-signal-safe, and touches nothing but the
     // child.
@@ -374,6 +382,63 @@ fn limit(command: &mut Command, resource: Resource, most: u64) {
             }
         });
     }
+}
+
+/// `command` under `strace` with `options`, which writes to `trace`. It has
+/// only the environment that `command` sets, and the `PATH` of the tests.
+pub fn strace(command: &Command, options: &[&str], trace: &Path) -> Command {
+    let mut strace = Command::new("strace");
+    strace
+        .args(["-f", "-qq", "-o"])
+        .arg(trace)
+        .args(options)
+        .arg("--")
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .stdin(Stdio::null());
+    if let Some(dir) = command.get_current_dir() {
+        strace.current_dir(dir);
+    }
+    strace
+}
+
+/// Runs `command` as [`strace`] does, and returns what it printed, and how
+/// many bytes it and each program it ran read of the files at `paths`. A
+/// fault that reads one of them, however long, can't hang the test, use up
+/// the memory, or fill the disk.
+pub fn bytes_read(command: &Command, trace: &Path, paths: &[PathBuf]) -> (Output, u64) {
+    // With no path, `strace` would trace every file.
+    assert!(!paths.is_empty());
+    let calls = "read,readv,pread64,preadv,preadv2,copy_file_range,sendfile,splice,mmap";
+    let calls = format!("trace={calls}");
+    let mut options = vec!["-s", "0", "-e", &calls];
+    for path in paths {
+        assert!(path.exists(), "{} isn't there", path.display());
+        options.extend(["-P", path.to_str().unwrap()]);
+    }
+    let mut strace = strace(command, &options, trace);
+    limit_cpu(&mut strace, 600);
+    limit_memory(&mut strace, 2 << 30);
+    limit_file_size(&mut strace, 1 << 16);
+    let output = strace.output().unwrap();
+    let read = fs::read_to_string(trace).unwrap();
+    // A call that another thread's interrupts has a line with no result.
+    let read = (read.lines().filter_map(|line| line.rsplit_once(" = "))).map(|(_, result)| {
+        match result.starts_with('-') {
+            true => 0,
+            // Any of a file that is mapped can be read, so an address
+            // counts as more than any length.
+            false => result.parse().unwrap_or(u64::MAX),
+        }
+    });
+    (output, read.fold(0, u64::saturating_add))
 }
 
 /// Writes `data` to `path` in the repository `dir`, and commits it.

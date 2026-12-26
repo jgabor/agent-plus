@@ -143,20 +143,16 @@ impl Scratch {
     /// Runs `ap` with `args` under `strace` with `options`, which writes to
     /// `trace`.
     fn strace(&self, options: &[&str], args: &[&str]) -> Output {
-        Command::new("strace")
-            .args(["-f", "-qq", "-o"])
-            .arg(self.root.join("trace"))
-            .args(options)
-            .arg("--")
-            .arg(env!("CARGO_BIN_EXE_ap"))
-            .args(args)
-            .current_dir(&self.root)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .stdin(Stdio::null())
+        repo::strace(&self.command(args), options, &self.root.join("trace"))
             .output()
             .expect("this test runs `ap` under strace, which must be on PATH")
+    }
+
+    /// Runs `ap apply` on `run`, and returns what it printed, and how many
+    /// bytes were read of the files at `paths`, as `repo::bytes_read` says.
+    fn apply_counted(&self, run: &str, paths: &[PathBuf]) -> (Output, u64) {
+        let trace = self.root.join("trace");
+        repo::bytes_read(&self.command(&["apply", run]), &trace, paths)
     }
 
     /// Builds an agent named `name`, which the store then has.
@@ -2099,10 +2095,12 @@ fn a_branch_in_reftable_is_found() {
 /// From #1898: a table the agent's git wrote, or the list of them, is a
 /// byte more than 512 MiB long, or 10 GiB, as a sparse file, or 20 tables
 /// are 30 MiB each, or a table of less than 200 KB holds names that are
-/// longer in all, so `ap apply` refuses the import within a fixed time.
-/// With no list, or a fifo in its place, for which the share server keeps an
-/// empty file, the agent's refs are somewhere `ap` doesn't look, and the
-/// import is refused too.
+/// longer in all, so `ap apply` refuses the import. It reads none of what is
+/// past the limit: not the table or the list, nor the tables after the one
+/// that passes it, nor the record after the names that do, which is
+/// malformed. With no list, or a fifo in its place, for which the share
+/// server keeps an empty file, the agent's refs are somewhere `ap` doesn't
+/// look, and the import is refused too.
 // spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB.
 // spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
@@ -2128,19 +2126,25 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
         let grow = |name: &str| {
             repo::sparse(&repository.pending, &format!(".git/reftable/{name}"), len);
         };
+        // What `ap` reads none of, unless the case has another way to say it.
+        let mut unread = Vec::new();
         let why = match case {
             "table" => {
                 grow(table);
+                unread.push(dir.join(table));
                 format!("the agent's .git/reftable/{table} is larger than the limit")
             }
             "list" => {
                 grow("tables.list");
+                unread.push(dir.join("tables.list"));
                 "the agent's .git/reftable/tables.list is larger than the limit".to_owned()
             }
             "many" => {
                 let names: Vec<String> = (0..20).map(|n| format!("{n}.ref")).collect();
                 names.iter().for_each(|name| grow(name));
                 fs::write(dir.join("tables.list"), names.join("\n")).unwrap();
+                // The first 17 are 510 MiB, and the next one passes the limit.
+                unread.extend(names[18..].iter().map(|name| dir.join(name)));
                 "the tables in reftable are larger than the limit in all".to_owned()
             }
             "names" => {
@@ -2153,6 +2157,10 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
                     let end = format!("{n:04}");
                     records.extend(plant::ref_record(start.len(), &end, 0, &[]));
                 }
+                // The names before this pass the limit, and this one is
+                // malformed, because it isn't past the one before it. Once
+                // `ap` reads it, it says that it can't read the table.
+                records.extend(plant::ref_record(start.len(), "0000", 0, &[]));
                 let planted = plant::reftable::reftable(0, false, &[records]);
                 assert!(planted.len() < 200_000);
                 let path = format!(".git/reftable/{table}");
@@ -2175,10 +2183,14 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
         };
         let before = repository.objects_and_refs();
 
-        let output = repository.apply_within(5);
+        let (output, read) = match unread.is_empty() {
+            true => (repository.apply_within(600), 0),
+            false => repository.scratch.apply_counted(&repository.run, &unread),
+        };
 
         let error = format!("{why}, so everything stays pending");
         repository.stays_pending(&output, &error, &before);
+        assert_eq!(read, 0, "{case} {len}");
     }
 }
 
@@ -2579,19 +2591,13 @@ fn a_shared_file_lands_as_a_file_beside_a_repository() {
 /// Sets a limit on the size of a file `ap` writes, and what `SIGXFSZ` does
 /// once it writes past it.
 fn limit_file_size(command: &mut Command, on_signal: libc::sighandler_t) {
-    // SAFETY: `signal` and `setrlimit` are async-signal-safe, and touch
-    // nothing but the child.
+    repo::limit_file_size(command, 1 << 16);
+    // SAFETY: `signal` is async-signal-safe, and touches nothing but the
+    // child.
     unsafe {
         command.pre_exec(move || {
-            let limit = libc::rlimit {
-                rlim_cur: 1 << 16,
-                rlim_max: 1 << 16,
-            };
             libc::signal(libc::SIGXFSZ, on_signal);
-            match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
+            Ok(())
         });
     }
 }
@@ -4587,7 +4593,8 @@ fn an_uncommitted_file_that_can_t_be_written_keeps_everything_pending() {
 /// packs its commits, and the index of that pack is a byte more than 512
 /// MiB long, which costs almost nothing as a sparse file. Or it packs its
 /// commits twice, and each index is a byte more than 256 MiB long. `ap
-/// apply` refuses each before it reads it, within a fixed time.
+/// apply` refuses each before it reads it: it reads no more of an object
+/// than the start, which says how large it is, and none of an index.
 // spec(SHARE): `ap diff` and `ap apply` read none of the agent's objects or pack indexes larger than 512 MiB.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(SHARE): They do the same when the agent's pack indexes are larger than 512 MiB in all, before they read one.
@@ -4626,6 +4633,14 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
             .map(|idx| pack.join(idx))
             .collect::<Vec<_>>();
         let idx = indexes.first().cloned();
+        let larger = match case {
+            "loose" => {
+                let objects = repository.pending.join("tree/.git/objects");
+                vec![objects.join(&blob[..2]).join(&blob[2..])]
+            }
+            "packed" => vec![indexes[0].with_extension("pack")],
+            _ => indexes.clone(),
+        };
         repository.land();
         if case.starts_with("index") {
             let each = (512 << 20) / indexes.len() as u64 + 1;
@@ -4636,7 +4651,7 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
         }
         let before = repository.objects_and_refs();
 
-        let output = repository.apply_within(2);
+        let (output, read) = repository.scratch.apply_counted(&repository.run, &larger);
 
         let why = match case {
             "loose" => format!("{blob} is larger than the limit"),
@@ -4652,6 +4667,13 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
         };
         let error = format!("{why}, so everything stays pending");
         repository.stays_pending(&output, &error, &before);
+        match case {
+            "loose" | "packed" => {
+                let len = fs::metadata(&larger[0]).unwrap().len();
+                assert!(0 < read && read < len / 4, "{case}: read {read} of {len}");
+            }
+            _ => assert_eq!(read, 0, "{case}"),
+        }
     }
 }
 
@@ -4682,8 +4704,8 @@ fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
 /// From #832: the agent's `HEAD`, once its git checked out a new branch,
 /// its `refs/heads/main`, a loose ref, or its `packed-refs`, once its git
 /// packed its refs, is a byte more than 512 MiB long, or 10 GiB, which
-/// costs almost nothing as a sparse file. `ap apply` refuses each before
-/// it reads it, within a fixed time.
+/// costs almost nothing as a sparse file. `ap apply` refuses each, and
+/// reads none of it.
 // spec(SHARE): Nor do they read the agent's `HEAD`, one of its loose refs, or its `packed-refs` when it is larger than that.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
@@ -4707,22 +4729,23 @@ fn a_ref_file_larger_than_the_limit_stays_pending() {
         }
         repository.land();
         let path = repository.pending.join("tree/.git").join(file);
-        let opened = fs::OpenOptions::new().write(true).open(path);
+        let opened = fs::OpenOptions::new().write(true).open(&path);
         opened.unwrap().set_len(len).unwrap();
         let before = repository.objects_and_refs();
 
-        let output = repository.apply_within(2);
+        let (output, read) = repository.scratch.apply_counted(&repository.run, &[path]);
 
         let error = format!("the agent's .git/{file} is larger than the limit");
         let error = format!("{error}, so everything stays pending");
         repository.stays_pending(&output, &error, &before);
+        assert_eq!(read, 0, "{file} {len}");
     }
 }
 
 /// From #834: the agent wrote `big`, a byte more than 512 MiB long, and
 /// `huge`, 10 GiB, which cost almost nothing as sparse files, and `notes`.
-/// `ap apply` applies `notes` alone, within a fixed memory and time, and
-/// nothing stays pending.
+/// `ap apply` applies `notes` alone, reads none of the others, and nothing
+/// stays pending.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
 #[test]
 fn a_file_larger_than_the_limit_is_skipped_unread() {
@@ -4732,10 +4755,8 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
     repo::sparse(&pending, "huge", 10 << 30);
     write(&pending, "notes", 0o644, b"notes\n");
 
-    let mut command = scratch.command(&["apply", &run]);
-    repo::limit_cpu(&mut command, 5);
-    repo::limit_memory(&mut command, 2 << 30);
-    let output = command.output().unwrap();
+    let larger = ["big", "huge"].map(|path| pending.join("tree").join(path));
+    let (output, read) = scratch.apply_counted(&run, &larger);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -4745,6 +4766,7 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
             "skipped huge: it is larger than 512 MiB\n",
         )
     );
+    assert_eq!(read, 0);
     assert_eq!(scratch.names(""), ["notes"]);
     assert_eq!(scratch.read("notes"), "notes\n");
     assert!(!scratch.runs().has_pending(&run).unwrap());
@@ -4752,8 +4774,8 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
 
 /// From #1802: your share holds `big` and `disk`, 8 GiB each, which cost
 /// almost nothing as sparse files. The agent replaced `big` with a small
-/// file and `disk` with a symlink, and `ap apply` lands both within a fixed
-/// memory and time.
+/// file and `disk` with a symlink, and `ap apply` lands both, and reads none
+/// of yours.
 // spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[test]
 fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
@@ -4768,13 +4790,12 @@ fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
     record(&pending, &base(share, "disk"));
     link(&pending, "disk", "big");
 
-    let mut command = scratch.command(&["apply", &run]);
-    repo::limit_cpu(&mut command, 5);
-    repo::limit_memory(&mut command, 1 << 30);
-    let output = command.output().unwrap();
+    let larger = ["big", "disk"].map(|path| share.join(path));
+    let (output, read) = scratch.apply_counted(&run, &larger);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "");
+    assert_eq!(read, 0);
     assert_eq!(scratch.read("big"), "small\n");
     assert_eq!(fs::read_link(share.join("disk")).unwrap(), Path::new("big"));
     assert!(!scratch.runs().has_pending(&run).unwrap());
@@ -4783,8 +4804,8 @@ fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
 /// From #834: the agent wrote `README`, which its `HEAD` holds, a byte more
 /// than 512 MiB long, and `huge`, 10 GiB, which cost almost nothing as
 /// sparse files, and `notes`. The last commit holds `README` as that
-/// `HEAD` does, no `huge`, and `notes`, and `ap apply` makes it within a
-/// fixed memory and time.
+/// `HEAD` does, no `huge`, and `notes`, and `ap apply` makes it, and reads
+/// none of the files it skips.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
 // spec(SHARE): The last commit holds that path as the agent's `HEAD` holds it.
 #[test]
@@ -4798,11 +4819,8 @@ fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
     fs::write(repository.guest.join("notes"), "notes\n").unwrap();
     let tree = repository.tree_after(&[&["add", "notes"]]);
 
-    let path = std::env::var_os("PATH").unwrap();
-    let mut command = repository.scratch.command(&["apply", &repository.run]);
-    repo::limit_cpu(command.env("PATH", path), 5);
-    repo::limit_memory(&mut command, 2 << 30);
-    let output = command.output().unwrap();
+    let larger = ["README", "huge"].map(|path| pending.join("tree").join(path));
+    let (output, read) = repository.scratch.apply_counted(&repository.run, &larger);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -4812,6 +4830,7 @@ fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
             "skipped huge: it is larger than 512 MiB\n",
         )
     );
+    assert_eq!(read, 0);
     let branch = format!("{}^{{tree}}", repository.branch());
     assert_eq!(repo::run(share, &["rev-parse", &branch]), tree);
     assert!(repository.scratch.runs().list_pending().unwrap().is_empty());

@@ -1294,7 +1294,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 /// From #1802: your share holds `big`, 8 GiB, which costs almost nothing as
 /// a sparse file and which the agent deleted, and `log`, a byte more than
 /// 512 MiB that starts as text, which the agent replaced. `ap diff` shows
-/// each within a fixed memory and time.
+/// each, and reads none of them.
 // spec(SHARE): If you can read a file of yours larger than 512 MiB, `ap diff` shows it as a binary file.
 // spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[cfg(target_os = "linux")]
@@ -1315,10 +1315,9 @@ fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {
     record(&pending, &base(&scratch.share, "log"));
     write(&pending, "log", 0o644, b"short\n");
 
-    let mut command = scratch.command(&["diff", &run]);
-    repo::limit_cpu(&mut command, 5);
-    repo::limit_memory(&mut command, 1 << 30);
-    let output = command.output().unwrap();
+    let command = scratch.command(&["diff", &run]);
+    let larger = ["big", "log"].map(|path| scratch.share.join(path));
+    let (output, read) = repo::bytes_read(&command, &scratch.root.join("trace"), &larger);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -1328,6 +1327,7 @@ fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {
             "Binary files a/log and b/log differ\n",
         )
     );
+    assert_eq!(read, 0);
 }
 
 /// What `ap diff` prints for a text file the agent added at `path`.

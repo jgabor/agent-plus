@@ -933,9 +933,10 @@ fn replayed_sessions_come_in_the_order_of_their_updated_at() {
     let new = [
         ("ses-6-undated", None),
         ("ses-4-no-offset", Some("2026-12-21T09:00:00")),
-        ("ses-3-words", Some("yesterday")),
+        ("ses-3-upper", Some("Yesterday")),
+        ("ses-3-lower", Some("today")),
         ("ses-2-offset", Some("2026-12-21T12:00:00+05:00")),
-        ("ses-1-B", Some("2026-12-21T08:00:00Z")),
+        ("ses-1-B", Some("2026-12-21T09:00:00+01:00")),
         ("ses-1-a", Some("2026-12-21T08:00:00Z")),
         ("ses-0-latest", Some("2026-12-21T08:00:00.5Z")),
     ];

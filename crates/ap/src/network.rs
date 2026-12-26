@@ -108,7 +108,7 @@ pub struct Started {
 /// the other while the network process starts.
 const START_WAIT: Duration = Duration::from_secs(10);
 /// The longest authority certificate, in PEM, that `ap run` takes.
-const LONGEST_AUTHORITY: usize = 4096;
+pub const LONGEST_AUTHORITY: usize = 4096;
 /// What the network process sends once it is confined, before it serves the
 /// guest.
 const READY: &[u8] = b"ready";

@@ -407,6 +407,48 @@ fn a_run_that_fails_before_the_harness_starts_exits_125() {
     );
 }
 
+// spec(Run): **Size.** The prompt from `-p`, the harness's arguments and environment, and the files that `ap` writes as a run starts take at most 60 KiB together.
+// spec(Run): A run that needs more fails with status 125 before it starts, and the error gives the limit, and the size of a prompt from `-p`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_prompt_too_large_to_send_fails_before_the_run_is_recorded() {
+    const LIMIT: usize = 60 * 1024;
+    let scratch = Scratch::new("too-large");
+    scratch.build("runnable", RUNNABLE);
+    scratch.build(
+        "greets",
+        &format!("{RUNNABLE}PROMPT Look around.\nENV GREETING $GREETING\n"),
+    );
+    let long = |length: usize| "x".repeat(length);
+    let run = |length: usize| scratch.ap(&["run", "runnable", "-p", &long(length)], &[]);
+    let limit = format!("at most {LIMIT} fit");
+
+    let output = run(70_000);
+    refused(&output, "a prompt of 70000 bytes");
+    refused(&output, &limit);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("lost the run"), "{stderr}");
+    // The environment can be too large too, with a prompt from `-p` or not.
+    let greeting = [("GREETING", &*long(70_000))];
+    let output = scratch.ap(&["run", "greets", "-p", "hi"], &greeting);
+    refused(&output, "a prompt of 2 bytes");
+    refused(&output, &limit);
+    let output = scratch.ap(&["run", "greets"], &greeting);
+    refused(&output, "ap: the arguments, environment, and files");
+    refused(&output, &limit);
+    // None of them left a run behind.
+    let listed = scratch.ap(&["ps", "-a"], &[]);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+
+    // The longest prompt that fits is sent, and one more byte isn't.
+    let (_, takes) = stderr.split_once(" take ").unwrap();
+    let takes: usize = takes.split(' ').next().unwrap().parse().unwrap();
+    let longest = 70_000 - (takes - LIMIT);
+    past_checks(&run(longest));
+    refused(&run(longest + 1), &limit);
+}
+
 // spec(Overview): **Run** instructions are stored in the image as declarations and bound each time the agent starts.
 // spec(Overview): Errors that depend on your host at run time, such as a missing secret or an unset variable, fail the run.
 #[cfg(target_os = "linux")]

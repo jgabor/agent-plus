@@ -98,7 +98,8 @@ use guest::protocol::{
     Window as Listed,
 };
 use input::{
-    ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL, REL_WHEEL, SYN_REPORT,
+    ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, LED_CAPSL, REL_HWHEEL,
+    REL_WHEEL, SYN_REPORT,
 };
 use screen::{SIZE, Screen};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
@@ -626,6 +627,7 @@ impl Socket {
             for event in axes {
                 state.input(event);
             }
+            state.inputs.push(device.try_clone()?);
             handle
                 .insert_source(
                     readable(device),
@@ -649,6 +651,8 @@ impl Socket {
                 // The caller may have stopped waiting for an answer, which
                 // isn't ours to report.
                 channel::Event::Msg(Request::Windows(reply)) => {
+                    // The host reads the LED once this is answered.
+                    state.catch_up();
                     let _ = reply.send(state.windows());
                 }
                 channel::Event::Msg(Request::Pixels(id, reply)) => {
@@ -678,6 +682,7 @@ impl Socket {
             event_loop.dispatch(state.until_frame(), &mut state)?;
             state.draw();
             state.frame();
+            state.light_caps_lock();
             // Smithay's Rust backend drops a client it can't write to, and
             // reports no error here.
             let _ = state.display.flush_clients();
@@ -1198,6 +1203,10 @@ struct State {
     /// What the keyboard goes back to before the next key that isn't a
     /// text's, once it has typed one.
     before_typing: Option<BeforeTyping>,
+    /// The input devices, for the keyboard's Caps Lock LED.
+    inputs: Vec<File>,
+    /// Whether that LED is on, once the compositor has set it.
+    caps_lock_lit: Option<bool>,
     text_inputs: TextInputs,
     seat: Seat<Self>,
     pointer: PointerHandle<Self>,
@@ -1297,6 +1306,8 @@ impl State {
             keyboard,
             keymap: None,
             before_typing: None,
+            inputs: Vec::new(),
+            caps_lock_lit: None,
             text_inputs: TextInputs::new(&handle),
             seat,
             pointer,
@@ -1573,6 +1584,39 @@ impl State {
             focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
         }
         Ok(())
+    }
+
+    /// Has the keyboard's LED say whether Caps Lock is on for the next key
+    /// that isn't a text's. The host reads it there, and leaves a text to the
+    /// compositor while it is on. The kernel sets the LED too, by its own
+    /// count of the presses of the key that is Caps Lock on a US keyboard,
+    /// which can differ from the keymap's.
+    fn light_caps_lock(&mut self) {
+        let modifiers = match &self.before_typing {
+            Some(before) => before.modifiers,
+            None => self.keyboard.modifier_state(),
+        };
+        let on = modifiers.caps_lock;
+        if self.caps_lock_lit.replace(on) == Some(on) {
+            return;
+        }
+        for device in &self.inputs {
+            if let Err(error) = input::light_caps_lock(device, on) {
+                eprintln!("compositor: can't set the Caps Lock LED: {error}");
+            }
+        }
+    }
+
+    /// Takes what the input devices have waiting, and then sets the Caps
+    /// Lock LED, so that the LED counts every key pressed so far.
+    fn catch_up(&mut self) {
+        for index in 0..self.inputs.len() {
+            // The event loop reads the device too, and reports its error.
+            for event in input::read(&self.inputs[index]).unwrap_or_default() {
+                self.input(event);
+            }
+        }
+        self.light_caps_lock();
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.
@@ -1891,6 +1935,7 @@ impl State {
                 self.pointer.clone().axis(self, frame);
                 self.in_frame = true;
             }
+            (EV_LED, LED_CAPSL) => self.caps_lock_lit = Some(value != 0),
             (EV_SYN, SYN_REPORT) => {
                 self.move_pointer(time);
                 if mem::take(&mut self.in_frame) {
@@ -3130,6 +3175,57 @@ mod tests {
         // comes once that copy has gone too.
         assert_eq!(reader.read(&mut number).unwrap(), 0);
         assert!(hung_up(reader.as_fd()));
+    }
+
+    #[test]
+    fn the_caps_lock_led_is_the_keymap_s_whatever_the_kernel_or_a_text_does() {
+        use std::io::{Read, Write};
+        const KEY_CAPSLOCK: u16 = 58;
+        let display = Display::new().unwrap();
+        let mut state = State::new(&display, None, Arc::default(), None).unwrap();
+        // The other end stands in for the keyboard and the kernel.
+        let (device, mut keyboard) = UnixStream::pair().unwrap();
+        for end in [&device, &keyboard] {
+            end.set_nonblocking(true).unwrap();
+        }
+        state.inputs.push(File::from(OwnedFd::from(device)));
+        let report = (EV_SYN, SYN_REPORT, 0);
+        let press = [
+            (EV_KEY, KEY_CAPSLOCK, 1),
+            report,
+            (EV_KEY, KEY_CAPSLOCK, 0),
+            report,
+        ];
+        let led = |on| [(EV_LED, LED_CAPSL, on), report];
+        // What the compositor writes once it has read `events`.
+        let mut answer = |state: &mut State, events: &[(u16, u16, i32)]| {
+            for (kind, code, value) in events {
+                let event = input::to_bytes(*kind, *code, *value);
+                keyboard.write_all(&event).unwrap();
+            }
+            state.catch_up();
+            let mut written = [0; input::EVENT * 4];
+            let len = match keyboard.read(&mut written) {
+                Ok(len) => len,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(error) => panic!("{error}"),
+            };
+            input::Event::parse(&written[..len])
+                .map(|event| (event.kind, event.code, event.value))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(answer(&mut state, &[]), led(0), "as it starts");
+        assert_eq!(answer(&mut state, &press), led(1));
+        assert_eq!(answer(&mut state, &led(1)), [], "the kernel's echo");
+        assert_eq!(answer(&mut state, &led(0)), led(1), "the kernel's count");
+        // Caps Lock is off in a text's own keymap, and on again after it.
+        for part in typing::parts("é") {
+            state.type_part(&part).unwrap();
+        }
+        assert!(!state.keyboard.modifier_state().caps_lock);
+        assert_eq!(answer(&mut state, &[]), [], "after a text");
+        assert_eq!(answer(&mut state, &press), led(0));
     }
 
     // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.

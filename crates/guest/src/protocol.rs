@@ -187,7 +187,9 @@ pub enum ToGuest {
     Unsettled,
     /// The [`Computer::Type`] on this connection typed nothing, because a
     /// character of the text isn't printable ASCII, a newline, or a tab, or
-    /// has no key in the desktop's keyboard layout.
+    /// has no key in the desktop's keyboard layout, because the text takes
+    /// more key presses than the guest is sure to read, or because Caps Lock
+    /// is on.
     /// The guest's compositor types the text instead, as
     /// [`ToCompositor::Type`] asks it to.
     NoKey,

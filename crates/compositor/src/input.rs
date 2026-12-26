@@ -1,8 +1,9 @@
 //! The guest's keyboard and pointer, read from their evdev devices as
-//! `struct input_event`s.
+//! `struct input_event`s, and the keyboard's Caps Lock LED, written the same
+//! way.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -12,11 +13,13 @@ pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
 pub const EV_ABS: u16 = 3;
+pub const EV_LED: u16 = 0x11;
 pub const SYN_REPORT: u16 = 0;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
 pub const REL_HWHEEL: u16 = 6;
 pub const REL_WHEEL: u16 = 8;
+pub const LED_CAPSL: u16 = 1;
 /// Key codes in this range are buttons, and the rest are keys.
 pub const BUTTONS: std::ops::Range<u16> = 0x100..0x160;
 
@@ -53,9 +56,9 @@ impl Event {
 }
 
 /// Opens each event device in `directory`, so that a read never waits, and
-/// gives each with the events that say where its axes are. The kernel
-/// reports an axis only when it changes, so no read says where one was
-/// before.
+/// [`light_caps_lock`] can write, and gives each with the events that say
+/// where its axes are. The kernel reports an axis only when it changes, so no
+/// read says where one was before.
 pub fn open(directory: &Path) -> io::Result<Vec<(File, Vec<Event>)>> {
     let mut devices = Vec::new();
     for entry in fs::read_dir(directory)? {
@@ -65,6 +68,7 @@ pub fn open(directory: &Path) -> io::Result<Vec<(File, Vec<Event>)>> {
         if is_event {
             let device = OpenOptions::new()
                 .read(true)
+                .write(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&path)?;
             let axes = axes(&device)?;
@@ -103,6 +107,24 @@ fn axes(device: &File) -> io::Result<Vec<Event>> {
         });
     }
     Ok(axes)
+}
+
+/// Turns `device`'s Caps Lock LED on or off, which the kernel tells the
+/// device, and each reader of its events, if that changes it. A device with
+/// no such LED ignores it.
+pub fn light_caps_lock(mut device: &File, on: bool) -> io::Result<()> {
+    let led = to_bytes(EV_LED, LED_CAPSL, i32::from(on));
+    device.write_all(&[led, to_bytes(EV_SYN, SYN_REPORT, 0)].concat())
+}
+
+/// An event as a `struct input_event` with no time, which the kernel gives
+/// it.
+pub fn to_bytes(kind: u16, code: u16, value: i32) -> [u8; EVENT] {
+    let mut event = [0; EVENT];
+    event[16..18].copy_from_slice(&kind.to_le_bytes());
+    event[18..20].copy_from_slice(&code.to_le_bytes());
+    event[20..].copy_from_slice(&value.to_le_bytes());
+    event
 }
 
 /// Every event that `device` has waiting.

@@ -68,7 +68,6 @@ const ALLOW: Sign = Sign::Allow;
 const DENY: Sign = Sign::Deny;
 
 // spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
-// spec(NETWORK): A port suffix limits a host or IP rule to that port.
 #[test]
 fn a_host_rule_matches_its_subdomains_on_its_port() {
     let rules = "NETWORK -\nNETWORK +kagi.com\nNETWORK +github.com:22\n";
@@ -132,7 +131,6 @@ fn names_match_without_case_or_a_trailing_dot() {
 }
 
 // spec(NETWORK): | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
-// spec(NETWORK): A port suffix limits a host or IP rule to that port.
 #[test]
 fn an_ip_rule_matches_its_addresses_on_its_port() {
     let rules =
@@ -282,7 +280,7 @@ fn a_url_rule_matches_its_scheme_host_and_paths() {
     );
 }
 
-// spec(NETWORK): `kagi.com` matches `api.kagi.com`, but never `kagi.com.evil.net` or `notkagi.com`.
+// spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
 #[test]
 fn a_host_rule_matches_on_label_boundaries() {
     let rules = "NETWORK -\nNETWORK +kagi.com\n";
@@ -297,8 +295,8 @@ fn a_host_rule_matches_on_label_boundaries() {
     }
 }
 
-// spec(NETWORK): `https://github.com/jgabor/agent-plus` matches `https://github.com/jgabor/agent-plus/issues`, but never `https://github.com/jgabor/agent-plus-evil`.
-// spec(NETWORK): URL rules match the exact host, not subdomains.
+// spec(NETWORK): A URL rule's path ends where a path segment ends, so `https://github.com/jgabor/agent-plus` matches `https://github.com/jgabor/agent-plus/issues`, but never `https://github.com/jgabor/agent-plus.git` or `https://github.com/jgabor/agent-plus-evil`.
+// spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
 #[test]
 fn a_url_rule_matches_on_segment_boundaries_and_its_exact_host() {
     let rules = "NETWORK -\nNETWORK +https://github.com/jgabor/agent-plus\n";
@@ -318,8 +316,8 @@ fn a_url_rule_matches_on_segment_boundaries_and_its_exact_host() {
     }
 }
 
-// spec(NETWORK): A URL rule covers only its own paths on its own host.
-// spec(NETWORK): The rule above doesn't allow `git clone https://github.com/jgabor/agent-plus.git`, because `agent-plus.git` is a different path segment.
+// spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
+// spec(NETWORK): A URL rule's path ends where a path segment ends, so `https://github.com/jgabor/agent-plus` matches `https://github.com/jgabor/agent-plus/issues`, but never `https://github.com/jgabor/agent-plus.git` or `https://github.com/jgabor/agent-plus-evil`.
 #[test]
 fn a_url_rule_covers_only_its_own_paths() {
     let rules = "NETWORK -\nNETWORK +https://github.com/jgabor/agent-plus\n";
@@ -333,7 +331,7 @@ fn a_url_rule_covers_only_its_own_paths() {
     }
 }
 
-// spec(NETWORK): Downloads that redirect to another host, such as GitHub release assets, need a rule for that host too.
+// spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
 #[test]
 fn a_download_that_redirects_needs_a_rule_for_the_host_it_redirects_to() {
     let rule = "+https://github.com/jgabor/agent-plus";
@@ -769,7 +767,7 @@ fn the_most_specific_name_rule_decides() {
     );
 }
 
-// spec(NETWORK): **Address decision.** Among IP rules that match the destination address, take the one with the longest prefix.
+// spec(NETWORK): **Address decision.** Among IP rules that match the real destination address, take the one with the longest prefix.
 // spec(NETWORK): A rule with a port beats the same rule without one.
 #[test]
 fn the_longest_ip_prefix_decides() {
@@ -929,18 +927,27 @@ fn equally_specific_rules_with_opposite_signs_deny() {
     );
 }
 
-// spec(NETWORK): | `https://github.com/torvalds/linux` | allow | `+github.com` |
-// spec(NETWORK): | `https://gist.github.com/x` | deny | `-gist.github.com` |
-// spec(NETWORK): | `https://codeberg.org/forgejo/forgejo/issues` | allow | URL rule |
-// spec(NETWORK): | `https://codeberg.org/other/repo` | deny | default `-` |
+// spec(NETWORK): If only one exists, it decides.
+// spec(NETWORK): A URL rule beats a host rule, a longer path beats a shorter one, and a host with more labels beats one with fewer.
+// spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
+// spec(NETWORK): If neither exists, the default decides.
 #[test]
-fn the_worked_example_decides_as_its_table_says() {
-    let rules = concat!(
-        "NETWORK -\n",
-        "NETWORK +github.com\n",
-        "NETWORK -gist.github.com\n",
-        "NETWORK +https://codeberg.org/forgejo/forgejo\n",
-    );
+fn the_worked_example_decides_as_its_comments_say() {
+    let spec = include_str!("../../../SPEC.md");
+    let example = spec
+        .split("```\n")
+        .find(|fence| fence.starts_with("# Allows https://api.anthropic.com/"))
+        .unwrap();
+    for comment in [
+        "# Allows https://github.com/torvalds/linux.\nNETWORK +github.com\n",
+        "# Denies https://gist.github.com/x.\nNETWORK -gist.github.com\n",
+        "# Allows https://codeberg.org/forgejo/forgejo/issues, while the default denies\n\
+         # https://codeberg.org/other/repo.\nNETWORK +https://codeberg.org/forgejo/forgejo\n",
+    ] {
+        assert!(example.contains(comment), "{comment}{example}");
+    }
+    // `network` adds the `AGENT` line.
+    let rules = &example.replace("AGENT claude\n", "");
     decides(
         rules,
         request("https://github.com/torvalds/linux"),

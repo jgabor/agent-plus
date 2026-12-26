@@ -4071,8 +4071,7 @@ mod tests {
         );
     }
 
-    // spec(PORT): With `<host port>`, a taken port is an error.
-    // spec(PORT): A port that `ap` can't bind for another reason, such as one below 1024 that your user may not bind, is an error, with or without `<host port>`.
+    // spec(PORT): Any other port that `ap` can't bind, such as a taken `<host port>`, or one below 1024 that your user may not bind, is an error.
     #[test]
     fn a_port_that_is_taken_or_refused_fails() {
         let held = RefCell::new(Vec::new());
@@ -4102,7 +4101,7 @@ mod tests {
         );
     }
 
-    // spec(PORT): With `<host port>`, a taken port is an error.
+    // spec(PORT): Any other port that `ap` can't bind, such as a taken `<host port>`, or one below 1024 that your user may not bind, is an error.
     #[test]
     fn a_port_another_program_holds_on_every_address_is_taken() {
         let every = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
@@ -4114,7 +4113,7 @@ mod tests {
         );
     }
 
-    // spec(PORT): A port that `ap` can't bind for another reason, such as one below 1024 that your user may not bind, is an error, with or without `<host port>`.
+    // spec(PORT): Any other port that `ap` can't bind, such as a taken `<host port>`, or one below 1024 that your user may not bind, is an error.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_port_below_1024_held_on_every_address_is_refused_and_not_taken() {

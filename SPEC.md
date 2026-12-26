@@ -787,9 +787,9 @@ it had written it all.
 
 ### ap init
 
-`ap init [dir]` writes an Agentfile into `dir`. <!-- waived: pointer -->
-[AUTH](#auth), [NETWORK](#network), and [POLICY](#policy) say which lines it
-writes. The first line is `AGENT claude:latest`.
+`ap init [dir]` writes an Agentfile into `dir`. Its lines include
+[`AUTH login`](#auth), [`NETWORK -`](#network), and [`POLICY -`](#policy).
+The first line is `AGENT claude:latest`.
 
 ### ap build
 
@@ -3100,7 +3100,6 @@ parses, or sends the credentials that flow creates. The one exception is
 the sign-in callback, which it relays without parsing (see [Run](#run)). The
 harness's own credential file stays in the agent's persisted state (see
 [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
-`ap init` writes `AUTH login` into new Agentfiles.
 
 **`AUTH key`** uses the harness's API key. <!-- waived: pointer -->Under
 OpenCode, this differs, as [AUTH under OpenCode](#auth-under-opencode) says.
@@ -3750,9 +3749,8 @@ PORT 8080 9000
   `ap stop`.
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
-- With `<host port>`, a taken port is an error.
-- A port that `ap` can't bind for another reason, such as one below 1024
-  that your user may not bind, is an error, with or without `<host port>`.
+- Any other port that `ap` can't bind, such as a taken `<host port>`, or one
+  below 1024 that your user may not bind, is an error.
 - `PORT` is not a [grant](#grants), so it needs no approval.
 
 ### NETWORK
@@ -3766,16 +3764,11 @@ NETWORK +<rule> | -<rule>
 denies.
 
 **Default.** A bare `NETWORK +` allows every destination that no rule
-denies. A bare `NETWORK -` denies every destination that no rule allows.
-Without a bare rule, the default is `-`. An agent whose Agentfile has no
-`NETWORK` line reaches only its harness's hosts. `true`, `yes`, and `1` mean
-`+`; `false`, `no`, and `0` mean `-`. Two bare rules that disagree are an
-error. `ap init` writes `NETWORK -` into new Agentfiles.
-
-A bare `NETWORK +` really does allow everything. That includes your local
-network, services listening on your host's network addresses, and cloud
-metadata endpoints when the host runs in a cloud. Without a bare
-`NETWORK +`, a `+` rule allows only what it names.
+denies, including your local network, services listening on your host's
+network addresses, and cloud metadata endpoints when the host runs in a
+cloud. A bare `NETWORK -` denies every destination that no rule allows.
+Without a bare rule, the default is `-`. `true`, `yes`, and `1` mean `+`;
+`false`, `no`, and `0` mean `-`. Two bare rules that disagree are an error.
 
 <!-- waived: label -->
 **Rules.**
@@ -3786,19 +3779,11 @@ metadata endpoints when the host runs in a cloud. Without a bare
 | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
 | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
 
-Matching follows boundaries:
-
-- `kagi.com` matches `api.kagi.com`, but never `kagi.com.evil.net` or
-  `notkagi.com`.
-- `https://github.com/jgabor/agent-plus` matches
+- A URL rule's path ends where a path segment ends, so
+  `https://github.com/jgabor/agent-plus` matches
   `https://github.com/jgabor/agent-plus/issues`, but never
-  `https://github.com/jgabor/agent-plus-evil`. URL rules match the exact
-  host, not subdomains.
-- A URL rule covers only its own paths on its own host. The rule above
-  doesn't allow `git clone https://github.com/jgabor/agent-plus.git`,
-  because `agent-plus.git` is a different path segment. Downloads that
-  redirect to another host, such as GitHub release assets, need a rule for
-  that host too.
+  `https://github.com/jgabor/agent-plus.git` or
+  `https://github.com/jgabor/agent-plus-evil`.
 - Request paths are normalized (RFC 3986) before matching. A `-` URL rule
   compares the paths with every escape decoded, because many servers decode
   them all. So `-https://example.com/@private` denies `/%40private/x`. A `+`
@@ -3821,8 +3806,7 @@ What happens to a path with each of these shapes:
 | A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 | A `#` in the request target or URL rule | Denied, because an HTTP request target can't have one, and some servers read what follows it as part of the path | Refused, because a URL rule has no fragment |
 
-- A port suffix limits a host or IP rule to that port. IPv6 addresses go in
-  brackets.
+- IPv6 addresses go in brackets.
 - Names match in any case, with or without a final dot. An IPv4-mapped IPv6
   address, such as `::ffff:1.1.1.1`, meets the rules for its IPv4 address as
   well as its own.
@@ -3834,29 +3818,26 @@ matters. For each connection:
    name, take the most specific. A URL rule beats a host rule, a longer
    path beats a shorter one, and a host with more labels beats one with
    fewer. A rule with a port beats the same rule without one.
-2. **Address decision.** Among IP rules that match the destination address,
-   take the one with the longest prefix. A rule with a port beats the same
-   rule without one.
+2. **Address decision.** Among IP rules that match the real destination
+   address, take the one with the longest prefix. A rule with a port beats
+   the same rule without one.
 3. If both decisions exist and disagree, deny. If only one exists, it
    decides. If neither exists, the default decides.
 4. Two equally specific rules with opposite signs resolve to deny.
 
 ```
+# Allows https://api.anthropic.com/v1/messages, on a harness host.
 AGENT claude
+# Denies https://api.openai.com/v1/responses, on a harness host of codex.
 NETWORK -
+# Allows https://github.com/torvalds/linux.
 NETWORK +github.com
+# Denies https://gist.github.com/x.
 NETWORK -gist.github.com
+# Allows https://codeberg.org/forgejo/forgejo/issues, while the default denies
+# https://codeberg.org/other/repo.
 NETWORK +https://codeberg.org/forgejo/forgejo
 ```
-
-| Request | Result | Deciding rule |
-|---|---|---|
-| `https://github.com/torvalds/linux` | allow | `+github.com` |
-| `https://gist.github.com/x` | deny | `-gist.github.com` |
-| `https://codeberg.org/forgejo/forgejo/issues` | allow | URL rule |
-| `https://codeberg.org/other/repo` | deny | default `-` |
-| `https://api.anthropic.com/v1/messages` | allow | harness host |
-| `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
 
 **Command line.** `ap run --network=<rule>` adds rules for a single run. A
 bare rule on the command line replaces the Agentfile's default, and
@@ -3873,31 +3854,23 @@ for such a host still wins. The hosts follow from `AGENT`, so the grants you
 approve name the harness, not its hosts. <!-- waived: pointer -->Under
 OpenCode, this differs, as [NETWORK under OpenCode](#network-under-opencode)
 says. A build that changes the harness under `NETWORK -` asks
-again, and names the hosts the new harness adds. It leaves out a host that the
-approved rules already allow on every connection, so with `+api.openai.com`
-approved, a change to `AGENT codex` names only `auth.openai.com` and
-`chatgpt.com`. A host stays in the list when no name rule allows it on every
-port, or when a `-` rule denies some connection to it. So does a host whose
-traffic the proxy reads: one with a URL rule, one under a `+` rule with a
-narrower `-` rule, and a secret's bound host. When the approved rules allow
-every host that the new harness adds, the build doesn't ask. These hosts are an
-exfiltration path: code in the agent can send data to them with a key it
-brought itself. With `AUTH key`, the proxy allows only requests that carry the
-key's placeholder on the key's hosts. On a key's host, each header on the
-adapter's allowlist that a request carries must hold the key's placeholder.
-There, an `Authorization` header holds only the placeholder, alone or after
-`Bearer` in any case, and any other header on the allowlist holds only the
-placeholder. So the proxy refuses `Basic` credentials there, because they can
-hold a second key. The proxy also refuses a request there with an
-`x-goog-api-key` header that isn't on the allowlist, because `opencode.ai` reads
-a key from it. The proxy also refuses a chunked request with trailers there,
-because they can hold a key of their own. The server can get what came before
-the last chunk of such a request, but never that chunk or the trailers. Under
-Antigravity, the proxy also refuses a request to the key's host whose query has
-a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`,
-`$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.
-It refuses one whose name is percent-encoded, or comes after a byte order mark,
-too. The other harness hosts stay an exfiltration path.
+again, and names the hosts the new harness adds. It leaves out a host when an
+approved host rule allows it on every port and no `-` rule, such as one for IP
+addresses, denies a connection to it, unless it has a URL rule, a narrower `-`
+rule beneath a `+` rule that covers it, or a secret bound to it, so with
+`+api.openai.com` approved, a change to `AGENT codex` names only
+`auth.openai.com` and `chatgpt.com`. When the approved rules allow every host
+that the new harness adds, the build doesn't ask. These hosts are an
+exfiltration path: code in the agent can send data to them with a key it brought
+itself. With `AUTH key`, the proxy allows only requests that carry the key's
+placeholder on the key's hosts. There, each header on the adapter's allowlist
+that a request carries must hold only the placeholder, which in an
+`Authorization` header can follow `Bearer` in any case, but never `Basic`. The
+proxy also refuses a request there with an `x-goog-api-key` header that isn't on
+the allowlist, because `opencode.ai` reads a key from it. The proxy also refuses
+a chunked request with trailers there, because they can hold a key of their own.
+The server can get what came before the last chunk of such a request, but never
+that chunk or the trailers. The other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -3908,45 +3881,37 @@ refuses any other connection whose real destination is a loopback or
 unspecified address, including IPv4-mapped forms, and an IP rule can't
 allow one.
 
-**Cloud metadata.** A host or URL rule, or a harness host, never allows a
-connection whose real destination is a cloud metadata address, including in
-IPv4-mapped form. The IP rules decide such a connection, or else the
-default, and a `-` host or URL rule still denies it. So under `NETWORK -`, a
-name you allow reaches your cloud's metadata service through its DNS answer
-only when an IP rule allows that address. The cloud metadata addresses are
-the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses
-outside them where clouds serve metadata or credentials: `100.100.100.200`,
-`168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`,
-`fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
+**Cloud metadata and local addresses.** A host or URL rule, or a harness
+host, never allows a connection whose real destination is a cloud metadata
+address, including in IPv4-mapped form, or a local address. The IP rules
+decide such a connection, or else the default, and a `-` host or URL rule
+still denies it. So under `NETWORK -`, a name you allow reaches such an
+address only when an IP rule allows the address too, as
+`NETWORK +10.20.0.0/16` can for an internal name such as `git.corp.example`.
 
-**Local addresses.** A host or URL rule, or a harness host, never allows a
-connection whose real destination is a local address. As for cloud
-metadata, the IP rules decide such a connection, or else the default, and a
-`-` host or URL rule still denies it. So under `NETWORK -`, a name you allow
-reaches only public addresses that aren't your host's, unless an IP rule
-allows the address. An internal name, such as `git.corp.example`, then
-needs an IP rule for its addresses as well, such as
-`NETWORK +10.20.0.0/16`. The local addresses are those that IANA's
-special-purpose address registries mark as not globally reachable,
-multicast addresses, and each address on one of your host's own interfaces
-at the time of the connection. An IPv6 address that carries an IPv4
-address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4
-(`2002::/16`) addresses do, is local exactly when that IPv4 address is.
-When `ap` can't list your host's addresses, it counts each address that a
-name resolves to as one of them.
+The cloud metadata addresses are the link-local blocks, `169.254.0.0/16` and
+`fe80::/10`, and the addresses outside them where clouds serve metadata or
+credentials: `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`,
+`fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and
+`fd00:42::42`.
+
+The local addresses are those that IANA's special-purpose address registries
+mark as not globally reachable, multicast addresses, and each address on one of
+your host's own interfaces at the time of the connection. An IPv6 address that
+carries an IPv4 address, as IPv4-mapped, IPv4-compatible, NAT64
+(`64:ff9b::/96`), and 6to4 (`2002::/16`) addresses do, is local exactly when
+that IPv4 address is. When `ap` can't list your host's addresses, it counts each
+address that a name resolves to as one of them.
 
 <!-- waived: label -->
 **Enforcement.**
 
 - **DNS.** The guest's only resolver is inside `ap`. It answers a name only
-  if some rule, or the default, could allow a connection to it. Under
-  `NETWORK -` with only IP rules, no name resolves except the harness
-  hosts, so only connections to literal addresses work. The resolver
-  removes HTTPS and SVCB records, so clients can't use Encrypted Client
-  Hello to hide the server name. For a name it doesn't answer, it says
-  that the name doesn't exist. It answers only `A` queries, and only for a
-  name that a rule or the default could allow. For such a name, it gives
-  every other record type an empty answer.
+  if a host or URL rule, the harness hosts, or the default could allow a
+  connection to it. For a name it doesn't answer, it says that the name
+  doesn't exist. For a name it answers, only an `A` query gets an address, and
+  every other record type, such as HTTPS or SVCB, gets an empty answer, so
+  clients can't use Encrypted Client Hello to hide the server name.
 - **Attribution.** The resolver answers each name with its own address
   from a private pool, so `ap` knows which name every address belongs to.
   The pool never overlaps a `+` IP rule, and overlaps a `-` IP rule only
@@ -3957,32 +3922,31 @@ name resolves to as one of them.
   SSH. A connection to an address in the pool that no name has is refused.
   If the pool runs out, a name that has no address yet gets a server
   failure, and every name keeps the address it has.
-- **Name checks.** When a host or URL rule decides a connection, the
-  attributed name must agree with whatever the protocol shows without
-  decrypting: the TLS server name (SNI), or the `Host` header of plain
-  HTTP. A connection that no name rule decides skips this check, so under
+- **Name checks.** When a host or URL rule decides a connection, or when no rule
+  decides one to a harness host, the attributed name must agree with whatever
+  the protocol shows without decrypting: the TLS server name (SNI), or the
+  `Host` header of plain HTTP. Any other connection skips this check, so under
   `NETWORK +`, clients that resolve names on their own (DNS over HTTPS,
-  hard-coded addresses) keep working. For an address from the pool, the
-  proxy resolves the name itself and connects only to the addresses it
-  gets. It resolves through your host's resolver configuration as it is at
-  each connection, which on Linux is `/etc/hosts` and the servers in
-  `/etc/resolv.conf`, so a run follows your host to another network. On
-  Linux, a name that your host resolves only through another source, such as
-  a `.local` name through mDNS, gets no address. On a Mac, `ap` asks macOS's
-  own resolver, so a name gets the addresses that other programs there get
-  for it, such as those in `/etc/hosts`. There, a `.local` name gets the
-  addresses that mDNS has for it, if macOS lets `ap` use the local network.
-- **What the name check reads.** A harness host that no rule decides is
-  checked too. The proxy refuses plain HTTP that it can't check request by
-  request: a request with no `Host` header or more than one, a `CONNECT`
-  request or one whose target names a host, an `Upgrade` request, and a
-  body whose length a server could read another way. When the guest sends
+  hard-coded addresses) keep working. For an address from the pool, the proxy
+  resolves the name itself and connects only to the addresses it gets. It
+  resolves through your host's resolver configuration as it is at each
+  connection, which on Linux is `/etc/hosts` and the servers in
+  `/etc/resolv.conf`, so a run follows your host to another network. On Linux, a
+  name that your host resolves only through another source, such as a `.local`
+  name through mDNS, gets no address. On a Mac, `ap` asks macOS's own resolver,
+  so a name gets the addresses that other programs there get for it, such as
+  those in `/etc/hosts`. There, a `.local` name gets the addresses that mDNS has
+  for it, if macOS lets `ap` use the local network.
+- **What the name check reads.** The proxy refuses plain HTTP that it can't
+  check request by request: a request with no `Host` header or more than one, a
+  `CONNECT` request or one whose target names a host, an `Upgrade` request, and
+  a body whose length a server could read another way. When the guest sends
   nothing first, as in protocols where the server speaks first, the proxy
-  connects after a quarter of a second, and checks the guest's first bytes
-  when they come. On a connection that starts with text, TLS that starts
-  where the text ends, as it does after `STARTTLS`, gets the same name check
-  as TLS from the first byte. The text ends at its first control character
-  other than tab, carriage return, or line feed.
+  connects after a quarter of a second, and checks the guest's first bytes when
+  they come. On a connection that starts with text, TLS that starts where the
+  text ends, as it does after `STARTTLS`, gets the same name check as TLS from
+  the first byte. The text ends at its first control character other than tab,
+  carriage return, or line feed.
 - **Decryption.** The proxy decrypts TLS, with the per-run certificate
   authority, only where it must.
   - on hosts with URL rules, because the rules need the request path
@@ -3993,8 +3957,7 @@ name resolves to as one of them.
     own never causes decryption. The narrower rule is a `-` rule that covers
     the connection's port: one for a name under the `+` rule's, a URL rule
     for the `+` rule's own name, or a rule for that name on one port when the
-    `+` rule names no port. Only a connection on a port that the `+` rule
-    covers is decrypted for it.
+    `+` rule names no port.
   - on a hidden secret's bound hosts and on the hosts of `AUTH key`, to
     inject the value
 
@@ -4014,30 +3977,24 @@ name resolves to as one of them.
   unread.
 
   The proxy verifies an upstream server's certificate against the root
-  certificates compiled into `ap`, plus those in the file that
-  `SSL_CERT_FILE` names in your host's environment. A file that can't be
-  read, or isn't a regular file, adds none. The proxy offers only
-  `http/1.1` on a connection to a host with no URL rules that it decrypts
-  for a narrower `-` rule under a `+` rule, and on any connection it
-  decrypts to put in a secret's value. On a host with URL rules, where it
-  puts in no secret's value, it offers `h2` too, and the guest gets HTTP/2
-  only when the server chose it. There, the proxy refuses an HTTP/2 request
-  whose `:scheme` isn't `https`, or that RFC 9113 calls malformed for a
-  reason other than a byte in its `:path`, and asks the server never to
-  push. It refuses a `:path` with a byte that isn't visible ASCII, a `<` or
-  `>`, a backtick before the query, or a `"` in the query. It doesn't take
-  the other bytes that RFC 3986 leaves out of a `:path`, such as `{` and
-  `|`, as malformed, because some clients send them unescaped. It passes
-  the guest's frames on without priority signals, frames of a type it
+  certificates compiled into `ap`, plus those in the file that `SSL_CERT_FILE`
+  names in your host's environment. A file that can't be read, or isn't a
+  regular file, adds none. On a connection that it decrypts, the proxy offers
+  `h2` beside `http/1.1` only to a host with URL rules where it puts in no
+  secret's value, and the guest gets HTTP/2 only when the server chose it.
+  There, the proxy refuses an HTTP/2 request whose `:scheme` isn't `https`, or
+  that RFC 9113 calls malformed for a reason other than a byte in its `:path`,
+  and asks the server never to push. It refuses a `:path` with a byte that isn't
+  visible ASCII, a `<` or `>`, a backtick before the query, or a `"` in the
+  query. It doesn't take the other bytes that RFC 3986 leaves out of a `:path`,
+  such as `{` and `|`, as malformed, because some clients send them unescaped.
+  It passes the guest's frames on without priority signals, frames of a type it
   doesn't know, or the debug data of `GOAWAY`.
 - **Harness hosts are never decrypted for a rule.** A rule set that would
   need it, such as a URL rule for a harness host or `-console.anthropic.com`
   under `+anthropic.com`, is a build error, because those connections can
   carry your subscription sign-in. IP rules don't change this, because a
   build can't know the addresses a harness host's name resolves to.
-  `AUTH key` is the one case where the proxy decrypts a harness host's
-  traffic.
-- **IP rules** are checked against the real destination address.
 - **Several addresses.** The proxy opens a TCP connection to a name through
   the first to answer of the name's addresses that the rules allow. It tries
   them in the order your host's resolver gives, but with IPv6 and IPv4
@@ -4098,78 +4055,64 @@ through the built-in MCP server (see
 [Agents calling agents](#agents-calling-agents)). `+` allows and `-` denies.
 
 ```
+# May call `reviewer` and `tester`, and no other agent.
 POLICY +reviewer
 POLICY +tester
 ```
 
-| Agentfile | May call |
-|---|---|
-| no `POLICY` line | no agent |
-| `POLICY +` | every agent in your store |
-| `POLICY -` | no agent |
-| `POLICY +reviewer` | `reviewer` only |
-| `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
+```
+# May call every other agent in your store except `stranger`.
+POLICY +
+POLICY -stranger
+```
 
 - A bare `+` or `-` sets the default, with the same spellings as `NETWORK`.
   Two bare rules that disagree are an error.
-- Without a bare rule, the default is `-`. Naming the agents it may call
-  means only those.
+- Without a bare rule, the default is `-`.
 - `<agent>` is an exact agent name, and it can name an agent you haven't
   built yet. Two rules with opposite signs for one name resolve to deny.
-- `POLICY` is a [grant](#grants). `ap build` lists who the agent may call,
-  even when that is no agent.
+- In the [grants](#grants) of an agent, `ap build` lists who the agent may
+  call, even when that is no agent.
 - Plugins can't add rules.
 - `ap` decides each call from the `POLICY` you approved for the calling
   agent's image, never from anything the guest sends.
 - A called agent can call the agents its own `POLICY` allows, so a chain can
   reach further than this agent's own list.
 
-`ap init` writes `POLICY -` into new Agentfiles.
-
 ## Guest environment
+
+<!-- waived: pointer -->
+[Run](#run) says which user the agent runs as, its home, and its working
+directory. <!-- waived: pointer -->[Paths](#paths) and [REPO](#repo) say where
+the content of `ADD`, `SHARE`, and `REPO` is.
 
 | Path | Content |
 |---|---|
-| `/home/agent` | `$HOME`, and the working directory when nothing else sets one |
-| `~/git/<repo>` | Repositories from `REPO` |
-| `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
 | `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `/etc/opencode`, `~/.agents/skills` | Harness configuration generated by the adapter |
 
 `~/.claude.json` is reserved, like the harness configuration directories
 (see [Paths](#paths)).
 
-The agent runs as `agent`, a non-root user.
-
-Beside `ENV` values and the variables that `SECRET` and `SEAL` name, these
-variables are set for the harness:
-
-| Variable | Set in |
-|---|---|
-| `HOME`, `USER`, and `LOGNAME` | Every run |
-| `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
-| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
-| `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
+Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the
+certificate variables that [SECRET](#secret) names, and a run in the `desktop`
+tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
 ### Agents calling agents
 
-Inside every guest, a built-in MCP server lets the agent list, start, and
-message the agents that [`POLICY`](#policy) allows. An agent it may not call
-doesn't appear in the list. `ap` routes those calls through its control API.
-In the `desktop` tier, the same server provides the computer-use tools (see
-[OS](#os)). The server is named `ap`, and serves MCP's streamable HTTP
-transport at `http://127.0.0.1:999/mcp` in the guest. It refuses a request
-that carries an `Origin` header, as a web page's request does, so a page in
-the guest's browser can't use it. It speaks MCP's versions `2026-07-28`,
-`2025-11-25`, and `2025-06-18`, and picks one for each request as
-[ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header
-names `2026-07-28`. Such a request is served or refused as that version says,
-whatever its `_meta` names. A request whose header names a version that the
-server doesn't speak is refused with HTTP status 400. In each version, the
-server advertises MCP's `tools` capability, and no other capability or
-extension.
+The guest's built-in MCP server lets the agent list, start, and message the
+agents that [`POLICY`](#policy) allows. <!-- waived: pointer -->[OS](#os) says
+which other tools it has in the `desktop` tier. The server is named `ap`, and
+serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the
+guest. It refuses a request that carries an `Origin` header, as a web page's
+request does, so a page in the guest's browser can't use it. It speaks the three
+versions of MCP that [ap mcp](#ap-mcp) does, advertises the same capabilities,
+and picks a version for each request as `ap mcp` does, unless the request's
+`MCP-Protocol-Version` header names `2026-07-28`. Such a request is served or
+refused as that version says, whatever its `_meta` names. A request whose header
+names a version that the server doesn't speak is refused with HTTP status 400.
 
 A tool call stops once its client gives up on it. In version `2026-07-28`, a
 client gives up on a call by closing the connection that it came on. In the
@@ -4195,10 +4138,9 @@ finishes.
   the turn so far.
 - `text` holds the last 64 KiB of what the agent wrote, cut where a
   character starts.
-- The adapter raises the harness's time limit for this server's tools. Where
-  the harness still ends a tool call at a time limit, `start_agent`,
-  `message_agent`, and `wait_agent` return before it, with `stop` set to
-  `null`, and `wait_agent` waits for the rest.
+- Where the harness ends a tool call at a time limit, `start_agent`,
+  `message_agent`, and `wait_agent` return before it, with `stop` set to `null`,
+  and `wait_agent` waits for the rest.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -4208,7 +4150,7 @@ finishes.
   nothing.
 - `list_agents` lists the agents that are in your store and that `POLICY`
   allows. It leaves out the caller, and every agent in the chain that started
-  it.
+  it, so chains can't loop.
 - `start_agent` with any other name is an error that doesn't say whether that
   agent exists.
 - When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the
@@ -4225,18 +4167,13 @@ finishes.
   can message it again. Only the run that started it can message or stop
   it. It also stops when that run ends, and a message to a stopped run is
   an error.
-- An agent can't call itself or any agent already in the chain that started
-  it, so chains can't loop.
 - A called run is started by the `ap` process of the first run in the chain,
   so its `$NAME` values and secrets come from that process's environment.
-- `ap` labels a prompt from a calling agent as coming from that agent, so
-  the called agent doesn't treat it as your instruction.
-- The label is a first line, `[Message from agent <agent>, run <run>. It
-  comes from another agent, not from your user.]`, where `<agent>` and `<run>`
-  name the caller, then a blank line, then the prompt. A prompt from you,
-  through the control API or an editor, has no label.
-- A called run's first turn is the caller's prompt, never its own `PROMPT`, as
-  in any session (see [Sessions](#sessions)).
+- So that the called agent doesn't treat a prompt from a calling agent as your
+  instruction, `ap` labels it with a first line, `[Message from agent <agent>,
+  run <run>. It comes from another agent, not from your user.]`, where
+  `<agent>` and `<run>` name the caller, then a blank line, then the prompt. A
+  prompt from you, through the control API or an editor, has no label.
 - A called run is at most 3 calls below the first run of its chain, and a
   chain holds at most 8 called runs open at once. A call past either limit is
   an error that names the limit.
@@ -4264,10 +4201,7 @@ finishes.
   question that arrives while one is open is denied. A headless `ap run`
   reads none of your keys, so a called run's questions are denied there.
 - Any code in the agent, including plugin code, can use this server, and
-  whatever `POLICY` allows, it allows to all of that code. An agent it may
-  call acts with that agent's own grants, including its network, so
-  `NETWORK -` doesn't stop an agent from sending data anywhere an agent it
-  may call can reach.
+  whatever `POLICY` allows, it allows to all of that code.
 
 ## Harnesses
 
@@ -5595,6 +5529,12 @@ Under Antigravity, the harness hosts are `aicode.googleapis.com`,
 manifests (`www.gstatic.com`), and profile avatars
 (`lh3.googleusercontent.com`) get no harness host.
 
+With `AUTH key`, the proxy also refuses a request to the key's host whose query
+has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`,
+`$key`, `$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to
+Google. It refuses one whose name is percent-encoded, or comes after a byte
+order mark, too.
+
 #### Guest environment under Antigravity
 
 | Variable | Set in |
@@ -5631,6 +5571,8 @@ MODEL opus
 EFFORT high
 AUTH login
 
+# A grant. The GitHub MCP server below sends the placeholder, and the proxy
+# swaps in the real token on connections to api.githubcopilot.com.
 SECRET GITHUB_PERSONAL_ACCESS_TOKEN @api.githubcopilot.com
 ENV LOG_LEVEL debug
 
@@ -5640,36 +5582,26 @@ SKILL https://github.com/anthropics/skills/tree/main/skills/algorithmic-art
 MCP https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/github
 ADD ./fixtures/database.sqlite
 SHARE ./references
+# A grant, for write access and for a path outside the build context.
 SHARE /var/log/output.log rw
+# Without this, the agent would start in /home/agent, because the REPO and
+# `SHARE ./references` are two directories.
 WORKDIR ~/git/agent-plus
 
+# The rules are grants too, with the hosts that Claude Code needs for its model
+# and sign-in.
 NETWORK -
 NETWORK +kagi.com
 NETWORK +github.com
 NETWORK +mcp.context7.com
 NETWORK +api.githubcopilot.com
 NETWORK +https://codeberg.org/forgejo/forgejo
+# A grant, which says that it may call no agent.
 POLICY -
 PORT 5173
 
 COMPRESSION 3
 ````
-
-The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the
-harness sends the placeholder, and the proxy swaps in the real token on
-connections to `api.githubcopilot.com`. The agent starts in
-`~/git/agent-plus`, because of `WORKDIR`. Without it, the agent would start
-in `/home/agent`, since `SHARE ./references` is a second directory.
-
-The first `ap build` of this Agentfile asks you to approve its grants.
-
-- `GITHUB_PERSONAL_ACCESS_TOKEN`, hidden, bound to `api.githubcopilot.com`
-- write access to `/var/log/output.log`, which is also outside the build
-  context
-- the network policy: deny by default; allow `kagi.com`, `github.com`,
-  `mcp.context7.com`, `api.githubcopilot.com`, one Codeberg repository,
-  and the hosts Claude Code needs for its model and sign-in
-- the agents it may call: none
 
 ## Host requirements
 
@@ -5699,20 +5631,19 @@ On Linux, a run with a share or persisted state needs Linux 5.19 or newer
 with Landlock on. Without it, the run fails before the harness starts, and the
 error says what it needs.
 
-On Linux, `ap run --gui` and `ap attach --gui` need a Wayland session (see
-[Run](#run)).
+<!-- waived: pointer -->
+[Run](#run) says what `--gui` needs.
 
 On every host, `ap apply` needs `git` to import a branch (see
 [SHARE](#share)).
 
-On every host, `ap build` needs `git` to fetch a remote source (see
-[Sources](#sources)). Without it, a build with a remote source fails and
-says that it needs `git`.
+With no `git` on your host, a build with a remote source (see
+[Sources](#sources)) fails and says that it needs `git`.
 
 The guest's CPU architecture always matches the host's. <!-- waived: vendor -->
 Debian builds the same packages for both.
 
-The TLS backend, graviola, sets a CPU floor.
+The TLS backend, graviola, needs these CPU features:
 
 - **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and
   PCLMULQDQ. <!-- waived: example -->In practice, Intel Broadwell or AMD Zen and

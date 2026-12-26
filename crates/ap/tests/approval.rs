@@ -231,13 +231,9 @@ fn no_on_a_terminal_builds_nothing() {
     assert_eq!(scratch.approved(&dir), None);
 }
 
-// spec(Example): The first `ap build` of this Agentfile asks you to approve its grants.
-// spec(Example): `GITHUB_PERSONAL_ACCESS_TOKEN`, hidden, bound to `api.githubcopilot.com`
-// spec(Example): write access to `/var/log/output.log`, which is also outside the build context
-// spec(Example): the network policy: deny by default; allow `kagi.com`, `github.com`, `mcp.context7.com`, `api.githubcopilot.com`, one Codeberg repository, and the hosts Claude Code needs for its model and sign-in
-// spec(Example): the agents it may call: none
+// spec(Grants): On the first `ap build` of an Agentfile, `ap` lists its grants and asks you to approve them.
 #[test]
-fn the_first_build_of_the_example_asks_for_the_grants_that_the_spec_lists() {
+fn the_first_build_of_the_example_asks_for_its_grants() {
     let scratch = Scratch::new("example");
     let agentfile = common::example(&scratch.root.join("notes"));
     let dir = scratch.project("notes", &agentfile);
@@ -413,7 +409,7 @@ fn another_provider_under_opencode_asks_again_and_lists_its_hosts_and_key() {
     grants("openai");
 }
 
-// spec(NETWORK): It leaves out a host that the approved rules already allow on every connection, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
+// spec(NETWORK): It leaves out a host when an approved host rule allows it on every port and no `-` rule, such as one for IP addresses, denies a connection to it, unless it has a URL rule, a narrower `-` rule beneath a `+` rule that covers it, or a secret bound to it, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]
 fn another_harness_leaves_out_the_hosts_that_approved_rules_allow() {
@@ -484,7 +480,7 @@ fn without_a_terminal_a_first_build_fails_and_lists_the_grants() {
     assert_eq!(scratch.approved(&dir), None);
 }
 
-// spec(POLICY): `ap build` lists who the agent may call, even when that is no agent.
+// spec(POLICY): In the [grants](#grants) of an agent, `ap build` lists who the agent may call, even when that is no agent.
 #[test]
 fn an_agentfile_with_neither_line_asks_as_one_with_network_and_policy_deny() {
     let scratch = Scratch::new("neither");

@@ -835,7 +835,6 @@ fn only_a_cpu_with_the_needed_features_downloads(test: &str, needed: &[&str], fa
 /// BMI1 too. No variable hides BMI2, AVX, or SSSE3 from its check, because a
 /// CPU without one of them lacks another that it checks: each CPU with ADX
 /// has BMI2, and each with AVX2 has AVX, and so SSSE3.
-// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
 // spec(Host requirements): **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ.
 #[cfg(all(target_arch = "x86_64", debug_assertions))]
 #[test]
@@ -856,7 +855,6 @@ fn a_cpu_below_the_floor_of_graviola_makes_no_tls_connection() {
     );
 }
 
-// spec(Host requirements): The TLS backend, graviola, sets a CPU floor.
 // spec(Host requirements): **arm64:** AES, SHA2, PMULL, and NEON (the ARMv8 crypto extensions).
 #[cfg(all(target_os = "macos", target_arch = "aarch64", debug_assertions))]
 #[test]

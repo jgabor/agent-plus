@@ -1763,7 +1763,7 @@ mod tests {
             .collect()
     }
 
-    // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
+    // spec(OS): **Computer use.** In the `desktop` tier, the guest's built-in MCP server (see [Agents calling agents](#agents-calling-agents)) gives every harness computer-use tools for the agent's own desktop.
     #[test]
     fn tools_list_names_each_computer_use_tool_and_its_arguments() {
         let tools = listed(DESKTOP);
@@ -1843,7 +1843,7 @@ mod tests {
             .collect()
     }
 
-    // spec(Agents calling agents): Inside every guest, a built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
+    // spec(Agents calling agents): The guest's built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
     // spec(Agents calling agents): | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
     // spec(Agents calling agents): | `start_agent` | `agent` and `prompt` | Starts a run of the agent, with the prompt as its first turn, and returns when that turn ends |
     // spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |

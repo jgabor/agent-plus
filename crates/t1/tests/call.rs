@@ -111,25 +111,22 @@ fn label(agent: &str, run: &str) -> String {
     )
 }
 
-// spec(Agents calling agents): `ap` routes those calls through its control API.
 // spec(Agents calling agents): | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
 // spec(Agents calling agents): | `start_agent` | `agent` and `prompt` | Starts a run of the agent, with the prompt as its first turn, and returns when that turn ends |
 // spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
 // spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
 // spec(Agents calling agents): | `stop_agent` | `run` | Stops a run that this agent started, as `ap stop` does |
 // spec(Agents calling agents): `list_agents` lists the agents that are in your store and that `POLICY` allows.
-// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it, so chains can't loop.
 // spec(Agents calling agents): `start_agent` with any other name is an error that doesn't say whether that agent exists.
 // spec(Agents calling agents): A called agent runs from its stored image, with its own approved grants.
 // spec(Agents calling agents): A called run never rebuilds it.
 // spec(Agents calling agents): A called run is a session.
 // spec(Agents calling agents): It stays open after it answers, so the caller can message it again.
 // spec(Agents calling agents): It also stops when that run ends, and a message to a stopped run is an error.
-// spec(Agents calling agents): An agent can't call itself or any agent already in the chain that started it, so chains can't loop.
 // spec(Agents calling agents): A called run is started by the `ap` process of the first run in the chain, so its `$NAME` values and secrets come from that process's environment.
-// spec(Agents calling agents): `ap` labels a prompt from a calling agent as coming from that agent, so the called agent doesn't treat it as your instruction.
-// spec(Agents calling agents): The label is a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
-// spec(Agents calling agents): A called run's first turn is the caller's prompt, never its own `PROMPT`, as in any session (see [Sessions](#sessions)).
+// spec(Agents calling agents): So that the called agent doesn't treat a prompt from a calling agent as your instruction, `ap` labels it with a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
+// spec(Sessions): A session never sends the agent's `PROMPT`.
 // spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
 // spec(Variables): They expand at run time, from the host environment of the `ap` process that starts the run (see [Agents calling agents](#agents-calling-agents)).
 // spec(Grants): A run that another agent starts never rebuilds (see [Agents calling agents](#agents-calling-agents)).
@@ -255,8 +252,8 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
 // spec(Agents calling agents): Only the run that started it can message or stop it.
 // spec(Agents calling agents): It also stops when that run ends, and a message to a stopped run is an error.
 // spec(Agents calling agents): `message_agent` to a run whose turn goes on is an error.
-// spec(Agents calling agents): An agent can't call itself or any agent already in the chain that started it, so chains can't loop.
-// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it, so chains can't loop.
+// spec(Agents calling agents): `start_agent` with any other name is an error that doesn't say whether that agent exists.
 // spec(Agents calling agents): A called run is at most 3 calls below the first run of its chain, and a chain holds at most 8 called runs open at once.
 // spec(Agents calling agents): A call past either limit is an error that names the limit.
 // spec(POLICY): A called agent can call the agents its own `POLICY` allows, so a chain can reach further than this agent's own list.

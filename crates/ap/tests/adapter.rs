@@ -1855,6 +1855,14 @@ fn trusted(state: &str) -> Vec<String> {
     projects.iter().map(|(path, _)| path.clone()).collect()
 }
 
+/// The worked example in SPEC.md's NETWORK section.
+fn worked_example_fence() -> &'static str {
+    include_str!("../../../SPEC.md")
+        .split("```\n")
+        .find(|fence| fence.starts_with("# Allows https://api.anthropic.com/"))
+        .unwrap()
+}
+
 /// How the proxy decides an HTTPS request for `url`, such as
 /// `https://api.anthropic.com/v1/messages`, under the worked example's rules
 /// in SPEC.md's NETWORK section, with `harness`'s hosts as its adapter lists
@@ -1865,12 +1873,9 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 
 /// What [`worked_example`] gives when `MODEL` names `provider`.
 fn worked_example_with(harness: agentfile::Harness, provider: Option<&str>, url: &str) -> String {
-    let agent = harness.name();
-    let instructions = agentfile::parse(&format!(
-        "AGENT {agent}\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com\n\
-         NETWORK +https://codeberg.org/forgejo/forgejo\n"
-    ))
-    .unwrap();
+    let agent = format!("AGENT {}\n", harness.name());
+    let example = worked_example_fence().replace("AGENT claude\n", &agent);
+    let instructions = agentfile::parse(&example).unwrap();
     let network = agentfile::Network::read(&instructions).unwrap();
     let rest = url.strip_prefix("https://").unwrap();
     let (name, target) = rest.split_at(rest.find('/').unwrap());
@@ -1897,14 +1902,20 @@ fn worked_example_with(harness: agentfile::Harness, provider: Option<&str>, url:
     }
 }
 
-// spec(NETWORK): | `https://api.anthropic.com/v1/messages` | allow | harness host |
-// spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
+// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model.
+// spec(NETWORK): A bare `NETWORK -` denies every destination that no rule allows.
 // spec(NETWORK under Antigravity): Under Antigravity, the harness hosts are `aicode.googleapis.com`, `businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and `www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace manifests (`www.gstatic.com`), and profile avatars (`lh3.googleusercontent.com`) get no harness host.
 #[test]
-fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
+fn the_worked_example_decides_harness_hosts_as_its_comments_say() {
     use agentfile::Harness::{Antigravity, Claude, Codex};
     let anthropic = "https://api.anthropic.com/v1/messages";
     let openai = "https://api.openai.com/v1/responses";
+    for comment in [
+        format!("# Allows {anthropic}, on a harness host.\nAGENT claude\n"),
+        format!("# Denies {openai}, on a harness host of codex.\nNETWORK -\n"),
+    ] {
+        assert!(worked_example_fence().contains(&comment), "{comment}");
+    }
     assert_eq!(worked_example(Claude, anthropic), "allow by harness host");
     assert_eq!(worked_example(Claude, openai), "deny by default");
     // Under `AGENT codex`, the hosts trade places.
@@ -1948,7 +1959,7 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
 // spec(NETWORK under OpenCode): OpenCode's other calls, such as to `models.opencode.ai` for its catalog of models, get no harness host, and a turn works without them.
 // spec(MODEL under OpenCode): That is no harness host, so under `NETWORK -`, unless a rule allows it, OpenCode retries each turn for up to an hour, and then the turn fails, and the run goes on.
 #[test]
-fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
+fn under_opencode_the_worked_example_s_harness_hosts_follow_the_provider() {
     let decide = |provider, host: &str| {
         let url = format!("https://{host}/v1");
         worked_example_with(agentfile::Harness::OpenCode, provider, &url)
@@ -2738,8 +2749,7 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
 // that makes it, so no harness ends a call to `ap`'s own server at a time
 // limit while the run goes on, and no call needs to return before one. A
 // suspension during a call is the exception, #2342.
-// spec(Agents calling agents): The adapter raises the harness's time limit for this server's tools.
-// spec(Agents calling agents): Where the harness still ends a tool call at a time limit, `start_agent`, `message_agent`, and `wait_agent` return before it, with `stop` set to `null`, and `wait_agent` waits for the rest.
+// spec(Agents calling agents): Where the harness ends a tool call at a time limit, `start_agent`, `message_agent`, and `wait_agent` return before it, with `stop` set to `null`, and `wait_agent` waits for the rest.
 // spec(Agents calling agents across harnesses): | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
 // spec(Agents calling agents across harnesses): | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
 // spec(Agents calling agents across harnesses): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |

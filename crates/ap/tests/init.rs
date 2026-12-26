@@ -94,7 +94,7 @@ fn init_writes_the_agent_line_first() {
     assert_eq!(agentfile.lines().next(), Some("AGENT claude:latest"));
 }
 
-// spec(AUTH): `ap init` writes `AUTH login` into new Agentfiles.
+// spec(ap init): Its lines include [`AUTH login`](#auth), [`NETWORK -`](#network), and [`POLICY -`](#policy).
 #[test]
 fn init_writes_auth_login() {
     let scratch = Scratch::new("auth");
@@ -102,7 +102,7 @@ fn init_writes_auth_login() {
     assert!(instructions(&agentfile).contains(&"AUTH login"));
 }
 
-// spec(NETWORK): `ap init` writes `NETWORK -` into new Agentfiles.
+// spec(ap init): Its lines include [`AUTH login`](#auth), [`NETWORK -`](#network), and [`POLICY -`](#policy).
 #[test]
 fn init_writes_network_closed() {
     let scratch = Scratch::new("network");
@@ -114,7 +114,7 @@ fn init_writes_network_closed() {
     assert_eq!(network, ["NETWORK -"]);
 }
 
-// spec(POLICY): `ap init` writes `POLICY -` into new Agentfiles.
+// spec(ap init): Its lines include [`AUTH login`](#auth), [`NETWORK -`](#network), and [`POLICY -`](#policy).
 #[test]
 fn init_writes_policy_closed() {
     let scratch = Scratch::new("policy");

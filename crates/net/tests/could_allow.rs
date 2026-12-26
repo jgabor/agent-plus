@@ -32,7 +32,7 @@ fn resolves(lines: &str, names: &[(&str, bool)]) {
     }
 }
 
-// spec(NETWORK): It answers a name only if some rule, or the default, could allow a connection to it.
+// spec(NETWORK): It answers a name only if a host or URL rule, the harness hosts, or the default could allow a connection to it.
 #[test]
 fn a_name_resolves_only_when_a_rule_or_the_default_could_allow_it() {
     resolves(
@@ -101,7 +101,7 @@ fn names_resolve_in_any_case_and_with_a_final_dot() {
     resolves("NETWORK -\n", &[("API.Anthropic.com.", true)]);
 }
 
-// spec(NETWORK): Under `NETWORK -` with only IP rules, no name resolves except the harness hosts, so only connections to literal addresses work.
+// spec(NETWORK): It answers a name only if a host or URL rule, the harness hosts, or the default could allow a connection to it.
 #[test]
 fn under_a_closed_network_with_ip_rules_only_the_harness_hosts_resolve() {
     let lines = "NETWORK -\nNETWORK +10.1.0.0/16\nNETWORK +[2606:4700::]/32:443\n";

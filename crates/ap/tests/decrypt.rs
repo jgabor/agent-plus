@@ -897,7 +897,7 @@ async fn answer_h2(
 }
 
 // spec(NETWORK): On a decrypted connection, the proxy verifies the upstream server's certificate and checks every request's host and path, including each request on a reused HTTP/2 connection (`:authority`).
-// spec(NETWORK): On a host with URL rules, where it puts in no secret's value, it offers `h2` too, and the guest gets HTTP/2 only when the server chose it.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn each_request_on_a_reused_http2_connection_is_checked() {
     let (root, config) = server();
@@ -1590,7 +1590,7 @@ fn a_host_without_url_rules_is_passed_through_without_decryption() {
 
 // spec(NETWORK): under a broader rule of the opposite sign: with `+github.com` and `-gist.github.com`, on every TLS connection that `+github.com` allows, because a client can reuse one connection for several names.
 // spec(NETWORK): TLS that the proxy decrypts and that doesn't carry HTTP is denied, because the proxy can't check the names in it.
-// spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
     let (root, config) = server();
@@ -1667,8 +1667,7 @@ fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
     assert_eq!(greeted, b"220 greeting\r\n");
 }
 
-// spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
-// spec(NETWORK): On a host with URL rules, where it puts in no secret's value, it offers `h2` too, and the guest gets HTTP/2 only when the server chose it.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn a_narrower_url_rule_under_a_plus_rule_leaves_http2_offered() {
     let (root, config) = server();
@@ -2437,7 +2436,7 @@ fn sent_to(guest: &mut Guest, target: &str, headers: &str) -> Result<String, Str
 // spec(SECRET): in request headers on the adapter's allowlist (for example, `Authorization` and `x-api-key`), never in query strings or bodies
 // spec(SECRET): In an `Authorization: Basic` header, which git sends over HTTPS, the proxy decodes the credentials, replaces the placeholder in them, and encodes them again.
 // spec(SECRET): Injection requires decrypting TLS to the bound hosts (see [Enforcement](#network)).
-// spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn a_bound_host_gets_the_value_in_the_allowed_headers_alone() {
     let (root, config) = server();
@@ -2543,7 +2542,7 @@ fn a_secret_bound_to_a_parent_host_never_reaches_its_subdomain() {
 
 // spec(SECRET): A hidden secret does not stop misuse during a run: the agent can still call its bound hosts with it.
 // spec(SECRET): Narrow what it can reach with `NETWORK` URL rules.
-// spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn a_bound_host_with_url_rules_gets_the_value_in_the_requests_they_allow() {
     let (root, config) = server();
@@ -2643,7 +2642,7 @@ fn a_client_hello_that_never_ends_is_reset() {
 
 // spec(AUTH): The proxy swaps in the real value on the hosts the adapter lists for that key, with the same checks as for a hidden secret.
 // spec(NETWORK): With `AUTH key`, the proxy allows only requests that carry the key's placeholder on the key's hosts.
-// spec(NETWORK): The proxy offers only `http/1.1` on a connection to a host with no URL rules that it decrypts for a narrower `-` rule under a `+` rule, and on any connection it decrypts to put in a secret's value.
+// spec(NETWORK): On a connection that it decrypts, the proxy offers `h2` beside `http/1.1` only to a host with URL rules where it puts in no secret's value, and the guest gets HTTP/2 only when the server chose it.
 #[test]
 fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
     let (root, config) = server();
@@ -2688,7 +2687,7 @@ fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
     assert!(seen[0].starts_with("POST /path?"), "{seen:?}");
 }
 
-// spec(NETWORK): On a key's host, each header on the adapter's allowlist that a request carries must hold the key's placeholder.
+// spec(NETWORK): There, each header on the adapter's allowlist that a request carries must hold only the placeholder, which in an `Authorization` header can follow `Bearer` in any case, but never `Basic`.
 #[test]
 fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     let (root, config) = server();
@@ -2722,7 +2721,7 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert!(seen[0].contains(&swapped), "{seen:?}");
 }
 
-// spec(NETWORK): On a key's host, each header on the adapter's allowlist that a request carries must hold the key's placeholder.
+// spec(NETWORK): There, each header on the adapter's allowlist that a request carries must hold only the placeholder, which in an `Authorization` header can follow `Bearer` in any case, but never `Basic`.
 #[test]
 fn a_key_s_host_refuses_the_placeholder_of_a_hidden_secret_bound_to_it() {
     let (root, config) = server();
@@ -2765,8 +2764,7 @@ fn a_key_s_host_refuses_the_placeholder_of_a_hidden_secret_bound_to_it() {
     );
 }
 
-// spec(NETWORK): There, an `Authorization` header holds only the placeholder, alone or after `Bearer` in any case, and any other header on the allowlist holds only the placeholder.
-// spec(NETWORK): So the proxy refuses `Basic` credentials there, because they can hold a second key.
+// spec(NETWORK): There, each header on the adapter's allowlist that a request carries must hold only the placeholder, which in an `Authorization` header can follow `Bearer` in any case, but never `Basic`.
 #[test]
 fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     let (root, config) = server();
@@ -2842,8 +2840,8 @@ fn a_key_s_host_refuses_a_key_in_google_s_header_beside_the_placeholder() {
     }
 }
 
-// spec(NETWORK): Under Antigravity, the proxy also refuses a request to the key's host whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`, `$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.
-// spec(NETWORK): It refuses one whose name is percent-encoded, or comes after a byte order mark, too.
+// spec(NETWORK under Antigravity): With `AUTH key`, the proxy also refuses a request to the key's host whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`, `$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.
+// spec(NETWORK under Antigravity): It refuses one whose name is percent-encoded, or comes after a byte order mark, too.
 #[test]
 fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
     let (root, config) = server();
@@ -3068,7 +3066,7 @@ fn a_harness_host_takes_a_key_the_agent_brought_itself() {
     assert_eq!(settled(seen), [theirs.clone(), theirs]);
 }
 
-// spec(NETWORK): `AUTH key` is the one case where the proxy decrypts a harness host's traffic.
+// spec(NETWORK): on a hidden secret's bound hosts and on the hosts of `AUTH key`, to inject the value
 #[test]
 fn a_harness_host_is_decrypted_only_for_its_key() {
     let (root, config) = server();

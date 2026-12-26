@@ -98,7 +98,8 @@ use guest::protocol::{
     Window as Listed,
 };
 use input::{
-    ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL, REL_WHEEL, SYN_REPORT,
+    ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, LED_CAPSL, REL_HWHEEL,
+    REL_WHEEL, SYN_REPORT,
 };
 use screen::{SIZE, Screen};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
@@ -626,6 +627,7 @@ impl Socket {
             for event in axes {
                 state.input(event);
             }
+            state.inputs.push(device.try_clone()?);
             handle
                 .insert_source(
                     readable(device),
@@ -678,6 +680,7 @@ impl Socket {
             event_loop.dispatch(state.until_frame(), &mut state)?;
             state.draw();
             state.frame();
+            state.light_caps_lock();
             // Smithay's Rust backend drops a client it can't write to, and
             // reports no error here.
             let _ = state.display.flush_clients();
@@ -1198,6 +1201,10 @@ struct State {
     /// What the keyboard goes back to before the next key that isn't a
     /// text's, once it has typed one.
     before_typing: Option<BeforeTyping>,
+    /// The input devices, for the keyboard's Caps Lock LED.
+    inputs: Vec<File>,
+    /// Whether that LED is on, once the compositor has set it.
+    caps_lock_lit: Option<bool>,
     text_inputs: TextInputs,
     seat: Seat<Self>,
     pointer: PointerHandle<Self>,
@@ -1297,6 +1304,8 @@ impl State {
             keyboard,
             keymap: None,
             before_typing: None,
+            inputs: Vec::new(),
+            caps_lock_lit: None,
             text_inputs: TextInputs::new(&handle),
             seat,
             pointer,
@@ -1573,6 +1582,27 @@ impl State {
             focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
         }
         Ok(())
+    }
+
+    /// Has the keyboard's LED say whether Caps Lock is on for the next key
+    /// that isn't a text's. The host reads it there, and leaves a text to the
+    /// compositor while it is on. The kernel sets the LED too, by its own
+    /// count of the presses of the key that is Caps Lock on a US keyboard,
+    /// which can differ from the keymap's.
+    fn light_caps_lock(&mut self) {
+        let modifiers = match &self.before_typing {
+            Some(before) => before.modifiers,
+            None => self.keyboard.modifier_state(),
+        };
+        let on = modifiers.caps_lock;
+        if self.caps_lock_lit.replace(on) == Some(on) {
+            return;
+        }
+        for device in &self.inputs {
+            if let Err(error) = input::light_caps_lock(device, on) {
+                eprintln!("compositor: can't set the Caps Lock LED: {error}");
+            }
+        }
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.
@@ -1891,6 +1921,7 @@ impl State {
                 self.pointer.clone().axis(self, frame);
                 self.in_frame = true;
             }
+            (EV_LED, LED_CAPSL) => self.caps_lock_lit = Some(value != 0),
             (EV_SYN, SYN_REPORT) => {
                 self.move_pointer(time);
                 if mem::take(&mut self.in_frame) {

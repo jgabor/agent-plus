@@ -1838,6 +1838,11 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     .map(|part| ToGuest::Png(part.to_vec()));
                 self.answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
             }
+            // Caps Lock would change the case of the letters that the host
+            // types, and the compositor types them with it off.
+            Computer::Type(_) if self.inputs.iter().any(|(device, _)| device.caps_lock()) => {
+                self.answer(&[ToGuest::NoKey])
+            }
             request => {
                 let layout = self.input.map_or_else(Arc::default, Input::layout);
                 match computer_reports(&request, &layout) {
@@ -2466,7 +2471,7 @@ mod tests {
     use std::time::Instant;
     use vmm::deadline::STEP;
     use vmm::gpu::QUIET;
-    use vmm::input::{EV_SYN, SYN_REPORT};
+    use vmm::input::{EV_LED, EV_SYN, LED_CAPSL, SYN_REPORT};
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -3108,11 +3113,11 @@ mod tests {
             self.set_in(0, offset, value);
         }
 
-        /// Starts the device in `slot`, with its first queue's tables a page
-        /// apart from `table` on.
-        fn start_in(&mut self, slot: u64, table: u32) {
+        /// Starts the device in `slot`, with its queue `queue`, whose tables
+        /// are a page apart from `table` on.
+        fn start_in(&mut self, slot: u64, queue: u32, table: u32) {
             for (offset, value) in [
-                (QUEUE_SELECT, 0),
+                (QUEUE_SELECT, queue),
                 (QUEUE_NUM, u32::from(SIZE)),
                 (QUEUE_DESC, table),
                 (QUEUE_DRIVER, table + 0x1000),
@@ -3147,7 +3152,7 @@ mod tests {
                 })
                 .collect();
             self.memory().write(BACKING, &words(&pixels)).unwrap();
-            self.start_in(DISPLAY, TABLE as u32);
+            self.start_in(DISPLAY, 0, TABLE as u32);
             self.descriptor_at(TABLE, 1, (ANSWER, 24), WRITE, 0);
             let size = WIDTH * HEIGHT * 4;
             let commands: [(u32, &[u32]); 5] = [
@@ -3209,7 +3214,7 @@ mod tests {
         fn take_events(&mut self, slot: u64) -> Vec<InputEvent> {
             // Tables of its own, because each queue's counts start at 0.
             let table = 0x40_0000 + slot as u32 * 0x1_0000;
-            self.start_in(slot, table);
+            self.start_in(slot, 0, table);
             let mut events = Vec::new();
             for round in 0.. {
                 self.offer_events(slot, table, round);
@@ -3228,6 +3233,28 @@ mod tests {
                 }
             }
             events
+        }
+
+        /// Turns the keyboard's Caps Lock LED on or off, as the guest's
+        /// kernel does, after it did `before` times.
+        fn light_caps_lock(&mut self, on: bool, before: u16) {
+            const STATUS_QUEUE: u32 = 1;
+            const TABLE: u64 = 0x50_0000;
+            if before == 0 {
+                self.start_in(KEYBOARD, STATUS_QUEUE, TABLE as u32);
+            }
+            let event = InputEvent {
+                kind: EV_LED,
+                code: LED_CAPSL,
+                value: i32::from(on),
+            };
+            let (available, buffer) = (TABLE + 0x1000, TABLE + 0x3000);
+            self.memory().write(buffer, &event.to_bytes()).unwrap();
+            self.descriptor_at(TABLE, 0, (buffer, InputEvent::BYTES as u32), 0, 0);
+            // Each entry of the ring is 0, that one buffer's.
+            let published = (before + 1).to_le_bytes();
+            self.memory().write(available + 2, &published).unwrap();
+            self.set_in(KEYBOARD, QUEUE_NOTIFY, STATUS_QUEUE);
         }
 
         /// Writes the descriptor `index` of the queue whose table is at
@@ -4620,7 +4647,7 @@ mod tests {
         assert!(!driver.was_reset(MORE_COMPUTING));
         // The keyboard's driver starts, with room for every event.
         let table = 0x40_0000;
-        driver.start_in(3, table);
+        driver.start_in(3, 0, table);
         let mut taken = 0;
         while driver.alarm().is_none() && taken < 64 {
             // Each round comes a while after the last.
@@ -4656,6 +4683,27 @@ mod tests {
         let events = driver.take_events(KEYBOARD);
         let end = [pressed(KEY_A, 0), REPORT, pressed(KEY_B, 1), REPORT];
         assert_eq!(events.last_chunk(), Some(&end));
+    }
+
+    // spec(OS): While Caps Lock is on, the compositor types every text, so each letter keeps the case it was given, and Caps Lock stays on.
+    // spec(OS): `key` presses the same keys whether Caps Lock is on or off, as a person does, so while it is on, a letter that `key` presses comes in the other case.
+    #[test]
+    fn the_host_leaves_a_text_to_the_compositor_while_the_caps_lock_led_is_on() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        driver.light_caps_lock(true, 0);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type("b".to_owned()));
+        assert_eq!(answer, (frames(&[ToGuest::NoKey]), true));
+        let answer = ask(&mut driver, MORE_COMPUTING, Computer::Key("b".to_owned()));
+        assert_eq!(answer, (Vec::new(), false));
+        driver.ring();
+        assert!(driver.shut_down(MORE_COMPUTING));
+        driver.light_caps_lock(false, 1);
+        let answer = ask(&mut driver, CALLING, Computer::Type("a".to_owned()));
+        assert_eq!(answer, (Vec::new(), false));
+        let keys = [KEY_B, KEY_A].map(|code| [pressed(code, 1), REPORT, pressed(code, 0), REPORT]);
+        assert_eq!(driver.take_events(KEYBOARD), keys.concat());
     }
 
     #[test]

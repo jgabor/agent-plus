@@ -3,10 +3,10 @@
 //! kernel reads them as evdev devices.
 //!
 //! Events wait in a bounded queue until the guest offers buffers for them.
-//! The guest may send the devices nothing but status, such as the state of
-//! its LEDs, which they take and ignore. Its config space queries are
-//! answered from what the device is, so nothing it writes there is kept
-//! beyond which query it asks.
+//! The guest may send the devices nothing but status, of which the keyboard
+//! keeps whether its Caps Lock LED is on, and they ignore the rest. Its
+//! config space queries are answered from what the device is, so nothing it
+//! writes there is kept beyond which query it asks.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
@@ -20,6 +20,7 @@ pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
 pub const EV_ABS: u16 = 3;
+pub const EV_LED: u16 = 0x11;
 pub const SYN_REPORT: u16 = 0;
 pub const BTN_LEFT: u16 = 0x110;
 pub const BTN_RIGHT: u16 = 0x111;
@@ -28,6 +29,7 @@ pub const REL_HWHEEL: u16 = 6;
 pub const REL_WHEEL: u16 = 8;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
+pub const LED_CAPSL: u16 = 1;
 pub const KEY_TAB: u16 = 15;
 pub const KEY_ENTER: u16 = 28;
 pub const KEY_LEFTCTRL: u16 = 29;
@@ -110,6 +112,8 @@ pub struct Input {
     select: u8,
     subselect: u8,
     queued: VecDeque<[u8; Event::BYTES]>,
+    /// Whether the guest last turned the Caps Lock LED on.
+    caps_lock: bool,
 }
 
 impl Input {
@@ -120,11 +124,17 @@ impl Input {
             select: 0,
             subselect: 0,
             queued: VecDeque::new(),
+            caps_lock: false,
         }
     }
 
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// Whether the keyboard's Caps Lock LED is on, as the guest says.
+    pub fn caps_lock(&self) -> bool {
+        self.caps_lock
     }
 
     /// Queues `events`, then a report that ends them, so the guest reads
@@ -176,15 +186,17 @@ impl Input {
             return false;
         }
         let notified = self.transport.write(offset, data);
-        // A reset forgets the query, but not the events, which wait for the
-        // next driver's buffers. Linux resets a device before it drives it.
+        // A reset forgets the query and the LED, but not the events, which
+        // wait for the next driver's buffers. Linux resets a device before it
+        // drives it.
         if offset == STATUS && data == [0; 4] {
             self.select = 0;
             self.subselect = 0;
+            self.caps_lock = false;
         }
         match notified.map(usize::from) {
             Some(EVENTS) => self.deliver(memory),
-            Some(STATUS_QUEUE) => self.ignore_status(memory),
+            Some(STATUS_QUEUE) => self.take_status(memory),
             _ => false,
         }
     }
@@ -225,9 +237,9 @@ impl Input {
         used
     }
 
-    /// Takes back what the guest sent on the status queue, unread, as far
-    /// as one ring's worth.
-    fn ignore_status(&mut self, memory: &GuestMemory) -> bool {
+    /// Takes what the guest sent on the status queue, one event a buffer, as
+    /// far as one ring's worth, and keeps what it says of the Caps Lock LED.
+    fn take_status(&mut self, memory: &GuestMemory) -> bool {
         let mut used = false;
         for _ in 0..QUEUE_SIZE {
             let Some(queue) = self.transport.queue(STATUS_QUEUE) else {
@@ -236,6 +248,15 @@ impl Input {
             let Ok(Some(chain)) = queue.pop(memory) else {
                 break;
             };
+            let mut event = [0; Event::BYTES];
+            let sent = chain.buffers.first().is_some_and(|buffer| {
+                buffer.len as usize >= Event::BYTES
+                    && memory.read(buffer.address, &mut event).is_ok()
+            });
+            let event = Event::from_bytes(event);
+            if sent && (event.kind, event.code) == (EV_LED, LED_CAPSL) {
+                self.caps_lock = event.value != 0;
+            }
             if queue.add_used(memory, chain.head, 0).is_err() {
                 break;
             }
@@ -276,6 +297,7 @@ impl Input {
                 (EV_KEY, false) => vec![BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
                 (EV_REL, false) => vec![REL_HWHEEL, REL_WHEEL],
                 (EV_ABS, false) => vec![ABS_X, ABS_Y],
+                (EV_LED, true) => vec![LED_CAPSL],
                 _ => Vec::new(),
             }),
             (ABS_INFO, axis) if !keyboard => {
@@ -831,6 +853,8 @@ mod tests {
         memory: GuestMemory,
         device: Input,
         published: [u16; 2],
+        /// What the next buffers offered hold.
+        fill: [u8; Event::BYTES],
     }
 
     impl Driver {
@@ -839,6 +863,7 @@ mod tests {
                 memory: GuestMemory::new(1 << 20).unwrap(),
                 device: Input::new(kind),
                 published: [0; 2],
+                fill: [0xee; Event::BYTES],
             };
             driver.start();
             driver
@@ -895,7 +920,7 @@ mod tests {
                 let slot = *published % SIZE;
                 let at = table(queue) + u64::from(slot) * 16;
                 let address = BUFFERS + u64::from(slot) * 0x100;
-                self.memory.write(address, &[0xee; Event::BYTES]).unwrap();
+                self.memory.write(address, &self.fill).unwrap();
                 self.memory.write(at, &address.to_le_bytes()).unwrap();
                 self.memory.write(at + 8, &len.to_le_bytes()).unwrap();
                 let flags = if queue == EVENTS as u16 { WRITE } else { 0 };
@@ -1500,7 +1525,7 @@ xkb_symbols "test" {
     }
 
     #[test]
-    fn the_keyboard_says_its_name_and_ids_and_reports_only_keys() {
+    fn the_keyboard_says_its_name_and_ids_and_has_only_keys_and_a_caps_lock_led() {
         let mut driver = Driver::new(Kind::Keyboard);
         assert_eq!(driver.query(ID_NAME, 0), b"Agent+ keyboard");
         assert_eq!(
@@ -1512,7 +1537,8 @@ xkb_symbols "test" {
             codes(&driver.query(EV_BITS, EV_KEY as u8)),
             Vec::from_iter(1..=248)
         );
-        for kind in [EV_SYN, EV_REL, EV_ABS, 0x04, 0x05, 0x11, 0x12, 0x14] {
+        assert_eq!(codes(&driver.query(EV_BITS, EV_LED as u8)), [LED_CAPSL]);
+        for kind in [EV_SYN, EV_REL, EV_ABS, 0x04, 0x05, 0x12, 0x14] {
             assert_eq!(driver.query(EV_BITS, kind as u8), [], "{kind}");
         }
         assert_eq!(driver.query(ABS_INFO, ABS_X as u8), []);
@@ -1527,7 +1553,7 @@ xkb_symbols "test" {
         assert_eq!(bits(&mut driver, EV_KEY), [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]);
         assert_eq!(bits(&mut driver, EV_REL), [REL_HWHEEL, REL_WHEEL]);
         assert_eq!(bits(&mut driver, EV_ABS), [ABS_X, ABS_Y]);
-        assert_eq!(bits(&mut driver, 0x11), [], "no LEDs");
+        assert_eq!(bits(&mut driver, EV_LED), [], "no LEDs");
         assert_eq!(
             driver.query(ABS_INFO, ABS_X as u8),
             le32(&[0, 1279, 0, 0, 0])
@@ -1632,7 +1658,7 @@ xkb_symbols "test" {
     }
 
     #[test]
-    fn what_the_guest_sends_on_the_status_queue_is_taken_and_ignored() {
+    fn status_that_says_nothing_of_the_caps_lock_led_is_taken_and_ignored() {
         let mut driver = Driver::new(Kind::Keyboard);
         driver.send(&[event(EV_KEY, 30, 1)]).unwrap();
         assert!(driver.offer(STATUS_QUEUE as u16, SIZE, 0x1_0000));
@@ -1650,6 +1676,30 @@ xkb_symbols "test" {
         // The events still wait for buffers of their own.
         assert_eq!(driver.used_count(EVENTS as u16), 0);
         assert_eq!(driver.device.queued.len(), 2);
+    }
+
+    #[test]
+    fn the_guest_turns_the_caps_lock_led_on_and_off_on_the_status_queue() {
+        let mut driver = Driver::new(Kind::Keyboard);
+        let len = Event::BYTES as u32;
+        // What the guest sends, in a buffer of what length, and whether the
+        // LED is on after it.
+        for (sent, len, on) in [
+            (event(EV_LED, LED_CAPSL, 1), len - 1, false),
+            (event(EV_LED, LED_CAPSL, 1), len, true),
+            // Another LED, and another kind of event.
+            (event(EV_LED, 0, 0), len, true),
+            (event(EV_SYN, LED_CAPSL, 0), len, true),
+            (event(EV_LED, LED_CAPSL, 0), len - 1, true),
+            (event(EV_LED, LED_CAPSL, 0), len, false),
+            (event(EV_LED, LED_CAPSL, 1), len, true),
+        ] {
+            driver.fill = sent.to_bytes();
+            assert!(driver.offer(STATUS_QUEUE as u16, 1, len));
+            assert_eq!(driver.device.caps_lock(), on, "{sent:?} in {len} bytes");
+        }
+        driver.set(STATUS, 0);
+        assert!(!driver.device.caps_lock(), "after a reset");
     }
 
     #[test]

@@ -839,8 +839,9 @@ impl<S: Write> Write for Answering<'_, S> {
 /// [`COMPUTER_PORT`], and returns what it did, or its reason for refusing.
 /// The host answers a tool that sends input once the screen settles, or
 /// once the time limit passes. It types nothing of a text that has a
-/// character with no key in the desktop's keyboard layout, so the compositor
-/// types that text.
+/// character with no key in the desktop's keyboard layout, or that takes too
+/// many keys, nor of any text while Caps Lock is on, so the compositor types
+/// that text.
 pub fn ask_host(request: &Computer) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the host: {error}");
     let mut host = linux::connect_to_host(COMPUTER_PORT).map_err(failed)?;

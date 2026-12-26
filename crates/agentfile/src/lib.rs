@@ -185,6 +185,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The text of an Agentfile, without a byte order mark at its start, and with
+/// each line ending as LF.
+fn normalized(source: &str) -> String {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    source.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Reads a whole Agentfile. It returns every instruction, or every error it
 /// found, in line order.
 pub fn parse(source: &str) -> Result<Vec<Instruction>, Vec<Error>> {
@@ -214,7 +221,7 @@ pub fn parse_lines<'a>(
     source: &str,
     adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
 ) -> (Vec<Instruction>, Vec<Error>) {
-    let source = source.replace("\r\n", "\n").replace('\r', "\n");
+    let source = normalized(source);
     let mut instructions = Vec::new();
     let mut errors = Vec::new();
     // The line where each non-repeatable instruction first appears.

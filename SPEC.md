@@ -2564,14 +2564,15 @@ or an empty one, and a hook in `hooks.json` that sets `enabled` to false is
 left out. A subagent with no `name` in its front matter is an error that
 names its file, because Antigravity loads none without one.
 
-A broken component of a plugin or of an [`MCP`](#mcp) source, such as a skill
-that breaks the Agent Skills specification, a hooks file that isn't one, or an
-MCP server that breaks its file's format, is an error that names the
-component's file, and the server if it is one.
+A broken component of a plugin, such as a skill that breaks the Agent Skills
+specification, a hooks file that isn't one, or an MCP server that breaks its
+file's format, is an error that names the component's file, and the server if it
+is one. The same holds for a server that breaks the format of the file that an
+[`MCP`](#mcp) source is read from.
 
-- A manifest, a hooks file, or an MCP file, a plugin's or an `MCP` source's,
-  with a key twice in any one object, even one that `ap` doesn't read, is an
-  error that names the file and the key.
+- A key twice in any one object of a plugin's manifest, hooks file, or MCP
+  file, or of the file that an `MCP` source is read from, is an error that names
+  the file and the key, even in an object that `ap` doesn't read.
 - A manifest's `name`, or a key that `ap` reads skills, commands, subagents,
   hooks, or MCP servers from, is an error that names it when its value is
   `null` or of a kind the format doesn't take.
@@ -2949,9 +2950,9 @@ Bound hosts:
 
 - A hidden secret with neither `@<host>` nor an adapter default is an error.
 - A bound host is a name that a `NETWORK` host rule takes, with an optional
-  final dot. Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with
-  a label longer than 63 characters, is an error. An IPv4 address is an error
-  too, because a TLS server name can't hold one.
+  final dot. Any other bound host, such as `@.`, `@a..com`, `@-a.com`,
+  `@1.2.3`, or a name with a label longer than 63 characters, is an error. An
+  IPv4 address is an error too, because a TLS server name can't hold one.
 - A bound host that `NETWORK` denies is an error.
 - A bound host that is one of the harness's own hosts is an
   error. <!-- waived: pointer -->Use [`AUTH`](#auth) for those.

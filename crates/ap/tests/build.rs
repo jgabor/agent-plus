@@ -3788,7 +3788,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(ENV): None of the three can use a name that `ap` or the adapter sets, such as `HOME`, `USER`, `LOGNAME`, `CLAUDE_CONFIG_DIR`, or the certificate variables under [SECRET](#secret), because the run would replace its value, or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(ENV): None of the three can use a name that the adapter sets, such as `CLAUDE_CONFIG_DIR`, another name whose value the run would replace, such as `HOME`, `USER`, `LOGNAME`, or a certificate variable under [SECRET](#secret), or a name that the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn only_the_desktop_tier_keeps_the_display_variables() {
     let scratch = Scratch::new("display-reserved");
@@ -3914,7 +3914,7 @@ fn a_denied_bound_host_with_a_final_dot_suggests_a_rule_that_parses() {
     assert_eq!(scratch.agents().list().unwrap().agents.len(), 1);
 }
 
-// spec(SECRET): Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
+// spec(SECRET): Any other bound host, such as `@.`, `@a..com`, `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
 #[test]
 fn a_bound_host_with_an_empty_label_is_an_error() {
     let scratch = Scratch::new("empty-label");
@@ -8063,7 +8063,7 @@ fn an_mcp_layer_is_a_hit_until_a_file_in_it_changes() {
     );
 }
 
-// spec(PLUGIN): A broken component of a plugin or of an [`MCP`](#mcp) source, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
+// spec(PLUGIN): The same holds for a server that breaks the format of the file that an [`MCP`](#mcp) source is read from.
 #[test]
 fn an_mcp_source_with_no_manifest_or_a_rejected_one_fails() {
     let scratch = Scratch::new("mcp-bad");
@@ -9222,7 +9222,7 @@ fn a_plugin_layer_is_a_hit_until_a_file_in_it_changes() {
     );
 }
 
-// spec(PLUGIN): A broken component of a plugin or of an [`MCP`](#mcp) source, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
+// spec(PLUGIN): A broken component of a plugin, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
 #[test]
 fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     let scratch = Scratch::new("plugin-rejected");
@@ -9981,7 +9981,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
 }
 
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
-// spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(Build): `ap build --strict` turns warnings into errors.
 // spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN under Codex): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
 #[test]
@@ -13875,7 +13875,7 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
 }
 
 // spec(MCP): A relative `command` that leaves the directory, such as `../tools/server`, fails the build, and the error names the server.
-// spec(PLUGIN): A broken component of a plugin or of an [`MCP`](#mcp) source, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file, and the server if it is one.
+// spec(PLUGIN): The same holds for a server that breaks the format of the file that an [`MCP`](#mcp) source is read from.
 #[test]
 fn a_remote_mcp_source_that_breaks_a_rule_fails_and_the_error_names_it() {
     let scratch = Scratch::new("mcp-remote-bad");

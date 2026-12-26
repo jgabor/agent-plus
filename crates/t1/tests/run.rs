@@ -1873,7 +1873,7 @@ fn shows_none(screen: &str) {
 }
 
 // spec(Agents calling agents): When the first run is an interactive `ap run`, what its called runs write to standard error, such as their harnesses' errors and the hosts that their `NETWORK` blocked, waits until the first run has ended and your terminal's modes are put back.
-// spec(Agents calling agents): So does what `ap` warns of as it answers their calls.
+// spec(Agents calling agents): So does what `ap` warns of as it answers a call.
 // spec(Agents calling agents): All of it then shows on standard error, escaped as approval prompts are, after the hosts that the first run's `NETWORK` blocked and a line that says it was held back.
 #[test]
 fn what_a_called_run_writes_shows_once_an_interactive_run_has_ended() {

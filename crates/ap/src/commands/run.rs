@@ -1891,8 +1891,8 @@ fn relay<W: Write>(
 }
 
 /// What the called runs of an interactive run write to standard error, and
-/// what `ap` warns of as it answers their calls, held back while the agent
-/// has your terminal, as SPEC.md's `Agents calling agents` says.
+/// what `ap` warns of as it answers a call, held back while the agent has
+/// your terminal, as SPEC.md's `Agents calling agents` says.
 struct HeldBack {
     said: runs::Said,
     lines: Arc<Mutex<LastLines>>,

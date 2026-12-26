@@ -4231,7 +4231,7 @@ finishes.
 - When the first run is an interactive `ap run`, what its called runs write to
   standard error, such as their harnesses' errors and the hosts that their
   `NETWORK` blocked, waits until the first run has ended and your terminal's
-  modes are put back. So does what `ap` warns of as it answers their calls.
+  modes are put back. So does what `ap` warns of as it answers a call.
   All of it then shows on standard error, escaped as approval prompts are,
   after the hosts that the first run's `NETWORK` blocked and a line that says
   it was held back. Past 1 MiB of it, the oldest lines are left out, and that

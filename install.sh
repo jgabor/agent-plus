@@ -21,6 +21,11 @@ fail() {
 # The last line runs this, so a script that was cut short installs nothing.
 main() {
   host=$(uname -sm)
+  # In a shell under Rosetta, `uname` names an Intel processor.
+  if [ "$host" = "Darwin x86_64" ] &&
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    host="Darwin arm64"
+  fi
   if [ "$host" = "Darwin arm64" ]; then
     host="$host $(sw_vers -productVersion)"
   fi

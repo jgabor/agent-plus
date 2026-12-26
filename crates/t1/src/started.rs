@@ -157,17 +157,18 @@ fn children_among(processes: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::process;
-    use std::sync::mpsc;
-
     use super::*;
 
     /// Linux gives a child to another thread of its process once the thread
     /// that started it has ended, which here is after the walk has read one
     /// entry, and before it reads the next.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_child_whose_starting_thread_ends_during_the_walk_is_found() {
+        use std::path::Path;
+        use std::process;
+        use std::sync::mpsc;
+
         let (tell, told) = mpsc::channel();
         let (end, ends) = mpsc::channel::<()>();
         thread::spawn(move || {

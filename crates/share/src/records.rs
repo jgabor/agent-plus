@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -217,7 +217,7 @@ fn hold(state: &Path) -> io::Result<(File, u64)> {
         .write(true)
         .open(state.join("records"))?;
     records.lock()?;
-    let whole = read(state)?.len() as u64;
+    let whole = read_held(&records, state)?.len() as u64;
     records.set_len(whole)?;
     Ok((records, whole))
 }
@@ -225,10 +225,29 @@ fn hold(state: &Path) -> io::Result<(File, u64)> {
 /// What counts of the records of the share of kept state in the directory
 /// `state`, or nothing where no server has served it.
 pub fn read(state: &Path) -> io::Result<Vec<u8>> {
-    let mut text = match fs::read(state.join("records")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        text => text?,
+    match hold_shared(state)? {
+        Some(records) => read_held(&records, state),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Opens the records of the share of kept state in the directory `state`, if
+/// a server has served it, and shares their `flock`, because another run's
+/// server can change them, and take back what it wrote.
+fn hold_shared(state: &Path) -> io::Result<Option<File>> {
+    let records = match File::open(state.join("records")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        records => records?,
     };
+    records.lock_shared()?;
+    Ok(Some(records))
+}
+
+/// What counts of `records`, those of the share of kept state in the
+/// directory `state`, whose `flock` the caller holds.
+fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    records.read_to_end(&mut text)?;
     text.truncate(counted_in(&text, &state.join("tree")));
     Ok(text)
 }
@@ -275,7 +294,24 @@ fn sync_filesystem(file: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::TryLockError;
+
     use super::*;
+
+    #[test]
+    fn no_server_changes_records_while_they_are_read() {
+        let state = std::env::temp_dir().join(format!("ap-records-read-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        assert!(hold_shared(&state).unwrap().is_none());
+        let server = File::create(state.join("records")).unwrap();
+        let read = hold_shared(&state).unwrap();
+        assert!(matches!(server.try_lock(), Err(TryLockError::WouldBlock)));
+        // Another run can read them too.
+        server.try_lock_shared().unwrap();
+        drop((read, server));
+        fs::remove_dir_all(&state).unwrap();
+    }
 
     #[test]
     fn a_move_counts_once_its_group_is_whole_and_the_tree_shows_it() {

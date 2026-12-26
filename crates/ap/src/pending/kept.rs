@@ -103,7 +103,7 @@ fn view<'a>(records: &'a Records, path: &[u8]) -> (View<'a>, Above) {
 /// an attribute that a directory is opaque, and with a device numbered 0 0,
 /// a whiteout, that a path is deleted. A `DELETE` removes only what the
 /// upper layer had there, so what is beneath shows again.
-fn read_upper(text: &[u8]) -> Result<Records, String> {
+pub(super) fn read_upper(text: &[u8]) -> Result<Records, String> {
     let mut read = Records::default();
     for line in text.split_inclusive(|&byte| byte == b'\n') {
         let line = line.strip_suffix(b"\n").unwrap_or(line);

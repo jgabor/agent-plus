@@ -60,20 +60,26 @@ fn print(name: &str) -> Result<(), String> {
         &mut output::stdout().lock(),
         &mut output::stderr().lock(),
     );
-    match shown {
-        // A reader that went away has nothing more to see.
-        Err(Failed::Write(error)) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(Failed::Write(error)) => Err(format!("can't print the log of run {name}: {error}")),
-        Err(Failed::Read(error)) => Err(format!("can't read the log of run {name}: {error}")),
-        Ok(()) => Ok(()),
-    }
+    shown.or_else(|failed| failed.report(&format!("the log of run {name}")))
 }
 
-/// What stopped [`show`].
+/// What stopped a command that prints what the store keeps of a run.
 #[derive(Debug)]
-enum Failed {
+pub(super) enum Failed {
     Read(io::Error),
     Write(io::Error),
+}
+
+impl Failed {
+    /// Says what went wrong with printing `what`. A reader that went away has
+    /// nothing more to see, so that is no failure.
+    pub(super) fn report(self, what: &str) -> Result<(), String> {
+        match self {
+            Failed::Write(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            Failed::Write(error) => Err(format!("can't print {what}: {error}")),
+            Failed::Read(error) => Err(format!("can't read {what}: {error}")),
+        }
+    }
 }
 
 /// Writes the output in `log` to `stdout` and `stderr`, each part where it

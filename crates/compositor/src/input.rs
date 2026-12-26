@@ -56,9 +56,9 @@ impl Event {
 }
 
 /// Opens each event device in `directory`, so that a read never waits, and
-/// [`light_caps_lock`] can write, and gives each with the events that say where its axes are. The kernel
-/// reports an axis only when it changes, so no read says where one was
-/// before.
+/// [`light_caps_lock`] can write, and gives each with the events that say
+/// where its axes are. The kernel reports an axis only when it changes, so no
+/// read says where one was before.
 pub fn open(directory: &Path) -> io::Result<Vec<(File, Vec<Event>)>> {
     let mut devices = Vec::new();
     for entry in fs::read_dir(directory)? {

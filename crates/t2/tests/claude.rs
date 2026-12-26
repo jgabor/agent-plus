@@ -1653,6 +1653,36 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         "unexpected ap trace run2:\n{rendered2}"
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
+
+    // 3. Claude Code copies the session into a new one, and adds a turn there.
+    let mut command = reaching(scratch.run("claude"), &upstream);
+    command.env("ANTHROPIC_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(command);
+    let run3 = listed(&scratch, &mut run);
+    let fork = "session=$(basename ~/.claude/projects/*/*.jsonl .jsonl) && \
+                claude -p --resume \"$session\" --fork-session 'Say hi.'";
+    let forked = scratch.ap(&["exec", &run3, "sh", "-c", fork]);
+    assert_eq!(forked.stdout, b"done\n", "{forked:?}");
+    let raw = scratch.ap(&[
+        "exec",
+        &run3,
+        "sh",
+        "-c",
+        "tail -n +1 ~/.claude/projects/*/*.jsonl",
+    ]);
+    eprintln!("RAW {}", String::from_utf8_lossy(&raw.stdout));
+    let stopped = scratch.ap(&["stop", &run3]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+
+    let turn3 = TracedTurn::read(&scratch, &run3);
+    let json3 = &turn3.json;
+    assert_eq!(turn3.prompt, [Content::Text("Say hi.".to_owned())]);
+    let [said, SessionUpdate::UsageUpdate(_)] = &turn3.updates[..] else {
+        panic!("unexpected updates in run3:\n{json3}");
+    };
+    assert_eq!(said, &done, "{json3}");
+    assert_eq!(turn3.answer, turn1.answer);
+    assert_eq!(turn3.meta.usage, turn2.meta.usage, "{json3}");
 }
 
 /// Builds the agent `signed`, a Claude Code with `AUTH login` and the

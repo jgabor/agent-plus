@@ -1801,7 +1801,8 @@ impl Walk<'_> {
                 // A file named explicitly is copied, so only a directory
                 // reads the `.gitignore` files.
                 self.ignore = Some(Gitignore::default());
-                let entry = self.dir(&dir, permissions(&stat), &mut Vec::new(), false)?;
+                let in_git = name.to_bytes() == b".git";
+                let entry = self.dir(&dir, permissions(&stat), &mut Vec::new(), in_git)?;
                 if self.limit.is_some() {
                     self.root_dir = Some(dir);
                 }

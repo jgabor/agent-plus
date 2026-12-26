@@ -90,6 +90,18 @@ fn user_text(session_id: &str, text: &str) -> Json {
     )
 }
 
+/// A prompt as OpenCode replays it, with the ID of its message.
+fn user_message(session_id: &str, id: &str, content: Json) -> Json {
+    update_msg(
+        session_id,
+        serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": id,
+            "content": content
+        }),
+    )
+}
+
 fn agent_text(session_id: &str, text: &str) -> Json {
     update_msg(
         session_id,
@@ -571,6 +583,72 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     assert!(!text.contains("Subagent"), "{text}");
     assert!(text.contains("Second prompt"), "{text}");
     assert!(text.contains("Second reply"), "{text}");
+}
+
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("resume-undo");
+    let sid = "ses-undo";
+    let options = Options {
+        resume: true,
+        ..default_options("/home/agent/work")
+    };
+    let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+    let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
+    let turn_of = |id: &str| {
+        [
+            user_message(sid, id, text(&format!("Prompt {id}"))),
+            agent_text(sid, &format!("Reply {id}")),
+        ]
+    };
+    let write = |minute: u32, updates: &[Json]| {
+        let header = serde_json::json!({
+            "sessionId": sid,
+            "cwd": "/home/agent/work",
+            "updatedAt": format!("2026-12-21T12:{minute:02}:00Z"),
+        });
+        write_replay_session(&dir, sid, &header, updates);
+    };
+    let [kept, undone, new] = ["kept", "undone", "new"].map(turn_of);
+    // `acp` can't read an image, which came before the run.
+    let old_image = user_message(sid, "kept", image.clone());
+    let kept = [kept[0].clone(), old_image, kept[1].clone()];
+    write(0, &[&kept[..], &undone, &undone].concat());
+    let snapshot = replay::snapshot(acp_command(&harness, &dir, &[]), &options, HANG_GUARD)
+        .expect("pre-run snapshot succeeds");
+
+    let replay = |updates: &[Json]| {
+        write(1, updates);
+        let command = acp_command(&harness, &dir, &[]);
+        let outcome = replay::run(command, &options, &snapshot, HANG_GUARD);
+        assert!(outcome.completed, "{outcome:?}");
+        assert_valid_acp_messages(&outcome.messages);
+        let messages: Vec<_> = (outcome.messages.iter())
+            .map(|message| String::from_utf8_lossy(message).into_owned())
+            .collect();
+        (messages, outcome.left_out)
+    };
+
+    // The replay is shorter than the one before the run.
+    let (messages, left_out) = replay(&[&kept[..], &new].concat());
+    assert!(!left_out, "{messages:?}");
+    let [prompt, reply, _answer] = &messages[..] else {
+        panic!("{messages:?}");
+    };
+    assert!(prompt.contains("Prompt new"), "{prompt}");
+    assert!(reply.contains("Reply new"), "{reply}");
+
+    // Without a new prompt, the run added nothing.
+    assert_eq!(replay(&kept), (Vec::new(), false));
+
+    // A part of a new prompt that `acp` can't read is reported.
+    let new_image = user_message(sid, "new", image);
+    let with_image = [new[0].clone(), new_image, new[1].clone()];
+    let (messages, left_out) = replay(&[&kept[..], &with_image].concat());
+    assert!(left_out, "{messages:?}");
+    assert_eq!(messages.len(), 3, "{messages:?}");
 }
 
 // spec(ap trace across harnesses): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.

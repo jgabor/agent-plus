@@ -29,7 +29,7 @@ impl Repository {
     /// against another of them stays that delta, byte for byte, and any
     /// other is compressed whole.
     pub fn pack(&self, ids: &BTreeSet<Id>, most: u64) -> Result<Option<Packed>, Error> {
-        let packs = &self.find(&self.packs)?.packs;
+        let packs = &self.find(&self.own, &self.own.packs)?.packs;
         // Where the packs hold each of them, so that a delta finds its base.
         let mut names: HashMap<(usize, u64), Id> = HashMap::new();
         let mut places: Vec<_> = ids.iter().map(|id| (None, *id)).collect();

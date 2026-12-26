@@ -1897,6 +1897,121 @@ fn the_agent_s_commits_land_when_the_store_is_reached_through_a_symlink() {
     assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
 }
 
+/// Makes your repository at `share` one that `git clone --shared` made, which
+/// has no object of its own.
+fn borrow_objects(share: &Path) {
+    let beside = |name: &str| share.with_file_name(name).to_str().unwrap().to_owned();
+    let (lender, clone) = (beside("lender"), beside("clone"));
+    repo::run(share, &["clone", "-q", "--bare", ".", &lender]);
+    repo::run(share, &["clone", "-q", "--shared", &lender, &clone]);
+    fs::remove_dir_all(share.join(".git")).unwrap();
+    fs::rename(Path::new(&clone).join(".git"), share.join(".git")).unwrap();
+    let counts = repo::run(share, &["count-objects", "-v"]);
+    assert!(counts.starts_with("count: 0\n") && counts.contains("in-pack: 0\n"));
+}
+
+/// From #1928: your repository keeps its objects in an alternate, as `git
+/// clone --shared` leaves them. They are yours too, so the agent's branch
+/// brings only what the agent made.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+// spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
+#[test]
+fn a_repository_that_borrows_its_objects_gets_the_agent_s_branch() {
+    // For the last commit, a blob, a tree, and the commit. For the agent's
+    // own, a tree more, for `docs`.
+    for (name, commits, brought) in [("none", 0, 3), ("one", 1, 7)] {
+        let repository = Repository::with(
+            &format!("borrowed-{name}"),
+            true,
+            Setup {
+                before: Some(&borrow_objects),
+                ..Setup::default()
+            },
+        );
+        let share = repository.share();
+        if commits > 0 {
+            // The agent's git reads your objects where you have them.
+            let objects = repository.guest.join(".git/objects");
+            fs::remove_dir_all(objects.join("pack")).unwrap();
+            let alternates = share.join(".git/objects/info/alternates");
+            fs::copy(alternates, objects.join("info/alternates")).unwrap();
+            repository.commit("docs/guide.md", "read me\n");
+            repository.land();
+        }
+        record(&repository.pending, &base(share, "README"));
+        write(&repository.pending, "README", 0o644, b"hello, world\n");
+        fs::write(repository.guest.join("README"), "hello, world\n").unwrap();
+        let tree = repository.tree_after(&[&["add", "README"]]);
+
+        let diff = repository.scratch.ap(&["diff", &repository.run]);
+        let (output, times) = repository.apply_timed();
+
+        assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+        let carries = match commits {
+            1 => "1 commit".to_owned(),
+            n => format!("{n} commits"),
+        };
+        let branch = repository.branch();
+        let first = format!("branch {branch} would carry {carries}");
+        assert_eq!(stdout(&diff).lines().next(), Some(&*first));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "");
+        repository.assert_last_commit(&tree, times);
+        let counts = repo::run(share, &["count-objects", "-v"]);
+        assert!(counts.starts_with("count: 0\n"), "{counts}");
+        let brought = format!("in-pack: {brought}\n");
+        assert!(counts.contains(&brought), "{counts}");
+    }
+}
+
+/// From #1928: the agent's repository names a directory of yours outside the
+/// share as its alternate, and a commit there as its `HEAD`. `ap` reads
+/// nothing there, though your own repository has an alternate too.
+// spec(SHARE): If `ap` can't read the agent's history, the line says why instead.
+// spec(SHARE): If the branch import fails, everything stays pending.
+#[test]
+fn an_alternate_the_agent_names_is_never_read() {
+    let repository = Repository::with(
+        "agent-alternate",
+        true,
+        Setup {
+            before: Some(&borrow_objects),
+            ..Setup::default()
+        },
+    );
+    // The agent's own clone stands for a repository of yours that isn't
+    // shared.
+    let secret = repo::commit(&repository.guest, "secret", "secret\n", "secret");
+    let objects = repository.guest.join(".git/objects");
+    let pending = &repository.pending;
+    let alternates = format!("{}\n", objects.display());
+    let names = [
+        (".git/objects/info/alternates", alternates),
+        (".git/refs/heads/main", format!("{secret}\n")),
+    ];
+    for (path, data) in names {
+        write(pending, path, 0o644, data.as_bytes());
+    }
+    // The agent's git would read it there.
+    let written = pending.join("tree/.git/objects");
+    let mut theirs = repo::git(&repository.guest);
+    theirs.env("GIT_OBJECT_DIRECTORY", &written);
+    let read = theirs.args(["cat-file", "-e", &secret]).status().unwrap();
+    assert!(read.success());
+    let before = repository.objects_and_refs();
+
+    let diff = repository.scratch.ap(&["diff", &repository.run]);
+    let output = repository.apply();
+
+    let why = format!("the agent's history is missing object {secret}");
+    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    let branch = repository.branch();
+    let first = format!("branch {branch}: its commits can't be counted: {why}\n");
+    assert_eq!(stdout(&diff), first);
+    let error = format!("{why}, so everything stays pending");
+    repository.stays_pending(&output, &error, &before);
+}
+
 /// From #1898: your repository keeps its refs in reftable, and so does the
 /// agent's git, whose `HEAD` is on its first branch, on one it made, or on
 /// none. A run that made no commits makes no branch, so the commit your

@@ -1,9 +1,11 @@
 //! Reads a git repository the way `git` does: loose and packed objects,
-//! refs with `packed-refs`, and the index. It writes loose objects, packs, and
-//! the index of a tree. It reads and writes only SHA-1 repositories.
+//! refs with `packed-refs`, and the index, and its alternates' objects where
+//! it is told to. It writes loose objects, packs, and the index of a tree. It
+//! reads and writes only SHA-1 repositories.
 
 #![forbid(unsafe_code)]
 
+mod alternates;
 mod crc;
 mod index;
 mod pack;
@@ -308,18 +310,43 @@ impl Reader for ByPath {
 /// A repository, by its git directory.
 pub struct Repository {
     git_dir: PathBuf,
+    /// Its own objects.
+    own: Store,
+    /// Its alternates, found when an object is first looked for, or `None`
+    /// if it isn't to follow them.
+    alternates: Option<OnceLock<Vec<Store>>>,
     reader: Arc<dyn Reader>,
     /// Whether an object must hold what its name says.
     checked: bool,
-    /// The packs, found when an object is first looked for in one.
-    packs: OnceLock<Found>,
-    /// The packs, found again when one of those was first gone.
-    again: OnceLock<Found>,
     /// The most bytes of contents an object may hold, and the longest that a
     /// pack index, or a file read whole, may be.
     limit: usize,
     total: Total,
     held: Held,
+}
+
+/// An object directory, such as `.git/objects`.
+struct Store {
+    dir: PathBuf,
+    /// The packs, found when an object is first looked for in one.
+    packs: OnceLock<Found>,
+    /// The packs, found again when one of those was first gone.
+    again: OnceLock<Found>,
+}
+
+impl Store {
+    fn at(dir: PathBuf) -> Store {
+        Store {
+            dir,
+            packs: OnceLock::new(),
+            again: OnceLock::new(),
+        }
+    }
+
+    /// Where the object named `hex` is, if it is loose.
+    fn loose(&self, hex: &str) -> PathBuf {
+        self.dir.join(&hex[..2]).join(&hex[2..])
+    }
 }
 
 /// What a look for the packs found.
@@ -497,12 +524,13 @@ impl<'a> Loose<'a> {
 impl Repository {
     /// The repository whose git directory is `git_dir`, such as `.git`.
     pub fn at(git_dir: impl Into<PathBuf>) -> Repository {
+        let git_dir = git_dir.into();
         Repository {
-            git_dir: git_dir.into(),
+            own: Store::at(git_dir.join("objects")),
+            git_dir,
+            alternates: None,
             reader: Arc::new(ByPath),
             checked: false,
-            packs: OnceLock::new(),
-            again: OnceLock::new(),
             limit: usize::MAX,
             total: Total::new(u64::MAX),
             held: Held::default(),
@@ -555,6 +583,28 @@ impl Repository {
         Repository { total, ..self }
     }
 
+    /// The same repository, with the objects of its alternates too, as git
+    /// finds them. An alternate can be anywhere on the host, so this is only
+    /// for a repository that no agent wrote. The alternates are found once,
+    /// and [`Repository::with_limit`] limits the pack indexes of each apart.
+    pub fn with_alternates(self) -> Repository {
+        Repository {
+            alternates: Some(OnceLock::new()),
+            ..self
+        }
+    }
+
+    /// Where its objects are: its own, and then its alternates.
+    fn stores(&self) -> impl Iterator<Item = &Store> {
+        let found = self.alternates.as_ref().map(|found| {
+            found.get_or_init(|| {
+                let found = alternates::alternates(&*self.reader, &self.own.dir);
+                found.into_iter().map(Store::at).collect()
+            })
+        });
+        std::iter::once(&self.own).chain(found.into_iter().flatten())
+    }
+
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
         let object = match self.loose_object(id)? {
@@ -593,12 +643,28 @@ impl Repository {
 
     /// What `read` gives for the object named `id`, from the index of the
     /// first pack that holds it and its offset there, or `None` if no pack
-    /// does. `read` gives `None` if the pack is gone. Git removes a pack and
-    /// its index once another holds its objects, so when either is gone, the
-    /// packs are found again. That is done once, so an agent that keeps
-    /// removing packs can't keep the read going.
+    /// does.
     fn look_up<T>(
         &self,
+        id: &Id,
+        read: impl Fn(Index, u64) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        for store in self.stores() {
+            if let Some(found) = self.look_up_in(store, id, &read)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What [`Repository::look_up`] gives from the packs of `store`. `read`
+    /// gives `None` if the pack is gone. Git removes a pack and its index once
+    /// another holds its objects, so when either is gone, the packs are found
+    /// again. That is done once, so an agent that keeps removing packs can't
+    /// keep the read going.
+    fn look_up_in<T>(
+        &self,
+        store: &Store,
         id: &Id,
         read: impl Fn(Index, u64) -> Result<Option<T>, Error>,
     ) -> Result<Option<T>, Error> {
@@ -607,8 +673,8 @@ impl Repository {
         // one of those still matters.
         let mut gone = None;
         let mut unread = None;
-        for found in [&self.packs, &self.again] {
-            let found = self.find(found)?;
+        for found in [&store.packs, &store.again] {
+            let found = self.find(store, found)?;
             unread = found.gone.as_ref();
             for pack in &found.packs {
                 if !pack.may_hold(id) {
@@ -640,8 +706,7 @@ impl Repository {
     /// headers of a packed object's chain of deltas.
     pub fn kind(&self, id: &Id) -> Result<Option<Kind>, Error> {
         let hex = id.to_string();
-        let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-        if let Some((file, len)) = open(&*self.reader, &path)? {
+        if let Some((file, len)) = self.open_loose(&hex)? {
             return Loose::header(&file, len, &hex, &self.total).map(|loose| Some(loose.kind));
         }
         self.packed(id, |pack, offset| pack.kind(offset))
@@ -652,25 +717,26 @@ impl Repository {
     pub fn commits(&self) -> Result<BTreeSet<Id>, Error> {
         let mut commits = BTreeSet::new();
         let gone = |path: &Path| corrupt(format!("{} is gone", path.display()));
-        let found = self.find(&self.packs)?;
-        if let Some(index) = &found.gone {
-            return Err(gone(index));
-        }
-        for pack in &found.packs {
-            let opened = pack.opened()?.ok_or_else(|| gone(&pack.path))?;
-            commits.extend(opened.commits()?);
-        }
-        let objects = self.git_dir.join("objects");
-        for dir in names(&objects)? {
-            // `pack` and `info` hold no loose object.
-            if dir.len() != 2 {
-                continue;
+        for store in self.stores() {
+            let found = self.find(store, &store.packs)?;
+            if let Some(index) = &found.gone {
+                return Err(gone(index));
             }
-            for name in names(&objects.join(&dir))? {
-                if let Some(id) = Id::from_hex(&format!("{dir}{name}"))
-                    && self.kind(&id)? == Some(Kind::Commit)
-                {
-                    commits.insert(id);
+            for pack in &found.packs {
+                let opened = pack.opened()?.ok_or_else(|| gone(&pack.path))?;
+                commits.extend(opened.commits()?);
+            }
+            for dir in names(&store.dir)? {
+                // `pack` and `info` hold no loose object.
+                if dir.len() != 2 {
+                    continue;
+                }
+                for name in names(&store.dir.join(&dir))? {
+                    if let Some(id) = Id::from_hex(&format!("{dir}{name}"))
+                        && self.kind(&id)? == Some(Kind::Commit)
+                    {
+                        commits.insert(id);
+                    }
                 }
             }
         }
@@ -681,24 +747,20 @@ impl Repository {
     /// without reading it.
     pub fn contains(&self, id: &Id) -> Result<bool, Error> {
         let hex = id.to_string();
-        let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-        if fs::symlink_metadata(&path).is_ok() {
+        let mut stores = self.stores();
+        if stores.any(|store| fs::symlink_metadata(store.loose(&hex)).is_ok()) {
             return Ok(true);
         }
-        self.is_packed(id)
-    }
-
-    /// Whether a pack holds the object named `id`.
-    fn is_packed(&self, id: &Id) -> Result<bool, Error> {
         Ok(self.look_up(id, |_, _| Ok(Some(())))?.is_some())
     }
 
-    /// What `found` holds, which is found now if it wasn't before.
-    fn find<'a>(&self, found: &'a OnceLock<Found>) -> Result<&'a Found, Error> {
+    /// What `found` holds of the packs of `store`, which are found now if they
+    /// weren't before.
+    fn find<'a>(&self, store: &Store, found: &'a OnceLock<Found>) -> Result<&'a Found, Error> {
         if let Some(found) = found.get() {
             return Ok(found);
         }
-        let packs = self.find_packs()?;
+        let packs = self.find_packs(&store.dir.join("pack"))?;
         Ok(found.get_or_init(|| packs))
     }
 
@@ -720,16 +782,15 @@ impl Repository {
         Ok(indexes)
     }
 
-    /// Every pack with an index in `objects/pack`. An index with no pack is
-    /// left out, as git leaves it out.
-    fn find_packs(&self) -> Result<Found, Error> {
-        let dir = self.git_dir.join("objects").join("pack");
+    /// Every pack with an index in `dir`. An index with no pack is left out,
+    /// as git leaves it out.
+    fn find_packs(&self, dir: &Path) -> Result<Found, Error> {
         // Every index with a pack is measured before any is read, since a
         // sparse file can say it is any length.
         let mut all: u64 = 0;
         let mut measured = Vec::new();
         let mut left_out = Vec::new();
-        for index in self.indexes(&dir)? {
+        for index in self.indexes(dir)? {
             if open(&*self.reader, &index.with_extension("pack"))?.is_some()
                 && let Some((_, len)) = open(&*self.reader, &index)?
             {
@@ -767,7 +828,7 @@ impl Repository {
         let gone = match left_out.is_empty() {
             true => None,
             false => {
-                let now = self.indexes(&dir)?;
+                let now = self.indexes(dir)?;
                 let is_gone = |index: &PathBuf| now.binary_search(index).is_err();
                 left_out.into_iter().rfind(is_gone)
             }
@@ -775,11 +836,21 @@ impl Repository {
         Ok(Found { packs, gone })
     }
 
+    /// The file of the loose object named `hex` and its length, or `None` if
+    /// there is no loose object.
+    fn open_loose(&self, hex: &str) -> Result<Option<(fs::File, u64)>, Error> {
+        for store in self.stores() {
+            if let Some(found) = open(&*self.reader, &store.loose(hex))? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
     /// The loose object named `id`, or `None` if there is no loose object.
     pub fn loose_object(&self, id: &Id) -> Result<Option<Object>, Error> {
         let hex = id.to_string();
-        let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-        let Some((file, len)) = open(&*self.reader, &path)? else {
+        let Some((file, len)) = self.open_loose(&hex)? else {
             return Ok(None);
         };
         let loose = Loose::header(&file, len, &hex, &self.total)?;
@@ -799,12 +870,11 @@ impl Repository {
     /// first.
     pub fn write(&self, object: &Object) -> Result<Id, Error> {
         let id = object.id();
-        let hex = id.to_string();
-        let dir = self.git_dir.join("objects").join(&hex[..2]);
-        let path = dir.join(&hex[2..]);
-        if fs::symlink_metadata(&path).is_ok() || self.is_packed(&id)? {
+        if self.contains(&id)? {
             return Ok(id);
         }
+        let hex = id.to_string();
+        let dir = self.own.dir.join(&hex[..2]);
         fs::create_dir_all(&dir)?;
         let mut raw = object.header();
         raw.extend_from_slice(&object.data);
@@ -815,7 +885,7 @@ impl Repository {
         let written = file
             .write_all(&compressed)
             .and_then(|()| file.sync_all())
-            .and_then(|()| match fs::hard_link(&temp, &path) {
+            .and_then(|()| match fs::hard_link(&temp, dir.join(&hex[2..])) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
                 linked => linked,
             });

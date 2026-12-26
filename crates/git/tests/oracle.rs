@@ -109,9 +109,10 @@ fn id(hex: &str) -> Id {
     Id::from_hex(hex.trim()).unwrap_or_else(|| panic!("not an id: {hex:?}"))
 }
 
-/// Every object in the repository must read as `git cat-file` reads it.
+/// Every object in the repository, and in its alternates, must read as `git
+/// cat-file` reads it.
 fn assert_objects_match(root: &Path) -> usize {
-    let repo = Repository::at(root.join(".git"));
+    let repo = Repository::at(root.join(".git")).with_alternates();
     let list = text(
         root,
         &[
@@ -130,6 +131,7 @@ fn assert_objects_match(root: &Path) -> usize {
         assert_eq!(object.kind.to_string(), kind, "the type of {hex}");
         let found = repo.kind(&id(hex)).unwrap().map(|kind| kind.to_string());
         assert_eq!(found.as_deref(), Some(kind), "the type of {hex}");
+        assert!(repo.contains(&id(hex)).unwrap(), "{hex}");
         assert_eq!(
             object.data,
             run(root, &["cat-file", kind, hex]),
@@ -241,6 +243,150 @@ fn an_object_that_is_not_loose_is_missing() {
     run(&root, &["gc", "-q", "--prune=now"]);
     let head = text(&root, &["rev-parse", "HEAD"]);
     assert!(repo.loose_object(&id(&head)).unwrap().is_none());
+}
+
+/// From #1928: a clone that borrows its objects has them in its alternate,
+/// loose or packed, and its own beside them. A repository that isn't to follow
+/// its alternates has only its own.
+#[test]
+fn a_clone_that_borrows_its_objects_has_them_as_git_does() {
+    let source = init("borrowed-source");
+    commit(&source, "packed", b"packed\n");
+    run(&source, &["repack", "-adq"]);
+    commit(&source, "loose", b"loose\n");
+    for (n, borrow) in [&["--shared"][..], &["--no-local", "--reference=."]]
+        .into_iter()
+        .enumerate()
+    {
+        let clone = scratch(&format!("borrowed-{n}"));
+        let at = clone.to_str().unwrap();
+        run(&source, &[&["clone", "-q"], borrow, &[".", at]].concat());
+        assert_all_packed(&clone);
+        let borrowed = ["HEAD", "HEAD^{tree}", "HEAD:loose", "HEAD~:packed"];
+        let borrowed = borrowed.map(|name| id(&text(&clone, &["rev-parse", name])));
+        // 2 commits, 2 trees, and 2 blobs.
+        assert_eq!(assert_objects_match(&clone), 6);
+
+        commit(&clone, "own", b"own\n");
+
+        assert_eq!(assert_objects_match(&clone), 9);
+        assert_eq!(assert_commits_match(&clone), 3);
+        let repo = Repository::at(clone.join(".git")).with_alternates();
+        // Git writes no object that an alternate holds.
+        let object = repo.object(&borrowed[2]).unwrap().unwrap();
+        assert_eq!(repo.write(&object).unwrap(), borrowed[2]);
+        let alone = Repository::at(clone.join(".git"));
+        for id in borrowed {
+            assert!(alone.object(&id).unwrap().is_none());
+            assert!(alone.kind(&id).unwrap().is_none());
+            assert!(!alone.contains(&id).unwrap());
+        }
+        assert_eq!(alone.commits().unwrap().len(), 1);
+    }
+}
+
+/// Each way to name an alternate, and a name that git skips, finds the
+/// objects that git finds.
+#[test]
+fn alternates_are_found_where_git_finds_them() {
+    let root = init("alternates");
+    let git_dir = root.join(".git");
+    // An object of its own in each, by which it is known.
+    let names = ["plain", "a b", "quo\"te", "line\nbreak", "\u{e9}", "#hash"];
+    let stores = names.map(|name| {
+        let store = root.join("stores").join(name);
+        run(&root, &["init", "-q", "--bare", store.to_str().unwrap()]);
+        let written = output(&store, &["hash-object", "-w", "--stdin"], name.as_bytes());
+        (
+            store.join("objects"),
+            id(&String::from_utf8(written.stdout).unwrap()),
+        )
+    });
+    fs::write(root.join("stores/file"), "").unwrap();
+    std::os::unix::fs::symlink("plain/objects", root.join("stores/link")).unwrap();
+    // The absolute path of the directory that holds them all.
+    let all = root.join("stores").to_str().unwrap().to_owned();
+    let cases = [
+        "",
+        "\n\n",
+        "{all}/plain/objects",
+        "{all}/plain/objects\n{all}/a b/objects\n",
+        "{all}/plain/objects///\n",
+        "{all}/plain/objects \n",
+        "{all}/plain/objects\r\n",
+        "{all}/link\n",
+        "{all}/plain\n",
+        "{all}/file\n{all}/plain/objects\n",
+        "{all}/missing/objects\n\n{all}/plain/objects\n",
+        "# {all}/plain/objects\n{all}/a b/objects\n",
+        " # no comment\n{all}/a b/objects\n",
+        "{all}/#hash/objects\n",
+        "../../stores/plain/objects\n",
+        "../../stores/#hash/objects\n",
+        "../objects\n../../stores/plain/objects\n",
+        "\"{all}/plain/objects\"\n{all}/a b/objects\n",
+        "\"../../stores/a b/objects\"",
+        "\"{all}/quo\\\"te/objects\"\n",
+        "{all}/quo\"te/objects\n",
+        "\"{all}/line\\nbreak/objects\"\n",
+        "\"{all}/line\nbreak/objects\"\n",
+        "\"{all}/line\\012break/objects\"\n",
+        "{all}/line\nbreak/objects\n",
+        "\"{all}/\\303\\251/objects\"\n",
+        "{all}/\u{e9}/objects\n",
+        // Quoted wrongly, so each is read as it stands.
+        "\"{all}/plain/objects\n{all}/a b/objects\n",
+        "\"{all}/plain\\q/objects\"\n{all}/a b/objects\n",
+        "\"{all}/plain\\400/objects\"\n{all}/a b/objects\n",
+        "\"{all}/plain\\08/objects\"\n{all}/a b/objects\n",
+        "\"\\",
+        // What follows a closing quote isn't part of its path.
+        "\"{all}/plain/objects\"x{all}/a b/objects\n",
+        "\"{all}/plain/objects\"x\n{all}/a b/objects\n",
+    ];
+    let mut found = 0;
+    for case in cases {
+        let listed = case.replace("{all}", &all);
+        fs::write(git_dir.join("objects/info/alternates"), &listed).unwrap();
+        found += assert_same_stores(&root, &stores, &listed);
+    }
+    assert_eq!(found, 31);
+
+    // One that names the next, which ends where git stops following them.
+    // Each names the first too, which is followed only once.
+    let chain: Vec<_> = (0..8)
+        .map(|n| {
+            let store = root.join("chain").join(n.to_string());
+            run(&root, &["init", "-q", "--bare", store.to_str().unwrap()]);
+            let text = n.to_string();
+            let written = output(&store, &["hash-object", "-w", "--stdin"], text.as_bytes());
+            let next = format!("../../0/objects\n../../{}/objects\n", n + 1);
+            fs::write(store.join("objects/info/alternates"), next).unwrap();
+            let id = id(&String::from_utf8(written.stdout).unwrap());
+            (store.join("objects"), id)
+        })
+        .collect();
+    fs::write(
+        git_dir.join("objects/info/alternates"),
+        "../../chain/0/objects",
+    )
+    .unwrap();
+    assert_eq!(assert_same_stores(&root, &chain, "a chain"), 6);
+}
+
+/// The repository must have the object of each of `stores` that git has.
+/// Returns how many those are.
+fn assert_same_stores(root: &Path, stores: &[(PathBuf, Id)], case: &str) -> usize {
+    let repo = Repository::at(root.join(".git")).with_alternates();
+    let mut count = 0;
+    for (store, id) in stores {
+        let theirs = output(root, &["cat-file", "-e", &id.to_string()], b"");
+        let theirs = theirs.status.success();
+        let ours = repo.contains(id).unwrap();
+        assert_eq!(ours, theirs, "{} by {case:?}", store.display());
+        count += usize::from(ours);
+    }
+    count
 }
 
 /// Writes a loose object from raw bytes, as `git` would name it.
@@ -770,7 +916,8 @@ fn assert_commits_match(root: &Path) -> usize {
     let theirs: BTreeSet<Id> = (list.lines())
         .filter_map(|line| line.strip_suffix(" commit").map(id))
         .collect();
-    let ours = Repository::at(root.join(".git")).commits().unwrap();
+    let repo = Repository::at(root.join(".git")).with_alternates();
+    let ours = repo.commits().unwrap();
     assert_eq!(ours, theirs);
     ours.len()
 }

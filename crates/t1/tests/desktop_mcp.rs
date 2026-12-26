@@ -878,6 +878,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
             "keymap English (US)",
             "key 21 1 y",
             "key 21 0 y",
+            "keymap ?",
             "button 272 1 at 10 10",
             "button 272 0 at 10 10",
         ]

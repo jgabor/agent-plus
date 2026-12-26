@@ -179,6 +179,9 @@ const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 /// doesn't count, as for [`ASKED`].
 const REDIRECTED: &str = "The requested URL returned error: 3";
 
+/// How macOS's `sandbox-exec` says that there is no `git`.
+const NO_GIT: &str = "sandbox-exec: execvp() of 'git' failed: No such file";
+
 /// The program that runs in place of `git http-fetch`.
 const NO_HTTP_FETCH: &str = "#!/bin/sh
 echo 'the source left out objects, and named a URI to download them from' >&2
@@ -650,11 +653,11 @@ fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
     }
     if !status.success() {
         let said = String::from_utf8_lossy(&said);
-        // [`without_stored_logins`] starts what says this on macOS.
-        if said.starts_with("sandbox-exec: execvp() of 'git' failed: No such file") {
+        // [`without_stored_logins`] starts what says this on macOS, and it
+        // says nothing else. The start of a cut line may be the remote's.
+        if !cut && said.starts_with(NO_GIT) {
             return none();
         }
-        // A line that lost its start may be the remote's.
         let own = || {
             (said.lines().skip(usize::from(cut)))
                 .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
@@ -2289,6 +2292,24 @@ mod tests {
             let shown = message.split_once(": ").unwrap().1.replace("\\u{a}", "\n");
             assert_eq!(shown.len(), MAX_SAID - 1, "{message}");
         }
+    }
+
+    /// The first line that `ap` keeps counts when it is whole, and not when
+    /// the remote sent its start.
+    #[test]
+    fn the_first_line_that_ap_keeps_counts_only_when_it_is_whole() {
+        let fail = |before: &str, first: &str| {
+            let rest = MAX_SAID - first.len();
+            let script = format!(
+                "{{ printf %s \"{before}{first}\"; head -c {rest} /dev/zero; }} >&2; exit 128"
+            );
+            run_fake(&script).unwrap_err()
+        };
+        let asks = ASKED[0];
+        assert!(needs_credentials(&fail("", asks)));
+        assert!(!needs_credentials(&fail("remote: ", asks)));
+        assert_eq!(fail("", NO_GIT).kind(), io::ErrorKind::NotFound);
+        assert_eq!(fail("remote: ", NO_GIT).kind(), io::ErrorKind::Other);
     }
 
     fn blob_of(data: Vec<u8>) -> Object {

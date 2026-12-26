@@ -888,6 +888,75 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
     assert_valid_acp_messages(&resumed_other.messages);
 }
 
+// spec(ap trace across harnesses): Where a transcript holds several replayed sessions, they come one after another, from the earliest `updatedAt` that the harness's `session/list` gives to the latest, whatever the UTC offset of each.
+// spec(ap trace across harnesses): A session that `session/list` gives no `updatedAt` comes before every one that has it.
+// spec(ap trace across harnesses): A session whose `updatedAt` isn't a valid RFC 3339 time comes before every one whose `updatedAt` is, and several of them are in the byte order of that text.
+// spec(ap trace across harnesses): Replayed sessions that these rules leave level are in the byte order of their IDs.
+#[test]
+fn replayed_sessions_come_in_the_order_of_their_updated_at() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("session-order");
+    let cwd = "/home/agent/work";
+    let write = |id: &str, cwd: &str, updated_at: Option<&str>, turns: &[&str]| {
+        let mut header = serde_json::json!({"sessionId": id, "cwd": cwd});
+        if let Some(updated_at) = updated_at {
+            header["updatedAt"] = updated_at.into();
+        }
+        let updates: Vec<_> = (turns.iter())
+            .flat_map(|turn| {
+                [
+                    user_text(id, &format!("Prompt {turn}")),
+                    agent_text(id, &format!("Reply {turn}")),
+                ]
+            })
+            .collect();
+        write_replay_session(&dir, id, &header, &updates);
+    };
+
+    // The run resumes a session of another directory, so `session/list` leaves
+    // it out.
+    let resumed = "ses-5-resumed";
+    let elsewhere = "/home/agent/other";
+    let late = Some("2026-12-21T23:00:00Z");
+    write(resumed, elsewhere, late, &["earlier"]);
+    let options = Options {
+        resume: true,
+        target_session: Some(resumed.to_owned()),
+        ..default_options(cwd)
+    };
+    let command = || acp_command(&harness, &dir, &[("FAKE_HARNESS_LIST_FILTER_CWD", cwd)]);
+    let snapshot =
+        replay::snapshot(command(), &options, HANG_GUARD).expect("pre-run snapshot succeeds");
+    write(resumed, elsewhere, late, &["earlier", resumed]);
+
+    // In the order that the transcript has them, after the resumed one.
+    let new = [
+        ("ses-6-undated", None),
+        ("ses-4-no-offset", Some("2026-12-21T09:00:00")),
+        ("ses-3-words", Some("yesterday")),
+        ("ses-2-offset", Some("2026-12-21T12:00:00+05:00")),
+        ("ses-1-B", Some("2026-12-21T08:00:00Z")),
+        ("ses-1-a", Some("2026-12-21T08:00:00Z")),
+        ("ses-0-latest", Some("2026-12-21T08:00:00.5Z")),
+    ];
+    for (id, updated_at) in new {
+        write(id, cwd, updated_at, &[id]);
+    }
+
+    let outcome = replay::run(command(), &options, &snapshot, HANG_GUARD);
+    assert!(outcome.completed && !outcome.left_out, "{outcome:?}");
+    let messages: Vec<_> = (outcome.messages.iter())
+        .map(|message| String::from_utf8_lossy(message))
+        .collect();
+    let ids: Vec<_> = [resumed].into_iter().chain(new.map(|(id, _)| id)).collect();
+    // Each turn is its prompt, its reply, and its answer.
+    assert_eq!(messages.len(), 3 * ids.len(), "{messages:#?}");
+    for (turn, id) in messages.chunks(3).zip(ids) {
+        assert!(turn[0].contains(&format!("Prompt {id}")), "{messages:#?}");
+        assert!(turn[1].contains(&format!("Reply {id}")), "{messages:#?}");
+    }
+}
+
 // spec(ap trace across harnesses): A replayed turn that finished without a harness stop reason is recorded with stop reason `end_turn`, while the run's last turn has no answer if it has no agent update or an unfinished tool call.
 #[test]
 fn replay_omits_answer_for_cut_short_last_turn_and_records_end_turn_for_finished_turns() {

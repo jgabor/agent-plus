@@ -1,11 +1,12 @@
 //! An emulated 16550 UART, which the guest reaches as the first PC serial
-//! port.
+//! port. An arm64 guest has no ports, and reaches the same registers at an
+//! address.
 //!
 //! The output is a diagnostic log. The UART polls: it never raises an
 //! interrupt, and it never has input.
 
-const BASE: u16 = 0x3f8;
-const REGISTERS: u16 = 8;
+pub(crate) const BASE: u16 = 0x3f8;
+pub(crate) const REGISTERS: u16 = 8;
 
 /// The guest controls how much it prints, so the log has a limit. Output past
 /// it is dropped.

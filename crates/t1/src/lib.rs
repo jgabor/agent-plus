@@ -9,6 +9,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_env = "musl"))]
 pub mod client;
@@ -26,6 +27,15 @@ pub mod scratch;
 pub mod server;
 pub mod started;
 pub mod upstream;
+
+/// Holds the one VM that a process can have on macOS, until it drops, so that
+/// the tests of one program take turns. On Linux a process has as many as it
+/// likes, and nothing waits.
+pub fn one_vm() -> Option<MutexGuard<'static, ()>> {
+    static VM: Mutex<()> = Mutex::new(());
+    // A test that panicked with its VM dropped it.
+    cfg!(target_os = "macos").then(|| VM.lock().unwrap_or_else(PoisonError::into_inner))
+}
 
 /// Whether this process has one thread. A filter that a process installs
 /// confines every thread of it, so a thread of the test harness would die

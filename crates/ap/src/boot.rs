@@ -665,10 +665,7 @@ fn guest_init() -> Result<Vec<u8>, Error> {
 /// The program that runs as the guest's init, which this one has inside.
 #[cfg(target_os = "macos")]
 fn guest_init() -> Result<Vec<u8>, Error> {
-    // First, because no Mac starts a VM with nothing to run in it.
-    let init = unpack_guest(GUEST)?;
-    vmm::supported().map_err(|error| failed("can't start the VM", error))?;
-    Ok(init)
+    unpack_guest(GUEST)
 }
 
 /// Unpacks `guest`, which is [`GUEST`], or empty in an `ap` that was built
@@ -683,6 +680,22 @@ pub fn unpack_guest(guest: &[u8]) -> Result<Vec<u8>, Error> {
         .and_then(|mut reader| reader.read_to_end(&mut init))
         .map_err(|error| failed("can't unpack the guest's ap", error))?;
     Ok(init)
+}
+
+/// Checks that this host lets `ap` start a VM, before it fetches anything.
+#[cfg(target_os = "linux")]
+fn check_host() -> Result<(), Error> {
+    check_kvm(Path::new(KVM))
+}
+
+/// Checks that this host lets `ap` start a VM, before it fetches anything.
+/// Only starting one tells, so this starts a VM with nothing in it.
+#[cfg(target_os = "macos")]
+fn check_host() -> Result<(), Error> {
+    GuestMemory::new(1 << 20)
+        .and_then(Vm::new)
+        .map(drop)
+        .map_err(|error| failed("can't start the VM", error))
 }
 
 /// Checks that this device can be opened for reading and writing, as a VM
@@ -813,7 +826,7 @@ fn relayed(
     output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
     let init = guest_init()?;
-    check_kvm(Path::new(KVM))?;
+    check_host()?;
 
     let store = Store::from_env().map_err(|error| failed("can't find the store", error))?;
     let path = fetch::fetch(&store, &Client::new(), &fetch::kernel())
@@ -1161,7 +1174,8 @@ fn boot_machine(
         let waker = Arc::clone(&waker);
         thread::spawn(move || receiver.run(|| waker.wake()));
     }
-    if guest.confine {
+    // macOS confines a process in its own way, which the VMM doesn't use yet.
+    if guest.confine && cfg!(target_os = "linux") {
         let input = guest.input.into_iter().flat_map(|input| input.sources);
         let share_servers = machine.relays.iter().map(ShareRelay::descriptor);
         let link = machine.net.as_ref().map(|(device, _)| device.descriptor());

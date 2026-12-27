@@ -1,12 +1,12 @@
-//! The virtual machine monitor: KVM through hand-declared ioctls, with no
-//! dependencies.
+//! The virtual machine monitor: KVM on Linux, and Hypervisor.framework on
+//! macOS, both declared by hand.
 //!
-//! The hypervisor and the guest's architecture show only in `kvm`, which runs
-//! the vCPU, in [`boot`], which loads a kernel and starts the vCPU in it, in
-//! how [`serial`]'s registers are reached, and in [`confine`], which allows
-//! the hypervisor's calls. A host with another hypervisor gets modules of its
-//! own that give the same names. The devices, and what boots a guest, are the
-//! same on each.
+//! The hypervisor and the guest's architecture show only in `kvm` and `hvf`,
+//! which run the vCPU, in [`boot`], which loads a kernel and starts the vCPU
+//! in it, in how [`serial`]'s registers are reached, and in [`confine`], which
+//! allows KVM's calls. A host with another hypervisor gets modules of its own
+//! that give the same names. The devices, and what boots a guest, are the same
+//! on each.
 
 pub mod block;
 pub mod boot;
@@ -21,23 +21,37 @@ pub mod serial;
 pub mod virtio;
 pub mod vsock;
 
+#[cfg(target_os = "macos")]
+mod hvf;
+#[cfg(target_os = "linux")]
 mod kvm;
 mod memory;
+mod run;
 mod sys;
 
-pub use kvm::{Interrupt, Vcpu, Vm, Waker};
+#[cfg(target_os = "macos")]
+use hvf as hypervisor;
+#[cfg(target_os = "linux")]
+use kvm as hypervisor;
+
+pub use hypervisor::{Interrupt, Vcpu, Vm};
 pub use memory::{GuestMemory, OutOfBounds};
+pub use run::Waker;
 
 use std::io;
 
-/// Fails on a host whose hypervisor and filter the VMM doesn't have yet, which
-/// is every one but Linux x86_64.
+/// Fails on a host whose hypervisor the VMM doesn't have yet, which is every
+/// one but Linux x86_64 and macOS on Apple Silicon.
 pub fn supported() -> io::Result<()> {
-    match cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    match cfg!(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )) {
         true => Ok(()),
         false => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "ap can't run a guest on this host yet, only on Linux x86_64",
+            "ap can't run a guest on this host yet, only on Linux x86_64 and on \
+             macOS on Apple Silicon",
         )),
     }
 }
@@ -52,7 +66,8 @@ pub enum Stop {
     /// The timeout passed first.
     TimedOut,
     /// The guest did something the VMM doesn't handle. The number is the
-    /// hypervisor's own for it, such as one of KVM's `KVM_EXIT_*`.
+    /// hypervisor's own for it: one of KVM's `KVM_EXIT_*`, or on a Mac, the
+    /// syndrome of the guest's exception, or the framework's exit reason.
     Unhandled(u32),
 }
 

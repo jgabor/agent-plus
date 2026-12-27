@@ -3,8 +3,6 @@
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
 
-#![cfg(target_os = "linux")]
-
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
@@ -15,7 +13,7 @@ use vmm::{GuestMemory, Stop, Vm, boot};
 const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MARKER: &str = "test-init reached";
-/// A triple fault alone could be a crash. The kernel prints this first.
+/// The end of the VM alone could be a crash. The kernel prints this first.
 const CLEAN_RESTART: &str = "reboot: Restarting system";
 
 #[test]

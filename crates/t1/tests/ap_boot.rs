@@ -4,8 +4,6 @@
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
 
-#![cfg(target_os = "linux")]
-
 use ap::boot::{self, Error, Guest, Report};
 use guest::protocol::ToGuest;
 use std::fs;
@@ -15,6 +13,7 @@ use vmm::deadline::Deadline;
 
 /// Boots the program `init`, which says nothing to the host.
 fn boot_silent_init(init: &str, timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
+    let _vm = t1::one_vm();
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build(init)).unwrap();
     let guest = Guest {
@@ -54,6 +53,7 @@ fn a_guest_past_its_timeout_is_stopped_and_reported() {
 
 #[test]
 fn a_commands_streams_arrive_whole_and_separate_with_its_status() {
+    let _vm = t1::one_vm();
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("output-init")).unwrap();
     let guest = Guest {

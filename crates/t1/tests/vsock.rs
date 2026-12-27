@@ -3,8 +3,6 @@
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
 
-#![cfg(target_os = "linux")]
-
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};

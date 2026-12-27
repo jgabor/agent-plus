@@ -951,12 +951,13 @@ mod tests {
             )
             .output()
             .expect("this test runs another under strace, which must be on PATH");
-        let traced = fs::read_to_string(&trace).unwrap();
-        fs::remove_file(&trace).unwrap();
+        let traced = fs::read_to_string(&trace);
+        let _ = fs::remove_file(&trace);
         let said = [output.stdout, output.stderr].concat();
         let said = String::from_utf8_lossy(&said);
         assert!(output.status.success(), "{said}");
         assert!(said.contains("1 passed"), "{said}");
+        let traced = traced.unwrap();
         assert!(traced.contains("EIO"), "{traced}");
     }
 

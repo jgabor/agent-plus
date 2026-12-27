@@ -13,8 +13,10 @@
 //! element before the elements under it. A reply that doesn't parse, a
 //! window's element that alone is past [`MAX_TEXT`], an element with more
 //! than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and an app
-//! that doesn't finish answering within [`TIME_LIMIT`] are each an error. An
-//! app connects once, so its connection stays after an error.
+//! that doesn't finish answering within [`TIME_LIMIT`] are each an error. So
+//! is a window's element that the app no longer has, but the tree only leaves
+//! out any other such element. An app connects once, so its connection stays
+//! after an error.
 //! What the app sent waits until it parses, a message that is too long is
 //! passed over, and so is a reply that comes after its call gave up. Only
 //! a header that doesn't parse ends the connection, as
@@ -236,7 +238,8 @@ pub struct Element {
     pub actions: Vec<String>,
     /// The elements under it, as many as the tree's limits let in.
     pub children: Vec<Element>,
-    /// How many of the elements under it `children` leaves out.
+    /// How many of the elements under it `children` leaves out, without
+    /// those that the app no longer has.
     pub unread: usize,
 }
 
@@ -379,7 +382,8 @@ impl App {
         }
         for (_, path) in children {
             let [name] = self.calls([call(&path, PROPERTIES, "Get", &(ACCESSIBLE, "Name"))?])?;
-            if property::<String>(&name)? == title {
+            // Another window can go away before its name is read.
+            if unless_gone(property::<String>(&name))?.is_some_and(|name| name == title) {
                 let mut found = Found {
                     elements: 1,
                     text: path.len(),
@@ -428,7 +432,9 @@ impl App {
     /// Reads the element `id`, `depth` levels under the window's element,
     /// and the elements under it, up to the first element that doesn't fit
     /// in the tree's limits, which stops the read. `found` counts this one,
-    /// and its ID. Returns `None` when this one is that first element.
+    /// and its ID. Returns `None` when this one is that first element, and an
+    /// error of [`ErrorKind::NotFound`] when the app no longer has it. Those
+    /// under it that the app no longer has are left out.
     fn element(
         &mut self,
         id: String,
@@ -438,7 +444,7 @@ impl App {
         let Some((mut element, ids)) = self.one(id, found)? else {
             return Ok(None);
         };
-        let under = ids.len();
+        let mut under = ids.len();
         if depth == MAX_DEPTH && under > 0 {
             // The first element under it is too deep.
             found.stop();
@@ -446,7 +452,10 @@ impl App {
             found.push(ids);
             // An element that doesn't fit leaves none still to read.
             while let Some(id) = found.next() {
-                element.children.extend(self.element(id, depth + 1, found)?);
+                match unless_gone(self.element(id, depth + 1, found))? {
+                    Some(child) => element.children.extend(child),
+                    None => under -= 1,
+                }
             }
             found.left.pop();
         }
@@ -699,7 +708,17 @@ fn call(
         .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
-/// The body of `reply`, or the error that the app answered with.
+/// What the app answered about an object, or `None` when it no longer has the
+/// object.
+fn unless_gone<T>(answer: io::Result<T>) -> io::Result<Option<T>> {
+    match answer {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// The body of `reply`, or the error that the app answered with, which is
+/// [`ErrorKind::NotFound`] when the app has no such object.
 fn body<T: for<'d> DynamicDeserialize<'d>>(reply: &Message) -> io::Result<T> {
     if reply.message_type() == Type::Error {
         let header = reply.header();
@@ -709,7 +728,15 @@ fn body<T: for<'d> DynamicDeserialize<'d>>(reply: &Message) -> io::Result<T> {
             text.truncate(text.floor_char_boundary(MAX_ERROR));
             text.push('…');
         }
-        return Err(io::Error::other(format!("the app answered {name}: {text}")));
+        let kind = match name {
+            // GLib's D-Bus server, which GTK 4 serves its elements with, has
+            // no other name for an object that it doesn't have.
+            "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownMethod" => ErrorKind::NotFound,
+            _ => ErrorKind::Other,
+        };
+        let text = format!("the app answered {name}: {text}");
+        return Err(io::Error::new(kind, text));
     }
     reply.body().deserialize().map_err(malformed)
 }

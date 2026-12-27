@@ -1321,7 +1321,7 @@ impl Share<'_> {
         };
         // A git-ignored file its `HEAD` holds stays where the agent changed
         // it, so it is counted, whether you have it or not.
-        let (mut paths, _) = changed(&records, &host)?;
+        let mut paths = changed(&records, &host)?.paths;
         if let Some(replacing) = &replacing {
             paths.extend(replacing.stays(&records));
         }
@@ -1435,7 +1435,7 @@ impl Share<'_> {
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
         let bare = Bare::new(directory, &records);
-        let (paths, dirs) = changed(&records, &host)?;
+        let Changed { paths, dirs } = changed(&records, &host)?;
         // Each directory of yours that goes once it is empty. These are
         // chosen before anything changes, because removing a file in one
         // changes it. Nothing is ever applied under `.git` or in a bare
@@ -2032,24 +2032,30 @@ fn entry_record(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
     out.push(b'\n');
 }
 
-/// Every path whose file differs between yours and the agent's view, and
-/// each directory of yours that the agent's view doesn't have, both in
-/// order.
-fn changed(records: &Records, host: &Host) -> io::Result<(BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>)> {
-    let mut paths = BTreeSet::new();
-    let mut dirs = BTreeSet::new();
+/// What differs between your files and the agent's view, in order.
+#[derive(Default)]
+struct Changed {
+    /// Every path whose file differs.
+    paths: BTreeSet<Vec<u8>>,
+    /// Each directory of yours that the agent's view doesn't have.
+    dirs: BTreeSet<Vec<u8>>,
+}
+
+/// Finds what differs between your files and the agent's view.
+fn changed(records: &Records, host: &Host) -> io::Result<Changed> {
+    let mut changed = Changed::default();
     for (path, entry) in &records.entries {
         if let Entry::Dir { opaque: false, .. } = entry {
             // A directory where you have a file replaces it.
             if host.stat(path)?.is_some_and(|m| !m.is_dir()) {
-                paths.insert(path.clone());
+                changed.paths.insert(path.clone());
             }
             continue;
         }
         if let View::Agent(entry) = records.view(path)
             && !matches!(entry, Entry::Dir { .. })
         {
-            paths.insert(path.clone());
+            changed.paths.insert(path.clone());
         }
         // Whatever the agent put here hides what you have at and beneath
         // it, unless it made a directory that shows yours.
@@ -2057,14 +2063,14 @@ fn changed(records: &Records, host: &Host) -> io::Result<(BTreeSet<Vec<u8>>, BTr
             View::Yours => {}
             View::Agent(Entry::Dir { .. }) if dir => {}
             _ if dir => {
-                dirs.insert(yours);
+                changed.dirs.insert(yours);
             }
             _ => {
-                paths.insert(yours);
+                changed.paths.insert(yours);
             }
         })?;
     }
-    Ok((paths, dirs))
+    Ok(changed)
 }
 
 /// Whether your file at `path` changed since an earlier `ap apply` last

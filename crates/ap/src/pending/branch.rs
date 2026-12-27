@@ -928,7 +928,7 @@ impl Share<'_> {
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless a git-ignored
         // file its `HEAD` holds stays there, as `ap diff` counts it.
-        let (mut paths, _) = changed(&records, &host)?;
+        let mut paths = changed(&records, &host)?.paths;
         paths.extend(agent.replacing.stays(&records));
         for path in paths {
             match verdict(

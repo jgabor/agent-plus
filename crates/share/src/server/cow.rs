@@ -2330,7 +2330,7 @@ impl Cow {
             if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
                 return Err(libc::EINVAL);
             }
-            let fd = self.open_copy(path, open_flags(flags) & !libc::O_TRUNC)?;
+            let fd = self.open_copy(path, open_flags(flags))?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;
             }
@@ -2496,7 +2496,7 @@ impl Cow {
         }
         if !exists {
             self.fresh(parent, &name)?;
-            let fd = self.create_upper(&path, open_flags(flags) & !libc::O_TRUNC)?;
+            let fd = self.create_upper(&path, open_flags(flags))?;
             let mode = mode & !umask & PERMISSIONS;
             self.keep(&path, Entry::File { mode })?;
             let mut out = self.remember(path)?;

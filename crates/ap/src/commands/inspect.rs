@@ -117,7 +117,7 @@ fn ask(name: &str, destination: &str) -> u8 {
             }
         };
         output::eprintln(format_args!(
-            "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, {last}"
+            "ap: a run can still deny a connection to {name}: when your host's resolver gives the name no address, by an IP rule, your host's loopback, cloud metadata, or a local address, for the address it resolves to, {last}"
         ));
     }
     if answer.allows { 0 } else { 1 }

@@ -69,9 +69,10 @@ URL, a host, a host with a port, or an address, with or without a port.
 - For an address, it gives what the IP rules and your host's loopback
   decide.
 - For a name, it gives the decision by name. When that is `+`, it adds a
-  note on standard error: a run can still deny the connection, by an IP
-  rule or your host's loopback for the address the name resolves to, or by
-  the name check.
+  note on standard error: a run can still deny the connection, when your
+  host's resolver gives the name no address, by an IP rule, your host's
+  loopback, cloud metadata, or a local address, for the address the name
+  resolves to, or by the name check.
 
 A destination with a sign, such as `+github.com`, is bad usage, and the
 message says that a rule for one run goes in `ap run --network`. So is a

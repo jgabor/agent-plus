@@ -173,6 +173,20 @@ impl Api {
         client
     }
 
+    /// Lowers its limit, so that it can open no descriptor from now on.
+    fn take_descriptors(&self) {
+        let pid = self.process.id() as i32;
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let old = std::ptr::null_mut();
+        // SAFETY: `none` is valid for the whole call, and the old limit isn't
+        // asked for.
+        let limited = unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &raw const none, old) };
+        assert_eq!(limited, 0, "{}", io::Error::last_os_error());
+    }
+
     /// Sends it a SIGTERM, and waits until it ends as that signal would.
     fn terminate(&mut self) {
         guest::linux::terminate(self.process.id()).unwrap();
@@ -342,16 +356,7 @@ fn a_client_that_stops_reading_holds_up_no_end_of_ap_api() {
 fn an_ap_api_out_of_descriptors_pauses_between_accepts_and_still_ends_at_a_signal() {
     let scratch = Scratch::new("descriptors", true);
     let mut api = Api::start(&scratch);
-    let pid = api.process.id();
-    let none = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    let old = std::ptr::null_mut();
-    // SAFETY: `none` is valid for the whole call, and the old limit isn't
-    // asked for.
-    let limited = unsafe { libc::prlimit(pid as i32, libc::RLIMIT_NOFILE, &raw const none, old) };
-    assert_eq!(limited, 0, "{}", io::Error::last_os_error());
+    api.take_descriptors();
     // An accept that already waits has its descriptor, so a client ends it.
     // Every later one fails at once.
     let dir = File::open(api.socket.parent().unwrap()).unwrap();
@@ -359,10 +364,28 @@ fn an_ap_api_out_of_descriptors_pauses_between_accepts_and_still_ends_at_a_signa
 
     // The thread that accepts sleeps in each pause, and never in a spin.
     // Taking the client is at most a few sleeps, so ten more are pauses.
+    let pid = api.process.id();
     let slept = sleeps(pid);
     common::wait_until("ten pauses", || sleeps(pid) >= slept + 10);
 
-    // No connection of its own can wake the loop now.
+    api.terminate();
+    assert!(!api.socket.exists());
+}
+
+// spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
+#[test]
+fn a_signal_ends_an_ap_api_whose_accept_waits_with_no_descriptor_free() {
+    let scratch = Scratch::new("waits", true);
+    let mut api = Api::start(&scratch);
+    // An accept takes its descriptor before it waits, so this one waits on
+    // whatever the limit is.
+    let syscall = format!("/proc/{}/syscall", api.process.id());
+    let accept = format!("{} ", libc::SYS_accept4);
+    common::wait_until("the accept's wait", || {
+        fs::read_to_string(&syscall).unwrap().starts_with(&accept)
+    });
+    api.take_descriptors();
+
     api.terminate();
     assert!(!api.socket.exists());
 }

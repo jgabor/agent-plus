@@ -68,7 +68,8 @@ conversation history in files of its own:
   the right history in place when the run starts. A working directory inside
   a directory share uses that share's history. A run whose working directory
   isn't a share uses one history for the agent.
-- Everything in the guest can read the persisted state.
+- Everything in the guest can read the persisted state, except what a
+  `-read` rule in [`PERMISSIONS`](permissions.md#persisted-state) denies.
 
 ## Sign-in and PERSIST home
 

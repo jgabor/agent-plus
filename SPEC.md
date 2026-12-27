@@ -678,7 +678,11 @@ directory) and writes an image into the local store.
   update, which holds back what your terminal draws. The first key you type
   answers it, and reaches nothing else. While it is open, the harness's
   output waits, so that nothing draws over the question. Past 1 MiB of it,
-  the question closes as a no. One question is open at a time, and a request
+  the question closes as a no. What your terminal sends on its own, such as the
+  reply to a guest's query or a report of the focus or the mouse, doesn't
+  answer the question, and is dropped while it is open. What you type in the
+  form of one, such as F3 with a modifier on some terminals, counts as one.
+  One question is open at a time, and a request
   that arrives while one is open is dropped. A program in the guest that
   starts to ask to open a URL, and hasn't finished asking 5 seconds later, is
   refused, so it blocks other requests to open one for 5 seconds at most. On
@@ -724,7 +728,12 @@ directory) and writes an image into the local store.
   except the query `701;?` that BEL or `ESC \` ends, because the locale it sets
   can switch your terminal to such an encoding. Any OSC 50 is removed too,
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
-  xterm could make the question about a URL unreadable. Any OSC 21 is removed
+  xterm could make the question about a URL unreadable. ENQ (0x05),
+  `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
+  terminals, such as PuTTY and iTerm2, reply to them with text that looks
+  typed, which could answer that question. `ESC SP G` and DECSCL are removed,
+  because the 8-bit controls that they make your terminal send could hide a
+  reply from `ap`, which could then answer that question. Any OSC 21 is removed
   too, because kitty 0.48.2 and older can answer it with text that the guest
   chose, such as a command for your shell.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`

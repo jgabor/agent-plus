@@ -676,6 +676,51 @@ fn kittys_color_control_is_removed() {
     assert_passes(b"\x1b]210;nonsense=?\x07");
 }
 
+// spec(Run): ENQ (0x05), `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some terminals, such as PuTTY and iTerm2, reply to them with text that looks typed, which could answer that question.
+#[test]
+fn a_query_whose_reply_looks_typed_is_removed_wherever_it_is() {
+    assert_filters(b"a\x1b[1337nb", b"ab");
+    assert_filters(b"a\x9b01337\0nb", b"ab");
+    assert_filters(b"a\x1b[6;1337nb", b"ab");
+    assert_passes(b"\x1b[?1337n\x1b[13;37n\x1b[1337m");
+    // What follows tmux's control mode is text for the terminal to act on.
+    for start in [
+        &b"\x1bP1000p"[..],
+        b"\x1bP01000p",
+        b"\x1bP1\x00000p",
+        b"\x1bP2000p",
+        b"\x901000p",
+    ] {
+        assert_filters(&[b"a", start, b"%begin 1 1 0\n\x1b\\b"].concat(), b"ab");
+    }
+    // ReGIS graphics.
+    assert_passes(b"\x1bP0pS(E)\x1b\\");
+
+    assert_filters(b"a\x05\x05b", b"ab");
+    // PuTTY replies to one inside a sequence, or after a cut character, too.
+    assert_filters(b"\x1b\x05[3\x051m", b"\x1b[31m");
+    assert_filters(b"\x1b]0;ti\x05tle\x07", b"\x1b]0;title\x07");
+    assert_filters(b"\xe2\x98\x05", "\u{fffd}".as_bytes());
+}
+
+// spec(Run): `ESC SP G` and DECSCL are removed, because the 8-bit controls that they make your terminal send could hide a reply from `ap`, which could then answer that question.
+#[test]
+fn what_makes_a_terminal_send_8_bit_controls_is_removed() {
+    for sequence in [
+        "\x1b G",
+        "\x1b \0G",
+        "\x1b[62\"p",
+        "\x1b[62;0\"p",
+        "\x1b[62;1\"\0p",
+    ] {
+        assert_filters(format!("a{sequence}b").as_bytes(), b"ab");
+    }
+    // 7-bit controls, and other sequences that look like these.
+    for sequence in ["\x1b F", "\x1b[!p", "\x1b[?1$p", "\x1b[1\"q", "\x1b(G"] {
+        assert_passes(format!("a{sequence}b").as_bytes());
+    }
+}
+
 #[test]
 fn a_query_for_the_locale_ends_the_string_only_at_st() {
     let removed = b"\x1b]52;c;aGk=\x07";

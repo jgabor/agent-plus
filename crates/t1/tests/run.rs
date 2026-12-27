@@ -1722,6 +1722,11 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let line = format!("{BOTTOM}{shown}\x1b8");
     assert!(screen.contains(&line), "{screen:?}");
     assert!(!opened.exists());
+    // Your terminal's reply to a query, and its reports of the focus and the
+    // mouse, answer nothing.
+    for report in ["\x1b[?1;2$y", "\x1b[I", "\x1b[<0;10;5M"] {
+        run.controller.write_all(report.as_bytes()).unwrap();
+    }
     run.controller.write_all(b"y").unwrap();
     // The opener blocks no signal, though `ap run` blocks some of its own.
     let unblocked = "SigBlk:\t0000000000000000\n";
@@ -1746,6 +1751,8 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.wait_until("the second answer", |screen| {
         screen.matches(&cleared).count() == 2
     });
+    // So does Esc alone, though it also starts a reply.
+    ask(&scratch, &mut run, &name, declined, 3, 0x1b);
     let last = "https://example.com/last";
     printed(&scratch.exec(&name, &["xdg-open", last], b""), "");
     run.wait_for(last);

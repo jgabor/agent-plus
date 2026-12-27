@@ -791,6 +791,7 @@ fn make(directory: &Path) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::linux::readable_within;
     use std::io::{PipeWriter, Write};
     use std::os::unix::fs::symlink;
     use std::sync::mpsc::{Receiver, channel};
@@ -914,11 +915,13 @@ mod tests {
             // The harness reads it to list it, and the other run goes on.
             let read = || fs::read(sessions.0.join(NAME)).unwrap();
             read();
-            assert_eq!(sent(&mut follower), [], "{before:?}");
+            let changes = closed(&mut follower, NAME);
+            assert_eq!(sent_of(&mut follower, changes), [], "{before:?}");
             another_run_adds(&sessions, &mut follower, NAME, ANSWER);
             // The harness reads it to resume it, and writes there.
             read();
-            assert_eq!(sent(&mut follower), [], "{before:?}");
+            let changes = closed(&mut follower, NAME);
+            assert_eq!(sent_of(&mut follower, changes), [], "{before:?}");
             sessions.add(NAME, format!("{SAID}\n"));
             assert_eq!(sent(&mut follower), [acp(SAID)], "{before:?}");
             // It reads what it wrote, and writes more before the guest looks.
@@ -947,7 +950,8 @@ mod tests {
                 let mut follower = Follower::before_run(&sessions.0, format).unwrap();
                 another_run_adds(&sessions, &mut follower, name, PROMPT);
                 fs::read(sessions.0.join(name)).unwrap();
-                let changes = told.then(|| follower.watch.changes().unwrap());
+                let file = name.rsplit('/').next().unwrap();
+                let changes = told.then(|| closed(&mut follower, file));
                 sessions.add(name, format!("{SAID}\n"));
                 if let Some(changes) = changes {
                     assert_eq!(sent_of(&mut follower, changes), [], "{name}");
@@ -967,21 +971,21 @@ mod tests {
         assert_eq!(sent(&mut follower), []);
         // The kernel tells the guest of its own read, and the harness writes
         // before the guest acts on that.
-        let changes = follower.watch.changes().unwrap();
-        assert!(!changes.names.is_empty());
+        let changes = closed(&mut follower, "s.acp.jsonl");
         sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
         assert_eq!(sent_of(&mut follower, changes), []);
         assert_eq!(sent(&mut follower), [acp(PROMPT)]);
     }
 
     #[test]
-    fn what_the_guest_reads_wakes_it_only_once() {
+    fn what_the_guest_reads_does_not_wake_it_without_end() {
         let sessions = Sessions::new("settles");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
         sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
         assert_eq!(sent(&mut follower), [acp(PROMPT)]);
-        assert_eq!(sent(&mut follower), []);
-        assert!(follower.watch.changes().unwrap().names.is_empty());
+        let changes = closed(&mut follower, "s.acp.jsonl");
+        assert_eq!(sent_of(&mut follower, changes), []);
+        settles(&mut follower);
     }
 
     #[test]
@@ -1095,6 +1099,34 @@ mod tests {
     }
 
     /// What `follower` sends of `changes`.
+    /// What the kernel tells of, up to the close of what is at `name` after it
+    /// was only read. That can come late, because a program that another test
+    /// starts holds what this process has open until it execs.
+    fn closed(follower: &mut Follower, name: &str) -> Changes {
+        let mut all = follower.watch.changes().unwrap();
+        while !(all.names.iter()).any(|((_, of), seen)| of == name && seen & READ != 0) {
+            let more = readable_within(follower.watch.as_fd(), 60_000).unwrap();
+            assert!(more, "the kernel tells of no close of {name}");
+            for (change, seen) in follower.watch.changes().unwrap().names {
+                *all.names.entry(change).or_default() |= seen;
+            }
+        }
+        all
+    }
+
+    /// Checks that what the guest reads doesn't wake it without end. The close
+    /// of each file and directory can wake it on its own, as in [`closed`].
+    fn settles(follower: &mut Follower) {
+        for _ in 0..100 {
+            let changes = follower.watch.changes().unwrap();
+            if changes.names.is_empty() {
+                return;
+            }
+            assert_eq!(sent_of(follower, changes), []);
+        }
+        panic!("the guest wakes itself without end");
+    }
+
     fn sent_of(follower: &mut Follower, changes: Changes) -> Vec<ToHost> {
         let mut sent = Vec::new();
         let send = |message| {
@@ -1262,12 +1294,16 @@ mod tests {
             another_run_starts(&sessions, &mut follower);
             let session = format!("2026/12/22/{OTHER}");
             assert_eq!(fs::read_dir(sessions.0.join("2026")).unwrap().count(), 1);
+            let mut told = "2026";
             if looks {
-                assert_eq!(sent(&mut follower), [], "{case}");
+                let changes = closed(&mut follower, told);
+                assert_eq!(sent_of(&mut follower, changes), [], "{case}");
+                told = OTHER;
             }
             fs::read(sessions.0.join(&session)).unwrap();
+            let changes = closed(&mut follower, told);
+            assert_eq!(sent_of(&mut follower, changes), [], "{case}");
             let id = str::from_utf8(codex_trace::session_id(OTHER.as_ref()).unwrap()).unwrap();
-            assert_eq!(sent(&mut follower), [], "{case}");
             home.add(&format!("{}/{id}.lock", codex_trace::LOCKS), "");
             assert_eq!(sent(&mut follower), [], "{case}");
             sessions.add(&session, format!("{ANSWER}\n"));
@@ -1276,9 +1312,7 @@ mod tests {
             home.add(LOCK, "");
             sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
             assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
-            // What the guest itself lists and reads wakes it no more than once.
-            assert_eq!(sent(&mut follower), [], "{case}");
-            assert!(follower.watch.changes().unwrap().names.is_empty(), "{case}");
+            settles(&mut follower);
         }
     }
 
@@ -1325,7 +1359,7 @@ mod tests {
         let wakes = |follower: &mut Follower| {
             home.add(HISTORY, "x");
             let changes = follower.watch.changes().unwrap();
-            let woken = !changes.names.is_empty();
+            let woken = changes.names.keys().any(|(_, name)| name == HISTORY);
             let send = |message| panic!("{message:?}");
             assert!(
                 follower

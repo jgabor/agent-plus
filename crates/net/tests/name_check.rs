@@ -353,6 +353,13 @@ fn a_binary_protocol_that_starts_like_a_request_line_passes_at_once() {
     for length in [b'\t', b'\n', 0x0b, b'\r', b' '] {
         passes(&[b'0', length, 0x02, 0x01, 0x01, 0x60]);
     }
+    // A little-endian length whose first byte is whitespace, also with a
+    // second byte that is whitespace, a letter, a digit, or not ASCII.
+    for length in [b'\t', 0x0b, 0x0c, b' '] {
+        for second in [0, b' ', b'A', b'0', 0x80] {
+            passes(&[length, second, 0x00, 0x00, 0x01, 0x02, 0x03]);
+        }
+    }
 }
 
 #[test]
@@ -396,6 +403,8 @@ fn tls_where_text_ends_gets_the_hello_check() {
     refused_after(&after(xmpp, "other.example"), xmpp);
     // So is a word that starts with a digit, and a space.
     refused_after(&after(b"0 ", "other.example"), b"0 ");
+    // So is whitespace on its own.
+    refused_after(&after(b" ", "other.example"), b" ");
     // Empty lines before a hello are text too.
     refused_after(&after(b"\r\n", "other.example"), b"\r\n");
     // A hello cut off holds, as one from the first byte does.

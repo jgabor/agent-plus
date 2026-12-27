@@ -807,9 +807,9 @@ impl Share<'_> {
             let head = or_why(head)?;
             // A rename at their end doesn't count if what it moved is
             // replaced before they are held against the tree. More follows
-            // it by then, so it counts in the next read. They only grow, so
-            // the greater of two reads is the longer, and holds each rename
-            // that the tree showed.
+            // it by then, so it counts in the next read. Both reads start
+            // with what the tree showed, but for such a rename, so the
+            // greater of them holds all of it.
             let now = self.counted()?.max(self.counted()?);
             let since = match now.strip_prefix(text.as_slice()) {
                 Some(since) => Records::read(since).map_err(io::Error::other)?,

@@ -709,9 +709,8 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
     };
     let [one, two, three, new] = ["one", "two", "three", "new"].map(said);
     let before = [one.clone(), called("call-1"), two.clone(), three.clone()].concat();
-    let replay = |after: &[Vec<Json>], minutes| {
-        replay_resumed(&harness, &dir, sid, &before, &after.concat(), minutes)
-    };
+    let replay =
+        |after: &[Json], minutes| replay_resumed(&harness, &dir, sid, &before, after, minutes);
     let prompts = |messages: &[String]| -> Vec<String> {
         (messages.iter())
             .filter_map(|message| {
@@ -731,7 +730,7 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
         vec![two.clone()],
         vec![two.clone(), three.clone(), one.clone()],
     ] {
-        let after = [&[first.clone(), new.clone()][..], &more].concat();
+        let after = [&first[..], &new, &more.concat()].concat();
         let (messages, left_out) = replay(&after, 1);
         assert!(!left_out, "{messages:?}");
         assert_eq!(messages.len(), 3 * (1 + more.len()), "{messages:?}");
@@ -739,7 +738,7 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
     }
 
     // A prompt that you send again makes a new turn, which starts as the old.
-    let (messages, left_out) = replay(&[one.clone(), called("call-2")], 1);
+    let (messages, left_out) = replay(&[one.clone(), called("call-2")].concat(), 1);
     assert!(!left_out, "{messages:?}");
     assert_eq!(prompts(&messages), ["Part one, part two"]);
     assert_eq!(messages.len(), 4, "{messages:?}");
@@ -769,9 +768,9 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
     assert_eq!(messages.len(), 3, "{messages:?}");
 
     // The session goes back in time when you only rewind it.
-    assert_eq!(replay(&[one.clone()], -1), (Vec::new(), false));
+    assert_eq!(replay(&one, -1), (Vec::new(), false));
     // It's newer when the same prompt got the same answer.
-    assert_eq!(replay(&[before.clone()], 1), (Vec::new(), true));
+    assert_eq!(replay(&before, 1), (Vec::new(), true));
 }
 
 #[test]

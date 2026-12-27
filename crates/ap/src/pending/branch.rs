@@ -795,16 +795,20 @@ impl Share<'_> {
     /// While the run is active, the agent can make, move, or pack a branch
     /// after the records are read, or between reading two files of its
     /// `.git`. Those then don't go together, and the tree alone can't say,
-    /// where a stopped `ap apply` can leave an old one. Each change that git
-    /// makes to its refs is in the records before the tree shows it. So what
-    /// `HEAD` names is right once records read after it say nothing new of
-    /// each file looked for.
+    /// where a stopped `ap apply` can leave an old one. Git changes its refs
+    /// by a rename or a removal, which is in the records before the tree
+    /// shows it. So what `HEAD` names is right once records read after it say
+    /// nothing new of each file looked for.
     pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
         again(PATIENCE, || {
             let text = self.counted()?;
             let records = Records::read(&text).map_err(io::Error::other)?;
             let (head, looked) = Agent::new(self, &records).head();
             let head = or_why(head)?;
+            // A rename at their end doesn't count if what it moved is
+            // replaced before they are held against the tree. More follows
+            // it by then, so it counts when they are read once more.
+            self.counted()?;
             let now = self.counted()?;
             let since = match now.strip_prefix(text.as_slice()) {
                 Some(since) => Records::read(since).map_err(io::Error::other)?,

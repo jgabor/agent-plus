@@ -599,13 +599,14 @@ fn two_names(body: &[u8]) -> Result<(CString, CString), i32> {
 /// a file that exists, or are the server's to choose. Access mode 3 asks
 /// for both permissions and grants neither, and the server's filter
 /// refuses it, so the server reads and writes instead. The guest's kernel
-/// still lets that file do neither.
+/// still lets that file do neither. The filter also refuses `O_TRUNC`, so
+/// the server empties the file through its descriptor.
 fn open_flags(flags: i32) -> i32 {
     let access = match flags & libc::O_ACCMODE {
         libc::O_ACCMODE => libc::O_RDWR,
         access => access,
     };
-    access | flags & (libc::O_APPEND | libc::O_TRUNC) | libc::O_NOFOLLOW | libc::O_NONBLOCK
+    access | flags & libc::O_APPEND | libc::O_NOFOLLOW | libc::O_NONBLOCK
 }
 
 fn writes(flags: i32) -> bool {
@@ -1057,7 +1058,7 @@ impl Share {
         let found = self.opens(node, flags)?;
         // The name may have moved on to another file since the lookup, so
         // the file is truncated only once it is known to be this one.
-        let fd = self.reopen(found, open_flags(flags) & !libc::O_TRUNC)?;
+        let fd = self.reopen(found, open_flags(flags))?;
         if writes(flags) {
             found.changes(fd.as_fd())?;
         }
@@ -1194,7 +1195,7 @@ impl Share {
         // A file that was there is truncated only once it is known not to be
         // a fixed one.
         let truncate = flags & libc::O_TRUNC != 0;
-        let flags = open_flags(flags) & !libc::O_TRUNC | flags & libc::O_EXCL;
+        let flags = open_flags(flags) | flags & libc::O_EXCL;
         let fd = sys::create_beneath(directory.as_fd(), &name, flags, mode & !umask & 0o7777)
             .map_err(errno)?;
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;

@@ -102,12 +102,21 @@ impl<'a> Agent<'a> {
 
     /// The agent's file at `path` in its `.git`, or `None` if it has no
     /// regular file or symlink there. Nothing on the way is a symlink, and
-    /// a file longer than `MAX_OBJECT` is refused.
+    /// a file longer than `MAX_OBJECT` is refused. One that the records name
+    /// and the tree has lost, which the agent moved or removed since they
+    /// were read, is `NotFound`, but a table, which `Refs` looks for again.
     fn file(&self, path: &str) -> Result<Option<Content>, git::Error> {
         let inner = format!(".git/{path}");
         let written = || read_beneath(&self.dir.join("tree"), &inner);
+        let table = path.starts_with("reftable/");
         let read = match self.records.view(inner.as_bytes()) {
-            View::Agent(Entry::File { .. }) => written(),
+            View::Agent(Entry::File { .. }) => match written() {
+                Ok(None) if !table => Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("the agent's {inner} is gone"),
+                )),
+                read => read,
+            },
             View::Agent(Entry::Symlink { target }) => Ok(Some(Content::Link(target.clone()))),
             View::Agent(_) => return Ok(None),
             View::Absent => Ok(None),
@@ -117,7 +126,7 @@ impl<'a> Agent<'a> {
         // can name one that it wrote since the records were read. Git gives
         // no two tables one name, and changes none, so the tree holds it.
         let read = match read {
-            Ok(None) if path.starts_with("reftable/") => written(),
+            Ok(None) if table => written(),
             read => read,
         };
         read.map_err(|error| match error.kind() {
@@ -128,21 +137,28 @@ impl<'a> Agent<'a> {
         })
     }
 
-    /// The commit the agent's `HEAD` names, or if it names none, the last
-    /// file looked for that isn't there: the ref it names, or `HEAD` itself.
-    /// A ref in reftable has no file, so that can be empty.
-    fn head(&self) -> Result<Result<Id, String>, git::Error> {
-        let missing = RefCell::default();
+    /// The commit the agent's `HEAD` names, if it names one, and each ref
+    /// looked for on the way that the records say isn't a file of the
+    /// agent's. There are none if all that was read is from the records, as
+    /// what they say is from one moment. What is from the tree can be newer.
+    fn head(&self) -> Result<(Option<Id>, Vec<String>), git::Error> {
+        let newer = Cell::new(false);
+        let recorded = RefCell::new(Vec::new());
         let files = |path: &str| {
             let file = self.file(path)?;
-            // Any ref that has no file is looked for there next.
-            if file.is_none() && path != "packed-refs" {
-                missing.replace(path.to_owned());
+            match self.records.view(format!(".git/{path}").as_bytes()) {
+                View::Agent(Entry::File { .. }) => newer.set(true),
+                _ if path.starts_with("refs/") => recorded.borrow_mut().push(path.to_owned()),
+                _ => {}
             }
             Ok(file)
         };
         let head = Refs::open(&files, MAX_OBJECT)?.resolve("HEAD")?;
-        Ok(head.ok_or_else(|| missing.take()))
+        let recorded = match newer.get() {
+            true => recorded.take(),
+            false => Vec::new(),
+        };
+        Ok((head, recorded))
     }
 
     /// The object named `id`, from the agent's objects or yours. Its
@@ -797,24 +813,32 @@ impl Share<'_> {
     /// The share's records, and the commit the agent's `HEAD` names, or why
     /// it can't be read, in a share whose root holds a `.git` directory.
     ///
-    /// While the run is active, the agent can make a branch between reading
-    /// the records and reading its `HEAD`, which then names a ref that they
-    /// lack. That ref can't be read from the tree alone, where a stopped `ap
+    /// While the run is active, the agent can make, move, or pack a branch
+    /// between reading the records and reading its `HEAD` or `packed-refs`
+    /// from the tree. What the records say of a ref that those lead to can
+    /// then be too old, and the tree alone can't say, where a stopped `ap
     /// apply` can leave an old one. Git writes a ref before `HEAD` names it,
-    /// so records read after that `HEAD` have it. So a ref is missing once two
-    /// reads in a row lack it.
+    /// and packs it before its file goes, so records read after that have
+    /// it. So they are right about a ref once two reads in a row look for it
+    /// there.
     pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
-        let mut last = None;
+        let mut last = Vec::new();
         again(PATIENCE, || {
             let records = self.read()?;
-            let head = or_why(Agent::new(self, &records).head())?;
-            if let Ok(Err(missing)) = &head
-                && last.as_ref() != Some(missing)
+            let head = match Agent::new(self, &records).head() {
+                Err(git::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Err(KEPT_CHANGING.to_owned()));
+                }
+                head => or_why(head)?,
+            };
+            if let Ok((_, recorded)) = &head
+                && !recorded.is_empty()
+                && last != *recorded
             {
-                last = Some(missing.clone());
+                last.clone_from(recorded);
                 return Ok(Err(KEPT_CHANGING.to_owned()));
             }
-            Ok(Ok((records, head.map(Result::ok))))
+            Ok(Ok((records, head.map(|(head, _)| head))))
         })
     }
 
@@ -882,7 +906,7 @@ impl Share<'_> {
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);
-        let head = agent.head().map_err(read_failed)?.ok();
+        let (head, _) = agent.head().map_err(read_failed)?;
         // The agent's history, checked as it is walked, then the files it
         // didn't commit, as one last commit on it.
         let quarantine = Quarantine::new(self.dir)?;

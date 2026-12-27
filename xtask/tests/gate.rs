@@ -1456,6 +1456,78 @@ fn unguarded_linux_only_primitives_in_tests_fail_and_linux_cfg_passes() {
     assert!(out.contains("pass macos-tests\n"), "{out:?}");
 }
 
+/// A test target that is split into modules is checked as if it were one
+/// file: a topic's test that calls a Linux-only helper of `tests/common/`, of
+/// `main.rs`, or of another topic fails `macos-tests`, unless it is gated or
+/// calls a helper of its own file that has the same name.
+#[test]
+fn a_split_target_follows_linux_only_helpers_from_each_of_its_files() {
+    let root = packages("macos-split-target", &[("demo", GOOD)]);
+    let helper = |name: &str| {
+        let proc_path = ["/pr", "oc/locks"].concat();
+        format!("pub fn {name}() {{\n    let _ = \"{proc_path}\";\n}}\n")
+    };
+    let test = |name: &str, call: &str| format!("#[test]\nfn {name}() {{\n    {call}();\n}}\n");
+    let main = "#[path = \"../common/mod.rs\"]\nmod common;\nmod other;\nmod topic;\n";
+    let own = "fn shadowed() {}\n";
+    let common = [helper("in_common"), helper("shadowed")].concat();
+    let other = [
+        helper("in_other"),
+        test("other_shadowed", "super::common::shadowed"),
+    ]
+    .concat();
+    let main = [main, &helper("in_main")].concat();
+    let calls = [
+        ("calls_common", "super::common::in_common"),
+        ("calls_main", "super::in_main"),
+        ("calls_other", "super::other::in_other"),
+    ];
+    let topic = |gate: &str| {
+        let tests = calls.map(|(name, call)| [gate, &test(name, call)].concat());
+        [own, &test("calls_own", "shadowed"), &tests.concat()].concat()
+    };
+    let gate = "#[cfg(target_os = \"linux\")]\n";
+    common::write(&root, "demo/tests/common/mod.rs", &common);
+    common::write(&root, "demo/tests/split/main.rs", &main);
+    common::write(&root, "demo/tests/split/other.rs", &other);
+    common::write(&root, "demo/tests/split/topic.rs", &topic(""));
+    formatted_repository(&root);
+
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail macos-tests\n"), "{out:?}");
+    let findings: Vec<&str> = err
+        .lines()
+        .filter_map(|line| line.strip_prefix("macos-tests: "))
+        .collect();
+    let expected = [
+        ("other.rs", "other_shadowed", "shadowed"),
+        ("topic.rs", "calls_common", "in_common"),
+        ("topic.rs", "calls_main", "in_main"),
+        ("topic.rs", "calls_other", "in_other"),
+    ];
+    assert_eq!(findings.len(), expected.len(), "{err}");
+    for (file, name, helper) in expected {
+        let test = format!("test `{name}` uses `{helper}`");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains(&format!("demo/tests/split/{file}:")) && f.contains(&test)),
+            "{test}: {findings:?}"
+        );
+    }
+
+    let other = other.replace("#[test]", &format!("{gate}#[test]"));
+    common::write(&root, "demo/tests/split/other.rs", &other);
+    common::write(&root, "demo/tests/split/topic.rs", &topic(gate));
+    formatted_repository(&root);
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(out.contains("pass macos-tests\n"), "{out:?}");
+}
+
 /// An unguarded test under `xtask/tests/merge/` calling a full-proof helper
 /// without a stand-in proof fails `macos-tests`, while a stand-in test and a
 /// `#[cfg(target_os = "linux")]` test pass.

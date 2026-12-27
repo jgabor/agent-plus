@@ -152,13 +152,13 @@ pub fn start(
         command.env_remove(&secret.name);
     }
     command.env_remove("RUST_BACKTRACE");
-    let process = command
+    command
         .arg0(PROGRAM)
         .args(args)
         .stdin(theirs)
         .stdout(asks)
-        .stderr(stderr.try_clone_to_owned()?)
-        .spawn()?;
+        .stderr(stderr.try_clone_to_owned()?);
+    let process = crate::runs::spawn_past_stops(&mut command)?;
     // The command holds this process's copies of the network process's ends
     // of both sockets, which must close so that its exit reads as an end.
     drop(command);

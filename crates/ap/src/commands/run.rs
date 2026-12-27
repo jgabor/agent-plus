@@ -858,9 +858,8 @@ fn run_agent(
         .stdin(lifeline)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(fail("can't start the run's cleanup"))?;
+        .process_group(0);
+    runs::spawn_past_stops(&mut cleanup).map_err(fail("can't start the run's cleanup"))?;
     let listener =
         runs::bind(&dir, root, &run.name).map_err(fail("can't create the run's socket"))?;
     // What the run's other processes say shows through this process. Dropped

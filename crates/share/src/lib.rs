@@ -287,6 +287,23 @@ pub fn inheritable(command: &mut Command, fd: BorrowedFd) -> io::Result<OwnedFd>
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
+/// Holds back, on this thread and in what it starts, the signals by which
+/// job control stops a process, or lets them through again, as `how` says:
+/// `SIG_BLOCK` or `SIG_UNBLOCK`. A stop that comes while they are held back
+/// takes effect once they are let through.
+pub fn job_control(how: i32) {
+    // SAFETY: `set` is a valid `sigset_t` once emptied, and outlives each
+    // call. A mask that changes only these signals can't fail.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+            libc::sigaddset(&mut set, signal);
+        }
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
+    }
+}
+
 /// The share server's process: `args` are a mode and the number of an
 /// inherited descriptor of a root directory for each share, and for a
 /// copy-on-write share the number of its pending directory's after it. A

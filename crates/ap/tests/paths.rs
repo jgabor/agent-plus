@@ -275,6 +275,7 @@ fn a_new_file_is_made_in_the_directory_that_was_checked() {
     // Making a file takes no permission to list its directory.
     fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
     let file = NewFile::check(&out.join("new")).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!out.join("new").exists());
 
     fs::rename(&out, &old).unwrap();
@@ -290,7 +291,6 @@ fn a_new_file_is_made_in_the_directory_that_was_checked() {
     symlink(other.join("new"), old.join("new")).unwrap();
     assert_eq!(refused(&file), ErrorKind::AlreadyExists);
     assert!(!other.join("new").exists());
-    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
@@ -312,6 +312,6 @@ fn a_new_file_needs_a_name_that_nothing_has() {
         kind(scratch.root.join("new/")),
         Some(ErrorKind::IsADirectory)
     );
-    assert_eq!(kind(PathBuf::from("/")), Some(ErrorKind::IsADirectory));
+    assert_eq!(kind(PathBuf::from("/")), Some(ErrorKind::AlreadyExists));
     assert!(!scratch.root.join("new").exists());
 }

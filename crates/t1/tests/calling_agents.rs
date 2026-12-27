@@ -27,19 +27,26 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
 /// A call to `list_agents`.
 const LIST_AGENTS: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}"#;
-/// How long a listener on this host waits for a line that a guest sends.
-const HEARING: Duration = Duration::from_secs(30);
+/// How long a listener on this host waits for a line that a guest sends. A
+/// guard against a hang, as long as the guest's own.
+const HEARING: Duration = Duration::from_secs(120);
 
 /// A shell function in the guest, `send <address> <port> <line>`, which
 /// sends the line on a TCP connection, and prints the line that comes back,
-/// or `failed`.
+/// `failed`, or that no answer came. So a hang never passes for a refusal.
+/// The error of one that failed is on standard error.
+///
+/// `LIMIT` is how many seconds it may take: a guard against a hang, and past
+/// the time after which the proxy gives up on a destination.
 const SEND: &str = r#"
+LIMIT=120
 send() {
-  if reply=$(timeout 20 bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "%s\n" "$2" >&3 && read -r -t 10 reply <&3 && echo "$reply"' "$1" "$2" "$3" 2>/dev/null); then
-    echo "$reply"
-  else
-    echo failed
-  fi
+  reply=$(timeout $LIMIT bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "%s\n" "$2" >&3 && read -r reply <&3 && echo "$reply"' "$1" "$2" "$3")
+  case $? in
+    0) echo "$reply" ;;
+    124) echo "got no answer in $LIMIT seconds" ;;
+    *) echo failed ;;
+  esac
 }
 "#;
 
@@ -275,7 +282,8 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
             "failed",
             "api.anthropic.com resolves",
             "example.com doesn't"
-        ]
+        ],
+        "{tried:?}"
     );
     let line = format!("CLAUDE_CODE_OAUTH_TOKEN={token}");
     assert_eq!(allowed.recv_timeout(HEARING).unwrap(), line);

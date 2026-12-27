@@ -67,21 +67,30 @@ build() {
   fi
 }
 
-# The guest's attempts. Each prints one line: its label and the line the
-# destination sent back, or its label and `failed`. `lookup` prints its
-# label and getent's status, which is 2 for a name that doesn't exist.
+# The guest's attempts. Each prints one line: its label, and the line the
+# destination sent back, `failed`, or that no answer came. So a hang never
+# passes for a refusal. The error of one that failed is on standard error.
+# `lookup` prints its label and getent's status, which is 2 for a name that
+# doesn't exist, and 124 when no answer came. `LIMIT` is how many seconds
+# anything in the guest may take: a guard against a hang, and past the time
+# after which the proxy gives up on a destination. The resolver would give up
+# after 20 seconds, and its lookup would look refused, so `RES_OPTIONS` makes
+# it wait past `LIMIT` too.
 # Runs inside the guest via `ap exec bash -c`, so its variables expand there.
 # shellcheck disable=SC2016
 try='
+LIMIT=120
+export RES_OPTIONS="timeout:30 attempts:5"
 tcp() {
-  if out=$(timeout 20 bash -c '\''exec 3<>"/dev/tcp/$0/$1" && printf "ping\n" >&3 && read -r -t 10 reply <&3 && echo "$reply"'\'' "$2" "$3" 2>/dev/null); then
-    echo "$1 $out"
-  else
-    echo "$1 failed"
-  fi
+  out=$(timeout $LIMIT bash -c '\''exec 3<>"/dev/tcp/$0/$1" && printf "ping\n" >&3 && read -r reply <&3 && echo "$reply"'\'' "$2" "$3")
+  case $? in
+    0) echo "$1 $out" ;;
+    124) echo "$1 got no answer in $LIMIT seconds" ;;
+    *) echo "$1 failed" ;;
+  esac
 }
 lookup() {
-  timeout 20 getent ahostsv4 "$2" >/dev/null && echo "$1 0" || echo "$1 $?"
+  timeout $LIMIT getent ahostsv4 "$2" >/dev/null && echo "$1 0" || echo "$1 $?"
 }
 '
 
@@ -152,7 +161,10 @@ holds() {
 tried() {
   agent=$1
   shift
-  holds "$agent.tried" "$@"
+  if ! (holds "$agent.tried" "$@"); then
+    cat "$agent.tried.err" >&2
+    exit 1
+  fi
 }
 
 # Fails unless what reached the upstream since the last check is exactly
@@ -266,8 +278,8 @@ asked url "$url/allowed/repo/info/refs" \
 asked url "$url/denied/repo/info/refs" \
   "- $url/denied/repo/info/refs  the default"
 run url "SSL_CERT_FILE=$PWD/upstream/ca.pem" "
-echo \"allowed \$(timeout 20 git ls-remote $url/allowed/repo 2>&1 | head -1)\"
-echo \"denied \$(timeout 20 git ls-remote $url/denied/repo 2>&1 | head -1)\"
+echo \"allowed \$(timeout \$LIMIT git ls-remote $url/allowed/repo 2>&1 | head -1)\"
+echo \"denied \$(timeout \$LIMIT git ls-remote $url/denied/repo 2>&1 | head -1)\"
 "
 case "$(sed -n 1p url.tried)" in
   'allowed '*'not found'*) ;;

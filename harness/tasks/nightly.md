@@ -50,6 +50,8 @@ edit those issues.
    Leave out `gate` if the log has a line starting `nightly: filed #`,
    `nightly: picking up #`, or a line ending `already covers the failing
    gate`. The command has already filed that issue, so never file a second.
+   Leave it out too if a line starts `nightly: no place was free`, because
+   the gate didn't run.
    If the summary includes `gate` and `t2`, leave out `t2` when T2 failed
    only because the gate stopped before running it (for example on an early
    `fail spec`, `fail pins`, or a gate error before T2 ran). Check `main`'s
@@ -65,22 +67,23 @@ edit those issues.
    ```
 
    Keep `t2` only if that exits 0 (meaning `gate.rs` ran T2 on `main` and
-   failed it); otherwise leave out `t2`. If the summary includes `gate`,
-   leave out `sandbox` too when the log has a line starting `sandbox: the
-   warm sandbox stays as it was, because the gate on main failed`, because
-   that is the same failure. A gate that fails only in the sandbox keeps
-   `sandbox`. Leave out `vm` in the same way when a line starts `sandbox: the
-   second machine's warm disk stays as it was, because the gate on main
-   failed`. Leave out `sandbox` too if the log has a line starting
-   `nightly: filed action-needed #` or ending `already covers the failing
-   sandbox`, because `cargo xtask nightly` already filed or found an
+   failed it); otherwise leave out `t2`. If the summary includes `gate`, and
+   the gate ran, leave out `sandbox` too when the log has a line starting
+   `sandbox: the warm sandbox stays as it was, because the gate on main
+   failed`, because that is the same failure. A gate that fails only in the
+   sandbox keeps `sandbox`. Leave out `vm` in the same way when a line
+   starts `sandbox: the second machine's warm disk stays as it was, because
+   the gate on main failed`. Leave out `sandbox` too if the log has a line
+   starting `nightly: filed action-needed #` or ending `already covers the
+   failing sandbox`, because `cargo xtask nightly` already filed or found an
    `action-needed` issue after two failing nights in a row.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
    fails``. Also include `The nightly job can't finish` if the command was
    stopped at its timeout, exited with a status other than `0` or `1` (such
    as `exit 2` from a reporting or environment error), or exited `1` with no
-   failed step in the final summary. (A normal `exit 1` whose failed steps
+   failed step in the final summary, or if the log has a line starting
+   `nightly: no place was free`. (A normal `exit 1` whose failed steps
    were all covered in step 4 files nothing.)
 
 6. Before filing, list every open issue with pagination (never `--search`,

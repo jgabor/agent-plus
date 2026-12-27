@@ -1524,7 +1524,7 @@ mod tests {
     use crate::Problem;
     use crate::forge::PullRequest;
     use crate::gate::{Failed, Tested};
-    use crate::testrun::Results;
+    use crate::testrun::{self, Declared, Results};
     use crate::{base, score, workspace};
     use std::collections::BTreeMap;
     use std::fs;
@@ -1690,14 +1690,20 @@ mod tests {
         }
     }
 
-    /// The scan finds that a test of `waits.rs` reads `HARNESS.md`.
+    /// The scan finds that a test of `waits.rs` reads `HARNESS.md`, and that
+    /// `tokens.rs` declares `README.md` and `docs/`, which a helper in it
+    /// reads.
     #[test]
     fn no_test_reads_a_path_on_the_untested_list() {
         let read = read_by_tests();
-        assert!(
-            read.contains(&("xtask/src/waits.rs".to_string(), "HARNESS.md".to_string())),
-            "{read:?}"
-        );
+        for (file, path) in [
+            ("xtask/src/waits.rs", "HARNESS.md"),
+            ("crates/lint/tests/tokens.rs", "README.md"),
+            ("crates/lint/tests/tokens.rs", "docs"),
+        ] {
+            let found = (file.to_string(), path.to_string());
+            assert!(read.contains(&found), "{found:?} isn't in {read:?}");
+        }
         for (file, path) in read {
             // A directory that holds one is read when it is walked, but the
             // root is where every test starts.
@@ -1710,21 +1716,40 @@ mod tests {
     }
 
     /// Each file in the workspace, and each path in the tree that it can read
-    /// in a test. A test reads the tree from a path that `workspace::root()`,
+    /// in a test. A test program that runs under `confine` reads only what its
+    /// root file declares, and what every test reads. For any other, such as
+    /// one that declares the whole tree, only its strings say what it reads.
+    ///
+    /// A test reads the tree from a path that `workspace::root()`,
     /// `CARGO_MANIFEST_DIR`, `include_str!`, or `include_bytes!` starts, or
     /// from its package's directory, where it runs, with `..`. So each string
     /// in a function whose code names one of them is taken as a path from the
     /// root, from its package, and from its file's directory, and so is a
     /// string that starts with `..` anywhere. A function that reads through a
     /// helper or a constant that another function or the module holds isn't
-    /// seen, because many tests name these paths in the trees they make.
+    /// seen in a program that doesn't run under `confine`, because many of
+    /// those name these paths in the trees they make.
     fn read_by_tests() -> Vec<(String, String)> {
         let root = workspace::root().unwrap().canonicalize().unwrap();
         let mut read = Vec::new();
+        let shown = |file: &Path| file.strip_prefix(&root).unwrap().display().to_string();
         for package in workspace::packages(&root).unwrap() {
+            for source in package
+                .programs
+                .iter()
+                .filter_map(|part| part.source.as_ref())
+            {
+                if let Declared::Paths(paths) = testrun::declared(source).unwrap() {
+                    read.extend(
+                        (paths.iter())
+                            .filter_map(|path| inside(&root, &root.join(path)))
+                            .map(|path| (shown(source), path)),
+                    );
+                }
+            }
             for file in score::rust_files(&package.directory).unwrap() {
                 let text = fs::read_to_string(&file).unwrap();
-                let shown = file.strip_prefix(&root).unwrap().display().to_string();
+                let shown = shown(&file);
                 for (code, strings) in functions(&text) {
                     let reaches = code.contains("workspace::root(")
                         || code.contains("include_str!(")

@@ -739,7 +739,13 @@ directory) and writes an image into the local store.
   because the 8-bit controls that they make your terminal send could hide a
   reply from `ap`, which could then answer that question. Any OSC 21 is removed
   too, because kitty 0.48.2 and older can answer it with text that the guest
-  chose, such as a command for your shell.
+  chose, such as a command for your shell. An image for kitty (an APC that
+  starts with `G`) is removed if its `t` key has any value but `d`, because
+  your terminal would open the file or shared memory that the image names on
+  your machine, and could delete it. An image is removed too if a key isn't one
+  letter with a value of letters, digits, or minus signs, or if it has no
+  payload and anything but `ESC \` ends it, because terminals differ on how to
+  read those.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

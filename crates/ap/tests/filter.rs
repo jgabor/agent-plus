@@ -45,8 +45,10 @@ fn mixes<const N: usize>(pieces: [&[u8]; N]) -> Vec<Vec<u8>> {
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
 /// kitty only logs a title report, but this counts it. This also reads the
-/// body of an APC or a PM, which kitty ignores. It counts `ESC % @`,
-/// which switches kitty to Latin-1, but reads what follows as UTF-8.
+/// body of a PM, which kitty ignores. It counts `ESC % @`, which switches
+/// kitty to Latin-1, but reads what follows as UTF-8. It counts a graphics
+/// command with a key that names something on the host, even if kitty would
+/// reject the command for another key.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -57,6 +59,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
         Csi,
         Osc,
         Dcs,
+        Apc,
     }
     let mut obeyed = Vec::new();
     let mut state = State::Ground;
@@ -73,7 +76,9 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                 matches!(character, '\x07' | '\u{9c}')
                     || (character == '\\' && body.ends_with('\x1b'))
             }
-            State::Dcs => character == '\u{9c}' || (character == '\\' && body.ends_with('\x1b')),
+            State::Dcs | State::Apc => {
+                character == '\u{9c}' || (character == '\\' && body.ends_with('\x1b'))
+            }
             State::Csi => matches!(character, '@'..='~'),
             _ => false,
         };
@@ -87,6 +92,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                 State::Osc => matches!(&code[..], "52" | "5522"),
                 State::Csi => character == 't' && matches!(&body[..], "20" | "21"),
                 State::Dcs => body.starts_with('@') || body.starts_with("$q"),
+                State::Apc => names_a_host_object(&body),
                 _ => false,
             };
             if forbidden {
@@ -103,6 +109,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                     (State::Ground, '\u{9b}') | (State::Escape, '[') => State::Csi,
                     (State::Ground, '\u{9d}') | (State::Escape, ']') => State::Osc,
                     (State::Ground, '\u{90}') | (State::Escape, 'P') => State::Dcs,
+                    (State::Ground, '\u{9f}') | (State::Escape, '_') => State::Apc,
                     (State::Escape, '%') => State::Coding,
                     (State::Escape, ' ' | '#' | '('..='+' | '-'..='/') => State::Intermediate,
                     _ => State::Ground,
@@ -118,10 +125,24 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
             (State::Csi, _) => state = State::Ground,
             (State::Dcs, '\x1b' | ' '..='~') => body.push(character),
             (State::Dcs, _) | (_, '\0' | '\x7f') => {}
-            (State::Osc, _) => body.push(character),
+            (State::Osc | State::Apc, _) => body.push(character),
         }
     }
     obeyed
+}
+
+/// Whether an APC is a graphics command that names a file or shared memory.
+/// kitty 0.26.5 keeps only the low byte of a value's character, so U+0173 is an
+/// `s` there.
+fn names_a_host_object(body: &str) -> bool {
+    let Some(command) = body.strip_prefix('G') else {
+        return false;
+    };
+    let control = command.split(';').next().unwrap_or_default();
+    control.split(',').any(|pair| {
+        let value = pair.strip_prefix("t=").and_then(|v| v.chars().next());
+        value.is_some_and(|value| matches!(value as u32 & 0xff, 0x66 | 0x73 | 0x74))
+    })
 }
 
 /// How often the Linux console sets or resets its palette as it reads `input`,
@@ -718,6 +739,125 @@ fn what_makes_a_terminal_send_8_bit_controls_is_removed() {
     // 7-bit controls, and other sequences that look like these.
     for sequence in ["\x1b F", "\x1b[!p", "\x1b[?1$p", "\x1b[1\"q", "\x1b(G"] {
         assert_passes(format!("a{sequence}b").as_bytes());
+    }
+}
+
+// spec(Run): An image for kitty (an APC that starts with `G`) is removed if its `t` key has any value but `d`, because your terminal would open the file or shared memory that the image names on your machine, and could delete it.
+#[test]
+fn an_image_that_names_something_on_the_host_is_removed() {
+    let others = ["a=T", "f=100", "i=31", "z=-1"];
+    for medium in ["f", "t", "s", "x", "ds", "D", "ų", "\0s", "\x7fs", ""] {
+        for place in 0..=others.len() {
+            let mut keys = others.map(str::to_string).to_vec();
+            keys.insert(place, format!("t={medium}"));
+            for (start, end) in [
+                (&b"\x1b_G"[..], &b"\x1b\\"[..]),
+                (b"\x1b\n_\0\x7fG", b"\x07"),
+                (b"\x9fG", b"\x9c"),
+                (b"\xc2\x9fG", b"\xc2\x9c"),
+            ] {
+                let keys = keys.join(",");
+                let image = [b"a", start, keys.as_bytes(), b";L25hbWU=", end, b"b"].concat();
+                assert_filters(&image, b"ab");
+            }
+        }
+    }
+    // Terminals disagree on which of two keys counts.
+    assert_filters(b"a\x1b_Gt=d,t=s;L25hbWU=\x1b\\b", b"ab");
+    assert_filters(b"a\x1b_Gt=s,t=d;L25hbWU=\x1b\\b", b"ab");
+    // A later chunk has no `t`, so it can't name anything on its own.
+    assert_filters(
+        b"\x1b_Gt=s,m=1;L25h\x1b\\\x1b_Gm=0;bWU=\x1b\\",
+        b"\x1b_Gm=0;bWU=\x1b\\",
+    );
+    assert_filters(b"\x1b]0;a\x1b_Gt=s;L25hbWU=\x1b\\b", b"\x1b]0;a\x1b\\b");
+}
+
+#[test]
+fn an_image_that_the_guest_sends_itself_passes() {
+    for command in [
+        "Gt=d;AAAA",
+        "Ga=T,f=100,t=d,i=31,z=-1;AAAA",
+        "Ga=T,f=24,s=1,v=1;AAAA",
+        "G;AAAA",
+        // The payload names nothing here, whatever it says.
+        "Ga=T;,t=s;",
+        // No payload.
+        "Ga=d,d=I,I=7",
+        "Ga=p,i=31",
+        "G",
+        // Not an image.
+        "xG,t=s;L25hbWU=",
+        "gt=s;L25hbWU=",
+    ] {
+        assert_passes(format!("a\x1b_{command}\x1b\\b").as_bytes());
+        assert_passes(format!("a\u{9f}{command}\x1b\\b").as_bytes());
+    }
+    for first in ["a=T,t=d,m=1", "a=T,m=1"] {
+        let chunks = format!("\x1b_G{first};AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\\x1b_Gm=0;AA==\x1b\\");
+        assert_passes(chunks.as_bytes());
+    }
+    assert_passes(b"\x1b_Ga=T;AAAA\x07b");
+}
+
+// spec(Run): An image is removed too if a key isn't one letter with a value of letters, digits, or minus signs, or if it has no payload and anything but `ESC \` ends it, because terminals differ on how to read those.
+#[test]
+fn an_image_that_terminals_read_differently_is_removed() {
+    for control in [
+        "a", "a=", "=T", "a=T,", ",a=T", "a=T,,i=1", "ab=T", "1=T", "a=T=T", "a=T i=1", "a=T:i=1",
+        "a=T\n", "a=é",
+    ] {
+        let input = format!("a\x1b_G{control};AAAA\x1b\\b");
+        assert_filters(input.as_bytes(), b"ab");
+    }
+    assert_filters(b"a\x1b_Ga=p\x07b", b"ab");
+    assert_filters(b"a\x1b_Ga=p\x9cb", b"a\x9cb");
+    assert_filters(b"a\x1b_Ga=p\x1b[1mb", b"a\x1b[1mb");
+    assert_filters(b"a\x1b_Ga=p\x18b", b"a\x18b");
+}
+
+#[test]
+fn a_stream_cannot_add_a_key_to_the_others_image() {
+    let mut stdout = Filter::default();
+    let mut stderr = Filter::default();
+    let mut terminal = stdout.push(b"\x1b_Ga=T");
+    terminal.extend(stderr.push(b",t=s;"));
+    terminal.extend(stdout.push(b"\x1b"));
+    terminal.extend(stderr.push(b",t=s;"));
+    terminal.extend(stdout.push(b"\\"));
+    assert_eq!(terminal, b",t=s;,t=s;\x1b_Ga=T\x1b\\");
+}
+
+#[test]
+fn old_kitty_opens_nothing_on_the_host_in_any_mix_of_these() {
+    let pieces = [
+        &b"\x1b"[..],
+        b"_",
+        b"G",
+        b"\x1b_G",
+        b"\x1b_Ga=T",
+        b"\x1b]0;a",
+        b"\x1bP1|",
+        b"t=s",
+        b"t=d",
+        b"t=",
+        b"s",
+        "ų".as_bytes(),
+        b",",
+        b";",
+        b"\0",
+        b"\x07",
+        b"\x18",
+        b"\xff",
+        "\u{9f}".as_bytes(),
+        b"\x1b\\",
+    ];
+    assert_ne!(kitty_obeys(b"\x1b_Ga=T,t=s;AAAA\x1b\\"), [""; 0]);
+    assert_ne!(kitty_obeys("\u{9f}\0Gt=\x7fų\u{9c}".as_bytes()), [""; 0]);
+    for mut input in mixes(pieces) {
+        input.extend(b"\x1b\\");
+        let output = filtered(&input);
+        assert_eq!(kitty_obeys(&output), [""; 0], "{input:?} gave {output:?}");
     }
 }
 

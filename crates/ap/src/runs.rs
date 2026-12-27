@@ -2921,7 +2921,7 @@ mod tests {
         }
     }
 
-    // spec(ap attach): An image for kitty shows there even if it is longer, because no terminal gets any of it before it is whole.
+    // spec(ap attach): A sequence that holds an image for kitty goes on there even if it is longer, because no terminal gets any of it before it is whole.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_in_the_middle_of_an_image_gets_all_of_it() {

@@ -1232,8 +1232,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   there as it does in `ap run`'s terminal.
 - A sequence that the harness has begun and not ended, such as a title or an
   image, goes on there, but one that is longer than 8 KiB by then shows
-  nothing there. An image for kitty shows there even if it is longer, because
-  no terminal gets any of it before it is whole.
+  nothing there. A sequence that holds an image for kitty goes on there even
+  if it is longer, because no terminal gets any of it before it is whole.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.

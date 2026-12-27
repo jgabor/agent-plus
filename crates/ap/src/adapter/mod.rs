@@ -1552,7 +1552,8 @@ pub(super) fn main_install<'a>(
 ) -> InstallFile<'a> {
     InstallFile {
         what: format!("`{}`", locked.label()),
-        sha256: &locked.sha256,
+        sha256: (locked.own().program.digest())
+            .expect("a harness is installed once it has a digest for this host"),
         path: bin_path(binary),
         format,
     }

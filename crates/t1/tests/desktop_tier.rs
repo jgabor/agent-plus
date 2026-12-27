@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agentfile::Os;
 use ap::fetch;
 use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use compositor::{Headless, Socket};
@@ -144,11 +145,8 @@ while True:
 fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
     let scratch = scratch("default");
     let names = os::DESKTOP;
-    let pinned: Vec<String> = (names.iter())
-        .map(|name| {
-            let version = fetch::os_version(name);
-            format!("OS {name} {version} {}\n", fetch::os(name).sha256)
-        })
+    let pinned: Vec<String> = (ap::lock::pinned(Os::Desktop).iter())
+        .map(|image| format!("{image}\n"))
         .collect();
 
     // A lock that records other versions of the layers keeps them, and the

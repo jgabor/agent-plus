@@ -421,8 +421,9 @@ pub(super) struct Cow {
     /// Each other path whose copy left the tree since the records were last
     /// synced, and whether a regular file there replaces it, which only a
     /// share of your files needs to know. While that has any, `unsynced` is
-    /// empty, so that the records can be synced before all else, but for
-    /// what another server of a share of kept state removed.
+    /// empty, so that the records can be synced before all else. A share of
+    /// kept state can have both after a move that failed to sync, and its
+    /// next server drops the record of a copy that left the disk first.
     removed: BTreeMap<Vec<u8>, bool>,
     /// Where the last move put its copy, and how long the records were with
     /// its group. While they are synced no further, that group is the last

@@ -1622,6 +1622,8 @@ impl StopTarget {
 
 /// How [`run_in_terminal`] receives `ToGuest::Terminate`.
 enum TerminalStops {
+    /// It doesn't, because the program is a command of `ap exec`, whose
+    /// hanging up closes the terminal.
     None,
     Reader(Box<dyn Read + Send>),
     Watched(Arc<Mutex<StopTarget>>),
@@ -2336,8 +2338,9 @@ fn keymap_part(so_far: &mut Option<Vec<u8>>, part: &[u8]) -> Option<Vec<u8>> {
 /// Runs `command` in a new terminal of this size, and streams back what the
 /// terminal shows and the status. What the host sends `keys` meanwhile
 /// reaches the terminal, and a request to stop on `stops` sends the program
-/// `SIGTERM`. The status waits for `relays`, as [`report`] says, and for the
-/// turns that `follower` reads.
+/// `SIGTERM`. With [`TerminalStops::None`], the terminal closes once `keys`
+/// ends. The status waits for `relays`, as [`report`] says, and for the turns
+/// that `follower` reads.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_in_terminal(
     mut command: Command,
@@ -2358,6 +2361,10 @@ fn run_in_terminal(
         }
     };
     let (ended, ended_writer) = io::pipe()?;
+    let hung_up = match stops {
+        TerminalStops::None => Some(ended_writer.try_clone()?),
+        TerminalStops::Reader(_) | TerminalStops::Watched(_) => None,
+    };
     // The harness takes the terminal as its controlling one itself, in
     // `exec_as_agent`. Doing it here, between fork and exec, would make std
     // fork through a Unix socket, which the guest kernel doesn't have.
@@ -2383,7 +2390,7 @@ fn run_in_terminal(
         updates.clone(),
         ended,
     );
-    type_into(keys, controller);
+    type_into(keys, controller, hung_up);
     match stops {
         TerminalStops::None => {}
         TerminalStops::Reader(stops) => {
@@ -2403,19 +2410,27 @@ fn run_in_terminal(
 /// Passes what the host types to the terminal, and resizes it, until the
 /// host sends something else or hangs up. The end of input changes nothing,
 /// as a terminal's own input has no end. A write blocks while the program
-/// doesn't read, which holds back the host in turn.
-fn type_into(mut from_host: impl Read + Send + 'static, mut terminal: File) {
+/// doesn't read, which holds back the host in turn. Then it tells `hung_up`,
+/// so that [`forward`] lets go of the terminal too, which closes it.
+fn type_into(
+    mut from_host: impl Read + Send + 'static,
+    mut terminal: File,
+    hung_up: Option<PipeWriter>,
+) {
     thread::spawn(move || {
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             let typed = match message {
                 ToGuest::Input(bytes) => terminal.write_all(&bytes),
                 ToGuest::Resize(size) => linux::resize(terminal.as_fd(), size),
                 ToGuest::EndOfInput => Ok(()),
-                _ => return,
+                _ => break,
             };
             if typed.is_err() {
-                return;
+                break;
             }
+        }
+        if let Some(hung_up) = hung_up {
+            tell(hung_up);
         }
     });
 }
@@ -2542,14 +2557,21 @@ fn send_some(
     }
 }
 
-/// Reports the program's end, and closes `ended` to tell the forwarding
-/// threads.
+/// Tells the threads that poll the other end of `ended`. It writes, because
+/// another writer can keep the pipe open.
+fn tell(mut ended: PipeWriter) {
+    // Nobody is left to tell if this fails.
+    let _ = ended.write_all(&[0]);
+}
+
+/// Reports the program's end, and tells the forwarding threads through
+/// `ended`.
 fn wait(status: Receiver<io::Result<ExitStatus>>, updates: SyncSender<Update>, ended: PipeWriter) {
     thread::spawn(move || {
         let status = status
             .recv()
             .unwrap_or_else(|_| Err(io::Error::other("the reaper stopped")));
-        drop(ended);
+        tell(ended);
         let _ = updates.send(Update::Ended(status));
     });
 }
@@ -2813,7 +2835,7 @@ mod tests {
                         size,
                         &mut host,
                         keys,
-                        TerminalStops::None,
+                        TerminalStops::Reader(Box::new(io::empty())),
                         refused,
                         None,
                         follower,
@@ -3280,7 +3302,7 @@ mod tests {
             size,
             &mut host,
             keys,
-            TerminalStops::None,
+            TerminalStops::Reader(Box::new(io::empty())),
             harness_refused,
             None,
             None,
@@ -3302,6 +3324,49 @@ mod tests {
         assert_eq!(status, Some(0), "{shown}");
         assert!(shown.contains("got hello"), "{shown}");
         assert!(shown.contains("31 101"), "{shown}");
+    }
+
+    // spec(ap exec): If `ap exec` ends before a command that has a terminal, the command gets `SIGHUP`, as when a terminal closes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_in_a_terminal_gets_sighup_when_the_host_hangs_up() {
+        // It reads and writes nothing, so only a signal ends it. A program
+        // that reads could see the terminal's end before the signal.
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        // SAFETY: `take_terminal` only makes system calls.
+        unsafe { command.pre_exec(linux::take_terminal) };
+        let (finished, returned) = mpsc::channel();
+        thread::spawn(move || {
+            let mut host = Host {
+                sent: io::Cursor::new(Vec::new()),
+                received: Vec::new(),
+            };
+            let size = Size {
+                rows: 24,
+                columns: 80,
+            };
+            // What the host sends is over before the command starts.
+            let ran = run_in_terminal(
+                command,
+                size,
+                &mut host,
+                Box::new(io::empty()),
+                TerminalStops::None,
+                exec_refused,
+                None,
+                None,
+                None,
+            );
+            finished.send(ran.map(|()| host.received)).unwrap();
+        });
+        let received = returned
+            .recv_timeout(HANG)
+            .expect("the command outlives its host")
+            .unwrap();
+        let status = ToHost::read(&mut received.as_slice()).unwrap();
+        // 128 and the number of `SIGHUP`.
+        assert_eq!(status, Some(ToHost::Exited(129)));
     }
 
     #[test]

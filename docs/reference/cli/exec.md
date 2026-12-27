@@ -32,6 +32,8 @@ ap exec <run> <command> [<arg>...]
 - Its standard input, output, and error are those of `ap exec`. When both
   the standard input and the standard output of `ap exec` are terminals,
   the command gets a terminal too, so an interactive program works.
+- If `ap exec` ends before a command that has a terminal, such as when you
+  close its window, the command gets `SIGHUP`.
 
 ## Output
 

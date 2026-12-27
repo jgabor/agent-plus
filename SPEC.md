@@ -1432,6 +1432,8 @@ and exits with the command's status.
 - Its standard input, output, and error are those of `ap exec`. When both
   standard input and standard output of `ap exec` are terminals, the
   command gets a terminal too.
+- If `ap exec` ends before a command that has a terminal, the command gets
+  `SIGHUP`, as when a terminal closes.
 - Its output isn't part of the run's log.
 - If the command isn't found, `ap exec` exits with status 127, and if it
   can't be run, with status 126.

@@ -439,7 +439,7 @@ pub fn serve(
                 let transcripts = (start.transcripts.as_deref())
                     .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
                 let shared = (start.shares.iter())
-                    .filter(|share| share.file.is_none())
+                    .filter(|share| share.file.is_none() && !share.overlay)
                     .map(|share| &share.path);
                 let directories = [&start.directory].into_iter().chain(shared);
                 let kept = Kept {

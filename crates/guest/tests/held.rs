@@ -29,6 +29,7 @@ impl Run {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("config")).unwrap();
         fs::create_dir_all(dir.join("project/.agents")).unwrap();
+        fs::create_dir_all(dir.join(TRANSCRIPT).parent().unwrap()).unwrap();
         Run(dir)
     }
 
@@ -36,10 +37,6 @@ impl Run {
         let path = self.0.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
-    }
-
-    fn has(&self, path: &str) -> bool {
-        self.0.join(path).exists()
     }
 
     /// Writes the first step of the run's turn, as Antigravity does once it
@@ -68,12 +65,16 @@ impl Run {
         let (ended, running) = io::pipe().unwrap();
         let start = Instant::now();
         let mut harness = harness(&self.0, kept, held).spawn().unwrap();
-        wait.end_after(within, harness.id(), ended);
+        let id = harness.id();
+        thread::scope(|scope| {
+            scope.spawn(|| wait.end_after(within, id, ended));
+            harness.wait().unwrap();
+            drop(running);
+        });
         let took = start.elapsed();
-        drop(running);
-        harness.wait().unwrap();
         assert!(took >= within && took < NEVER, "{took:?}");
-        assert!(self.has("alive"), "a server that started was killed");
+        let alive = fs::read_to_string(self.0.join("alive")).unwrap();
+        assert_eq!(alive, "yes\n", "a server that started was killed");
     }
 }
 
@@ -104,10 +105,12 @@ fn harness(dir: &Path, kept: &[&str], held: &[&str]) -> Command {
     for server in held {
         script += &format!(": \"$({server})\"\n").repeat(2);
     }
+    // Any other program here would be a child that the wait can end.
     script += &format!(
-        r#"touch alive
-        for pid in $kept; do kill -0 $pid || rm -f alive; kill $pid; done
-        mkdir -p "$(dirname {TRANSCRIPT})" && echo '{{}}' > {TRANSCRIPT}"#
+        "alive=yes
+        for pid in $kept; do kill -0 $pid || alive=; kill $pid; done
+        echo $alive > alive
+        echo '{{}}' > {TRANSCRIPT}"
     );
     let mut command = Command::new("sh");
     command.arg("-c").arg(script).current_dir(dir);
@@ -156,15 +159,19 @@ fn a_process_that_can_be_one_of_a_started_server_is_left() {
     run.write(
         "config/mcp_config.json",
         r#"{"mcpServers": {
-            "notes": {"command": "./notes.sh"},
+            "notes": {"command": "./server.sh", "args": ["same"]},
+            "same": {"command": "./server.sh", "args": ["same"], "env": {"NAME": "same"}},
             "replaced": {"command": "./replaced.sh"},
             "stuck": {"command": "./server.sh", "args": ["stuck"]}
         }}"#,
     );
     fs::create_dir_all(run.0.join("started/notes")).unwrap();
     // The end of `stuck` shows that the limit has passed.
-    let stuck = &["sh ./server.sh stuck"];
-    run.ends_only(Duration::ZERO, &[REPLACED, REPLACED], stuck);
+    run.ends_only(
+        Duration::ZERO,
+        &[REPLACED, REPLACED, "NAME=same sh ./server.sh same"],
+        &["sh ./server.sh stuck"],
+    );
 }
 
 // spec(MCP under Antigravity): `ap` kills the processes of a stdio server, and closes Antigravity's connections to the host and port of an HTTP server.

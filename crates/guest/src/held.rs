@@ -15,8 +15,8 @@
 //! connects again by itself.
 //!
 //! The wait is over once a conversation's transcript has a turn, which is
-//! before Antigravity asks the model anything, so nothing here meets a
-//! command or a tool call of the agent's. Until then, Antigravity's only
+//! before Antigravity runs a hook or asks the model anything, so nothing here
+//! meets a command or a tool call of the agent's. Until then, Antigravity's only
 //! children are its MCP servers. Each is known by how it was started, or, when
 //! a script has replaced itself with another program too soon for that, as one
 //! of the servers that no other process is.
@@ -66,9 +66,9 @@ impl Held {
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();
         // The servers that each process was started as, by its id. None when
         // its command line is no server's.
-        let mut processes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+        let mut processes: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
         let mut addresses: BTreeMap<String, Vec<SocketAddr>> = BTreeMap::new();
-        while !listed.iter().all(|(name, _)| started(name)) && !self.transcripts.have_a_turn() {
+        while !listed.iter().all(|(name, _)| started(name)) {
             let children = linux::children_of(harness);
             processes.retain(|pid, _| children.contains(pid));
             for pid in children {
@@ -79,9 +79,19 @@ impl Held {
                     processes.insert(pid, fits.map(|(name, _)| name.as_str()).collect());
                 }
             }
+            // This comes after the look at the children, so a hook among them
+            // is never taken for a server.
+            if self.transcripts.have_a_turn() {
+                return;
+            }
             if Instant::now() >= until {
-                let known: BTreeSet<&str> = processes.values().flatten().copied().collect();
-                let left: Vec<&str> = (listed.iter())
+                // One that can be several servers doesn't tell which it is.
+                let known: BTreeSet<&str> = (processes.values())
+                    .filter(|names| names.len() == 1)
+                    .flatten()
+                    .copied()
+                    .collect();
+                let left: BTreeSet<&str> = (listed.iter())
                     .filter(|(_, server)| server.get("command").is_some())
                     .map(|(name, _)| name.as_str())
                     .filter(|name| !known.contains(name))
@@ -128,7 +138,9 @@ impl Process {
     fn read(pid: u32, parent: u32) -> Option<Process> {
         let texts = |pid: u32, file: &str| {
             let bytes = fs::read(format!("/proc/{pid}/{file}")).ok()?;
-            let texts = bytes.strip_suffix(&[0])?.split(|byte| *byte == 0);
+            // One that has ended has none, and a title can lack the last NUL.
+            let bytes = (!bytes.is_empty()).then(|| bytes.strip_suffix(&[0]).unwrap_or(&bytes))?;
+            let texts = bytes.split(|byte| *byte == 0);
             let texts = texts.map(|text| String::from_utf8_lossy(text).into_owned());
             Some(texts.collect::<Vec<String>>())
         };

@@ -24,8 +24,7 @@ pub fn run(name: &str) -> u8 {
     match print(name) {
         Ok(()) => 0,
         Err(message) => {
-            // Standard error can be what failed, and `eprintln` would panic.
-            let _ = writeln!(output::stderr(), "ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }

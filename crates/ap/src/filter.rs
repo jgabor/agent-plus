@@ -273,7 +273,7 @@ impl Filter {
         match byte {
             0x40..=0x7e => {
                 self.held.push(byte);
-                if self.overflowed || is_removed(&self.held) {
+                if self.overflowed || is_removed_csi(&self.held) {
                     self.close_string(out);
                     self.discard();
                 } else {
@@ -525,7 +525,7 @@ fn iterm2_key(held: &[u8]) -> Vec<u8> {
 
 /// Whether a whole CSI is a title report, iTerm2's query for its version, or
 /// DECSCL, which also says whether your terminal sends 8-bit controls.
-fn is_removed(held: &[u8]) -> bool {
+fn is_removed_csi(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
     match (final_byte, &intermediates(body)[..]) {
         (b't', b"") => matches!(&parameters(body)[0][..], b"20" | b"21"),

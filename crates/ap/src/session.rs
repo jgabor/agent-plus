@@ -2423,6 +2423,121 @@ mod tests {
         );
     }
 
+    /// A turn's stop reason and tokens, or its error's code and message.
+    type TurnEnd = Result<(StopReason, Option<TurnUsage>), (i32, String)>;
+
+    /// How a turn ends for a session's client, and in its transcript, when
+    /// the guest answers its prompt with `result`, after the client
+    /// `cancelled` it or not.
+    fn turn_ends(result: &str, cancelled: bool) -> [TurnEnd; 2] {
+        let mut server = control::Connection::new(None);
+        let mut hear = |line: &str| {
+            let message = acp::read(line.as_bytes());
+            server.from_client(message, &control::LinkedFiles::new())
+        };
+        hear(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#);
+        let mut effects = hear(
+            r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/","mcpServers":[],"_meta":{"ap/agent":"coder"}}}"#,
+        );
+        let Some(control::Effect::Start(id, start)) = effects.pop() else {
+            panic!("the session doesn't start");
+        };
+        let started = Started {
+            name: "k3x9q2mf".to_owned(),
+            shares: Vec::new(),
+            policy: Policy {
+                default: Sign::Deny,
+                rules: Vec::new(),
+            },
+            run: (),
+        };
+        server.started(id, start, Ok(started));
+
+        // The transcript gets what the session's run does.
+        let buf = Buffer::default();
+        let mut t = filed(&buf, MAX_TRANSCRIPT_BYTES);
+        let mut turn = None;
+        let cancel =
+            r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"k3x9q2mf"}}"#;
+        let work = r#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"k3x9q2mf","prompt":[{"type":"text","text":"hi"}]}}"#;
+        for line in [Some(work), cancelled.then_some(cancel)]
+            .into_iter()
+            .flatten()
+        {
+            let message = acp::read(line.as_bytes());
+            for effect in server.from_client(message, &control::LinkedFiles::new()) {
+                let control::Effect::Send(_, line) = effect else {
+                    continue;
+                };
+                if let Ok(Message::Request {
+                    id: Id::Number(id), ..
+                }) = acp::read(line.as_bytes())
+                {
+                    turn = Some(id);
+                }
+                t.from_client(line.as_bytes());
+            }
+        }
+        let turn = turn.expect("the prompt reaches the run");
+        let answer = format!(r#"{{"jsonrpc":"2.0","id":{turn},"result":{result}}}"#);
+        t.from_guest(answer.as_bytes(), Some("opus"));
+        let mut effects = server.from_run("k3x9q2mf", answer.as_bytes());
+        let Some(control::Effect::Write(client)) = effects.pop() else {
+            panic!("the client gets no answer");
+        };
+        let kept = buf.text();
+        [client.as_str(), kept.lines().last().unwrap()].map(|line| {
+            let Ok(Message::Response { result, .. }) = acp::read(line.as_bytes()) else {
+                panic!("not an answer: {line}");
+            };
+            let result = result.map_err(|error| (error.code, error.message))?;
+            match Answer::read_with_meta(Method::Prompt, &result).unwrap() {
+                (Answer::Prompt { stop_reason }, meta) => Ok((stop_reason, meta.usage)),
+                (other, _) => panic!("not a turn's answer: {other:?}"),
+            }
+        })
+    }
+
+    // spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
+    #[test]
+    fn an_answer_ends_a_turn_the_same_way_for_the_client_and_in_the_transcript() {
+        let good = r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}"#;
+        let usage = Some(TurnUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            ..TurnUsage::default()
+        });
+        for (cancelled, stop_reason) in
+            [(false, StopReason::EndTurn), (true, StopReason::Cancelled)]
+        {
+            let [client, transcript] = turn_ends(good, cancelled);
+            assert_eq!(client, Ok((stop_reason, usage)));
+            assert_eq!(transcript, client);
+        }
+        let refused = [
+            // A total that isn't the sum of the other two.
+            r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":99}}}"#,
+            // Good tokens beside a model with no name.
+            r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10},"ap/model":""}}"#,
+            // Good tokens beside a stop reason that ACP doesn't have.
+            r#"{"stopReason":"bogus","_meta":{"ap/usage":{"inputTokens":10}}}"#,
+        ];
+        for result in refused {
+            let [client, transcript] = turn_ends(result, false);
+            let (code, why) = client.as_ref().unwrap_err();
+            assert_eq!(*code, Error::INTERNAL);
+            assert!(
+                why.starts_with("the agent's answer to the prompt is refused: "),
+                "{why}"
+            );
+            assert_eq!(transcript, client, "{result}");
+            // A cancelled turn ends as cancelled all the same, with no tokens.
+            let [client, transcript] = turn_ends(result, true);
+            assert_eq!(client, Ok((StopReason::Cancelled, None)));
+            assert_eq!(transcript, client, "{result}");
+        }
+    }
+
     // spec(ap trace): `ap` keeps no message longer than 4 MiB, as a session drops a longer update (see [Messages](#messages)).
     // spec(ap trace): A run's transcript holds at most 256 MiB.
     // spec(ap trace): `ap` keeps no message that would take it past that, and none after it, and the run goes on.

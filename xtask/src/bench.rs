@@ -26,16 +26,15 @@ const BOOT_TIMEOUT_SECONDS: &str = "30";
 /// What every build of `ap` exits with when it doesn't know its arguments. A
 /// boot that fails exits with 124 or 125.
 const USAGE_STATUS: i32 = 2;
-/// The lockfile that each agent starts with. It pins `NOOP_HARNESS` for every
-/// architecture that a guest can have, so no build asks the harness's publisher
-/// for a digest. A test of `ap` reads this file too, because `xtask` has no
-/// dependencies.
-const LOCK: &str = include_str!("../../crates/ap/bench/Agentfile.lock");
 /// The harness that the no-op build's lockfile pins, and its SHA-256. Any
 /// fixed bytes will do, since `ap build` only stores them.
 const NOOP_HARNESS: &str = "fake harness\n";
 const NOOP_HARNESS_SHA256: &str =
     "1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c";
+/// The lockfile that pins `NOOP_HARNESS`, for each architecture that a guest can
+/// have, so no build asks the harness's publisher for a digest. A test of `ap`
+/// reads a copy of it, which a test here compares.
+const LOCK: &str = "HARNESS claude 0.0.0 x86_64 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c arm64 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c\n";
 /// The fixed directory that `noop_build_ms` rebuilds: the Agentfile of
 /// journey step 5, with its files, and a lockfile that pins `NOOP_HARNESS`.
 const NOOP_FILES: &[(&str, &str)] = &[
@@ -1668,6 +1667,8 @@ mod tests {
         assert_eq!(digest.split(' ').next(), Some(NOOP_HARNESS_SHA256));
         let pins = LOCK.matches(NOOP_HARNESS_SHA256).count();
         assert_eq!(pins, 2, "{LOCK}");
+        let read_by_ap = include_str!("../../crates/ap/tests/golden/bench/Agentfile.lock");
+        assert_eq!(LOCK, read_by_ap);
     }
 
     #[test]

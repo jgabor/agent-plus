@@ -448,12 +448,12 @@ fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers
     }
 }
 
-/// `cargo xtask bench` builds its agents from this lockfile. It holds a digest
-/// for each architecture, so `ap` asks no publisher for one while the bench
-/// times it.
+/// `cargo xtask bench` builds its agents from this lockfile, as a test of its own
+/// checks. It has a digest for each architecture, so `ap` asks no publisher for
+/// one while the bench times it.
 #[test]
 fn the_lockfile_of_the_bench_has_a_digest_for_each_architecture() {
-    let lock = Lock::read(include_str!("../bench/Agentfile.lock")).unwrap();
+    let lock = Lock::read(include_str!("golden/bench/Agentfile.lock")).unwrap();
     let files = lock.harness.expect("it locks a harness").files;
     for arch in Arch::ALL {
         let program = &files.get(arch).program;

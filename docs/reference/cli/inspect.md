@@ -72,7 +72,11 @@ URL, a host, a host with a port, or an address, with or without a port.
   note on standard error: a run can still deny the connection, when your
   host's resolver gives the name no address, by an IP rule, your host's
   loopback, cloud metadata, or a local address, for the address the name
-  resolves to, or by the name check.
+  resolves to, or by the name check. For a host with URL rules, asked about
+  without a URL, it also names a `-` URL rule, the request path, and, for
+  traffic that isn't HTTP, the host's URL rules. For any other host asked
+  about without a URL, it also names the host's decryption when that denies
+  UDP, such as QUIC, on the port you give, or on any port if you give none.
 
 A destination with a sign, such as `+github.com`, is bad usage, and the
 message says that a rule for one run goes in `ap run --network`. So is a

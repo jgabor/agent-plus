@@ -85,7 +85,9 @@ OpenCode, `AUTH login` keeps the history too, and `PERSIST` without
   the same name both appear as `~/<name>` in the guest, and `ap` puts the
   right history in place when the run starts. Under OpenCode, one database
   holds the history of every directory, so those two share it.
-- Everything in the guest can read persisted state.
+- Everything in the guest can read persisted state, except what a
+  [`PERMISSIONS`](../reference/agentfile/permissions.md#persisted-state)
+  `-read` rule denies.
 
 With either name, [`ap run`](../reference/cli/_index.md) `--resume` takes up
 the latest session, as [Running agents](run.md#what-a-run-keeps) explains.

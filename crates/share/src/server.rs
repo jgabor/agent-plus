@@ -2007,4 +2007,16 @@ mod tests {
     pub(super) fn outside() -> impl Iterator<Item = Vec<u8>> {
         (0..50_000).flat_map(|n| [format!("Z/{n}").into(), format!("b/{n}").into()])
     }
+
+    /// The server's filter kills it for an `openat` with `O_TRUNC`.
+    #[test]
+    fn open_flags_leaves_o_trunc_out() {
+        for access in [libc::O_RDONLY, libc::O_WRONLY, libc::O_RDWR] {
+            let flags = access | libc::O_APPEND;
+            assert_eq!(
+                super::open_flags(flags | libc::O_TRUNC),
+                flags | libc::O_NOFOLLOW | libc::O_NONBLOCK
+            );
+        }
+    }
 }

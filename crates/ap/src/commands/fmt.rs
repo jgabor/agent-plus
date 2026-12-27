@@ -3,11 +3,11 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use ap::output;
+use ap::{output, store};
 
 /// The arguments of `ap fmt`.
 pub struct Args {
@@ -103,36 +103,11 @@ fn format(args: &Args) -> Result<(), String> {
 /// either. The new file keeps the old one's mode.
 fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     let permissions = fs::metadata(target)?.permissions();
-    // A killed `ap fmt` can leave a name behind, and its process id can come
-    // round again.
-    let mut id = std::process::id();
-    let (temporary, mut file) = loop {
-        let mut name = OsString::from(".");
-        name.push(target.file_name().unwrap_or_default());
-        name.push(format!(".ap-fmt-{id}"));
-        let temporary = target.with_file_name(name);
-        let created = File::options()
-            .write(true)
-            .create_new(true)
-            .open(&temporary);
-        match created {
-            Ok(file) => break (temporary, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
-            Err(error) => return Err(error),
-        }
-    };
-    let written = (|| {
+    store::replace(target, 0o600, |file| {
         file.write_all(contents)?;
         // After the write, which can clear setuid and setgid bits.
-        file.set_permissions(permissions)?;
-        file.sync_all()?;
-        fs::rename(&temporary, target)
-    })();
-    // Only a file this run created is removed.
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+        file.set_permissions(permissions)
+    })
 }
 
 #[cfg(test)]
@@ -146,7 +121,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("Agentfile");
-        let left = dir.join(format!(".Agentfile.ap-fmt-{id}"));
+        let left = dir.join(format!(".Agentfile.{id}.0"));
         fs::write(&target, "agent claude\n").unwrap();
         fs::write(&left, "AGE").unwrap();
 

@@ -4,9 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use graviola::hashing::sha2::Sha256Context;
 
@@ -431,54 +430,65 @@ impl Store {
         let path = self.path(sha256)?;
         ::store::create_private_dir(&self.layers)?;
 
-        let (partial, mut file) = self.create_partial(sha256)?;
-
-        let mut hash = Sha256Context::new();
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            let read = content.read(&mut buffer)?;
-            if read == 0 {
-                break;
+        replace(&path, 0o666, |file| {
+            let mut hash = Sha256Context::new();
+            let mut buffer = vec![0; 64 * 1024];
+            loop {
+                let read = content.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                hash.update(&buffer[..read]);
+                file.write_all(&buffer[..read])?;
             }
-            hash.update(&buffer[..read]);
-            file.write_all(&buffer[..read])?;
-        }
-
-        let actual = ::store::hex(hash.finish());
-        if actual != sha256 {
-            return Err(crate::fetch::wrong_digest(&actual, sha256));
-        }
-        file.sync_all()?;
-        fs::rename(&partial.0, &path)?;
+            let actual = ::store::hex(hash.finish());
+            if actual != sha256 {
+                return Err(crate::fetch::wrong_digest(&actual, sha256));
+            }
+            Ok(())
+        })?;
         File::open(&self.layers)?.sync_all()?;
         Ok(path)
     }
-
-    /// Creates a file with a name no other writer holds. A crashed process
-    /// can leave a name behind, and its process id can come round again.
-    fn create_partial(&self, sha256: &str) -> io::Result<(Partial, File)> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!(".{sha256}.{}.{id}", std::process::id());
-            let path = self.layers.join(name);
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => return Ok((Partial(path), file)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
 }
 
-/// Removes an unfinished file, whichever way `put` returns.
-struct Partial(PathBuf);
-
-impl Drop for Partial {
-    fn drop(&mut self) {
-        // After the rename there's nothing here to remove.
-        let _ = fs::remove_file(&self.0);
+/// Replaces the file at `path`, or makes it, with what `write` puts in a new
+/// file beside it, which is synced and then renamed. So a reader sees the old
+/// file or the whole new one, and a symlink at `path` is replaced, not
+/// followed. The new file has `mode` less the umask, from before `write`. The
+/// caller syncs the directory if the rename has to survive a power loss.
+pub fn replace(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut id = 0;
+    let (temporary, mut file) = loop {
+        let mut name = OsString::from(".");
+        name.push(path.file_name().unwrap_or_default());
+        name.push(format!(".{}.{id}", std::process::id()));
+        let temporary = path.with_file_name(name);
+        let created = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&temporary);
+        match created {
+            Ok(file) => break (temporary, file),
+            // Another call holds the name, or a killed process left it, whose
+            // process id came round again or is the same in another container.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = write(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, path));
+    // After the rename, the name can be another call's.
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
+    written
 }
 
 #[cfg(test)]

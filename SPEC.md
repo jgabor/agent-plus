@@ -743,9 +743,12 @@ directory) and writes an image into the local store.
   starts with `G`) is removed if its `t` key has any value but `d`, because
   your terminal would open the file or shared memory that the image names on
   your machine, and could delete it. An image is removed too if a key isn't one
-  letter with a value of letters, digits, or minus signs, or if it has no
-  payload and anything but `ESC \` ends it, because terminals differ on how to
-  read those.
+  letter with a value of letters, digits, or minus signs, if it holds a
+  character past ASCII, or if anything but `ESC \` ends it, because terminals
+  differ on how to read those. An image reaches your terminal only once it is
+  whole, so that no other output can change it, and one longer than 1 MiB is
+  removed. Any other APC is removed, and so is any SOS or PM, because Ghostty
+  can find an image in one.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

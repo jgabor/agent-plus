@@ -19,7 +19,9 @@
 //! and DECSCL, which can make a terminal reply with 8-bit controls, which look
 //! like the coordinates in a mouse report.
 //! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
-//! which the terminal would look up on the host.
+//! which the terminal would look up on the host. It removes every other APC,
+//! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
+//! drops some characters past ASCII and takes others for 8-bit controls.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -48,6 +50,8 @@ const C1_APC: u8 = 0x9f;
 /// More than any real introducer needs. Longer sequences are removed, so a
 /// guest can't make the host hold an unbounded amount.
 const MAX_HELD: usize = 256;
+/// As much as kitty reads at once. An image is held until it is whole.
+const MAX_IMAGE: usize = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -62,10 +66,12 @@ enum State {
     OscKey,
     /// In an OSC 50 or 701, until it is a whole query or anything else.
     Query,
-    /// After `ESC _`, until the character that says whether it is an image.
+    /// After `ESC _`, until the byte that says whether it is an image.
     Apc,
-    /// In an image for kitty, until its payload starts.
+    /// In the keys of an image for kitty.
     Image,
+    /// After the `;` that ends an image's keys.
+    Payload,
     /// Saw ESC after a query or an image. Only `\` makes it whole.
     WholeEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
@@ -152,6 +158,9 @@ impl Filter {
 
     /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
+        if self.in_image() {
+            self.remove(out);
+        }
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
         self.discard();
         match control {
@@ -159,12 +168,11 @@ impl Filter {
             C1_OSC => self.begin(State::Osc, raw),
             C1_DCS => self.begin(State::Dcs, raw),
             C1_APC => self.begin(State::Apc, raw),
+            C1_SOS | C1_PM => self.remove(out),
             C1_ST if removing => {}
             _ => {
-                match control {
-                    C1_ST => self.string_open = false,
-                    C1_SOS | C1_PM => self.string_open = true,
-                    _ => {}
+                if control == C1_ST {
+                    self.string_open = false;
                 }
                 out.extend_from_slice(raw);
             }
@@ -195,8 +203,12 @@ impl Filter {
                 self.state = State::RemovingEscape;
             } else if (self.state == State::Query && self.held.ends_with(b"?"))
                 || (self.state == State::Image && names_nothing(&self.held))
+                || self.state == State::Payload
             {
                 self.state = State::WholeEscape;
+            } else if self.in_image() {
+                self.remove(out);
+                self.state = State::RemovingEscape;
             } else {
                 self.discard();
                 self.begin(State::Escape, &[ESC]);
@@ -232,6 +244,7 @@ impl Filter {
             State::Query => self.query(byte, out),
             State::Apc => self.apc(byte, out),
             State::Image => self.image(byte, out),
+            State::Payload => self.payload(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -257,6 +270,7 @@ impl Filter {
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
             b'_' => self.state = State::Apc,
+            b'X' | b'^' => self.remove(out),
             _ => self.pass(out),
         }
     }
@@ -367,29 +381,32 @@ impl Filter {
         }
     }
 
-    /// kitty 0.32 and older skip NUL and DEL before the `G`. BEL ends the string
-    /// in some terminals, and is its first character in the others.
     fn apc(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if !self.hold(byte) {
-            self.remove_from(byte, out);
-        } else if byte == b'G' {
+        if byte == b'G' {
+            self.held.push(byte);
             self.state = State::Image;
-        } else if byte == BEL || !is_ignored_inside(byte) {
-            self.pass(out);
+        } else {
+            self.remove_from(byte, out);
         }
     }
 
-    /// Passes an image once its payload starts, because no key can follow. One
-    /// without a payload passes only at `ESC \`, because Ghostty reads more keys
-    /// after a BEL.
     fn image(&mut self, byte: u8, out: &mut Vec<u8>) {
         if byte == b';' && names_nothing(&self.held) {
             self.held.push(byte);
-            self.pass(out);
+            self.state = State::Payload;
         } else if !(byte.is_ascii_alphanumeric() || matches!(byte, b'=' | b',' | b'-'))
             || !self.hold(byte)
         {
             self.remove_from(byte, out);
+        }
+    }
+
+    /// Ghostty reads on past a BEL, so only `ESC \` ends an image.
+    fn payload(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte == BEL || !byte.is_ascii() || self.held.len() == MAX_IMAGE {
+            self.remove_from(byte, out);
+        } else {
+            self.held.push(byte);
         }
     }
 
@@ -437,6 +454,11 @@ impl Filter {
         }
     }
 
+    /// Whether what is held is an image, or could still become one.
+    fn in_image(&self) -> bool {
+        matches!(self.state, State::Apc | State::Image | State::Payload)
+    }
+
     fn begin(&mut self, state: State, introducer: &[u8]) {
         self.state = state;
         self.held.extend_from_slice(introducer);
@@ -456,9 +478,8 @@ impl Filter {
         // so BEL, which ends some strings and not others, doesn't count.
         if matches!(
             self.state,
-            State::Osc | State::OscKey | State::Query | State::Apc | State::Image | State::Dcs
-        ) || matches!(self.held[..], [ESC, b'X' | b'^'])
-        {
+            State::Osc | State::OscKey | State::Query | State::Dcs
+        ) {
             self.string_open = true;
         } else if self.held == [ESC, b'\\'] {
             self.string_open = false;

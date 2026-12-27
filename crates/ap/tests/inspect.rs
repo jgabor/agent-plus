@@ -679,7 +679,7 @@ fn inspect_network_decides_an_address_by_the_ip_rules_and_loopback() {
 }
 
 // spec(ap inspect): For a name, it gives the decision by name.
-// spec(ap inspect): When that is `+`, it says on standard error that a run can still deny the connection: by an IP rule, your host's loopback, or cloud metadata, for the address the name resolves to, or by the name check.
+// spec(ap inspect): When that is `+`, it says on standard error that a run can still deny the connection: when your host's resolver gives the name no address, by an IP rule, your host's loopback, cloud metadata, or a local address, for the address the name resolves to, or by the name check.
 #[test]
 fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     let scratch = Scratch::new("network-names");
@@ -691,7 +691,7 @@ fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     );
     assert_eq!(
         err,
-        "ap: a run can still deny a connection to one.one.one.one: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check\n"
+        "ap: a run can still deny a connection to one.one.one.one: when your host's resolver gives the name no address, by an IP rule, your host's loopback, cloud metadata, or a local address, for the address it resolves to, or by the name check\n"
     );
     for (destination, line) in [
         ("api.evil.net", "- api.evil.net  NETWORK -evil.net"),
@@ -755,7 +755,7 @@ fn notes_name(scratch: &Scratch, agent: &str, destinations: &[&str], more: &str)
     for destination in destinations {
         let (status, _, err) = ask(scratch, agent, destination);
         assert_eq!(status, Some(0), "{destination}: {err}");
-        let checks = "by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to,";
+        let checks = ": when your host's resolver gives the name no address, by an IP rule, your host's loopback, cloud metadata, or a local address, for the address it resolves to,";
         let (_, named) = err
             .split_once(checks)
             .unwrap_or_else(|| panic!("{destination}: {err}"));

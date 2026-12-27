@@ -272,7 +272,6 @@ fn policy_decides_which_agents_a_run_lists_starts_and_messages() {
 }
 
 // spec(Agents calling agents): `start_agent` with any other name is an error that doesn't say whether that agent exists.
-// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it, so chains can't loop.
 // spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
 #[test]
 fn start_agent_with_any_other_name_is_one_error_and_starts_nothing() {

@@ -136,7 +136,7 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
         // Which says what is wrong.
         return lock::run(command);
     }
-    let arguments: Vec<&str> = ["run"].iter().chain(command).copied().collect();
+    let arguments = [&["run"], command].concat();
     sandboxed(&arguments, Some(&|| lock::run(command)))
 }
 
@@ -400,14 +400,14 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
     }
 }
 
-/// Runs `cargo xtask <arguments>` in the second machine's VM, or else in a
-/// fork, at `HEAD`, and exits with its exit status there, as a merge's
-/// supervisor ends as the merge does. Says why the VM gave no exit status, if
-/// there is a second machine. If no fork gives one either, says why, records
-/// the fallback for 30 minutes unless `HEAD` alone caused it, and runs `here`.
-/// Without a `here`, that is a problem, and a fallback before it doesn't keep
-/// the command from boat.dev, because it has nowhere else to run. Either way,
-/// appends one JSON record to [`LOG_FILE`].
+/// Runs `cargo xtask <arguments>`, or what [`XTASK`] runs in its place, in the
+/// second machine's VM, or else in a fork, at `HEAD`, and exits with its exit
+/// status there, as a merge's supervisor ends as the merge does. Says why the
+/// VM gave no exit status, if there is a second machine. If no fork gives one
+/// either, says why, records the fallback for 30 minutes unless `HEAD` alone
+/// caused it, and runs `here`. Without a `here`, that is a problem, and a
+/// fallback before it doesn't keep the command from boat.dev, because it has
+/// nowhere else to run. Either way, appends one JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
     here: Option<&dyn Fn() -> Result<Verdict, Problem>>,

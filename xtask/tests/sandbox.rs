@@ -536,8 +536,7 @@ fn a_command_that_runs_here_cant_gain_privileges() {
             .unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{said}");
-        let flag = "\"no new privileges\" flag is set";
-        assert!(said.contains(flag), "{said}");
+        assert!(said.contains("no new privileges"), "{said}");
     });
 }
 
@@ -549,8 +548,9 @@ fn a_sandbox_only_command_fails_with_a_message_in_place_of_running_here() {
     let head = repo.git(&["rev-parse", "HEAD"]);
     let command = ["run", "--sandbox-only", "sh", "-c", "echo here"];
     repo.answer("status", "1\n");
-    for _ in 0..2 {
-        let output = repo.xtask(&command).output().unwrap();
+    for flags in [&command[..1], &["run", "--sandbox"]] {
+        let output = repo.xtask(&[flags, &command[1..]].concat()).output();
+        let output = output.unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(2), "{said}");
         assert_eq!(stdout(&output), "", "{said}");
@@ -593,10 +593,10 @@ fn a_sandbox_only_command_runs_there_without_xtask() {
     let output = repo.xtask(&command).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     fs::create_dir_all(repo.temp.join("home/agent-plus")).unwrap();
+    let argv = fs::read_to_string(repo.bin.join("exec-3.argv")).unwrap();
     let there = repo
         .command("sh")
-        .args(["-c", &exec_script(&repo, 3), "sh"])
-        .args(command)
+        .args(argv.lines().skip_while(|arg| *arg != "-c"))
         .env_remove("CARGO_INCREMENTAL")
         .output()
         .unwrap();

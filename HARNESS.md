@@ -1793,10 +1793,10 @@ except where it names boat.dev, a fork, or `boat`:
   shared `xtask` directory, so operators and tools can inspect live runs with
   `boat history` even when the command's output is buffered. It removes the
   file when the command exits, and the guard removes it if `xtask` is killed.
-- When each `--sandbox` command finishes, `xtask` appends one JSON line to
-  `sandbox.log` in the shared `xtask` directory. Each record holds `on`
-  (where the command ran: `vm`, `boat.dev`, or `here`, or `nowhere` when
-  `--sandbox-only` kept it from running here), `fork` (the last
+- When each `--sandbox` or `--sandbox-only` command finishes, `xtask` appends
+  one JSON line to `sandbox.log` in the shared `xtask` directory. Each record
+  holds `on` (where the command ran: `vm`, `boat.dev`, or `here`, or `nowhere`
+  when `--sandbox-only` kept it from running here), `fork` (the last
   fork id made, or `null` if none), `command` (the `xtask`
   arguments as an array), `commit` (`HEAD`), and `started` (UTC timestamp,
   `YYYY-MM-DDTHH:MM:SSZ`). It also holds `duration_ms` (elapsed
@@ -1834,8 +1834,8 @@ except where it names boat.dev, a fork, or `boat`:
   <command>`. It runs the command itself in the sandbox's clone, not under
   `cargo xtask run`, so it can use `sudo` there. When no sandbox gives an exit
   status, it says why on stderr, and exits 2. It never runs on the Linux
-  machine. It tries boat.dev even in the 30 minutes after a fallback, because
-  it has nowhere else to run.
+  machine, and adding `--sandbox` doesn't change that. It tries boat.dev even
+  in the 30 minutes after a fallback, because it has nowhere else to run.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
   installs nothing on the machine.
 

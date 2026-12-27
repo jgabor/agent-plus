@@ -136,8 +136,9 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["gaps"] => gaps::run(false),
         ["gaps", "--json"] => gaps::run(true),
         ["gaps", ..] => Err(Problem(format!("`gaps` takes only `--json`\n\n{USAGE}"))),
+        ["run", "--sandbox-only", command @ ..]
+        | ["run", "--sandbox", "--sandbox-only", command @ ..] => sandbox::run_only_there(command),
         ["run", "--sandbox", command @ ..] => sandbox::run(command),
-        ["run", "--sandbox-only", command @ ..] => sandbox::run_only_there(command),
         ["run", command @ ..] => lock::run(command),
         ["places"] => lock::run_places(None),
         ["places", "--since", hours] => lock::run_places(Some(hours)),

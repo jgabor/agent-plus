@@ -723,7 +723,7 @@ fn unended(count: u32) -> Vec<Frame> {
         .collect()
 }
 
-// spec(NETWORK): The guest can have at most 1,024 HTTP/2 requests on a connection that it has neither ended nor reset, and the proxy resets the connection when it opens one more.
+// spec(NETWORK): On one connection, the guest can have at most 1,024 HTTP/2 requests that it has neither ended nor reset, and the proxy resets the connection when it opens one more.
 #[test]
 fn a_guest_can_leave_1024_http2_requests_open() {
     const OPEN: u32 = 1024;

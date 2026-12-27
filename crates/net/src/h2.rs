@@ -46,7 +46,7 @@ const PRIORITY_FLAG: u8 = 0x20;
 
 pub(crate) const HEADER_TABLE_SIZE: u16 = 0x1;
 pub(crate) const ENABLE_PUSH: u16 = 0x2;
-const MAX_CONCURRENT_STREAMS: u16 = 0x3;
+pub(crate) const MAX_CONCURRENT_STREAMS: u16 = 0x3;
 const INITIAL_WINDOW_SIZE: u16 = 0x4;
 pub(crate) const MAX_FRAME_SIZE_SETTING: u16 = 0x5;
 
@@ -1012,7 +1012,8 @@ impl Connection {
     /// server that is another program, which the caller watches. It never
     /// refuses a frame for a window, since what the server sends and grants
     /// passes unseen. A stream closes once the client ends it, since only
-    /// the server sees its own end. The caller never asks `send`.
+    /// the server sees its own end. The caller never asks `send`, and applies
+    /// limits of its own, since the server's settings pass unseen too.
     pub fn watching() -> Connection {
         Connection {
             windows: false,

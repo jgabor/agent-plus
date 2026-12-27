@@ -872,7 +872,7 @@ impl Replayer {
     }
 
     /// Notes an update, and whether the run added it. It is `line`, unless that
-    /// was too long. If it is part of a prompt, `id` is its `messageId`.
+    /// was too long. Its `messageId` is `id`.
     fn see_update(
         &mut self,
         line: Option<&[u8]>,
@@ -887,7 +887,9 @@ impl Replayer {
         self.seen.updates.push(hash);
         let before = match (&self.mode, &self.stage) {
             (Mode::Snapshot, _) => {
-                self.seen.prompts.extend(id.map(str::to_owned));
+                if is_prompt {
+                    self.seen.prompts.extend(id.map(str::to_owned));
+                }
                 return;
             }
             (Mode::Replay { snapshot }, Stage::Loading { target, .. }) if target.has_earlier => {

@@ -3152,6 +3152,8 @@ const TARGETS: [Target; 54] = [
             "\x0e\x00\x00\x40\x02\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01",
             // High-q noisy edge case with non-multiple-of-64 dimensions (130x90).
             "\x00\x40\x2c\u{ff}\x03\x06\u{ff}\u{aa}\x03\x02\x01\u{fe}\x12\x34",
+            // Low-contrast I420 texture, which is coded in 16x16 transforms with coefficients.
+            "\x01\x1f\x1f\x10\x03\x02\x0c\x14\x05\x1b\x09\x12\x00\x17\x0e\x1d\x07",
         ],
         words: &[
             "\0",

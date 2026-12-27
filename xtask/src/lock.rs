@@ -1027,7 +1027,10 @@ fn couldnt_take(name: &str, error: io::Error) -> Problem {
 }
 
 /// Looks at the command before it waits, so a command that can't run ends at
-/// once, however long the wait would be.
+/// once, however long the wait would be. On Linux, nothing that the command
+/// starts can gain privileges, as with `sudo`, because a command meant for a
+/// sandbox can run here. The gate's tests start without this, because some
+/// check that `ap` sets the same flag itself.
 pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     let (program, arguments) = command
         .split_first()
@@ -1041,7 +1044,12 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     }
     let root = workspace::root()?;
     let hold = testing_heard(&root)?;
-    let mut child = limit::scope(program, arguments, None)?;
+    let mut child = if cfg!(target_os = "linux") {
+        let unprivileged = [&["--no-new-privs", "--"], command].concat();
+        limit::scope("setpriv", &unprivileged, None)?
+    } else {
+        limit::scope(program, arguments, None)?
+    };
     hold.pass_to(&mut child);
     testrun::scratch_home(&root, &mut child)?;
     let _giving_way = hold.give_way()?;

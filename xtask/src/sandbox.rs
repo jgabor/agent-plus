@@ -5,7 +5,8 @@
 //! Nothing here takes a place, a lock, or a target directory. When no fork
 //! gives the command's exit status either, the command runs here, as it would
 //! without `--sandbox`, and later `--sandbox` commands in the repository skip
-//! boat.dev for 30 minutes.
+//! boat.dev for 30 minutes. A `run --sandbox-only` command never runs here, so
+//! it can use root there.
 
 use crate::group;
 use crate::json::{self, Json, quoted};
@@ -99,14 +100,16 @@ const SETTLE: &str = "while on=$(df --output=source \"$HOME\") || exit; do case 
 /// the one to compare it with, both from GitHub. The repository is public, so
 /// the fetch needs no secret.
 const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
-/// Runs `cargo xtask` in the clone, with the arguments given. It turns off
+/// Runs `cargo xtask` in the clone, with the arguments given, or a
+/// `--sandbox-only` command itself, because under `run` it couldn't use root,
+/// and what `run` shares and limits is all its own there. It turns off
 /// rustc's incremental cache, because rustc can crash on the one that a fork
 /// gets from the warm sandbox, and can fail to write one in a fork. The warm
 /// sandbox's gate runs with it off too, because Cargo builds again what was
 /// built with another setting. It also sets one place for test runs, because a
 /// sandbox runs one command. With two, `t2` would leave half of its memory to a
 /// run that never comes, and run 2 tests at a time in place of 4 or 5.
-const XTASK: &str = "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 XTASK_PLACES=1 && exec cargo xtask \"$@\"";
+const XTASK: &str = "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 XTASK_PLACES=1 && if [ \"$2\" = --sandbox-only ]; then shift 2; else set -- cargo xtask \"$@\"; fi && exec \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from
 /// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
 /// Cargo directories (`.cargo-lock` inside the directory or up to two levels
@@ -125,7 +128,7 @@ const GUARD: &str = "echo started; read -r fork || exit 0; cat > /dev/null; time
 const KILLED: [&str; 2] = ["137", "124"];
 
 pub fn gate() -> Result<Verdict, Problem> {
-    sandboxed(&["gate"], gate::run)
+    sandboxed(&["gate"], Some(&gate::run))
 }
 
 pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
@@ -134,7 +137,16 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
         return lock::run(command);
     }
     let arguments: Vec<&str> = ["run"].iter().chain(command).copied().collect();
-    sandboxed(&arguments, || lock::run(command))
+    sandboxed(&arguments, Some(&|| lock::run(command)))
+}
+
+/// `run --sandbox-only`, for a command that mustn't run on this machine.
+pub fn run_only_there(command: &[&str]) -> Result<Verdict, Problem> {
+    if command.is_empty() {
+        return lock::run(command);
+    }
+    let arguments = [&["run", "--sandbox-only"], command].concat();
+    sandboxed(&arguments, None)
 }
 
 /// `warm`, which builds the warm sandbox and the second machine's warm disk
@@ -393,10 +405,12 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 /// supervisor ends as the merge does. Says why the VM gave no exit status, if
 /// there is a second machine. If no fork gives one either, says why, records
 /// the fallback for 30 minutes unless `HEAD` alone caused it, and runs `here`.
-/// Either way, appends one JSON record to [`LOG_FILE`].
+/// Without a `here`, that is a problem, and a fallback before it doesn't keep
+/// the command from boat.dev, because it has nowhere else to run. Either way,
+/// appends one JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
-    here: impl FnOnce() -> Result<Verdict, Problem>,
+    here: Option<&dyn Fn() -> Result<Verdict, Problem>>,
 ) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commits = commits(&root)?;
@@ -435,16 +449,28 @@ fn sandboxed(
         log(Place::Vm, None, code, None);
         process::exit(code);
     }
-    if let Some(active) = active_fallback(&root) {
+    let fall_back = |fork: Option<&str>, why: &str| {
+        let Some(here) = here else {
+            let result = Err(Problem(format!(
+                "{why}, and a command with `--sandbox-only` never runs here"
+            )));
+            log(Place::Nowhere, fork, result_exit(&result), Some(why));
+            return result;
+        };
+        say(&format!("{why}, so the command runs here"));
+        let result = here();
+        log(Place::Here, fork, result_exit(&result), Some(why));
+        result
+    };
+    if here.is_some()
+        && let Some(active) = active_fallback(&root)
+    {
         let reason = format!(
             "skipping boat.dev since {} ({})",
             work::stamp(active.since),
             active.why
         );
-        say(&format!("{reason}, so the command runs here"));
-        let result = here();
-        log(Place::Here, None, result_exit(&result), Some(&reason));
-        return result;
+        return fall_back(None, &reason);
     }
     match in_a_fork(&root, &commits, setup.as_deref(), arguments) {
         Ok((fork, code)) => {
@@ -456,15 +482,7 @@ fn sandboxed(
             if lasts {
                 record_fallback(&root, &why);
             }
-            say(&format!("{why}, so the command runs here"));
-            let result = here();
-            log(
-                Place::Here,
-                fork.as_deref(),
-                result_exit(&result),
-                Some(&why),
-            );
-            result
+            fall_back(fork.as_deref(), &why)
         }
     }
 }
@@ -477,6 +495,8 @@ enum Place {
     /// A fork on boat.dev.
     Boat,
     Here,
+    /// No sandbox gave its exit status, and it mustn't run here.
+    Nowhere,
 }
 
 struct RunRecord<'a> {
@@ -500,6 +520,7 @@ fn format_run_record(record: &RunRecord<'_>) -> String {
         Place::Vm => "vm",
         Place::Boat => "boat.dev",
         Place::Here => "here",
+        Place::Nowhere => "nowhere",
     };
     format!(
         "{{\"on\":\"{on}\",\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",

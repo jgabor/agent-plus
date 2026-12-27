@@ -54,9 +54,10 @@ commands:
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises
-  run [--sandbox] <command>
-                   run a command under a shared hold of the activity lock, or
-                   run `cargo xtask run <command>` in a sandbox
+  run [--sandbox | --sandbox-only] <command>
+                   run a command under a shared hold of the activity lock,
+                   without root, or run `cargo xtask run <command>` in a
+                   sandbox, or run a command only in one, where it can use root
   places [--since <hours>]
                    print what held the test places in the last day, or hours,
                    and what holds them now
@@ -136,6 +137,7 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["gaps", "--json"] => gaps::run(true),
         ["gaps", ..] => Err(Problem(format!("`gaps` takes only `--json`\n\n{USAGE}"))),
         ["run", "--sandbox", command @ ..] => sandbox::run(command),
+        ["run", "--sandbox-only", command @ ..] => sandbox::run_only_there(command),
         ["run", command @ ..] => lock::run(command),
         ["places"] => lock::run_places(None),
         ["places", "--since", hours] => lock::run_places(Some(hours)),

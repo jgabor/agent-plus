@@ -1111,22 +1111,24 @@ fn every_codex_run_bypasses_hook_trust() {
     }
 }
 
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter, and Antigravity's and OpenCode's add `x-goog-api-key`.
 #[test]
-fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
-    for harness in [
-        agentfile::Harness::Claude,
-        agentfile::Harness::Codex,
-        agentfile::Harness::OpenCode,
+fn antigravity_s_and_opencode_s_allowlists_add_google_s_header() {
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
+
+    let every: &[&str] = &["authorization", "x-api-key"];
+    let google: &[&str] = &["authorization", "x-api-key", "x-goog-api-key"];
+    for (harness, expected) in [
+        (Claude, every),
+        (Codex, every),
+        (Antigravity, google),
+        (OpenCode, google),
     ] {
         let headers: Vec<String> = (ap::adapter::headers(harness).iter())
             .map(|header| header.to_ascii_lowercase())
             .collect();
-        assert_eq!(headers, ["authorization", "x-api-key"], "{harness:?}");
+        assert_eq!(headers, expected, "{harness:?}");
     }
-    let headers: Vec<String> = (ap::adapter::headers(agentfile::Harness::Antigravity).iter())
-        .map(|header| header.to_ascii_lowercase())
-        .collect();
-    assert_eq!(headers, ["authorization", "x-api-key", "x-goog-api-key"]);
 }
 
 /// How each `AUTH` method signs `harness` in with `provider`, one line each.

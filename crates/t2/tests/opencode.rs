@@ -814,7 +814,7 @@ fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
         let on_list = opencode::HEADERS
             .iter()
             .any(|one| one.eq_ignore_ascii_case(header));
-        assert_eq!(on_list, header != "x-goog-api-key");
+        assert!(on_list, "{header}");
     }
 }
 

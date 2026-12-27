@@ -3312,10 +3312,10 @@ impl Cow {
 /// Job control stops the server only once [`let_records_go`] has let them
 /// go, so a run that stops never holds up another run's server.
 fn hold_records(records: BorrowedFd) -> io::Result<()> {
-    sys::job_control(libc::SIG_BLOCK);
+    crate::job_control(libc::SIG_BLOCK);
     let held = sys::flock(records, libc::LOCK_EX);
     if held.is_err() {
-        sys::job_control(libc::SIG_UNBLOCK);
+        crate::job_control(libc::SIG_UNBLOCK);
     }
     held
 }
@@ -3324,7 +3324,7 @@ fn hold_records(records: BorrowedFd) -> io::Result<()> {
 /// server.
 fn let_records_go(records: BorrowedFd) -> io::Result<()> {
     let gone = sys::flock(records, libc::LOCK_UN);
-    sys::job_control(libc::SIG_UNBLOCK);
+    crate::job_control(libc::SIG_UNBLOCK);
     gone
 }
 

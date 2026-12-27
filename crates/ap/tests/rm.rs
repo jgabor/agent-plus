@@ -20,9 +20,7 @@ mod common;
 
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
-#[cfg(target_os = "linux")]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};

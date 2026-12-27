@@ -119,7 +119,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -1544,13 +1544,27 @@ fn die_with_parent() -> io::Result<()> {
 /// send to its job. They reach `ap run` too, and end the run with it. `ap`
 /// calls this first in the run process, the share servers, and the network
 /// process, which stay in the job of `ap run`, so that job control pauses
-/// them with it.
+/// them with it. From here it can, where [`spawn_past_stops`] held it back.
 pub fn leave_terminal_signals() {
     for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
         // SAFETY: `SIG_IGN` installs no handler, and is a valid action for
         // each of these.
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
+    share::job_control(libc::SIG_UNBLOCK);
+}
+
+/// Starts `command`, which runs `ap`, with job control's stops held back
+/// in the new process until it lets them through. A process that starts
+/// another waits for that one's program to begin, and nothing stops it
+/// until then. So a Ctrl-Z that stopped the new process first would hold
+/// both for good, or until something resumed the new one, which `fg` can't
+/// do to one that has left the job.
+pub fn spawn_past_stops(command: &mut Command) -> io::Result<Child> {
+    share::job_control(libc::SIG_BLOCK);
+    let started = command.spawn();
+    share::job_control(libc::SIG_UNBLOCK);
+    started
 }
 
 /// The run process: `ap` started as [`RUN_PROCESS`] by the `ap run` whose
@@ -2345,7 +2359,8 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
 /// [`socket_paths`] as its first arguments, then the directories that last
 /// as long as the run, and a pipe as its standard input. Once nothing can
 /// write to the pipe, it removes all of them, so a run whose `ap run` was
-/// killed leaves none.
+/// killed leaves none. It has left the job of `ap run`, so it never lets
+/// through the stops that [`spawn_past_stops`] held back.
 pub fn cleanup(args: &[OsString]) -> u8 {
     let [socket, link, directories @ ..] = args else {
         return 2;

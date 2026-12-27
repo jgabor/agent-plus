@@ -6,9 +6,10 @@
 use guest::antigravity::Transcripts;
 use guest::held::{HELD_WITHIN, Held};
 use guest::protocol::Servers;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::{self, Read};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -62,9 +63,13 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0.join("brain"), Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// A configuration with one server.
+const STUCK: &str = r#"{"mcpServers": {"stuck": {"command": "./server.sh", "args": ["stuck"]}}}"#;
 
 const TRANSCRIPT: &str = "brain/run/.system_generated/logs/transcript_full.jsonl";
 
@@ -172,12 +177,36 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
     assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
 }
 
+/// A `-read` rule in `PERMISSIONS` can deny the transcripts.
+#[test]
+fn a_wait_ends_when_the_transcripts_cant_be_read() {
+    let run = Run::new("denied");
+    run.write("server.sh", &format!("exec sleep {}\n", NEVER.as_secs()));
+    run.write("config/mcp_config.json", STUCK);
+    fs::create_dir(run.0.join("brain")).unwrap();
+    fs::set_permissions(run.0.join("brain"), Permissions::from_mode(0o300)).unwrap();
+    let held = run.held();
+    let (ended, running) = io::pipe().unwrap();
+    let start = Instant::now();
+    let mut harness = Command::new("sh")
+        .args(["-c", "sh ./server.sh stuck | cat"])
+        .current_dir(&run.0)
+        .spawn()
+        .unwrap();
+    let id = harness.id();
+    thread::scope(|scope| {
+        scope.spawn(|| held.end_after(Duration::ZERO, id, ended));
+        harness.wait().unwrap();
+        drop(running);
+    });
+    assert!(start.elapsed() < NEVER, "{:?}", start.elapsed());
+}
+
 #[test]
 fn a_wait_that_is_over_ends_nothing() {
     let run = Run::new("over");
     run.write("server.sh", &format!("exec sleep {}\n", NEVER.as_secs()));
-    let servers = r#"{"mcpServers": {"stuck": {"command": "./server.sh", "args": ["stuck"]}}}"#;
-    run.write("config/mcp_config.json", servers);
+    run.write("config/mcp_config.json", STUCK);
     // The turn of an earlier run, which this one resumes.
     run.begin_a_turn();
     let mut harness = Command::new("sh")

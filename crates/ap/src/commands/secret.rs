@@ -22,9 +22,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap::output;
+use ap::{output, store};
 
 /// One `ap secret` subcommand, with the secret's name when it takes one.
 pub enum Secret {
@@ -166,37 +165,15 @@ fn read(file: &Path) -> Result<BTreeMap<String, String>, String> {
 /// can read, so a reader sees the old file or the new one. The caller
 /// holds the [`lock`], which made the directory.
 fn write(file: &Path, commands: &BTreeMap<String, String>) -> Result<(), String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let failed = |error: io::Error| format!("can't write {}: {error}", file.display());
     let dir = file.parent().expect("the file is in a directory");
     let mut text = String::new();
     for (name, command) in commands {
         text.push_str(&format!("{name} {}\n", agentfile::print_argument(command)));
     }
-    // A crashed process can leave a name behind, and its process id can
-    // come round again.
-    let (temporary, mut opened) = loop {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temporary = dir.join(format!(".secrets.{}.{id}", std::process::id()));
-        let options = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary);
-        match options {
-            Ok(opened) => break (temporary, opened),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(failed(error)),
-        }
-    };
-    let written = (opened.write_all(text.as_bytes()))
-        .and_then(|()| opened.sync_all())
-        .and_then(|()| fs::rename(&temporary, file))
-        .and_then(|()| File::open(dir)?.sync_all());
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written.map_err(failed)
+    store::replace(file, 0o600, |new| new.write_all(text.as_bytes()))
+        .and_then(|()| File::open(dir)?.sync_all())
+        .map_err(failed)
 }
 
 /// The value of the secret whose environment variable is `name`, for a run.

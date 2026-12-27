@@ -66,7 +66,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ::store::is_digest;
 use agentfile::{Agent, Harness, Os, print_argument, read_arguments};
@@ -75,7 +74,7 @@ use extensions::json::{self, Value};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::fetch::{self, Arch, Client, Pin};
-use crate::store::Store;
+use crate::store::{self, Store};
 
 /// Where Anthropic publishes Claude Code. `<base>/<channel>` holds a
 /// channel's version, such as `2.1.311`, `<base>/<version>/manifest.json` the
@@ -1274,32 +1273,8 @@ fn check_version(version: &str) -> io::Result<()> {
 /// Replaces the file at `path` with `text`. The file appears complete, or
 /// not at all, and a symlink at `path` is replaced, not followed.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let shown = path.display();
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let (partial, mut file) = loop {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let partial = dir.join(format!(".{name}.{}.{id}", std::process::id()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&partial)
-        {
-            Ok(file) => break (partial, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io::Error::new(error.kind(), format!("{shown}: {error}"))),
-        }
-    };
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&partial, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&partial);
-        return Err(io::Error::new(error.kind(), format!("{shown}: {error}")));
-    }
-    Ok(())
+    store::replace(path, 0o666, |file| file.write_all(text.as_bytes()))
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
 impl Locked {

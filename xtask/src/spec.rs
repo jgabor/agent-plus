@@ -680,6 +680,20 @@ mod tests {
         assert_eq!(found, HashSet::from(["A".to_string(), "C".to_string()]));
     }
 
+    /// A backtick fence's info string can't hold a backtick, so the line opens
+    /// no fence, and the block after it still does.
+    #[test]
+    fn inline_triple_backtick_code_opens_no_fence() {
+        let found = headings("# A\n\n```ap``` runs.\n\n## B\n\n```sh\n# C\n```\n\n## D\n");
+        assert_eq!(found, HashSet::from(["A", "B", "D"].map(String::from)));
+    }
+
+    #[test]
+    fn the_info_string_of_a_tilde_fence_can_hold_a_backtick() {
+        let found = headings("# A\n\n~~~ `sh`\n# B\n~~~\n\n## C\n");
+        assert_eq!(found, HashSet::from(["A", "C"].map(String::from)));
+    }
+
     fn texts(spec: &str) -> Vec<String> {
         extract(spec)
             .unwrap()

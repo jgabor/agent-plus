@@ -236,8 +236,9 @@ impl Stack {
         iface.poll(at, link, &mut self.sockets);
         let (refused, waits) = (link.refused.take(), std::mem::take(&mut link.waits));
         // If the stack has asked for no address lately, then a packet waits
-        // only because its address is off the stack's subnets, and a refused
-        // SYN has no answer only because an open connection took it.
+        // only because its address is off the stack's subnets. A refused SYN
+        // has no answer only for that reason too, or because an open
+        // connection took it.
         if !link.asked.is_empty() {
             // The reset waits in no socket, so the guest's next SYN gets it.
             if let Some(Flow::Tcp {

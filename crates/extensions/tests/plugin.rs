@@ -1092,7 +1092,7 @@ fn a_file_is_read_as_one_component_at_most() {
         ("skills/x/SKILL.md", &skill("x")),
         ("hooks/hooks.json", &hooks_file("Stop")),
         (".mcp.json", CLAUDE_MCP),
-        ("a/b/c/x.md", ""),
+        ("a/b/c/y.md", ""),
     ]);
     let plugin = source.plugin(Harness::Claude);
     assert_eq!(
@@ -1100,7 +1100,7 @@ fn a_file_is_read_as_one_component_at_most() {
         listed(&[
             ("skills", &["x"]),
             // Nested folders don't make one file many commands.
-            ("commands", &["x"]),
+            ("commands", &["y"]),
             ("hooks", &["Stop"]),
             ("servers", &["db"]),
         ])

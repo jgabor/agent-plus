@@ -35,8 +35,8 @@ const PLACES_OVERRIDE: &str = "XTASK_PLACES";
 /// Kept by the merge slot's holder while it waits for a place, which every
 /// other run lets it have first.
 const AHEAD: &str = "ahead.lock";
-/// Kept by the nightly job while it waits for a place, which the queue lets it
-/// have first.
+/// Kept by the nightly job, or the refresh's gate of `main`, while it waits for
+/// a place, which the queue lets it have first.
 const NIGHTLY: &str = "nightly-place.lock";
 /// Kept shared by each merge from its wait for the merge slot to its end, and
 /// through its turn. Other runs leave the last place free while it is kept,
@@ -72,7 +72,8 @@ enum Rank {
     /// Behind everyone who came before it. It gives its place up to a merge.
     Queued,
     /// Ahead of the queue. The nightly job has one limit for the whole night,
-    /// so it can't wait behind the queue, and keeps the place it gets.
+    /// so it can't wait behind the queue, and keeps the place it gets. The
+    /// refresh's gate of `main` has this rank too.
     Nightly,
     /// Ahead of all. The merge slot's holder keeps its place too.
     Slot,
@@ -541,6 +542,12 @@ pub fn nightly(root: &Path, seconds: u64) -> Result<Option<Hold>, Problem> {
         .transpose()
 }
 
+/// `testing` for the refresh's gate of `main`, which waits for its place ahead
+/// of the queue, because the refresh merges nothing until that gate ends.
+pub fn proving_main(root: &Path) -> Result<Hold, Problem> {
+    wait_for_place(root, Rank::Nightly)?.share()
+}
+
 /// One of the places, which a caller then shares with `Hold::share`. A merge
 /// waits for its place apart from the rest, so that the wait doesn't count
 /// against its timeout. The holder of the merge slot, which it passes as
@@ -554,7 +561,12 @@ pub fn nightly(root: &Path, seconds: u64) -> Result<Option<Hold>, Problem> {
 /// that inherits its parent's place inherits the directory too, and the
 /// record has only the parent's take.
 pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
-    place_of(root, slot.map_or(Rank::Queued, |_| Rank::Slot), None)?
+    wait_for_place(root, slot.map_or(Rank::Queued, |_| Rank::Slot))
+}
+
+/// `place_of`, however long the wait takes.
+fn wait_for_place(root: &Path, rank: Rank) -> Result<Hold, Problem> {
+    place_of(root, rank, None)?
         .ok_or_else(|| Problem("couldn't take a place: the wait ended".to_string()))
 }
 
@@ -1170,8 +1182,8 @@ impl Drop for Unlocking {
 }
 
 /// Waiters queue for a place one at a time, behind the merge slot's holder and
-/// then the nightly job. Each of those waits apart from the queue, and keeps a
-/// file of its own while it does. `flock` wakes waiters in no set order, so a
+/// then a run of the `Nightly` rank. Each of those waits apart from the queue,
+/// and keeps the file of its rank while it does. `flock` wakes waiters in no set order, so a
 /// waiter that gets a place while one it is `behind` waits gives it up, and
 /// waits until that one has a place.
 /// While a merge reserves the last place, a waiter takes only the others, and

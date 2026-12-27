@@ -1044,12 +1044,15 @@ fn current_head(root: &Path, gh: &Gh, pr: &OpenPr) -> Option<String> {
 /// What failed in the gate of this commit of `main`, if anything did, in a tree
 /// of its own. The gate gets the merge timeout, as a PR's proof does, because
 /// one that hangs would otherwise hold the refresh, and every refresh after it,
-/// for good.
+/// for good. The timeout starts once the gate has its place and the activity
+/// lock, because other work holds them.
 fn prove_main(root: &Path, main: &str) -> Result<Option<String>, Problem> {
     println!("refresh: proving `main`, to tell a fault of this machine from the PR's");
     let tree = merge::Tree::of_main(root, main)?;
+    let hold = lock::proving_main(&tree.path)?;
+    let _giving_way = hold.give_way()?;
     let seconds = merge::timeout_seconds();
-    Ok(match gate_within(&tree.path, seconds)? {
+    Ok(match gate_within(&tree.path, seconds, Some(&hold))? {
         Gated::Passed => None,
         Gated::Failed(why) => Some(why),
         Gated::TimedOut => Some(format!("its gate ran past the {seconds} second timeout")),
@@ -1064,9 +1067,10 @@ pub enum Gated {
     TimedOut,
 }
 
-/// Runs the gate of `tree`, for at most `seconds`, which count its wait for a
-/// place.
-pub fn gate_within(tree: &Path, seconds: u64) -> Result<Gated, Problem> {
+/// Runs the gate of `tree`, for at most `seconds`, in the place that `hold`
+/// has. Without one, the gate takes a place itself, and `seconds` count its
+/// wait.
+pub fn gate_within(tree: &Path, seconds: u64, hold: Option<&Hold>) -> Result<Gated, Problem> {
     let mut command = Command::new(this_program()?);
     command
         .arg("gate")
@@ -1075,6 +1079,9 @@ pub fn gate_within(tree: &Path, seconds: u64) -> Result<Gated, Problem> {
         // toolchain file of `tree`.
         .env_remove("RUSTUP_TOOLCHAIN")
         .stdout(Stdio::piped());
+    if let Some(hold) = hold {
+        hold.pass_to(&mut command);
+    }
     let mut failed = Vec::new();
     let (status, timed_out) = within(&mut command, seconds, |line| {
         println!("{line}");

@@ -1128,6 +1128,13 @@ pub fn standing_in(repo: &Repo) -> Command {
     command
 }
 
+/// A cargo home for the `xtask` in `repo` alone. Other tests share
+/// `common::cargo_home`, and their cargo can hold the package cache there
+/// while the proof's `cargo metadata` and `cargo tree` wait for it.
+pub fn own_cargo_home(repo: &Repo) -> PathBuf {
+    repo.temp.join("cargo-home")
+}
+
 /// A command that a merge starts, and that outlives its parent: it ignores
 /// hangups, and nothing waits for it. It writes its process id to `stray`.
 /// It runs past the longest a test waits for the merge, `HUNG`, and past the

@@ -181,9 +181,10 @@ pub struct Follower {
     watch: Watch,
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
-    /// Those that couldn't be watched. The guest reads one as it tries, so it
-    /// would try again without end.
-    refused: BTreeSet<PathBuf>,
+    /// Whether one that the harness listed couldn't be watched. The guest reads
+    /// it as it tries, which the kernel tells of as it does of a listing, so
+    /// the guest would try again without end.
+    refused: bool,
     format: SessionFormat,
     files: BTreeMap<PathBuf, Followed>,
     /// What says which sessions the harness starts, if it keeps that.
@@ -243,6 +244,8 @@ struct Followed {
     too_long: bool,
     /// Whether the run wrote in it.
     written: bool,
+    /// Whether the run made it.
+    made: bool,
     /// What translates its lines, unless they are messages already.
     reader: Option<Box<dyn Reader>>,
 }
@@ -254,6 +257,7 @@ impl Followed {
             line: Vec::new(),
             too_long: false,
             written: false,
+            made: false,
             reader,
         }
     }
@@ -261,7 +265,7 @@ impl Followed {
     /// Whether all that comes in it is the run's, which made it or wrote in it
     /// already.
     fn is_ours(&self) -> bool {
-        self.written || self.read == 0
+        self.written || self.made
     }
 }
 
@@ -294,7 +298,7 @@ impl Follower {
             directory,
             watch,
             watched: BTreeMap::new(),
-            refused: BTreeSet::new(),
+            refused: false,
             format,
             files: BTreeMap::new(),
             starts,
@@ -544,12 +548,12 @@ impl Follower {
                 let listed = seen & MADE == 0;
                 if listed
                     && (seen & DIRECTORY == 0
-                        || self.refused.contains(&path)
+                        || self.refused
                         || self.watched.values().any(|watched| *watched == path))
                 {
                     continue;
                 }
-                match self.look(path.clone()) {
+                match self.look(path) {
                     Ok(found) => paths.extend(self.ours(found, listed)),
                     // It is gone again, or it is a file, which holds no
                     // session there.
@@ -559,7 +563,7 @@ impl Follower {
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) => {}
                     Err(_) => {
-                        self.refused.insert(path);
+                        self.refused |= listed;
                         taker.left_out()?;
                     }
                 }
@@ -593,7 +597,11 @@ impl Follower {
             let opened = self.open(&path);
             let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::new(0, reader(name_of(path), self.format, &self.copies))
+                let reader = reader(name_of(path), self.format, &self.copies);
+                Followed {
+                    made: true,
+                    ..Followed::new(0, reader)
+                }
             });
             match opened {
                 Ok(opened) => file.read(opened, &mut self.left, &mut self.next_id, taker)?,
@@ -634,7 +642,7 @@ impl Followed {
             self.too_long = false;
             taker.left_out()?;
         }
-        if !self.is_ours() && length == self.read {
+        if !self.is_ours() && length == self.read && length > 0 {
             // The run wrote there before the guest noted how long it was.
             taker.left_out()?;
         }
@@ -895,28 +903,29 @@ mod tests {
     #[test]
     fn a_session_that_another_run_started_gives_only_what_the_run_added() {
         const NAME: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
-        for before in [false, true] {
+        // The file isn't there before the run, is empty, or holds a turn.
+        for before in [None, Some(String::new()), Some(format!("{PROMPT}\n"))] {
             let sessions = Sessions::new("taken-over");
-            if before {
-                sessions.add(NAME, format!("{PROMPT}\n"));
+            if let Some(text) = &before {
+                sessions.add(NAME, text);
             }
             let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
             another_run_adds(&sessions, &mut follower, NAME, PROMPT);
             // The harness reads it to list it, and the other run goes on.
             let read = || fs::read(sessions.0.join(NAME)).unwrap();
             read();
-            assert_eq!(sent(&mut follower), [], "{before}");
+            assert_eq!(sent(&mut follower), [], "{before:?}");
             another_run_adds(&sessions, &mut follower, NAME, ANSWER);
             // The harness reads it to resume it, and writes there.
             read();
-            assert_eq!(sent(&mut follower), [], "{before}");
+            assert_eq!(sent(&mut follower), [], "{before:?}");
             sessions.add(NAME, format!("{SAID}\n"));
-            assert_eq!(sent(&mut follower), [acp(SAID)], "{before}");
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{before:?}");
             // It reads what it wrote, and writes more before the guest looks.
             read();
             sessions.add(NAME, format!("{ANSWER}\n"));
             read();
-            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{before}");
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{before:?}");
         }
     }
 

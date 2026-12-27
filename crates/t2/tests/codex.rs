@@ -1808,14 +1808,17 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     });
 
     let mut seen = vec![name.clone()];
-    let ran = (scratch.ap_command(&["run", "codex", "-p", "Run the tool."]))
-        .env("CODEX_API_KEY", FAKE_KEY)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-    let other = TracedTurn::read(&scratch, &next_run(&scratch, "codex", &mut seen));
-    assert_eq!(other.prompt, [Content::Text("Run the tool.".to_owned())]);
+    let mut another_runs = || {
+        let ran = (scratch.ap_command(&["run", "codex", "-p", "Run the tool."]))
+            .env("CODEX_API_KEY", FAKE_KEY)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        let other = TracedTurn::read(&scratch, &next_run(&scratch, "codex", &mut seen));
+        assert_eq!(other.prompt, [Content::Text("Run the tool.".to_owned())]);
+    };
+    another_runs();
 
     // Types `line`, and enters it once Codex shows `echoed` of it.
     let enter = |run: &mut Interactive, line: &str, echoed: &str| {
@@ -1834,10 +1837,13 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     let turn = TracedTurn::read(&scratch, &name);
     assert_eq!(turn.prompt, [Content::Text("Say it.".to_owned())]);
 
-    // The run then resumes the other run's session, the one that it holds no
-    // lock for, and adds a turn to it.
+    // Another run starts a session once the guest has looked in the directory,
+    // so only Codex's reading of the file tells the guest of it. The waiting
+    // run resumes it, the last that it holds no lock for, and adds a turn.
+    another_runs();
     let unlocked = "cd ~/.codex/sessions; for file in */*/*/*.jsonl; do id=${file%.jsonl}; \
-        id=${id#*T??-??-??-}; test -e ~/.codex/thread-writer-locks/$id.lock || echo $id; done";
+        id=${id#*T??-??-??-}; test -e ~/.codex/thread-writer-locks/$id.lock || echo $id; done \
+        | tail -n 1";
     let found = scratch.ap(&["exec", &name, "sh", "-c", unlocked]);
     let id = str::from_utf8(&found.stdout).unwrap().trim();
     assert_eq!(id.len(), 36, "{found:?}");

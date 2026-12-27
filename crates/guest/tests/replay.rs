@@ -679,7 +679,6 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
     assert_eq!(replay(&longer), (Vec::new(), true));
 }
 
-// spec(ap trace under Antigravity): Antigravity replays a prompt with no ID and no time.
 // spec(ap trace under Antigravity): So the turns that a resumed run added are those from the first one that Antigravity didn't replay the same before the run, also after you rewind the conversation with `/rewind`.
 // spec(ap trace under Antigravity): When you rewind the conversation and a turn comes out exactly as the one it replaced, the transcript leaves that turn out.
 // spec(ap trace under Antigravity): If the run added no other turn, `ap trace` then says on standard error that the transcript leaves something out.
@@ -744,6 +743,21 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
     assert_eq!(messages.len(), 4, "{messages:?}");
     assert!(messages[2].contains("call-2"), "{messages:?}");
 
+    // So does one whose later part is another, also if `acp` can't read it.
+    let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
+    let image = serde_json::json!({"sessionUpdate": "user_message_chunk", "content": image});
+    let part = called("call-1")[0].clone();
+    for (other, text, is_unread) in [
+        (user_text(sid, "part three"), "Part one, part three", false),
+        (update_msg(sid, image), "Part one, ", true),
+    ] {
+        let after = [&one[..], &[part.clone(), other, agent_text(sid, "Reply")]].concat();
+        let (messages, left_out) = replay(&after, 1);
+        assert_eq!(left_out, is_unread, "{messages:?}");
+        assert_eq!(prompts(&messages), [text]);
+        assert_eq!(messages.len(), 3, "{messages:?}");
+    }
+
     // So does one that got no answer before the run.
     let asked = [one.clone(), vec![two[0].clone()]].concat();
     let answered = [one.clone(), two.clone()].concat();
@@ -754,7 +768,11 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
 
     // A part of a new turn that `acp` can't read is reported, also where the
     // old turn had the same.
-    let unread = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {}});
+    let unread = serde_json::json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {},
+        "messageId": "step-1",
+    });
     let with_unread = |reply: &str| {
         vec![
             two[0].clone(),
@@ -767,10 +785,18 @@ fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
     assert!(left_out, "{messages:?}");
     assert_eq!(messages.len(), 3, "{messages:?}");
 
+    // One in an earlier turn isn't.
+    let after = [&old[..], &one].concat();
+    let (messages, left_out) = replay_resumed(&harness, &dir, sid, &old, &after, 1);
+    assert!(!left_out, "{messages:?}");
+    assert_eq!(prompts(&messages), ["Prompt one"]);
+
     // The session goes back in time when you only rewind it.
     assert_eq!(replay(&one, -1), (Vec::new(), false));
     // It's newer when the same prompt got the same answer.
-    assert_eq!(replay(&before, 1), (Vec::new(), true));
+    for after in [&before, &one] {
+        assert_eq!(replay(after, 1), (Vec::new(), true));
+    }
 }
 
 #[test]
@@ -1618,6 +1644,7 @@ fn assert_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot)
 }
 
 // spec(ap trace across harnesses): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+// spec(ap trace under Antigravity): Antigravity replays a prompt with no ID and no time.
 #[test]
 fn replay_reads_what_antigravity_replays() {
     let (_turn, _) = turn();
@@ -1638,6 +1665,7 @@ fn replay_reads_what_antigravity_replays() {
     // The run after that rewinds the session first.
     let snapshot = replay::snapshot(recorded(&dir, "antigravity/resume"), &options, HANG_GUARD)
         .expect("the snapshot before the rewind succeeds");
+    assert!(snapshot.resumed.as_ref().unwrap().prompts.is_empty());
     assert_golden(&dir, "antigravity/rewind", &options, &snapshot);
 
     options.resume = false;

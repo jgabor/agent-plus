@@ -1790,6 +1790,7 @@ fn codex_saves_its_files_with_auth_login() {
 // `transcript` relies on.
 // spec(ap trace under Codex): When another run that shares the sessions made that directory after this run started, the session is still in the transcript.
 // spec(ap trace under Codex): The other run's sessions aren't.
+// spec(ap trace under Codex): When you resume a session in an interactive Codex run, the run's transcript holds only the turns that the run added, even when another run started the session after this run started.
 #[test]
 fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     let scratch = Scratch::new("codex-shared-day");
@@ -1816,11 +1817,15 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     let other = TracedTurn::read(&scratch, &next_run(&scratch, "codex", &mut seen));
     assert_eq!(other.prompt, [Content::Text("Run the tool.".to_owned())]);
 
-    waiting.send(b"Say it.");
-    waiting.wait_until("Codex to show the prompt", ANSWERS_WITHIN, |shown| {
-        shown.contains("Say it.")
-    });
-    waiting.send(b"\r");
+    // Types `line`, and enters it once Codex shows `echoed` of it.
+    let enter = |run: &mut Interactive, line: &str, echoed: &str| {
+        run.send(line.as_bytes());
+        run.wait_until("Codex to show the line", ANSWERS_WITHIN, |shown| {
+            shown.contains(echoed)
+        });
+        run.send(b"\r");
+    };
+    enter(&mut waiting, "Say it.", "Say it.");
     // The turn comes while the run goes on.
     waiting.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
         let traced = scratch.ap(&["trace", "--json", &name]).stdout;
@@ -1828,4 +1833,37 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     });
     let turn = TracedTurn::read(&scratch, &name);
     assert_eq!(turn.prompt, [Content::Text("Say it.".to_owned())]);
+
+    // The run then resumes the other run's session, the one that it holds no
+    // lock for, and adds a turn to it.
+    let unlocked = "cd ~/.codex/sessions; for file in */*/*/*.jsonl; do id=${file%.jsonl}; \
+        id=${id#*T??-??-??-}; test -e ~/.codex/thread-writer-locks/$id.lock || echo $id; done";
+    let found = scratch.ap(&["exec", &name, "sh", "-c", unlocked]);
+    let id = str::from_utf8(&found.stdout).unwrap().trim();
+    assert_eq!(id.len(), 36, "{found:?}");
+    enter(&mut waiting, &format!("/resume {id}"), id);
+    // Codex shows the session's prompt once it has resumed it.
+    waiting.wait_until("Codex to resume the session", ANSWERS_WITHIN, |shown| {
+        shown.contains("Run the tool.")
+    });
+    let again = "Say that it's done.";
+    enter(&mut waiting, again, again);
+    let mut traced = String::new();
+    waiting.wait_until("the second turn's answer", ANSWERS_WITHIN, |_| {
+        let out = scratch.ap(&["trace", "--json", &name]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{out:?}");
+        traced = String::from_utf8(out.stdout).unwrap();
+        traced.matches("stopReason").count() > 1
+    });
+    let prompts: Vec<_> = (traced.lines())
+        .filter_map(|line| match acp::read(line.as_bytes()).unwrap() {
+            Message::Request {
+                request: Request::Prompt { prompt, .. },
+                ..
+            } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    let text = |text: &str| vec![Content::Text(text.to_owned())];
+    assert_eq!(prompts, [text("Say it."), text(again)], "{traced}");
 }

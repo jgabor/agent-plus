@@ -10,14 +10,23 @@
 //! so only this run's files are read. A file that was there before the run,
 //! such as that of a session it resumes, is read from where it ended then.
 //!
+//! The harness can also resume a session that another run started, or added
+//! to, after this run started. It reads the session first, and the kernel
+//! tells of that too. So the guest notes how long a file is whenever the
+//! harness has read it, until the harness writes there, and reads on from
+//! there.
+//!
 //! Codex keeps its files in a directory for each day, below the one that the
 //! host names, so each of those is watched too, and one that the harness makes
 //! is watched as soon as it is there. The kernel doesn't tell of one that
 //! another run made on a share. So the guest also watches where Codex makes a
-//! lock for each session that it starts, which says which sessions are this
-//! run's. While it knows of one with no file yet, it looks for new directories
-//! whenever Codex writes in `~/.codex`, as an interactive one does with each
-//! prompt that it takes, and once more as the run ends.
+//! lock for each session that it starts or resumes, which says which sessions
+//! are this run's. While it knows of one with no file yet, it looks for new
+//! directories whenever Codex writes in `~/.codex`, as an interactive one does
+//! with each prompt that it takes, and once more as the run ends. Codex can
+//! also resume a session in a directory that another run made. It lists that
+//! directory before it makes the lock, so the guest looks there then, and knows
+//! that the sessions without a lock are another run's.
 //!
 //! What a line means is up to the harness's [`Reader`]. A line of a file whose
 //! name ends in [`PASSED`] is a message already, and passes as it is: only
@@ -26,7 +35,9 @@
 
 use crate::agent::{ID, open_unfollowed};
 use crate::claude_trace::Copies;
-use crate::linux::{Changes, MADE, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended};
+use crate::linux::{
+    Changes, DIRECTORY, MADE, READ, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended,
+};
 use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
 use crate::session::{Out, call_update, reported};
 use crate::{claude_trace, codex_trace};
@@ -170,6 +181,9 @@ pub struct Follower {
     watch: Watch,
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
+    /// Those that couldn't be watched. The guest reads one as it tries, so it
+    /// would try again without end.
+    refused: BTreeSet<PathBuf>,
     format: SessionFormat,
     files: BTreeMap<PathBuf, Followed>,
     /// What says which sessions the harness starts, if it keeps that.
@@ -182,7 +196,8 @@ pub struct Follower {
     left: u64,
 }
 
-/// The sessions that the run's Codex started, from the locks that it made.
+/// The sessions that the run's Codex started or resumed, from the locks that
+/// it made.
 struct Starts {
     /// `~/.codex`, held open.
     home: fs::File,
@@ -210,9 +225,10 @@ impl Starts {
         })
     }
 
-    /// Whether the session in the file at `path` is one of the run's.
-    fn has(&self, path: &Path) -> bool {
-        codex_trace::session_id(name_of(path)).is_some_and(|id| self.found.contains_key(id))
+    /// Whether the file of the session in the one at `path` is found, if the
+    /// session is one of the run's.
+    fn found_mut(&mut self, path: &Path) -> Option<&mut bool> {
+        self.found.get_mut(codex_trace::session_id(name_of(path))?)
     }
 }
 
@@ -240,6 +256,12 @@ impl Followed {
             written: false,
             reader,
         }
+    }
+
+    /// Whether all that comes in it is the run's, which made it or wrote in it
+    /// already.
+    fn is_ours(&self) -> bool {
+        self.written || self.read == 0
     }
 }
 
@@ -272,6 +294,7 @@ impl Follower {
             directory,
             watch,
             watched: BTreeMap::new(),
+            refused: BTreeSet::new(),
             format,
             files: BTreeMap::new(),
             starts,
@@ -293,7 +316,14 @@ impl Follower {
         let above = path.components().count() < depth(self.format);
         let directory = self.open(&path)?;
         let at = path_of(&directory);
-        let number = self.watch.add(&at, if above { MADE } else { WRITTEN })?;
+        let number = self.watch.add(
+            &at,
+            if above {
+                MADE | READ
+            } else {
+                MADE | WRITTEN | READ
+            },
+        )?;
         self.watched.insert(number, path.clone());
         for entry in fs::read_dir(at)? {
             let entry = entry?;
@@ -320,7 +350,7 @@ impl Follower {
     /// run's.
     fn look_again(&mut self) -> BTreeSet<PathBuf> {
         let known: BTreeSet<PathBuf> = self.watched.values().cloned().collect();
-        let mut found = BTreeSet::new();
+        let mut found = BTreeMap::new();
         for path in &known {
             if path.components().count() >= depth(self.format) {
                 continue;
@@ -330,11 +360,11 @@ impl Follower {
             for entry in entries.into_iter().flatten().flatten() {
                 let below = path.join(entry.file_name());
                 if !known.contains(&below) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    found.extend(self.look(below).unwrap_or_default().into_keys());
+                    found.extend(self.look(below).unwrap_or_default());
                 }
             }
         }
-        self.ours(found)
+        self.ours(found, false)
     }
 
     /// What says which sessions the harness started, once it started one.
@@ -346,12 +376,52 @@ impl Follower {
 
     /// Those of the session files `found` in a new directory that can be the
     /// run's. Another run that shares the directory can have put one there
-    /// already. Each can, if nothing says which sessions the harness started.
-    fn ours(&self, mut found: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
-        if let Some(starts) = self.started() {
-            found.retain(|path| starts.has(path));
+    /// already, and how long each of those is gets noted. If nothing says which
+    /// sessions the harness started, each can be the run's, unless the harness
+    /// `listed` the directory and didn't make it.
+    fn ours(&mut self, found: BTreeMap<PathBuf, u64>, listed: bool) -> BTreeSet<PathBuf> {
+        let any = !listed && self.started().is_none();
+        let mut ours = BTreeSet::new();
+        for (path, length) in found {
+            let starts = self.starts.as_mut();
+            if any || starts.is_some_and(|starts| starts.found_mut(&path).is_some()) {
+                ours.insert(path);
+            } else {
+                self.note(path, length);
+            }
         }
-        found
+        ours
+    }
+
+    /// Notes that the file at `path`, which isn't the run's yet, is `length`
+    /// long, so that only what comes after is read.
+    fn note(&mut self, path: PathBuf, length: u64) {
+        self.find(&path);
+        if let Some(file) = self.files.get_mut(&path) {
+            file.read = length;
+        } else if self.left > 0 {
+            self.left = self.left.saturating_sub(PART as u64);
+            let reader = reader(name_of(&path), self.format, &self.copies);
+            self.files.insert(path, Followed::new(length, reader));
+        }
+    }
+
+    /// Keeps that the file at `path` is found, if a lock says that it is the
+    /// run's.
+    fn find(&mut self, path: &Path) {
+        let starts = self.starts.as_mut();
+        if let Some(found) = starts.and_then(|starts| starts.found_mut(path)) {
+            *found = true;
+        }
+    }
+
+    /// How long the file at `path` is, if it is one. This doesn't open it,
+    /// because the kernel would tell of that as it does of the harness's
+    /// reads.
+    fn length(&self, path: &Path) -> Option<u64> {
+        let directory = self.open(path.parent()?).ok()?;
+        let metadata = fs::symlink_metadata(path_of(&directory).join(name_of(path))).ok()?;
+        metadata.is_file().then_some(metadata.len())
     }
 
     /// Opens what is at `path` below the directory held open, through no
@@ -439,7 +509,7 @@ impl Follower {
         // each file is that the changes lead to.
         let mut told = lost;
         if let Some(starts) = &mut self.starts {
-            for (number, name) in &names {
+            for (number, name) in names.keys() {
                 told |= starts.woken.take_if(|woken| woken == number).is_some();
                 if *number == starts.locks
                     && let Some(id) = codex_trace::locked(name)
@@ -451,16 +521,36 @@ impl Follower {
                 }
             }
         }
-        for (number, name) in names {
+        for ((number, name), seen) in names {
             let Some(directory) = self.watched.get(&number) else {
                 continue;
             };
             let path = directory.join(name);
             if self.is_followed(&path) {
-                paths.insert(path);
+                let written = seen & WRITTEN != 0;
+                let known = self.files.get(&path);
+                if seen & MADE != 0 || written && known.is_some() {
+                    paths.insert(path);
+                } else if !known.is_some_and(Followed::is_ours)
+                    && let Some(length) = self.length(&path)
+                {
+                    self.note(path, length);
+                    if written {
+                        // Nothing says how long it was before.
+                        taker.left_out()?;
+                    }
+                }
             } else if path.components().count() <= depth(self.format) {
-                match self.look(path) {
-                    Ok(found) => paths.extend(self.ours(found.into_keys().collect())),
+                let listed = seen & MADE == 0;
+                if listed
+                    && (seen & DIRECTORY == 0
+                        || self.refused.contains(&path)
+                        || self.watched.values().any(|watched| *watched == path))
+                {
+                    continue;
+                }
+                match self.look(path.clone()) {
+                    Ok(found) => paths.extend(self.ours(found, listed)),
                     // It is gone again, or it is a file, which holds no
                     // session there.
                     Err(error)
@@ -468,7 +558,10 @@ impl Follower {
                             error.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) => {}
-                    Err(_) => taker.left_out()?,
+                    Err(_) => {
+                        self.refused.insert(path);
+                        taker.left_out()?;
+                    }
                 }
             }
         }
@@ -496,12 +589,7 @@ impl Follower {
         let (known, new): (Vec<_>, Vec<_>) =
             (paths.into_iter()).partition(|path| self.files.contains_key(path));
         for path in known.into_iter().chain(new) {
-            if let Some(starts) = &mut self.starts
-                && let Some(id) = codex_trace::session_id(name_of(&path))
-                && let Some(found) = starts.found.get_mut(id)
-            {
-                *found = true;
-            }
+            self.find(&path);
             let opened = self.open(&path);
             let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
@@ -544,6 +632,10 @@ impl Followed {
             self.read = length;
             self.line.clear();
             self.too_long = false;
+            taker.left_out()?;
+        }
+        if !self.is_ours() && length == self.read {
+            // The run wrote there before the guest noted how long it was.
             taker.left_out()?;
         }
         // Of a file that is older than the run, what is read already never
@@ -694,7 +786,6 @@ mod tests {
     use std::io::{PipeWriter, Write};
     use std::os::unix::fs::symlink;
     use std::sync::mpsc::{Receiver, channel};
-    use std::time::{Duration, SystemTime};
 
     const PROMPT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go."}]}}"#;
     const SAID: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Gone."}}}}"#;
@@ -829,18 +920,49 @@ mod tests {
         }
     }
 
+    // spec(ap trace under Claude Code): Where `ap` can't tell which turns the run added, the transcript can leave out some of them, and `ap trace` says so on standard error.
+    // spec(ap trace under Codex): Where `ap` can't tell which turns the run added, the transcript can leave out some of them, and `ap trace` says so on standard error.
     #[test]
-    fn a_session_whose_length_was_never_known_is_read_from_its_end() {
-        let sessions = Sessions::new("never-known");
+    fn what_the_run_wrote_before_the_guest_looked_is_left_out() {
+        let claude = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+        let codex = format!("2026/12/22/{OTHER}");
+        for (format, name) in [
+            (SessionFormat::Claude, claude),
+            (SessionFormat::Codex, &codex),
+        ] {
+            // The harness writes before the guest looks at all, or just after
+            // the kernel told the guest that the harness had read the file.
+            for told in [false, true] {
+                let (sessions, _home) = Sessions::of_codex("wrote-first");
+                fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+                let mut follower = Follower::before_run(&sessions.0, format).unwrap();
+                another_run_adds(&sessions, &mut follower, name, PROMPT);
+                fs::read(sessions.0.join(name)).unwrap();
+                let changes = told.then(|| follower.watch.changes().unwrap());
+                sessions.add(name, format!("{SAID}\n"));
+                if let Some(changes) = changes {
+                    assert_eq!(sent_of(&mut follower, changes), [], "{name}");
+                }
+                assert_eq!(sent(&mut follower), [ToHost::LeftOut], "{name}, {told}");
+                sessions.add(name, format!("{ANSWER}\n"));
+                assert_eq!(sent(&mut follower), [acp(ANSWER)], "{name}, {told}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_turn_that_comes_as_the_guest_looks_is_read() {
+        let sessions = Sessions::new("made-empty");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
-        another_run_adds(&sessions, &mut follower, "s.acp.jsonl", PROMPT);
-        // The guest looks only once the harness has written there, so it can't
-        // tell whose the turns are.
-        fs::read(sessions.0.join("s.acp.jsonl")).unwrap();
-        sessions.add("s.acp.jsonl", format!("{SAID}\n"));
-        assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
-        sessions.add("s.acp.jsonl", format!("{ANSWER}\n"));
-        assert_eq!(sent(&mut follower), [acp(ANSWER)]);
+        sessions.add("s.acp.jsonl", "");
+        assert_eq!(sent(&mut follower), []);
+        // The kernel tells the guest of its own read, and the harness writes
+        // before the guest acts on that.
+        let changes = follower.watch.changes().unwrap();
+        assert!(!changes.names.is_empty());
+        sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
+        assert_eq!(sent_of(&mut follower, changes), []);
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
     }
 
     #[test]
@@ -959,12 +1081,17 @@ mod tests {
 
     /// What `follower` sends of the changes that wait.
     fn sent(follower: &mut Follower) -> Vec<ToHost> {
+        let changes = follower.watch.changes().unwrap();
+        sent_of(follower, changes)
+    }
+
+    /// What `follower` sends of `changes`.
+    fn sent_of(follower: &mut Follower, changes: Changes) -> Vec<ToHost> {
         let mut sent = Vec::new();
         let send = |message| {
             sent.push(message);
             true
         };
-        let changes = follower.watch.changes().unwrap();
         let read = follower.read(changes, &mut Taker { send, said: false });
         assert!(read.is_ok());
         sent
@@ -1068,13 +1195,6 @@ mod tests {
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
         let session = format!("2026/12/22/{OTHER}");
         another_run_adds(sessions, follower, &session, &format!("{PROMPT}\n{SAID}"));
-        // It did so well before anything that this run does next.
-        let earlier = SystemTime::now() - Duration::from_secs(1);
-        (fs::File::options().append(true))
-            .open(sessions.0.join(session))
-            .and_then(|file| file.set_modified(earlier))
-            .unwrap();
-        follower.watch.changes().unwrap();
     }
 
     // spec(ap trace under Codex): Codex keeps a session in a directory for the day.
@@ -1121,8 +1241,10 @@ mod tests {
     #[test]
     fn a_codex_session_that_another_run_started_gives_only_what_the_run_added() {
         // The day's directory is there before the run, or the other run makes
-        // it. Codex reads the session, and then locks it.
-        for before in [false, true] {
+        // it. Codex lists it, reads the session, and then locks it. The guest
+        // can look there before Codex reads, or only after.
+        for (before, looks) in [(true, true), (false, true), (false, false)] {
+            let case = format!("{before}, {looks}");
             let (sessions, home) = Sessions::of_codex("codex-taken-over");
             if before {
                 fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
@@ -1130,16 +1252,25 @@ mod tests {
             let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
             another_run_starts(&sessions, &mut follower);
             let session = format!("2026/12/22/{OTHER}");
+            assert_eq!(fs::read_dir(sessions.0.join("2026")).unwrap().count(), 1);
+            if looks {
+                assert_eq!(sent(&mut follower), [], "{case}");
+            }
             fs::read(sessions.0.join(&session)).unwrap();
             let id = str::from_utf8(codex_trace::session_id(OTHER.as_ref()).unwrap()).unwrap();
+            assert_eq!(sent(&mut follower), [], "{case}");
             home.add(&format!("{}/{id}.lock", codex_trace::LOCKS), "");
-            assert_eq!(sent(&mut follower), [], "{before}");
+            assert_eq!(sent(&mut follower), [], "{case}");
             sessions.add(&session, format!("{ANSWER}\n"));
-            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{before}");
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{case}");
             // One that this run starts there comes from its first turn.
             home.add(LOCK, "");
             sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
-            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{before}");
+            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
+            // What the guest itself lists and reads wakes it no more than once.
+            assert_eq!(sent(&mut follower), [], "{case}");
+            assert_eq!(sent(&mut follower), [], "{case}");
+            assert!(follower.watch.changes().unwrap().names.is_empty(), "{case}");
         }
     }
 

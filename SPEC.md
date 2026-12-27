@@ -4526,7 +4526,9 @@ goes through a symlink.
   `end_turn`.
 - When you resume a session in an interactive Claude Code run, the run's
   transcript holds only the turns that the run added, even when another run
-  started the session after this run started.
+  started the session after this run started. Where `ap` can't tell which turns
+  the run added, the transcript can leave out some of them, and `ap trace` says
+  so on standard error.
 - When a prompt to Claude Code holds more than text, or Claude Code moves its
   session file to another directory's folder, `ap trace` says on standard error
   that the transcript leaves something out.
@@ -4731,7 +4733,9 @@ it there too.
   ends, `ap trace` can leave out turns of the run's session there.
 - When you resume a session in an interactive Codex run, the run's transcript
   holds only the turns that the run added, even when another run started the
-  session after this run started.
+  session after this run started. Where `ap` can't tell which turns the run
+  added, the transcript can leave out some of them, and `ap trace` says so on
+  standard error.
 
 #### ap acp under Codex
 

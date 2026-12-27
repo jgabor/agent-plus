@@ -955,6 +955,17 @@ fn started(item: &Value) -> Option<ToolCall> {
             ..call(field("tool")?.to_owned(), ToolKind::Other)
         },
         "collabAgentToolCall" => call(field("tool")?.to_owned(), ToolKind::Other),
+        // Codex's newer tools for subagents, each sent once it succeeded.
+        "subAgentActivity" => {
+            let tool = match field("kind")? {
+                "started" => "spawnAgent",
+                "interacted" => "sendMessage",
+                "interrupted" => "interruptAgent",
+                // A subagent that ended is no call.
+                _ => return None,
+            };
+            call(tool.to_owned(), ToolKind::Other)
+        }
         "webSearch" => {
             let title = match field("query")? {
                 "" => "Search the web".to_owned(),

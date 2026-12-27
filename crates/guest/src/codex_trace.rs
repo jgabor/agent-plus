@@ -345,16 +345,7 @@ fn live(item: &Value) -> Option<Value> {
             let tool = text(&camel(string(item, "tool")?));
             ("collabAgentToolCall", vec![("tool", tool)])
         }
-        // Codex's newer tools for subagents, each kept once it succeeded.
-        "SubAgentActivity" => {
-            let tool = match string(item, "kind")? {
-                "started" => "spawnAgent",
-                "interacted" => "sendMessage",
-                "interrupted" => "interruptAgent",
-                _ => return None,
-            };
-            ("collabAgentToolCall", vec![("tool", text(tool))])
-        }
+        "SubAgentActivity" => ("subAgentActivity", vec![("kind", same("kind"))]),
         "WebSearch" => ("webSearch", vec![("query", same("query"))]),
         "ImageView" => {
             let path = text(&path(string(item, "path")?));

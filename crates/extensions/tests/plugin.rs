@@ -1298,8 +1298,7 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     assert_eq!(read["agents"], ["other"]);
 }
 
-// Claude Code 2.1.323 lists the same names for each of these plugins, with a
-// skill and its command as one.
+// Claude Code 2.1.323 lists each name that a case here expects, and no other.
 //
 // spec(PLUGIN): A folder with a `SKILL.md`, with `SKILL` in any case, gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.
 #[test]
@@ -1336,9 +1335,9 @@ fn a_folder_in_both_skills_and_commands_gives_both() {
         let text = skill("lint");
         let mut all = vec![(CLAUDE_CODE, manifest.as_str())];
         all.extend(files.iter().map(|file| (*file, text.as_str())));
+        let source = Source::new(&all);
         for target in BOTH {
-            let plugin = Source::new(&all).plugin(target);
-            assert_eq!(names(&plugin), listed(read), "{manifest}");
+            assert_eq!(names(&source.plugin(target)), listed(read), "{manifest}");
         }
     }
 }

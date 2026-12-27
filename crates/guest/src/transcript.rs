@@ -244,8 +244,9 @@ struct Followed {
     too_long: bool,
     /// Whether the run wrote in it.
     written: bool,
-    /// Whether the run made it.
-    made: bool,
+    /// Whether all that comes in it is the run's, which made it or wrote in it
+    /// already.
+    ours: bool,
     /// What translates its lines, unless they are messages already.
     reader: Option<Box<dyn Reader>>,
 }
@@ -257,15 +258,9 @@ impl Followed {
             line: Vec::new(),
             too_long: false,
             written: false,
-            made: false,
+            ours: false,
             reader,
         }
-    }
-
-    /// Whether all that comes in it is the run's, which made it or wrote in it
-    /// already.
-    fn is_ours(&self) -> bool {
-        self.written || self.made
     }
 }
 
@@ -531,18 +526,28 @@ impl Follower {
             };
             let path = directory.join(name);
             if self.is_followed(&path) {
+                let made = seen & MADE != 0;
                 let written = seen & WRITTEN != 0;
                 let known = self.files.get(&path);
-                if seen & MADE != 0 || written && known.is_some() {
-                    paths.insert(path);
-                } else if !known.is_some_and(Followed::is_ours)
+                let noted = known.map(|file| file.read);
+                if !known.map_or(made, |file| file.ours)
                     && let Some(length) = self.length(&path)
                 {
-                    self.note(path, length);
-                    if written {
-                        // Nothing says how long it was before.
-                        taker.left_out()?;
+                    if noted.is_none() || !made && !written {
+                        self.note(path.clone(), length);
                     }
+                    if written {
+                        if length > 0 && noted.is_none_or(|noted| noted == length) {
+                            // Nothing says how long it was before.
+                            taker.left_out()?;
+                        }
+                        if let Some(file) = self.files.get_mut(&path) {
+                            file.ours = true;
+                        }
+                    }
+                }
+                if made || written && self.files.contains_key(&path) {
+                    paths.insert(path);
                 }
             } else if path.components().count() <= depth(self.format) {
                 let listed = seen & MADE == 0;
@@ -599,7 +604,7 @@ impl Follower {
                 self.left = self.left.saturating_sub(PART as u64);
                 let reader = reader(name_of(path), self.format, &self.copies);
                 Followed {
-                    made: true,
+                    ours: true,
                     ..Followed::new(0, reader)
                 }
             });
@@ -642,10 +647,6 @@ impl Followed {
             self.too_long = false;
             taker.left_out()?;
         }
-        if !self.is_ours() && length == self.read && length > 0 {
-            // The run wrote there before the guest noted how long it was.
-            taker.left_out()?;
-        }
         // Of a file that is older than the run, what is read already never
         // reached the reader.
         if let Some(reader) = &mut self.reader
@@ -672,7 +673,8 @@ impl Followed {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return Ok(()),
             };
-            self.written |= count > 0;
+            self.written = true;
+            self.ours = true;
             self.read += count as u64;
             *left -= count as u64;
             for piece in part[..count].split_inclusive(|byte| *byte == b'\n') {
@@ -915,12 +917,12 @@ mod tests {
             // The harness reads it to list it, and the other run goes on.
             let read = || fs::read(sessions.0.join(NAME)).unwrap();
             read();
-            let changes = closed(&mut follower, NAME);
+            let changes = closed(&mut follower, &[NAME]);
             assert_eq!(sent_of(&mut follower, changes), [], "{before:?}");
             another_run_adds(&sessions, &mut follower, NAME, ANSWER);
             // The harness reads it to resume it, and writes there.
             read();
-            let changes = closed(&mut follower, NAME);
+            let changes = closed(&mut follower, &[NAME]);
             assert_eq!(sent_of(&mut follower, changes), [], "{before:?}");
             sessions.add(NAME, format!("{SAID}\n"));
             assert_eq!(sent(&mut follower), [acp(SAID)], "{before:?}");
@@ -951,13 +953,17 @@ mod tests {
                 another_run_adds(&sessions, &mut follower, name, PROMPT);
                 fs::read(sessions.0.join(name)).unwrap();
                 let file = name.rsplit('/').next().unwrap();
-                let changes = told.then(|| closed(&mut follower, file));
+                let changes = told.then(|| closed(&mut follower, &[file]));
                 sessions.add(name, format!("{SAID}\n"));
                 if let Some(changes) = changes {
                     assert_eq!(sent_of(&mut follower, changes), [], "{name}");
                 }
                 assert_eq!(sent(&mut follower), [ToHost::LeftOut], "{name}, {told}");
+                // The harness writes on before the guest acts on what the
+                // kernel tells of the guest's own read.
+                let changes = closed(&mut follower, &[file]);
                 sessions.add(name, format!("{ANSWER}\n"));
+                assert_eq!(sent_of(&mut follower, changes), [], "{name}, {told}");
                 assert_eq!(sent(&mut follower), [acp(ANSWER)], "{name}, {told}");
             }
         }
@@ -971,10 +977,28 @@ mod tests {
         assert_eq!(sent(&mut follower), []);
         // The kernel tells the guest of its own read, and the harness writes
         // before the guest acts on that.
-        let changes = closed(&mut follower, "s.acp.jsonl");
+        let changes = closed(&mut follower, &["s.acp.jsonl"]);
         sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
         assert_eq!(sent_of(&mut follower, changes), []);
         assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+    }
+
+    #[test]
+    fn what_comes_as_the_guest_looks_at_a_file_that_shrank_is_read() {
+        let sessions = Sessions::new("shrinks-as-it-looks");
+        sessions.add("s.acp.jsonl", format!("{PROMPT}\n{SAID}\n"));
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(sessions.0.join("s.acp.jsonl"));
+        file.unwrap().set_len(PROMPT.len() as u64 + 1).unwrap();
+        assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
+        // The harness writes on before the guest acts on what the kernel tells
+        // of the guest's own read.
+        let changes = closed(&mut follower, &["s.acp.jsonl"]);
+        sessions.add("s.acp.jsonl", format!("{ANSWER}\n"));
+        assert_eq!(sent_of(&mut follower, changes), []);
+        assert_eq!(sent(&mut follower), [acp(ANSWER)]);
     }
 
     #[test]
@@ -983,9 +1007,7 @@ mod tests {
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
         sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
         assert_eq!(sent(&mut follower), [acp(PROMPT)]);
-        let changes = closed(&mut follower, "s.acp.jsonl");
-        assert_eq!(sent_of(&mut follower, changes), []);
-        settles(&mut follower);
+        settles(&mut follower, &sessions, &["s.acp.jsonl"]);
     }
 
     #[test]
@@ -1098,35 +1120,39 @@ mod tests {
         sent_of(follower, changes)
     }
 
-    /// What `follower` sends of `changes`.
-    /// What the kernel tells of, up to the close of what is at `name` after it
-    /// was only read. That can come late, because a program that another test
-    /// starts holds what this process has open until it execs.
-    fn closed(follower: &mut Follower, name: &str) -> Changes {
+    /// What the kernel tells of, up to the close of what is at each of `names`
+    /// after it was only read. That can come late, because a program that
+    /// another test starts holds what this process has open until it execs.
+    fn closed(follower: &mut Follower, names: &[&str]) -> Changes {
         let mut all = follower.watch.changes().unwrap();
-        while !(all.names.iter()).any(|((_, of), seen)| of == name && seen & READ != 0) {
-            let more = readable_within(follower.watch.as_fd(), 60_000).unwrap();
-            assert!(more, "the kernel tells of no close of {name}");
-            for (change, seen) in follower.watch.changes().unwrap().names {
-                *all.names.entry(change).or_default() |= seen;
+        for name in names {
+            while !(all.names.iter()).any(|((_, of), seen)| of == name && seen & READ != 0) {
+                let more = readable_within(follower.watch.as_fd(), 60_000).unwrap();
+                assert!(more, "the kernel tells of no close of {name}");
+                let next = follower.watch.changes().unwrap();
+                for (change, seen) in next.names {
+                    *all.names.entry(change).or_default() |= seen;
+                }
+                all.lost |= next.lost;
             }
         }
         all
     }
 
-    /// Checks that what the guest reads doesn't wake it without end. The close
-    /// of each file and directory can wake it on its own, as in [`closed`].
-    fn settles(follower: &mut Follower) {
-        for _ in 0..100 {
-            let changes = follower.watch.changes().unwrap();
-            if changes.names.is_empty() {
-                return;
-            }
-            assert_eq!(sent_of(follower, changes), []);
+    /// Checks that the guest opens nothing there when the kernel tells of the
+    /// closes at `names`. Each open ends in a close, so it would wake the guest
+    /// again without end. The kernel tells of an open at once.
+    fn settles(follower: &mut Follower, sessions: &Sessions, names: &[&str]) {
+        let changes = closed(follower, names);
+        let mut opens = Watch::new().unwrap();
+        for directory in follower.watched.values() {
+            (opens.add(&sessions.0.join(directory), libc::IN_OPEN)).unwrap();
         }
-        panic!("the guest wakes itself without end");
+        assert_eq!(sent_of(follower, changes), []);
+        assert!(opens.changes().unwrap().names.is_empty());
     }
 
+    /// What `follower` sends of `changes`.
     fn sent_of(follower: &mut Follower, changes: Changes) -> Vec<ToHost> {
         let mut sent = Vec::new();
         let send = |message| {
@@ -1296,12 +1322,12 @@ mod tests {
             assert_eq!(fs::read_dir(sessions.0.join("2026")).unwrap().count(), 1);
             let mut told = "2026";
             if looks {
-                let changes = closed(&mut follower, told);
+                let changes = closed(&mut follower, &[told]);
                 assert_eq!(sent_of(&mut follower, changes), [], "{case}");
                 told = OTHER;
             }
             fs::read(sessions.0.join(&session)).unwrap();
-            let changes = closed(&mut follower, told);
+            let changes = closed(&mut follower, &[told]);
             assert_eq!(sent_of(&mut follower, changes), [], "{case}");
             let id = str::from_utf8(codex_trace::session_id(OTHER.as_ref()).unwrap()).unwrap();
             home.add(&format!("{}/{id}.lock", codex_trace::LOCKS), "");
@@ -1312,7 +1338,7 @@ mod tests {
             home.add(LOCK, "");
             sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
             assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
-            settles(&mut follower);
+            settles(&mut follower, &sessions, &["2026", "12", "22", ROLLOUT]);
         }
     }
 

@@ -1531,16 +1531,22 @@ fn a_split_target_follows_linux_only_helpers_from_each_of_its_files() {
 
 /// An unguarded test under `xtask/tests/merge/` calling a full-proof helper
 /// without a stand-in proof fails `macos-tests`, while a stand-in test and a
-/// `#[cfg(target_os = "linux")]` test pass.
+/// `#[cfg(target_os = "linux")]` test pass. A stand-in of another file in the
+/// target excuses none of them.
 #[test]
 fn unguarded_merge_full_proof_helper_fails_and_linux_cfg_passes() {
     let root = packages("macos-merge-helpers", &[("xtask", GOOD)]);
     let helper = ["assert_", "merged"].concat();
     let stand_in = ["standing_", "in"].concat();
     let sample = format!(
-        "fn {helper}() {{}}\nfn {stand_in}() {{}}\n\n#[test]\nfn full_proof() {{\n    {helper}();\n}}\n\n#[test]\nfn stand_in_proof() {{\n    {stand_in}();\n    {helper}();\n}}\n\n#[cfg(target_os = \"linux\")]\n#[test]\nfn gated_proof() {{\n    {helper}();\n}}\n"
+        "fn {helper}() {{}}\nfn {stand_in}() {{}}\n\n#[test]\nfn full_proof() {{\n    super::runs(&|| {{}});\n    {helper}();\n}}\n\n#[test]\nfn stand_in_proof() {{\n    super::runs(&{stand_in});\n    {stand_in}();\n    {helper}();\n}}\n\n#[cfg(target_os = \"linux\")]\n#[test]\nfn gated_proof() {{\n    {helper}();\n}}\n"
     );
-    let harness = "#[path = \"merge/sample.rs\"]\nmod sample;\n";
+    // The parameter of `runs` has the name of a helper that stands in.
+    let other = format!(
+        "fn {stand_in}() {{}}\n\nfn proof() {{\n    {stand_in}();\n}}\n\n#[test]\nfn other_proof() {{\n    proof();\n}}\n"
+    );
+    let harness = "#[path = \"merge/other.rs\"]\nmod other;\n#[path = \"merge/sample.rs\"]\nmod sample;\n\nfn runs(proof: &dyn Fn()) {\n    proof();\n}\n";
+    common::write(&root, "xtask/tests/merge/other.rs", &other);
     common::write(&root, "xtask/tests/merge/sample.rs", &sample);
     common::write(&root, "xtask/tests/merge_sample.rs", harness);
     formatted_repository(&root);

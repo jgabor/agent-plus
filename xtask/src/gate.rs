@@ -2006,7 +2006,7 @@ struct ExternalMods {
     cross: HashSet<PathBuf>,
     test: HashSet<PathBuf>,
     owns_dir: HashSet<PathBuf>,
-    /// The files that each file declares or includes.
+    /// The files that each file declares or includes, not only on Linux.
     declares: HashMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
@@ -2018,10 +2018,10 @@ struct Classified {
 }
 
 /// Classifies a package's files by iterating resolved `mod` and `include!`
-/// edges to a fixed point. Rebuilds `ExternalMods` each round so modules discovered to be Linux-only don't leave
-/// stale cross-platform edges behind, and uses exact normalized file paths so a
-/// cross-platform parent module doesn't shadow a nested
-/// `#[cfg(target_os = "linux")]` submodule.
+/// edges to a fixed point. Rebuilds `ExternalMods` each round so modules
+/// discovered to be Linux-only don't leave stale cross-platform edges behind,
+/// and uses exact normalized file paths so a cross-platform parent module
+/// doesn't shadow a nested `#[cfg(target_os = "linux")]` submodule.
 fn classify_files(package_dir: &Path, tokenized: &[(PathBuf, Vec<Token>)]) -> Classified {
     let package_dir = rust::normalize_path(package_dir);
     let tests_dir = package_dir.join("tests");
@@ -2064,13 +2064,13 @@ fn classify_files(package_dir: &Path, tokenized: &[(PathBuf, Vec<Token>)]) -> Cl
                 test_norm.contains(norm),
             );
             let _ = rust::resolve_mod_items::<(), Infallible>(norm, items, &scope, &mut |edge| {
-                mods.declares
-                    .entry(norm.clone())
-                    .or_default()
-                    .insert(edge.path.clone());
                 if edge.is_linux_only {
                     mods.linux.insert(edge.path.clone());
                 } else {
+                    mods.declares
+                        .entry(norm.clone())
+                        .or_default()
+                        .insert(edge.path.clone());
                     mods.cross.insert(edge.path.clone());
                 }
                 if edge.is_test_cfg {
@@ -2375,12 +2375,13 @@ fn propagate_helpers(
 
 /// The helpers that a test in each file under `tests/` can call, which are
 /// those of every file in its test target, since its modules import from each
-/// other. Two helpers with one name count as one that does what either does.
+/// other. Two helpers with one name count as one that does what either does,
+/// so none of them says that it stands in for a proof, which would excuse a
+/// test that calls the other.
 fn target_helpers(
     tests_dir: &Path,
     parsed: &BTreeMap<&Path, ParsedFile>,
     declares: &HashMap<PathBuf, BTreeSet<PathBuf>>,
-    check_merge: bool,
 ) -> HashMap<PathBuf, BTreeMap<String, HelperTraits>> {
     let in_target = |file: &Path| file.starts_with(tests_dir) && parsed.contains_key(file);
     let declared: HashSet<&PathBuf> = declares.values().flatten().collect();
@@ -2402,14 +2403,16 @@ fn target_helpers(
             .iter()
             .flat_map(|file| &parsed[file.as_path()].helpers)
             .collect();
-        let target = propagate_helpers(&helpers, check_merge, &BTreeMap::new());
+        let target = propagate_helpers(&helpers, false, &BTreeMap::new());
         for file in files {
             let known = by_file.entry(file).or_default();
             for (name, traits) in &target {
                 known
                     .entry(name.clone())
-                    .or_insert_with(|| traits.clone())
-                    .merge(traits);
+                    .and_modify(|known| {
+                        known.merge(traits);
+                    })
+                    .or_insert_with(|| traits.clone());
             }
         }
     }
@@ -2437,12 +2440,10 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
         parse_test_items(tokens, classified.test_files.contains(file), &mut items);
         parsed.insert(file.as_path(), items);
     }
-    let is_xtask = package.name == "xtask";
     let shared = target_helpers(
         &package.directory.join("tests"),
         &parsed,
         &classified.declares,
-        is_xtask,
     );
 
     // Pass 2: check every ungated `#[test]` in non-Linux-only files.
@@ -2454,7 +2455,8 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
         if parsed.tests.is_empty() {
             continue;
         }
-        let check_merge = is_xtask && file.starts_with(&merge_dir) && *file != merge_shared;
+        let check_merge =
+            package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
         let own: Vec<&Helper> = parsed.helpers.iter().collect();
         let helpers = propagate_helpers(&own, check_merge, shared.get(*file).unwrap_or(&none));
         let shown = file

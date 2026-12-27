@@ -875,17 +875,19 @@ find_head() {{
   head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch")
 }}
 # Merges PR $1 as GitHub does under the ruleset on `main`, with the flags of
-# `gh pr merge` after it. It refuses a head that isn't the one
-# `--match-head-commit` names, or that is behind `main`. Otherwise it puts one
-# commit on `main`, with the head's tree, and the PR is merged from then on.
+# `gh pr merge` after it. It refuses any method but `--squash`, and a head
+# that isn't the one `--match-head-commit` names, that is behind `main`, or
+# whose newest `xtask/gate` isn't green. Otherwise it puts one commit on
+# `main`, with the head's tree, and the PR is merged from then on.
 # It keeps the head in the branch's `head-` file, and deletes the branch when
 # asked, unless `merge-fails-late` fails it first.
 squash() {{
-  number=$1; shift; expected=; delete=
+  number=$1; shift; method=; expected=; delete=
   while [ $# -gt 0 ]; do
-    case "$1" in --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
+    case "$1" in --squash) method=1 ;; --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
     shift
   done
+  if [ -z "$method" ]; then echo 'only `--squash` can merge into this base branch' >&2; return 1; fi
   find_head "$number"
   main=$('{git}' --git-dir '{origin}' rev-parse refs/heads/main)
   if [ -n "$expected" ] && [ "$head" != "$expected" ]; then
@@ -894,6 +896,10 @@ squash() {{
   fi
   if ! '{git}' --git-dir '{origin}' merge-base --is-ancestor "$main" "$head"; then
     echo "X Pull request o/r#$number is not mergeable: the head branch is not up to date with the base branch." >&2
+    return 1
+  fi
+  if ! grep -qs '"state":"success"' "{bin}/status-$head"; then
+    echo "X Pull request o/r#$number is not mergeable: the base branch policy prohibits the merge." >&2
     return 1
   fi
   squashed=$('{git}' --git-dir '{origin}' commit-tree -p "$main" -m "Squash PR $number" "$head^{{tree}}") &&

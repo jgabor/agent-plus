@@ -722,6 +722,8 @@ pub struct SessionTranscript<W> {
     shares: Vec<Share>,
     writer: W,
     written: u64,
+    /// Whether the last write was cut short, so that its line has no newline.
+    cut: bool,
     max_bytes: u64,
     limited: bool,
     on_limit: Box<dyn FnMut() + Send>,
@@ -770,6 +772,7 @@ impl<W: Write> SessionTranscript<W> {
             shares,
             writer,
             written: 0,
+            cut: false,
             max_bytes,
             limited: false,
             on_limit: Box::new(on_limit),
@@ -1047,21 +1050,36 @@ impl<W: Write> SessionTranscript<W> {
         true
     }
 
+    /// Appends `line`. When only part of it is written, as on a full disk, the
+    /// next line ends that part first, so that it doesn't join it.
     fn write_line(&mut self, line: String) {
         if self.limited {
             return;
         }
-        let needed = (line.len() as u64).saturating_add(1);
-        if self.written.saturating_add(needed) > self.max_bytes {
+        let mut bytes = line.into_bytes();
+        bytes.push(b'\n');
+        if self.cut {
+            bytes.insert(0, b'\n');
+        }
+        if self.written.saturating_add(bytes.len() as u64) > self.max_bytes {
             self.limited = true;
             self.open_turns.clear();
             (self.on_limit)();
             return;
         }
-        let mut bytes = line.into_bytes();
-        bytes.push(b'\n');
-        if self.writer.write_all(&bytes).is_ok() {
-            self.written += needed;
+        // Not `write_all`, which doesn't say how much it wrote before it failed.
+        let mut left = &bytes[..];
+        while !left.is_empty() {
+            match self.writer.write(left) {
+                Ok(0) => break,
+                Ok(taken) => {
+                    self.written += taken as u64;
+                    self.cut = left[taken - 1] != b'\n';
+                    left = &left[taken..];
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
         }
     }
 }

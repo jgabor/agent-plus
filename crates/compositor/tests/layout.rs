@@ -355,7 +355,7 @@ fn codes(layout: &Layout, keys: &str) -> Vec<u16> {
     pressed.map(|event| event.code).collect()
 }
 
-// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, if both need AltGr, or neither does and it isn't held, so `ctrl+shift+less` gives `<` in the US layout.
+// spec(OS): Once the key for `shift` is held, and AltGr's isn't, a key that gives a keysym with only Shift wins over one that gives it alone, so `ctrl+shift+less` gives `<` in the US layout.
 #[test]
 fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
     for (layout, variant, options) in LAYOUTS {
@@ -365,30 +365,27 @@ fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
         let shift = codes(&ours, "shift");
         for keysym in given(&keymap, 0).into_iter().map(Keysym::new) {
             let named = xkb::keysym_get_name(keysym);
-            // Shift, and then what the keysym's own keys hold besides it.
-            let mut without = codes(&ours, &named);
-            let last = without.pop().unwrap();
-            without.retain(|code| !shift.contains(code));
-            let held = [shift.clone(), without].concat();
+            let mut own = codes(&ours, &named);
             let mut state = state(&keymap, 0);
-            for code in &held {
+            for code in &shift {
                 state.update_key(keycode(*code), KeyDirection::Down);
             }
-            let gives = (KEYS.filter(|code| !held.contains(code)))
+            let gives = (KEYS.filter(|code| !shift.contains(code)))
                 .find(|code| state.key_get_one_sym(keycode(*code)) == keysym);
-            // With none, its own key is pressed all the same.
-            let mut expected = held;
-            let code = gives.unwrap_or(last);
-            if !expected.contains(&code) {
-                expected.push(code);
+            // A keysym that no key gives with only Shift, or that takes
+            // AltGr, has its own keys all the same.
+            if let ([_], Some(code)) = (own.as_slice(), gives) {
+                own = vec![code];
             }
+            own.retain(|code| !shift.contains(code));
+            let expected = [shift.clone(), own].concat();
             let pressed = codes(&ours, &format!("shift+{named}"));
             assert_eq!(pressed, expected, "shift+{named} in {name}");
         }
     }
 }
 
-// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, if both need AltGr, or neither does and it isn't held, so `ctrl+shift+less` gives `<` in the US layout.
+// spec(OS): Once the key for `shift` is held, and AltGr's isn't, a key that gives a keysym with only Shift wins over one that gives it alone, so `ctrl+shift+less` gives `<` in the US layout.
 #[test]
 fn ctrl_shift_less_gives_less_and_a_key_without_shift_keeps_its_place() {
     let us = keymap("us", "", "");

@@ -1,0 +1,41 @@
+issue = 3395
+pr = 3748
+commit = "eab64deb52e2e229a10f0efa31c6246d4762ae95"
+base = "de62cfb9f75d375e0409968dabae0109ed3ab7c9"
+batch = { top = "babd2927d27ef524d6300258fd7a0a8b3b2fb107", prs = [3710, 3748, 3750] }
+date = "2026-12-27"
+host = "linux-x86_64"
+spec = { proven = 2216, promises = 2272, ran = ["acp", "extensions", "agentfile", "ap", "control", "guest", "mcp", "erofs", "lint", "net", "share", "vmm", "store", "compositor", "fake-client", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 14418960
+boot_ms = 125.09
+desktop_idle_mib = 0.13
+idle_mib = 60.99
+kernel_bytes = 15655304
+noop_build_ms = 1.66
+os_bytes = 183574528
+run_ms = 149.49
+spec_general = 1789
+spec_general_unproven = 55
+spec_promises = 2272
+spec_unproven = 56
+version_ms = 0.34
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 118.3
+start = 19.5
+lint = 148.2
+tests = 383.3
+journey = 218.6
+bench = 32.4
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 18.0, 6 = 0.1, 7 = 0.4, 8 = 15.0, 9 = 0.8, 10 = 5.0, 11 = 1.7, 14 = 36.6, 15 = 3.1, 16 = 7.3, 17 = 13.8, 18 = 2.6, 19 = 7.9, 20 = 7.0, 22 = 30.0, 24 = 0.2, 25 = 4.3, 26 = 6.6, 27 = 30.0, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/floor_guest_host.rs", seconds = 75.5 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 45.5, tests = 9, longest = { name = "floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped", seconds = 45.5 }, sum = 210.3 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 43.0, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 43.0 }, sum = 43.0 }, { package = "t1", name = "tests/acp.rs", seconds = 40.4, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 40.4 }, sum = 70.6 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 37.7, tests = 15, longest = { name = "chromium_s_text_field_gets_an_emoji_and_with_caps_lock_on_each_letter_as_typed", seconds = 37.7 }, sum = 337.5 }, { package = "t1", name = "tests/run.rs", seconds = 37.6, tests = 110, longest = { name = "ap_stop_resumes_a_suspended_ap_run_and_stops_the_run", seconds = 13.6 }, sum = 565.1 }, { package = "ap", name = "tests/apply.rs", seconds = 33.6, tests = 115, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 33.6 }, sum = 212.3 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 48, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 38.8 }, { package = "t1", name = "tests/call.rs", seconds = 30.0, tests = 5, longest = { name = "a_chain_reaches_as_far_as_each_policy_allows_and_no_further", seconds = 30.0 }, sum = 122.7 }, { package = "t1", name = "tests/share.rs", seconds = 29.4, tests = 17, longest = { name = "permissions_rules_hold_for_every_process_whichever_harness_runs", seconds = 29.3 }, sum = 209.8 }]
+
+[downloads]
+layers = 1
+files = 8

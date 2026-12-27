@@ -2506,13 +2506,16 @@ fn a_headless_run_opens_nothing() {
 }
 
 // spec(Run): `ap run -i` forces interactive and submits the prompt as the first message.
+// spec(PROMPT): An empty prompt clears `PROMPT` for that run.
 #[test]
 fn ap_run_i_submits_the_prompt_as_the_first_message() {
     let scratch = scratch("forced");
     scratch.build("prompted", &fake(&format!("PROMPT {BUILT_PROMPT}\n")));
     for (args, prompt) in [
-        (&["prompted", "-i"][..], BUILT_PROMPT),
-        (&["-i", "prompted", "-p", PROMPT], PROMPT),
+        (&["prompted", "-i"][..], &[BUILT_PROMPT][..]),
+        (&["-i", "prompted", "-p", PROMPT], &[PROMPT]),
+        // With its prompt cleared, the agent gets no first message.
+        (&["-i", "prompted", "-p", ""], &[]),
     ] {
         let mut run = Interactive::start(&scratch, args, size(24, 80));
         let screen = run.wait_for_report();
@@ -2520,7 +2523,7 @@ fn ap_run_i_submits_the_prompt_as_the_first_message() {
         assert_eq!(string(&screen, &["terminal"]), "24x80", "{screen:?}");
         assert_eq!(
             array(&screen, &["arguments"]),
-            ["--permission-mode", "default", "--", prompt],
+            [&["--permission-mode", "default", "--"][..], prompt].concat(),
             "{args:?}: {screen:?}"
         );
         run.type_line("exit");

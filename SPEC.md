@@ -1348,6 +1348,8 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   inside a message.
 - It prints a run's transcript from its start, for an active run up to that
   moment, and exits 0.
+- When a write to its standard output or standard error fails, `ap trace` does
+  what `ap logs` does (see [Commands](#commands) and [`ap logs`](#ap-logs)).
 - Where the adapter's reader left out something that the harness kept,
   because it doesn't know what it is, `ap trace` says so on standard error.
 - In a headless or an interactive run, where a `PERMISSIONS` rule denies

@@ -13,6 +13,8 @@ use ap::output;
 use ap::session::Transcript;
 use store::TranscriptMark;
 
+use super::logs::Failed;
+
 /// The arguments of `ap trace`.
 pub struct Args {
     name: String,
@@ -64,30 +66,29 @@ fn print(args: &Args) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .len();
     let reader = BufReader::new(transcript.take(length));
-    let unreadable =
-        |error: io::Error| format!("can't read the transcript of run {}: {error}", args.name);
     let mut stdout = output::stdout().lock();
     let mut stderr = output::stderr().lock();
-    if args.json {
-        show_json(reader, &mut stdout).map_err(unreadable)?;
-    } else {
-        show(reader, &mut stdout, &mut stderr).map_err(unreadable)?;
-    }
+    let mut notices = String::new();
     if limited {
-        let _ = writeln!(
-            stderr,
-            "ap: transcript of run {} reached the 256 MiB limit and stops here",
+        notices += &format!(
+            "ap: transcript of run {} reached the 256 MiB limit and stops here\n",
             args.name
         );
     }
     if left_out {
-        let _ = writeln!(
-            stderr,
-            "ap: transcript of run {} leaves out something that the harness kept, because ap doesn't know what it is or can't read it",
+        notices += &format!(
+            "ap: transcript of run {} leaves out something that the harness kept, because ap doesn't know what it is or can't read it\n",
             args.name
         );
     }
-    Ok(())
+    let shown = if args.json {
+        show_json(reader, &mut stdout)
+    } else {
+        show(reader, &mut stdout, &mut stderr)
+    };
+    shown
+        .and_then(|()| write_bytes(&mut stderr, notices.as_bytes()))
+        .or_else(|failed| failed.report(&format!("the transcript of run {}", args.name)))
 }
 
 /// Reads the next line up to `acp::MAX_MESSAGE` bytes. Returns `Ok(None)` at
@@ -131,22 +132,20 @@ fn read_line_bounded(reader: &mut impl BufRead) -> io::Result<Option<(Vec<u8>, b
     }
 }
 
-/// Prints the stored JSON-RPC lines as kept, stopping cleanly if a reader
-/// closes stdout or if an active run left a partial trailing line.
-fn show_json(mut reader: impl BufRead, stdout: &mut impl Write) -> io::Result<()> {
-    while let Some((line, terminated)) = read_line_bounded(&mut reader)? {
+/// Prints the stored JSON-RPC lines as kept, stopping cleanly if an active
+/// run left a partial trailing line.
+fn show_json(mut reader: impl BufRead, stdout: &mut impl Write) -> Result<(), Failed> {
+    while let Some((line, terminated)) = read_line_bounded(&mut reader).map_err(Failed::Read)? {
         if line.is_empty() {
             continue;
         }
         if !terminated && acp::read_with_meta(&line).is_err() {
             break;
         }
-        if stdout.write_all(&line).is_err() || stdout.write_all(b"\n").is_err() {
-            return Ok(());
-        }
+        write_bytes(stdout, &line)?;
+        write_bytes(stdout, b"\n")?;
     }
-    let _ = stdout.flush();
-    Ok(())
+    stdout.flush().map_err(Failed::Write)
 }
 
 struct Turn {
@@ -170,7 +169,7 @@ fn show(
     mut reader: impl BufRead,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> io::Result<()> {
+) -> Result<(), Failed> {
     let mut turns: VecDeque<Turn> = VecDeque::new();
     let mut open_turns: VecDeque<usize> = VecDeque::new();
     let mut base_index: usize = 0;
@@ -178,7 +177,7 @@ fn show(
     let mut renderer = Transcript::default();
     let mut totals = Totals::default();
 
-    while let Some((line, terminated)) = read_line_bounded(&mut reader)? {
+    while let Some((line, terminated)) = read_line_bounded(&mut reader).map_err(Failed::Read)? {
         if line.is_empty() {
             continue;
         }
@@ -214,8 +213,8 @@ fn show(
                 };
                 if let Some(&index) = open_turns.front() {
                     turns[index - base_index].updates.push(slim);
-                } else if write_bytes(stdout, &renderer.push_update(&slim)).is_err() {
-                    return Ok(());
+                } else {
+                    write_bytes(stdout, &renderer.push_update(&slim))?;
                 }
             }
             Message::Response { id, .. } => {
@@ -242,23 +241,16 @@ fn show(
         while base_index < stop_at {
             let turn = turns.pop_front().expect("base_index < stop_at");
             base_index += 1;
-            if emit_turn(turn, &mut renderer, &mut totals, stdout).is_err() {
-                return Ok(());
-            }
+            emit_turn(turn, &mut renderer, &mut totals, stdout)?;
         }
     }
 
     while let Some(turn) = turns.pop_front() {
-        if emit_turn(turn, &mut renderer, &mut totals, stdout).is_err() {
-            return Ok(());
-        }
+        emit_turn(turn, &mut renderer, &mut totals, stdout)?;
     }
 
-    if write_bytes(stdout, &renderer.end()).is_err()
-        || write_bytes(stdout, &renderer.line_start()).is_err()
-    {
-        return Ok(());
-    }
+    write_bytes(stdout, &renderer.end())?;
+    write_bytes(stdout, &renderer.line_start())?;
     let cost = match &last_cost {
         Some(cost) => {
             let amount = if cost.amount == 0.0 { 0.0 } else { cost.amount };
@@ -272,9 +264,8 @@ fn show(
         fmt_count(totals.output),
         fmt_count(totals.total),
     );
-    if write_bytes(stdout, run_line.as_bytes()).is_err() || stdout.flush().is_err() {
-        return Ok(());
-    }
+    write_bytes(stdout, run_line.as_bytes())?;
+    stdout.flush().map_err(Failed::Write)?;
 
     let omitted = totals
         .answered_usages
@@ -287,10 +278,8 @@ fn show(
         .count();
     if omitted > 0 {
         let word = if omitted == 1 { "turn" } else { "turns" };
-        let _ = writeln!(
-            stderr,
-            "ap: run totals leave out {omitted} {word} with missing counts"
-        );
+        let notice = format!("ap: run totals leave out {omitted} {word} with missing counts\n");
+        write_bytes(stderr, notice.as_bytes())?;
     }
     Ok(())
 }
@@ -333,7 +322,7 @@ fn emit_turn(
     renderer: &mut Transcript,
     totals: &mut Totals,
     stdout: &mut impl Write,
-) -> io::Result<()> {
+) -> Result<(), Failed> {
     write_bytes(stdout, &renderer.end())?;
     write_bytes(stdout, &renderer.push_prompt(&turn.prompt))?;
     for update in &turn.updates {
@@ -365,11 +354,11 @@ fn emit_turn(
     Ok(())
 }
 
-fn write_bytes(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+fn write_bytes(out: &mut impl Write, bytes: &[u8]) -> Result<(), Failed> {
     if bytes.is_empty() {
         return Ok(());
     }
-    out.write_all(bytes)
+    out.write_all(bytes).map_err(Failed::Write)
 }
 
 fn add_opt(acc: &mut Option<u128>, value: Option<u64>) {

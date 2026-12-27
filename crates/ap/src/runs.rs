@@ -1555,11 +1555,12 @@ pub fn leave_terminal_signals() {
 }
 
 /// Starts `command`, which runs `ap`, with job control's stops held back
-/// in the new process until it lets them through. A process that starts
-/// another waits for that one's program to begin, and nothing stops it
-/// until then. So a Ctrl-Z that stopped the new process first would hold
-/// both for good, or until something resumed the new one, which `fg` can't
-/// do to one that has left the job.
+/// in the new process until it lets them through. A `command` with no
+/// `pre_exec` starts by a `vfork`: this thread sleeps until the new
+/// process's program begins, and nothing stops it until then. So a Ctrl-Z
+/// that stopped the new process first would hold both for good, or until
+/// something resumed the new one, which `fg` can't do to one that has left
+/// the job.
 pub fn spawn_past_stops(command: &mut Command) -> io::Result<Child> {
     share::job_control(libc::SIG_BLOCK);
     let started = command.spawn();

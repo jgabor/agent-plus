@@ -485,8 +485,9 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
     }
 }
 
-// `ap run` can't stop while a process it starts hasn't started its program,
-// so a stop that reached that process first would hold both for good.
+// `ap run` starts some processes by a `vfork`, and sleeps until the new one
+// begins its program. A stop that took effect there first would hold both
+// for good.
 //
 // spec(Run): **Suspended.** While job control suspends `ap run`, the whole run is paused: the harness and its VM, its shares, and its network.
 // spec(Run): When `ap run` resumes, the run goes on from where it was.
@@ -516,14 +517,19 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
                 stopped(start.pid) || blocks(start.pid, libc::SIGTSTP) || !in_job(start.pid, &run)
             });
             starts.go_on(&start);
+            // The process stops with it, unless it has left the job.
             wait_until("the run to stop", || {
                 // The process may have more of these calls to make before its
                 // program starts, and `ap run` can't stop until then.
                 if let Some(start) = starts.next() {
                     starts.go_on(&start);
                 }
-                run.exited() || stopped(run.id())
+                let paused = || stopped(start.pid) || !in_job(start.pid, &run);
+                run.exited() || stopped(run.id()) && paused()
             });
+            if run.exited() {
+                return true;
+            }
             signal_job(&run, libc::SIGCONT);
         } else {
             starts.go_on(&start);

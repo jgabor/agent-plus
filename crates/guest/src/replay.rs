@@ -25,6 +25,7 @@ use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::MetadataExt;
@@ -127,9 +128,10 @@ pub struct Resumed {
     /// the earlier ones, however many of those the session has lost since, as
     /// when you undo a turn.
     pub prompts: BTreeSet<String>,
-    /// How many `session/update` notifications there were. A prompt that has no
-    /// `messageId`, as Antigravity's, is the run's own if it comes after as many.
-    pub updates: usize,
+    /// A hash of each `session/update` notification. When no prompt has a
+    /// `messageId`, as Antigravity's don't, the run's own turns are those from
+    /// the first that has another update than was here before.
+    pub updates: Vec<u64>,
     /// How many of those were too long to read, or garbled.
     pub unread: usize,
 }
@@ -574,6 +576,32 @@ struct Turn {
     open_tool_calls: BTreeSet<String>,
 }
 
+/// What a session with no `messageId`s replays of its current turn, while that
+/// is all as it was before the run. A later update can still show that the run
+/// put the turn in the place of one that you rewound.
+#[derive(Default)]
+struct SameTurn {
+    /// The lines of its updates, or `None` for one that was too long.
+    lines: Vec<Option<Vec<u8>>>,
+    bytes: usize,
+    /// Whether anything follows the prompt, so that another prompt starts the
+    /// next turn.
+    has_updates: bool,
+}
+
+impl SameTurn {
+    fn push(&mut self, line: Option<&[u8]>, is_prompt: bool) {
+        if is_prompt && self.has_updates {
+            *self = Self::default();
+        }
+        self.has_updates |= !is_prompt;
+        self.bytes += line.map_or(0, <[u8]>::len);
+        // A transcript couldn't hold more, so the rest counts as too long.
+        let line = line.filter(|_| self.bytes <= MAX_REPLAY_BYTES);
+        self.lines.push(line.map(<[u8]>::to_vec));
+    }
+}
+
 /// A finished session's final turn kept back only until we know whether
 /// another turn follows in a later session, so only the run's very last turn
 /// omits its answer when cut short.
@@ -616,9 +644,9 @@ pub struct Replayer {
     turns: Vec<Turn>,
     /// What the session has replayed so far.
     seen: Resumed,
-    /// Whether the run added what the session replays now, which its last
-    /// prompt says.
+    /// Whether the run added what the session replays now.
     is_added: bool,
+    same_turn: SameTurn,
     /// The most recently completed turn held back until either another turn
     /// arrives or the whole replay finishes.
     held_last: Option<HeldTurn>,
@@ -677,6 +705,7 @@ impl Replayer {
             turns: Vec::new(),
             seen: Resumed::default(),
             is_added: false,
+            same_turn: SameTurn::default(),
             held_last: None,
             loaded_sessions: Vec::new(),
             emitted_turn_id: 0,
@@ -741,13 +770,24 @@ impl Replayer {
             if self.is_finished() {
                 break;
             }
-            match item {
-                Some(line) => out.extend(self.message(&line, emit)),
-                None if matches!(self.stage, Stage::Loading { .. }) => self.unread_update(),
-                None => self.left_out = true,
-            }
+            out.extend(self.line(item.as_deref(), emit));
         }
         out
+    }
+
+    /// Takes a line of the ACP server's output, which is `None` if it was too
+    /// long, and returns the lines to send.
+    fn line(
+        &mut self,
+        line: Option<&[u8]>,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) -> Vec<Vec<u8>> {
+        match line {
+            Some(line) => return self.message(line, emit),
+            None if matches!(self.stage, Stage::Loading { .. }) => self.unread_update(None, emit),
+            None => self.left_out = true,
+        }
+        Vec::new()
     }
 
     fn message(&mut self, line: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
@@ -766,7 +806,7 @@ impl Replayer {
             other => {
                 let refusal = refuse_unexpected(other);
                 if refusal.is_none() {
-                    self.check_unparsed_loading_line(line);
+                    self.check_unparsed_loading_line(line, emit);
                 }
                 refusal
                     .and_then(|msg| encode_line(&msg))
@@ -779,12 +819,12 @@ impl Replayer {
     /// Marks `left_out` if `line` received during `session/load` is an
     /// unparseable `session/update` for the loaded session (other than one of
     /// [`IGNORED_UPDATES`]) or garbled JSON.
-    fn check_unparsed_loading_line(&mut self, line: &[u8]) {
+    fn check_unparsed_loading_line(&mut self, line: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) {
         let Stage::Loading { target, .. } = &self.stage else {
             return;
         };
         let Ok(value) = json::object(line, MAX_MESSAGE) else {
-            self.unread_update();
+            self.unread_update(Some(line), emit);
             return;
         };
         if value.get("method").and_then(Value::as_str) != Some(Method::Update.name()) {
@@ -806,18 +846,16 @@ impl Replayer {
         }
         // Any other `session/update` for this session failed `acp::read`
         // (for example an unsupported content block such as an image chunk).
-        self.seen.updates += 1;
-        if kind == Some("user_message_chunk") {
-            self.see_prompt(message_id(&value));
-        }
+        let is_prompt = kind == Some("user_message_chunk");
+        self.see_update(Some(line), is_prompt, message_id(&value), emit);
         self.leave_out_if_added();
     }
 
     /// Counts an update that can't be read, not even for whether it is a
-    /// prompt.
-    fn unread_update(&mut self) {
-        self.seen.updates += 1;
+    /// prompt. It is `line`, unless that was too long.
+    fn unread_update(&mut self, line: Option<&[u8]>, emit: &mut impl FnMut(Vec<u8>) -> bool) {
         self.seen.unread += 1;
+        self.see_update(line, false, None, emit);
         self.leave_out_if_added();
     }
 
@@ -827,25 +865,73 @@ impl Replayer {
     fn leave_out_if_added(&mut self) {
         if let Mode::Replay { snapshot } = &self.mode {
             let (updates, unread) = (snapshot.resumed.as_ref())
-                .map_or((0, 0), |before| (before.updates, before.unread));
+                .map_or((0, 0), |before| (before.updates.len(), before.unread));
             self.left_out |=
-                self.is_added || self.seen.updates > updates || self.seen.unread > unread;
+                self.is_added || self.seen.updates.len() > updates || self.seen.unread > unread;
         }
     }
 
-    /// Notes the prompt that a user message with this `messageId` is part of,
-    /// and whether the run added it, and so what follows it.
-    fn see_prompt(&mut self, id: Option<&str>) {
-        match (&self.mode, &self.stage) {
-            (Mode::Snapshot, _) => self.seen.prompts.extend(id.map(str::to_owned)),
-            (Mode::Replay { snapshot }, Stage::Loading { target, .. }) if target.has_earlier => {
-                self.is_added = snapshot.resumed.as_ref().is_none_or(|before| match id {
-                    Some(id) => !before.prompts.contains(id),
-                    None => self.seen.updates > before.updates,
-                });
+    /// Notes an update, and whether the run added it. It is `line`, unless that
+    /// was too long. If it is part of a prompt, `id` is its `messageId`.
+    fn see_update(
+        &mut self,
+        line: Option<&[u8]>,
+        is_prompt: bool,
+        id: Option<&str>,
+        emit: &mut impl FnMut(Vec<u8>) -> bool,
+    ) {
+        let mut hasher = DefaultHasher::new();
+        line.hash(&mut hasher);
+        let hash = hasher.finish();
+        let place = self.seen.updates.len();
+        self.seen.updates.push(hash);
+        let before = match (&self.mode, &self.stage) {
+            (Mode::Snapshot, _) => {
+                self.seen.prompts.extend(id.map(str::to_owned));
+                return;
             }
-            _ => {}
+            (Mode::Replay { snapshot }, Stage::Loading { target, .. }) if target.has_earlier => {
+                snapshot.resumed.as_ref()
+            }
+            _ => None,
+        };
+        let Some(before) = before else { return };
+        if !before.prompts.is_empty() {
+            if is_prompt {
+                self.is_added = id.is_none_or(|id| !before.prompts.contains(id));
+            }
+            return;
         }
+        if self.is_added {
+            return;
+        }
+        if before.updates.get(place) == Some(&hash) {
+            self.same_turn.push(line, is_prompt);
+            return;
+        }
+        self.is_added = true;
+        let turn = std::mem::take(&mut self.same_turn);
+        if !is_prompt {
+            // The run added this turn from its prompt on.
+            for line in turn.lines {
+                self.line(line.as_deref(), emit);
+            }
+        }
+    }
+
+    /// Whether the run changed the session that `target` is, and yet it
+    /// replays as before, with no `messageId`s. Then the run rewound it, and a
+    /// turn came out as the one it replaced.
+    fn has_same_turn_again(&self, target: &LoadTarget) -> bool {
+        let Mode::Replay { snapshot } = &self.mode else {
+            return false;
+        };
+        let updated_at = snapshot.prior.get(&target.id).and_then(Option::as_deref);
+        target.has_earlier
+            && !self.is_added
+            && (snapshot.resumed.as_ref()).is_some_and(|before| before.prompts.is_empty())
+            && updated_at.is_some()
+            && compare_updated_at(target.updated_at.as_deref(), updated_at).is_gt()
     }
 
     fn answered(
@@ -1098,6 +1184,7 @@ impl Replayer {
         self.preamble.clear();
         self.turns.clear();
         self.seen = Resumed::default();
+        self.same_turn = SameTurn::default();
         self.is_added = matches!(self.mode, Mode::Replay { .. }) && !target.has_earlier;
         let id = self.alloc_id();
         let request = Message::Request {
@@ -1144,6 +1231,7 @@ impl Replayer {
                     .then(|| config_options.iter().find_map(ConfigOption::model))
                     .flatten()
                     .map(str::to_owned);
+                self.left_out |= self.has_same_turn_again(&target);
                 self.finish_session_turns(model, emit);
                 self.loaded_sessions.push(target.id);
                 self.load_next()
@@ -1159,14 +1247,14 @@ impl Replayer {
         line: &[u8],
         emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) {
-        self.seen.updates += 1;
         let mut id = None;
-        if let SessionUpdate::UserMessage(_) = update {
+        let is_prompt = matches!(update, SessionUpdate::UserMessage(_));
+        if is_prompt {
             // `SessionUpdate` leaves the ID out.
             let value = json::object(line, MAX_MESSAGE).ok();
             id = value.as_ref().and_then(message_id).map(str::to_owned);
-            self.see_prompt(id.as_deref());
         }
+        self.see_update(Some(line), is_prompt, id.as_deref(), emit);
         if !self.is_added || self.overflowed || self.sink_closed {
             return;
         }
@@ -1472,7 +1560,7 @@ fn select_replay_targets(
                 id: session.id.clone(),
                 cwd: session.cwd.clone(),
                 updated_at: session.updated_at.clone(),
-                has_earlier: is_resumed && resumed.is_some_and(|before| before.updates > 0),
+                has_earlier: is_resumed && resumed.is_some_and(|before| !before.updates.is_empty()),
             });
         } else if is_changed {
             // An older session was modified without a pre-run update baseline:
@@ -1490,7 +1578,7 @@ fn select_replay_targets(
             id: before.id.clone(),
             cwd: options.cwd.clone(),
             updated_at: None,
-            has_earlier: before.updates > 0,
+            has_earlier: !before.updates.is_empty(),
         });
     }
     targets.sort_by(|a, b| {
@@ -1754,13 +1842,8 @@ mod tests {
         // Case 2: resume after 3 updates of which #2 is oversized, followed by
         // a new prompt + reply + load response — both in one chunk and split across chunks,
         // the old oversized update is skipped cleanly (left_out=false) and the new turn is kept.
-        let body2 = format!(
-            "{}{huge}{}{}{}{load_resp}",
-            user("Old"),
-            agent("OldEnd"),
-            user("NewPrompt"),
-            agent("NewReply"),
-        );
+        let old = format!("{}{huge}{}", user("Old"), agent("OldEnd"));
+        let body2 = format!("{old}{}{}{load_resp}", user("NewPrompt"), agent("NewReply"),);
         let split2 = user("Old").len() + huge.len();
         for chunks in [
             vec![body2.as_bytes()],
@@ -1774,15 +1857,12 @@ mod tests {
                 target_session: Some(sid.to_owned()),
                 preserve_files: Vec::new(),
             };
-            let snap = Snapshot {
-                prior: BTreeMap::from([(sid.to_owned(), Some("2026-12-21T11:00:00Z".to_owned()))]),
-                resumed: Some(Resumed {
-                    id: sid.to_owned(),
-                    prompts: BTreeSet::new(),
-                    updates: 3,
-                    unread: 1,
-                }),
-            };
+            let (mut r, _) = Replayer::new_snapshot(options.clone());
+            for said in [init_resp, &list_resp, &old, load_resp] {
+                r.feed(said.as_bytes(), &mut |_| true);
+            }
+            let snap = r.into_snapshot().expect("the snapshot succeeds");
+            assert_eq!(snap.resumed.as_ref().unwrap().unread, 1);
             let (mut r, _) = Replayer::new_replay(options, snap);
             let mut emitted = Vec::new();
             let mut sink = |m: Vec<u8>| {

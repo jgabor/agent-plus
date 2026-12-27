@@ -19,7 +19,7 @@ mod theirs;
 use acp::{
     Answer, Content, MAX_MESSAGE, Message, Method, Notification, Request, SessionUpdate, StopReason,
 };
-use guest::replay::{self, Options, Outcome, Resumed, Snapshot};
+use guest::replay::{self, Options, Outcome, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,14 +69,15 @@ fn default_options(cwd: &str) -> Options {
     }
 }
 
-/// What the snapshot has of a session that replayed `updates`, and gives its
-/// prompts no ID.
-fn resumed(id: &str, updates: usize) -> Resumed {
-    Resumed {
-        id: id.to_owned(),
-        updates,
-        ..Resumed::default()
-    }
+/// Checks that `snapshot` has a resumed session `id`, which replayed as many
+/// `updates` and gave its prompts no ID.
+fn assert_resumed(snapshot: &Snapshot, id: &str, updates: usize) {
+    let resumed = snapshot.resumed.as_ref().expect("a resumed session");
+    assert_eq!((resumed.id.as_str(), resumed.updates.len()), (id, updates));
+    assert!(
+        resumed.prompts.is_empty() && resumed.unread == 0,
+        "{resumed:?}"
+    );
 }
 
 fn update_msg(session_id: &str, update: Json) -> Json {
@@ -559,7 +560,7 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     };
     let snap = replay::snapshot(acp_command(&harness, &dir, &[]), &base_options, HANG_GUARD)
         .expect("pre-run snapshot succeeds");
-    assert_eq!(snap.resumed, Some(resumed(parent_id, 3)));
+    assert_resumed(&snap, parent_id, 3);
 
     let mut updated = initial_updates;
     updated.push(user_text(parent_id, "Second prompt"));
@@ -961,7 +962,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
         HANG_GUARD,
     )
     .expect("direct target snapshot succeeds even when hidden from session/list");
-    assert_eq!(snap_other.resumed, Some(resumed(old_other, 2)));
+    assert_resumed(&snap_other, old_other, 2);
 
     write_replay_session(
         &dir,

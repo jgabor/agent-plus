@@ -881,13 +881,18 @@ impl Host {
     }
 
     /// Once `ap apply` removes what you had at `path`, adds to the journal
-    /// what is left at it and at the directory above it, for each that is one
-    /// of `going`, so that a later one doesn't take it for your change.
+    /// that nothing is left there, and what is left at the directory above
+    /// it, for each that is one of `going`, so that a later one doesn't take
+    /// it for your change. What you put at `path` since is your change.
     fn removed(&self, going: &BTreeSet<Vec<u8>>, path: &[u8]) {
-        for at in [path, split(path).0] {
-            if going.contains(at) {
-                self.note(at);
-            }
+        if going.contains(path)
+            && let Some(journal) = &self.journal
+        {
+            journal.borrow_mut().add(path, None);
+        }
+        let parent = split(path).0;
+        if going.contains(parent) {
+            self.note(parent);
         }
     }
 
@@ -927,6 +932,9 @@ struct Journal {
     /// Each directory of yours where this `ap apply` made, replaced, or
     /// removed something.
     dirs: BTreeSet<Vec<u8>>,
+    /// What [`Journal::add`] was given, by its path, even what it couldn't
+    /// write.
+    bases: BTreeMap<Vec<u8>, Option<Base>>,
 }
 
 impl Journal {
@@ -951,13 +959,16 @@ impl Journal {
             file,
             len: len as u64,
             dirs: BTreeSet::new(),
+            bases: BTreeMap::new(),
         })
     }
 
     /// Adds a record that your file at `path` is `base`, or that you have
-    /// nothing there. A record it can't write whole is left out, which only
-    /// costs a later `ap apply` the file's exemption.
+    /// nothing there. A record it can't write whole is left out of the file,
+    /// which only costs a later `ap apply` the file's exemption if this one
+    /// is stopped.
     fn add(&mut self, path: &[u8], base: Option<&Base>) {
+        self.bases.insert(path.to_vec(), base.copied());
         let mut out = Vec::new();
         base_record(&mut out, path, base);
         let _ = self.append(&out);
@@ -1407,7 +1418,7 @@ impl Share<'_> {
     /// the agent's.
     pub fn apply(&self) -> io::Result<Applied> {
         let records = self.read()?;
-        let landed = self.landed()?;
+        let mut landed = self.landed()?;
         let (directory, one_file) = self.directory()?;
         let host = Host::new(directory)?;
         if host.root.is_none() {
@@ -1519,9 +1530,12 @@ impl Share<'_> {
                 }
             }
         }
-        let journal = host.journal.take();
-        let mut dirs = journal.map_or_else(BTreeSet::new, |journal| journal.into_inner().dirs);
-        let landed = self.landed()?;
+        let mut dirs = BTreeSet::new();
+        if let Some(journal) = host.journal.take() {
+            let journal = journal.into_inner();
+            dirs = journal.dirs;
+            landed.bases.extend(journal.bases);
+        }
         for (path, error) in failed {
             let why = match error.raw_os_error() {
                 Some(libc::ELOOP) => "a directory on its way is a symlink on your side".to_owned(),
@@ -1625,6 +1639,7 @@ impl Share<'_> {
         // a later `ap apply` doesn't take it for something you added since.
         for path in records.bases.keys() {
             if !kept.contains_key(path)
+                && !dirs.contains(path.as_slice())
                 && parents(path).any(|parent| kept.contains_key(parent))
                 && let Some(base) = last_base(records, landed, path)
             {

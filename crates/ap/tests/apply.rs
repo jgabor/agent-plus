@@ -797,6 +797,47 @@ fn a_directory_you_make_while_apply_replaces_yours_stays() {
     assert!(scratch.names("d").is_empty());
 }
 
+/// The disk fills up once `ap apply` has written what it is about to do, so
+/// neither its note that it removed your directory nor the agent's file
+/// lands. The next one still knows that you changed nothing, and lands the
+/// file.
+#[test]
+fn a_directory_apply_removed_on_a_full_disk_is_no_change_on_your_side() {
+    let scratch = Scratch::new("removed-full");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+
+    let journal = pending.join("landed");
+    let options = [
+        "-P",
+        journal.to_str().unwrap(),
+        "-P",
+        share.to_str().unwrap(),
+        "-e",
+        "trace=pwrite64,renameat",
+        "-e",
+        "inject=pwrite64:error=ENOSPC:when=2+",
+        "-e",
+        "inject=renameat:error=ENOSPC",
+    ];
+    let output = scratch.strace(&options, &["apply", &run]);
+
+    let trace = fs::read_to_string(scratch.root.join("trace")).unwrap();
+    for call in ["pwrite64(", "renameat("] {
+        let failed = |line: &str| line.contains(call) && line.contains("(INJECTED)");
+        assert!(trace.lines().any(failed), "{trace}");
+    }
+    assert!(stdout(&output).starts_with("failed d: "), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!scratch.exists("d"));
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("d"), "the agent's\n");
+}
+
 /// `ap apply` can't empty your directory, because one in it is read-only,
 /// so the agent's file can't take its place. You changed neither, so the
 /// next one tries again and fails the same way, and takes neither for one

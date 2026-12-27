@@ -128,21 +128,16 @@ impl<'a> Agent<'a> {
         })
     }
 
-    /// The commit the agent's `HEAD` names, or if it names none, the last
-    /// file looked for that isn't there: the ref it names, or `HEAD` itself.
-    /// A ref in reftable has no file, so that can be empty.
-    fn head(&self) -> Result<Result<Id, String>, git::Error> {
-        let missing = RefCell::default();
+    /// The commit the agent's `HEAD` names, if it names one, and the path in
+    /// the share of each file looked for on the way.
+    fn head(&self) -> (Result<Option<Id>, git::Error>, Vec<String>) {
+        let looked = RefCell::new(Vec::new());
         let files = |path: &str| {
-            let file = self.file(path)?;
-            // Any ref that has no file is looked for there next.
-            if file.is_none() && path != "packed-refs" {
-                missing.replace(path.to_owned());
-            }
-            Ok(file)
+            looked.borrow_mut().push(format!(".git/{path}"));
+            self.file(path)
         };
-        let head = Refs::open(&files, MAX_OBJECT)?.resolve("HEAD")?;
-        Ok(head.ok_or_else(|| missing.take()))
+        let head = Refs::open(&files, MAX_OBJECT).and_then(|refs| refs.resolve("HEAD"));
+        (head, looked.take())
     }
 
     /// The object named `id`, from the agent's objects or yours. Its
@@ -797,24 +792,41 @@ impl Share<'_> {
     /// The share's records, and the commit the agent's `HEAD` names, or why
     /// it can't be read, in a share whose root holds a `.git` directory.
     ///
-    /// While the run is active, the agent can make a branch between reading
-    /// the records and reading its `HEAD`, which then names a ref that they
-    /// lack. That ref can't be read from the tree alone, where a stopped `ap
-    /// apply` can leave an old one. Git writes a ref before `HEAD` names it,
-    /// so records read after that `HEAD` have it. So a ref is missing once two
-    /// reads in a row lack it.
+    /// While the run is active, the agent can make, move, or pack a branch
+    /// after the records are read, or between reading two files of its
+    /// `.git`. Those then don't go together, and the tree alone can't say,
+    /// where a stopped `ap apply` can leave an old one. Git changes its refs
+    /// by a rename or a removal, which is in the records before the tree
+    /// shows it. So what `HEAD` names is right once records read after it say
+    /// nothing new of each file looked for.
     pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
-        let mut last = None;
         again(PATIENCE, || {
-            let records = self.read()?;
-            let head = or_why(Agent::new(self, &records).head())?;
-            if let Ok(Err(missing)) = &head
-                && last.as_ref() != Some(missing)
-            {
-                last = Some(missing.clone());
+            let text = self.counted()?;
+            let records = Records::read(&text).map_err(io::Error::other)?;
+            let (head, looked) = Agent::new(self, &records).head();
+            let head = or_why(head)?;
+            // A rename at their end doesn't count if what it moved is
+            // replaced before they are held against the tree. More follows
+            // it by then, so it counts in the next read. Both reads start
+            // with what the tree showed, but for such a rename, so the
+            // greater of them holds all of it.
+            let now = self.counted()?.max(self.counted()?);
+            let since = match now.strip_prefix(text.as_slice()) {
+                Some(since) => Records::read(since).map_err(io::Error::other)?,
+                None => return Ok(Err(KEPT_CHANGING.to_owned())),
+            };
+            // A directory that was deleted and made again hides that what
+            // it held is gone.
+            let changed = |path: &String| {
+                let path = path.as_bytes();
+                let mut above = parents(path);
+                !matches!(since.view(path), View::Yours)
+                    || above.any(|dir| since.deleted.contains(dir))
+            };
+            if looked.iter().any(changed) {
                 return Ok(Err(KEPT_CHANGING.to_owned()));
             }
-            Ok(Ok((records, head.map(Result::ok))))
+            Ok(Ok((records, head)))
         })
     }
 
@@ -882,7 +894,7 @@ impl Share<'_> {
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
         let mut agent = Agent::new(self, &records);
-        let head = agent.head().map_err(read_failed)?.ok();
+        let head = agent.head().0.map_err(read_failed)?;
         // The agent's history, checked as it is walked, then the files it
         // didn't commit, as one last commit on it.
         let quarantine = Quarantine::new(self.dir)?;

@@ -16,7 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -215,6 +215,62 @@ fn a_whiteout_whose_directory_is_gone_stops_no_server() {
     let mut guest = serve(&dir);
     assert_eq!(guest.read_file("kept").unwrap(), b"kept");
     assert!(!tree.join("gone").exists());
+}
+
+// A power loss can keep a record and lose the copy that it names. The next
+// server drops what the records say of such a path, so its attributes don't
+// come back with a new file there, for that server or a later one.
+#[test]
+fn a_record_whose_copy_is_lost_is_dropped_by_the_next_server() {
+    let dir = state("lost");
+    let mut guest = serve(&dir);
+    make(
+        &mut guest,
+        &[
+            ("lost", Some("L")),
+            ("dir", None),
+            ("dir-kept", None),
+            ("dir/a", Some("A")),
+            ("kept", Some("K")),
+        ],
+    );
+    for name in ["lost", "dir", "dir/a", "kept"] {
+        let node = guest.walk(name).unwrap();
+        assert_eq!(guest.setxattr(node, b"user.old", b"y", 0), 0, "{name}");
+    }
+    drop(guest);
+    fs::remove_file(dir.join("tree/lost")).unwrap();
+    fs::remove_dir_all(dir.join("tree/dir")).unwrap();
+    let records = || String::from_utf8(share::records::read(&dir).unwrap()).unwrap();
+    let before = records();
+
+    let mut guest = serve(&dir);
+    let after = records();
+    // A `DELETE` drops what the records say of a path and all beneath it.
+    let dropped = "DELETE \"dir\"\nDELETE \"lost\"\n";
+    assert_eq!(after.strip_prefix(&before), Some(dropped), "{after}");
+    let kept = contents(&[("dir-kept", None), ("kept", Some("K"))]);
+    assert_eq!(shown(&mut guest), kept);
+    drop(guest);
+    let mut guest = serve(&dir);
+    assert_eq!(records(), after);
+
+    make(
+        &mut guest,
+        &[("lost", Some("new")), ("dir", None), ("dir/a", Some("new"))],
+    );
+    for _ in 0..2 {
+        for name in ["lost", "dir", "dir/a"] {
+            let node = guest.walk(name).unwrap();
+            let held = getxattr(&mut guest, node, b"user.old", 64);
+            assert_eq!(held.0, ENODATA, "{name}");
+        }
+        let node = guest.walk("kept").unwrap();
+        let held = getxattr(&mut guest, node, b"user.old", 64);
+        assert_eq!(held, (0, b"y".to_vec()));
+        drop(guest);
+        guest = serve(&dir);
+    }
 }
 
 #[test]
@@ -1430,4 +1486,67 @@ fn an_fsync_after_a_rename_that_failed_syncs_the_records() {
         log.take(),
         [format!("sync tree/{name}"), "sync records".to_owned()]
     );
+}
+
+// The records of a rename are on disk before the copy moves. If the sync of
+// a directory that names the copy then fails, a later record makes them
+// count, so the next fsync syncs that directory too. Otherwise a power loss
+// can leave the copy at its old name alone, where no record names it.
+#[test]
+fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
+    let before = &[
+        ("d", None),
+        ("d/a", Some("A")),
+        ("e", None),
+        ("e/b", Some("B")),
+    ][..];
+    let cases = [
+        (
+            "rename",
+            0,
+            &["e"][..],
+            &[("d", None), ("e", None), ("e/b", Some("A"))][..],
+        ),
+        (
+            "exchange",
+            RENAME_EXCHANGE,
+            &["d", "e"],
+            &[
+                ("d", None),
+                ("d/a", Some("B")),
+                ("e", None),
+                ("e/b", Some("A")),
+            ],
+        ),
+    ];
+    for (label, flags, named, after) in cases {
+        let dir = state(&format!("unsynced-{label}"));
+        let root = Root::new(OwnedFd::from(File::open(&*dir).unwrap()), Mode::State);
+        let (mut guest, log) = Guest::logging(root, &dir);
+        make(&mut guest, before);
+        let (d, e) = (guest.walk("d").unwrap(), guest.walk("e").unwrap());
+        // The server can move a file into a directory that it can't read,
+        // and can't open the directory to sync it.
+        let tree = dir.join("tree");
+        let mode = |mode| fs::set_permissions(tree.join("e"), PermissionsExt::from_mode(mode));
+        mode(0o300).unwrap();
+        assert_eq!(guest.rename(d, b"a", e, b"b", flags), EACCES, "{label}");
+        mode(0o700).unwrap();
+        make(&mut guest, &[("later", Some("L"))]);
+        log.take();
+        let listing = guest.opendir(1).unwrap();
+        assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0, "{label}");
+        let log = log.take();
+        let at = |line: &str| log.iter().position(|done| done == line);
+        for name in named {
+            let synced = at(&format!("sync tree/{name}"));
+            assert!(synced.is_some(), "{label}: {name} isn't in {log:?}");
+            assert!(synced < at("sync records"), "{label}: {log:?}");
+        }
+        drop(guest);
+
+        let mut after = contents(after);
+        after.insert("later".to_owned(), Some("L".to_owned()));
+        assert_eq!(shown(&mut serve(&dir)), after, "{label}");
+    }
 }

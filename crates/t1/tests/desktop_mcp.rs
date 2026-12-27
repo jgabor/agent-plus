@@ -718,6 +718,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
+// spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     let (status, stdout, stderr) = boot_compositor("x11", &["x11-client"]);
@@ -750,6 +751,8 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
             "2 x11-client x11-client 0 0 300 200 true",
         ]
     );
+    // The probe then checks that a window its app unmaps while it has the
+    // keyboard is active no more.
 }
 
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.

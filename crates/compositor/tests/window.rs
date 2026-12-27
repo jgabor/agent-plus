@@ -1014,6 +1014,7 @@ fn a_window_is_active_while_it_or_its_menu_has_the_keyboard() {
     // window, and gives it back.
     let parent = window.xdg_surface.clone();
     click(&compositor, 20, 20);
+    window.hear(&compositor);
     let menu = window.menu(&parent, (10, 10), pool);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     window.close_popup(&menu);

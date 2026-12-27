@@ -53,12 +53,15 @@
 //! stays in its process group, and ends without waiting for it. With
 //! `linger` as its argument, it waits until the machine powers off.
 //!
-//! With `x11` as its argument, it starts `/x11-client` before anything
-//! starts the desktop, and waits until the client names its window. Then it
-//! lists the windows until the client's shows, calls `launch` for
-//! `/x11-client`, then `windows`, and prints each answer as above, the
-//! first list's first. The clients keep their windows until the machine
-//! powers off.
+//! With `x11` as its argument, it starts `/x11-client` before anything starts
+//! the desktop, and waits until the client names its window. Then it lists the
+//! windows until the client's shows, calls `launch` for `/x11-client`, then
+//! `windows`, and prints each answer as above, the first list's first. Last,
+//! it calls `focus` for the first client's window, unmaps that window, as an
+//! app hides one, and once the list has lost it, calls `focus` for the other.
+//! Once X's input focus is there, X says that the unmapped window isn't
+//! active, or the probe fails. The clients keep their windows until the
+//! machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -344,13 +347,15 @@ fn batch() -> Vec<u8> {
 /// module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
     let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
         .spawn()
         .unwrap();
     // The client names its window once X has answered it, which only its
     // own connection can have started.
     let mut said = BufReader::new(x11.stdout.take().unwrap());
-    x11_id(&mut said, "window");
+    let window = x11_id(&mut said, "window");
     let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
     let mut stdout = framed("answer", &shown);
     for answer in [
@@ -359,6 +364,18 @@ fn x11() -> Vec<u8> {
     ] {
         stdout.extend(framed("answer", &answer));
     }
+    let (display, _) = x11rb::connect(None).unwrap();
+    ask(&call("focus", r#"{"window":1}"#));
+    focused(&display, window);
+    display.unmap_window(window).unwrap().check().unwrap();
+    windows_until(|said| !said.contains(r#""id":1,"title""#));
+    ask(&call("focus", r#"{"window":2}"#));
+    // X itself takes the focus from a window that unmaps, and gives it to
+    // none, which is 0, or to the root, which is 1. The compositor gives it
+    // to the other client's window once it has done all that the unmap asks.
+    let elsewhere = |focus| focus > 1 && focus != window;
+    while !elsewhere(display.get_input_focus().unwrap().reply().unwrap().focus) {}
+    assert!(!active(&display, window), "the unmapped window is active");
     // The clients keep their windows until the machine powers off, so
     // nothing waits for them.
     drop((x11, said));

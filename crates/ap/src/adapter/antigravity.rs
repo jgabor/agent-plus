@@ -136,11 +136,11 @@ pub const PARAMETERS: &[&str] = &[
 
 /// The paths on [`KEY_HOSTS`] that take a batch, as Google answered on
 /// 2026-12-27. Each part of a batch's body is a whole request, and one's own
-/// `Authorization` or `access_token` wins over the key outside. An upload to
-/// `/upload/batch` reaches the same reader, which failed on each one tried.
-/// Google decodes escapes in a path, takes a backslash as a slash, and drops
-/// extra slashes. It answers 404 to these names in another case, and to a
-/// path below `/batch`.
+/// `Authorization` or `access_token` wins over the key outside. The two upload
+/// paths reach the same reader, which failed on each batch tried. Google
+/// decodes escapes in a path, takes a backslash as a slash, and drops extra
+/// slashes. It answers 404 to `/batch` in another case, and to a path below
+/// it.
 pub const PATHS: &[&str] = &["/batch", "/upload/batch", "/resumable/upload/batch"];
 
 /// The hosts Antigravity connects to for its model API and Google sign-in.

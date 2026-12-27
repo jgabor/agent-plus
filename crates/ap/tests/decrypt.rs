@@ -2960,6 +2960,7 @@ fn antigravity_s_key_host_refuses_a_batch() {
         "/upload/batch",
         "/upload/batch/?uploadType=multipart",
         "/upload/b%61tch",
+        "/upload\\batch",
         "/resumable/upload/batch",
     ]
     .into_iter()

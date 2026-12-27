@@ -180,7 +180,7 @@ fn a_shared_file_s_changes_land_in_pending_and_your_file_stays() {
     assert_eq!(base(&pending, "hello.txt"), state_of(&path));
 }
 
-// spec(SHARE): If a program on your host replaces the file instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
+// spec(SHARE): If a program on your host replaces a file that you share by itself, instead of changing it, as some editors do when they save, opening it in the agent fails with a `Stale file handle` error until the next run.
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 // spec(SHARE): In a copy-on-write share, `stat` on a shared file that you replaced, and the agent hasn't written, still describes the file the run started with.
 #[test]

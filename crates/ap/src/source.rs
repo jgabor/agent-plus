@@ -18,9 +18,10 @@
 //! downloads no pack from a URI that the remote names. Either way `git` may
 //! use only the `https` and `ssh` transports, asks no other remote for an
 //! object, checks every object it receives, checks nothing out, runs no
-//! hook, and holds no object larger than [`MAX_OBJECT`] in memory. Of what
-//! `git` writes, `ap` holds the last [`MAX_SAID`] of its messages, and at
-//! most [`MAX_PRINTED`] of the rest.
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory. On Linux,
+//! no `git` holds more than [`MAX_DATA`] in all. Of what `git` writes, `ap`
+//! holds the last [`MAX_SAID`] of its messages, and at most [`MAX_PRINTED`]
+//! of the rest.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -98,6 +99,13 @@ const MAX_SAID: usize = 64 << 10;
 /// The most bytes that [`run`] reads of what a `git` prints, 16 MiB. `git
 /// ls-remote` prints each ref of the remote's that ends in the one asked for.
 const MAX_PRINTED: usize = 16 << 20;
+
+/// The most bytes of data that a `git`, or a program that it starts, holds in
+/// memory, 3 GiB. `git` keeps each ref that a remote lists, even one that
+/// `ap` didn't ask for. In December 2026, chromium/src listed 10.4 million,
+/// and `git ls-remote` peaked at 2.2 GiB for them. It also covers an object
+/// of [`MAX_OBJECT`], its base, and its delta.
+const MAX_DATA: u64 = 3 << 30;
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
@@ -178,6 +186,10 @@ const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 /// redirects a request that it doesn't follow. What the remote itself says
 /// doesn't count, as for [`ASKED`].
 const REDIRECTED: &str = "The requested URL returned error: 3";
+
+/// What `git` says, in English, when it can't have the memory it asks for.
+/// What the remote itself says doesn't count, as for [`ASKED`].
+const NO_MEMORY: &str = "Out of memory";
 
 /// How macOS's `sandbox-exec` says that there is no `git`.
 const NO_GIT: &str = "sandbox-exec: execvp() of 'git' failed: No such file";
@@ -445,6 +457,8 @@ impl Work {
     /// cache of 96 MiB.
     fn with(&self, mut command: Command, credentials: Credentials) -> Command {
         crate::unblock_signals(&mut command);
+        #[cfg(target_os = "linux")]
+        limit_data(&mut command);
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_bytes();
             if bytes.starts_with(b"GIT_") && bytes != b"GIT_SSL_CAINFO" {
@@ -616,6 +630,34 @@ impl Drop for Work {
     }
 }
 
+/// Limits the data that the process `command` starts, and each that it starts
+/// in turn, holds in memory to [`MAX_DATA`], or to less if `ap` has a lower
+/// limit. A limit on the address space would also count what a credential
+/// helper's runtime reserves and never uses. macOS counts that in both.
+#[cfg(target_os = "linux")]
+fn limit_data(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: both calls are async-signal-safe, and take only `limit`.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_DATA, &raw mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = limit.rlim_cur.min(MAX_DATA);
+            limit.rlim_max = limit.rlim_max.min(MAX_DATA);
+            match libc::setrlimit(libc::RLIMIT_DATA, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+}
+
 /// What `git <what>` printed, once it succeeded. More than [`MAX_PRINTED`]
 /// is an error, and an error holds the last [`MAX_SAID`] of its messages.
 fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
@@ -662,9 +704,13 @@ fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
             (said.lines().skip(usize::from(cut)))
                 .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
         };
-        let because = match own().any(|line| line.contains(REDIRECTED)) {
-            true => ", because the source redirected",
-            false => "",
+        let because = if own().any(|line| line.contains(REDIRECTED)) {
+            ", because the source redirected".to_string()
+        } else if cfg!(target_os = "linux") && own().any(|line| line.contains(NO_MEMORY)) {
+            let most = MAX_DATA >> 30;
+            format!(", because it needs more than {most} GiB of memory")
+        } else {
+            String::new()
         };
         let message = format!("git {what} failed{because}: {}", printable(said.trim_end()));
         if own().any(|line| ASKED.iter().any(|asked| line.contains(asked))) {

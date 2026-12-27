@@ -694,6 +694,7 @@ mod tests {
     use std::io::{PipeWriter, Write};
     use std::os::unix::fs::symlink;
     use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, SystemTime};
 
     const PROMPT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go."}]}}"#;
     const SAID: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Gone."}}}}"#;
@@ -789,6 +790,67 @@ mod tests {
         // A file with another ending holds the harness's own format.
         sessions.add("s.jsonl", format!("{PROMPT}\n"));
         assert_eq!(end(run), [acp(SAID)]);
+    }
+
+    /// Has another run write `text` in the session `name`. The kernel tells of
+    /// nothing that another machine does on a share, so what it told
+    /// `follower` of that is dropped.
+    fn another_run_adds(sessions: &Sessions, follower: &mut Follower, name: &str, text: &str) {
+        sessions.add(name, format!("{text}\n"));
+        follower.watch.changes().unwrap();
+    }
+
+    // spec(ap trace under Claude Code): When you resume a session in an interactive Claude Code run, the run's transcript holds only the turns that the run added, even when another run started the session after this run started.
+    #[test]
+    fn a_session_that_another_run_started_gives_only_what_the_run_added() {
+        const NAME: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+        for before in [false, true] {
+            let sessions = Sessions::new("taken-over");
+            if before {
+                sessions.add(NAME, format!("{PROMPT}\n"));
+            }
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
+            another_run_adds(&sessions, &mut follower, NAME, PROMPT);
+            // The harness reads it to list it, and the other run goes on.
+            let read = || fs::read(sessions.0.join(NAME)).unwrap();
+            read();
+            assert_eq!(sent(&mut follower), [], "{before}");
+            another_run_adds(&sessions, &mut follower, NAME, ANSWER);
+            // The harness reads it to resume it, and writes there.
+            read();
+            assert_eq!(sent(&mut follower), [], "{before}");
+            sessions.add(NAME, format!("{SAID}\n"));
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{before}");
+            // It reads what it wrote, and writes more before the guest looks.
+            read();
+            sessions.add(NAME, format!("{ANSWER}\n"));
+            read();
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{before}");
+        }
+    }
+
+    #[test]
+    fn a_session_whose_length_was_never_known_is_read_from_its_end() {
+        let sessions = Sessions::new("never-known");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
+        another_run_adds(&sessions, &mut follower, "s.acp.jsonl", PROMPT);
+        // The guest looks only once the harness has written there, so it can't
+        // tell whose the turns are.
+        fs::read(sessions.0.join("s.acp.jsonl")).unwrap();
+        sessions.add("s.acp.jsonl", format!("{SAID}\n"));
+        assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
+        sessions.add("s.acp.jsonl", format!("{ANSWER}\n"));
+        assert_eq!(sent(&mut follower), [acp(ANSWER)]);
+    }
+
+    #[test]
+    fn what_the_guest_reads_wakes_it_only_once() {
+        let sessions = Sessions::new("settles");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
+        sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        assert_eq!(sent(&mut follower), []);
+        assert!(follower.watch.changes().unwrap().names.is_empty());
     }
 
     #[test]
@@ -1005,7 +1067,13 @@ mod tests {
     fn another_run_starts(sessions: &Sessions, follower: &mut Follower) {
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
         let session = format!("2026/12/22/{OTHER}");
-        sessions.add(&session, format!("{PROMPT}\n{SAID}\n"));
+        another_run_adds(sessions, follower, &session, &format!("{PROMPT}\n{SAID}"));
+        // It did so well before anything that this run does next.
+        let earlier = SystemTime::now() - Duration::from_secs(1);
+        (fs::File::options().append(true))
+            .open(sessions.0.join(session))
+            .and_then(|file| file.set_modified(earlier))
+            .unwrap();
         follower.watch.changes().unwrap();
     }
 
@@ -1046,6 +1114,32 @@ mod tests {
             assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
             sessions.add(&session, format!("{ANSWER}\n"));
             assert_eq!(sent(&mut follower), [acp(ANSWER)], "{case}");
+        }
+    }
+
+    // spec(ap trace under Codex): When you resume a session in an interactive Codex run, the run's transcript holds only the turns that the run added, even when another run started the session after this run started.
+    #[test]
+    fn a_codex_session_that_another_run_started_gives_only_what_the_run_added() {
+        // The day's directory is there before the run, or the other run makes
+        // it. Codex reads the session, and then locks it.
+        for before in [false, true] {
+            let (sessions, home) = Sessions::of_codex("codex-taken-over");
+            if before {
+                fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+            }
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Codex).unwrap();
+            another_run_starts(&sessions, &mut follower);
+            let session = format!("2026/12/22/{OTHER}");
+            fs::read(sessions.0.join(&session)).unwrap();
+            let id = str::from_utf8(codex_trace::session_id(OTHER.as_ref()).unwrap()).unwrap();
+            home.add(&format!("{}/{id}.lock", codex_trace::LOCKS), "");
+            assert_eq!(sent(&mut follower), [], "{before}");
+            sessions.add(&session, format!("{ANSWER}\n"));
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{before}");
+            // One that this run starts there comes from its first turn.
+            home.add(LOCK, "");
+            sessions.add(&format!("2026/12/22/{ROLLOUT}"), format!("{PROMPT}\n"));
+            assert_eq!(sent(&mut follower), [acp(PROMPT)], "{before}");
         }
     }
 

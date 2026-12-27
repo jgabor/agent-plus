@@ -299,6 +299,10 @@ hold text that the source sends, and an error shows no more of them than
 that. When `git` lists more than 16 MiB of refs for a source, the build fails
 with an error that says so.
 
+On Linux, `git` holds no more than 3 GiB of data in memory for a source, and
+neither does any program that it starts. A source that needs more, such as one
+that lists 100 million refs, fails with an error that says so.
+
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential
 helpers in your system and global git configuration. They are used on your

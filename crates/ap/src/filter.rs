@@ -50,8 +50,9 @@ const C1_APC: u8 = 0x9f;
 /// More than any real introducer needs. Longer sequences are removed, so a
 /// guest can't make the host hold an unbounded amount.
 const MAX_HELD: usize = 256;
-/// As much as kitty reads at once. An image is held until it is whole.
-const MAX_IMAGE: usize = 1 << 20;
+/// An image is held until it is whole. This is as much as kitty reads at once,
+/// without the `ESC \` that ends it.
+const MAX_IMAGE: usize = (1 << 20) - 2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -391,22 +392,19 @@ impl Filter {
     }
 
     fn image(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if byte == b';' && names_nothing(&self.held) {
-            self.held.push(byte);
-            self.state = State::Payload;
-        } else if !(byte.is_ascii_alphanumeric() || matches!(byte, b'=' | b',' | b'-'))
-            || !self.hold(byte)
-        {
+        let ends_keys = byte == b';' && names_nothing(&self.held);
+        let in_keys = byte.is_ascii_alphanumeric() || matches!(byte, b'=' | b',' | b'-');
+        if !(ends_keys || in_keys) || !self.hold(byte) {
             self.remove_from(byte, out);
+        } else if ends_keys {
+            self.state = State::Payload;
         }
     }
 
     /// Ghostty reads on past a BEL, so only `ESC \` ends an image.
     fn payload(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if byte == BEL || !byte.is_ascii() || self.held.len() == MAX_IMAGE {
+        if byte == BEL || !byte.is_ascii() || !self.hold(byte) {
             self.remove_from(byte, out);
-        } else {
-            self.held.push(byte);
         }
     }
 
@@ -466,7 +464,8 @@ impl Filter {
 
     /// Keeps a byte of the sequence, or returns false if there is no room.
     fn hold(&mut self, byte: u8) -> bool {
-        if self.held.len() == MAX_HELD {
+        let limit = if self.in_image() { MAX_IMAGE } else { MAX_HELD };
+        if self.held.len() == limit {
             return false;
         }
         self.held.push(byte);

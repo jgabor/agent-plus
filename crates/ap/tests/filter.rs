@@ -45,11 +45,11 @@ fn mixes<const N: usize>(pieces: [&[u8]; N]) -> Vec<Vec<u8>> {
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
 /// kitty only logs a title report, but this counts it. This also reads the
-/// body of a PM, which kitty ignores. It ends an APC at BEL, as kitty 0.32.2
-/// does. kitty 0.26.5 reads on, but then rejects the command. It counts `ESC % @`, which switches
-/// kitty to Latin-1, but reads what follows as UTF-8. It counts a graphics
-/// command with a key that names something on the host, even if kitty would
-/// reject the command for another key.
+/// body of a PM, which kitty ignores. It counts `ESC % @`, which switches
+/// kitty to Latin-1, but reads what follows as UTF-8. It ends an APC at BEL, as
+/// kitty 0.32.2 does. kitty 0.26.5 reads on, but then rejects the command. It
+/// counts a graphics command with a key that names something on the host, even
+/// if kitty would reject the command for another key.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -132,15 +132,19 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
 
 /// Whether an APC is a graphics command that names a file or shared memory.
 /// kitty 0.26.5 keeps only the low byte of a value's character, so U+0173 is an
-/// `s` there.
+/// `s` there. Ghostty reads a longer value as a number, so 115 is one too.
 fn names_a_host_object(body: &str) -> bool {
     let Some(command) = body.strip_prefix('G') else {
         return false;
     };
     let control = command.split(';').next().unwrap_or_default();
     control.split(',').any(|pair| {
-        let value = pair.strip_prefix("t=").and_then(|v| v.chars().next());
-        value.is_some_and(|value| matches!(value as u32 & 0xff, 0x66 | 0x73 | 0x74))
+        let value = pair.strip_prefix("t=").unwrap_or_default();
+        let codes = [value.chars().next().map(u32::from), value.parse().ok()];
+        codes
+            .iter()
+            .flatten()
+            .any(|code| matches!(code & 0xff, 0x66 | 0x73 | 0x74))
     })
 }
 
@@ -787,7 +791,9 @@ fn what_makes_a_terminal_send_8_bit_controls_is_removed() {
 #[test]
 fn an_image_that_names_something_on_the_host_is_removed() {
     let others = ["a=T", "f=100", "i=31", "z=-1"];
-    for medium in ["f", "t", "s", "x", "ds", "D", "ų", "\0s", "\x7fs", ""] {
+    for medium in [
+        "f", "t", "s", "115", "x", "ds", "D", "ų", "\0s", "\x7fs", "",
+    ] {
         for place in 0..=others.len() {
             let mut keys = others.map(str::to_string).to_vec();
             keys.insert(place, format!("t={medium}"));
@@ -877,12 +883,14 @@ fn an_image_is_written_whole_or_not_at_all() {
     assert_eq!(filter.push(b"AAAA"), b"");
     assert_eq!(filter.push(b"\x1b"), b"");
     assert_eq!(filter.push(b"\\"), b"\x1b_Ga=T;AAAA\x1b\\");
-    let mut image = start.to_vec();
-    image.resize(1 << 20, b'A');
-    let whole = [&image[..], b"\x1b\\"].concat();
-    assert!(filtered(&whole) == whole);
-    image.extend(b"A\x1b\\b");
-    assert_eq!(filtered(&image), b"b");
+    for start in [&start[..], b"\x1b_Gi="] {
+        let mut image = start.to_vec();
+        image.resize((1 << 20) - 2, b'1');
+        let whole = [&image[..], b"\x1b\\"].concat();
+        assert!(filtered(&whole) == whole);
+        image.extend(b"1\x1b\\b");
+        assert_eq!(filtered(&image), b"b");
+    }
 }
 
 // spec(Run): Any other APC is removed, and so is any SOS or PM, because Ghostty can find an image in one.
@@ -960,6 +968,7 @@ fn a_terminal_opens_nothing_on_the_host_in_any_mix_of_these() {
     assert_ne!(kitty_obeys("\u{9f}\0Gt=\x7fų\u{9c}".as_bytes()), [""; 0]);
     for opens in [
         &b"\x1b_Ga=T,t=s;AAAA\x1b\\"[..],
+        b"\x1b_Gt=115;AAAA\x1b\\",
         "\x1b_éGt=s;AAAA\x1b\\".as_bytes(),
         b"\x1bXGt=s;AAAA\x1b\\",
         b"\x1b^Gt=s;AAAA\x1b\\",

@@ -10980,7 +10980,9 @@ mod tests {
                 (5, true),
                 (3, false),
                 (1, false),
-                (0, true)
+                (0, true),
+                (5, false),
+                (3, false),
             ]
         );
     }

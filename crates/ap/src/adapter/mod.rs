@@ -31,12 +31,12 @@ use crate::lock::Locked;
 /// section.
 pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 
-/// The variables SPEC.md's `Guest environment` lists for every run, beside
+/// The variables that SPEC.md's OS and Run sections set for every run, beside
 /// [`RUN`] and [`BUNDLE_VARIABLES`].
 const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
 
-/// The variables SPEC.md's `Guest environment` lists for runs in the
-/// `desktop` tier, which the guest sets after `ENV`.
+/// The variables that SPEC.md's OS section sets for runs in the `desktop`
+/// tier, which the guest sets after `ENV`.
 const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 
 /// The variables SPEC.md's `Guest environment` (including each harness's own

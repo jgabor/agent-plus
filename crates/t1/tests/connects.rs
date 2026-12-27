@@ -495,7 +495,7 @@ fn send(host: &str, port: u16, parts: &[&[u8]]) -> String {
 const AGREES: &[u8] = b"GET / HTTP/1.1\r\nHost: host.ap.internal\r\n\r\n";
 const DISAGREES: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
 
-// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
 // spec(NETWORK): When the guest sends nothing first, as in protocols where the server speaks first, the proxy connects after a quarter of a second, and checks the guest's first bytes when they come.
 #[test]
 fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() {
@@ -547,7 +547,7 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
     assert_eq!(labels(&seen.all(), &known), ["agrees", "agrees", "hello"]);
 }
 
-// spec(NETWORK): A connection that no name rule decides skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
+// spec(NETWORK): Any other connection skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
 #[test]
 fn a_connection_no_name_rule_decides_skips_the_name_check() {
     let scratch = scratch("unnamed");
@@ -976,7 +976,7 @@ const SECRET_VALUE: &str = "real-secret-0c4e7f";
 
 // spec(SECRET): on TLS connections to the secret's bound hosts
 // spec(SECRET): Injection requires decrypting TLS to the bound hosts (see [Enforcement](#network)).
-// spec(Example): The GitHub MCP server sends `Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}`, so the harness sends the placeholder, and the proxy swaps in the real token on connections to `api.githubcopilot.com`.
+// spec(SECRET): The egress proxy replaces the placeholder with the real value only under both of these conditions.
 #[test]
 fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone() {
     let scratch = scratch("secret");
@@ -1054,9 +1054,9 @@ const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 // spec(NETWORK): It resolves through your host's resolver configuration as it is at each connection, which on Linux is `/etc/hosts` and the servers in `/etc/resolv.conf`, so a run follows your host to another network.
 // spec(NETWORK): On Linux, a name that your host resolves only through another source, such as a `.local` name through mDNS, gets no address.
 // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
-// spec(NETWORK): **IP rules** are checked against the real destination address.
+// spec(NETWORK): **Address decision.** Among IP rules that match the real destination address, take the one with the longest prefix.
 // spec(NETWORK): `NETWORK` covers only the agent's own connections.
-// spec(NETWORK): So under `NETWORK -`, a name you allow reaches only public addresses that aren't your host's, unless an IP rule allows the address.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches such an address only when an IP rule allows the address too, as `NETWORK +10.20.0.0/16` can for an internal name such as `git.corp.example`.
 // spec(NETWORK): The local addresses are those that IANA's special-purpose address registries mark as not globally reachable, multicast addresses, and each address on one of your host's own interfaces at the time of the connection.
 // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
 #[test]

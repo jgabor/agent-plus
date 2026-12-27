@@ -73,7 +73,7 @@ fn refused(input: &[u8]) {
     refused_after(input, b"");
 }
 
-// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
 #[test]
 fn a_hello_for_the_name_passes_and_one_for_another_is_refused() {
     passes(&hello(NAME));
@@ -217,7 +217,7 @@ fn a_check_that_refuses_trailers_holds_the_last_chunk_until_none_follow() {
     }
 }
 
-// spec(NETWORK): The proxy refuses plain HTTP that it can't check request by request: a request with no `Host` header or more than one, a `CONNECT` request or one whose target names a host, an `Upgrade` request, and a body whose length a server could read another way.
+// spec(NETWORK): **What the name check reads.** The proxy refuses plain HTTP that it can't check request by request: a request with no `Host` header or more than one, a `CONNECT` request or one whose target names a host, an `Upgrade` request, and a body whose length a server could read another way.
 #[test]
 fn a_request_the_server_could_read_another_way_is_refused() {
     let head = "POST / HTTP/1.1\r\nHost: host.ap.internal\r\n";
@@ -447,8 +447,8 @@ fn checked(lines: &str, name: Option<&str>, address: &str) -> bool {
     decided.by_name()
 }
 
-// spec(NETWORK): **What the name check reads.** A harness host that no rule decides is checked too.
-// spec(NETWORK): A connection that no name rule decides skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
+// spec(NETWORK): **Name checks.** When a host or URL rule decides a connection, or when no rule decides one to a harness host, the attributed name must agree with whatever the protocol shows without decrypting: the TLS server name (SNI), or the `Host` header of plain HTTP.
+// spec(NETWORK): Any other connection skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
 #[test]
 fn only_a_connection_a_name_decides_is_checked() {
     assert!(checked(
@@ -457,6 +457,7 @@ fn only_a_connection_a_name_decides_is_checked() {
         "1.2.3.4"
     ));
     assert!(checked("NETWORK -\n", Some("api.anthropic.com"), "1.2.3.4"));
+    assert!(checked("NETWORK +\n", Some("api.anthropic.com"), "1.2.3.4"));
     assert!(checked(
         "NETWORK +\nNETWORK +kagi.com\n",
         Some("kagi.com"),

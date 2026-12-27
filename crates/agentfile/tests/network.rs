@@ -490,7 +490,7 @@ fn policy_reads_the_sign_of_a_rule() {
     assert!(!policy.allows("stranger"));
 }
 
-// spec(POLICY): | no `POLICY` line | no agent |
+// spec(POLICY): Without a bare rule, the default is `-`.
 #[test]
 fn no_policy_line_may_call_no_agent() {
     let policy = policy_of("");
@@ -498,7 +498,7 @@ fn no_policy_line_may_call_no_agent() {
     assert!(!policy.allows("reviewer"));
 }
 
-// spec(POLICY): | `POLICY +` | every agent in your store |
+// spec(POLICY): A bare `+` or `-` sets the default, with the same spellings as `NETWORK`.
 #[test]
 fn policy_plus_may_call_every_agent() {
     let policy = policy_of("POLICY +\n");
@@ -506,7 +506,7 @@ fn policy_plus_may_call_every_agent() {
     assert!(policy.allows("reviewer"));
 }
 
-// spec(POLICY): | `POLICY -` | no agent |
+// spec(POLICY): A bare `+` or `-` sets the default, with the same spellings as `NETWORK`.
 #[test]
 fn policy_minus_may_call_no_agent() {
     let policy = policy_of("POLICY -\n");
@@ -514,7 +514,7 @@ fn policy_minus_may_call_no_agent() {
     assert!(!policy.allows("reviewer"));
 }
 
-// spec(POLICY): | `POLICY +reviewer` | `reviewer` only |
+// spec(POLICY): Without a bare rule, the default is `-`.
 #[test]
 fn policy_plus_an_agent_may_call_only_it() {
     let policy = policy_of("POLICY +reviewer\n");
@@ -522,7 +522,7 @@ fn policy_plus_an_agent_may_call_only_it() {
     assert!(!policy.allows("tester"));
 }
 
-// spec(POLICY): | `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
+// spec(POLICY): `+` allows and `-` denies.
 #[test]
 fn policy_plus_and_minus_an_agent_may_call_every_other() {
     let policy = policy_of("POLICY +\nPOLICY -stranger\n");
@@ -592,7 +592,7 @@ fn policy_defaults_to_deny() {
     assert!(!policy.allows("reviewer"));
 }
 
-// spec(POLICY): Naming the agents it may call means only those.
+// spec(POLICY): Without a bare rule, the default is `-`.
 #[test]
 fn naming_agents_means_only_those() {
     let policy = policy_of("POLICY +reviewer\nPOLICY +tester\n");

@@ -68,7 +68,7 @@ fn decided_at(network: &Network, name: Option<&str>, address: &str, on_your_host
 }
 
 // spec(NETWORK): `NETWORK` decides which destinations the agent can reach.
-// spec(NETWORK): **Default.** A bare `NETWORK +` allows every destination that no rule denies.
+// spec(NETWORK): **Default.** A bare `NETWORK +` allows every destination that no rule denies, including your local network, services listening on your host's network addresses, and cloud metadata endpoints when the host runs in a cloud.
 #[test]
 fn the_rules_and_the_default_decide() {
     assert!(allows("NETWORK +\n", Some("example.com"), "93.184.215.14"));
@@ -91,7 +91,8 @@ fn the_rules_and_the_default_decide() {
     );
 }
 
-// spec(NETWORK): An agent whose Agentfile has no `NETWORK` line reaches only its harness's hosts.
+// spec(NETWORK): Without a bare rule, the default is `-`.
+// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model.
 #[test]
 fn with_no_network_line_only_the_harness_hosts_resolve_and_connect() {
     let closed = network("");
@@ -121,7 +122,7 @@ fn with_no_network_line_only_the_harness_hosts_resolve_and_connect() {
     }
 }
 
-// spec(NETWORK): Without a bare `NETWORK +`, a `+` rule allows only what it names.
+// spec(NETWORK): A bare `NETWORK -` denies every destination that no rule allows.
 #[test]
 fn without_a_bare_plus_a_plus_rule_allows_only_what_it_names() {
     for bare in ["", "NETWORK -\n"] {
@@ -146,8 +147,7 @@ fn without_a_bare_plus_a_plus_rule_allows_only_what_it_names() {
     assert!(allows(open, Some("example.net"), "93.184.215.14"));
 }
 
-// spec(NETWORK): A bare `NETWORK +` really does allow everything.
-// spec(NETWORK): That includes your local network, services listening on your host's network addresses, and cloud metadata endpoints when the host runs in a cloud.
+// spec(NETWORK): **Default.** A bare `NETWORK +` allows every destination that no rule denies, including your local network, services listening on your host's network addresses, and cloud metadata endpoints when the host runs in a cloud.
 #[test]
 fn a_bare_plus_reaches_the_local_network_your_host_and_cloud_metadata() {
     let open = network("NETWORK +\n");
@@ -310,7 +310,7 @@ fn any_other_connection_to_a_loopback_or_unspecified_address_is_refused() {
     assert!(allows(lines, None, "::ffff:10.0.0.1"));
 }
 
-// spec(NETWORK): **IP rules** are checked against the real destination address.
+// spec(NETWORK): **Address decision.** Among IP rules that match the real destination address, take the one with the longest prefix.
 #[test]
 fn ip_rules_meet_the_real_destination_address() {
     let lines = "NETWORK -\nNETWORK +example.com\nNETWORK -93.184.0.0/16\n";
@@ -355,8 +355,8 @@ const METADATA: [(&str, &str); 12] = [
     ("::ffff:169.254.169.254", "169.254.169.254"),
 ];
 
-// spec(NETWORK): **Cloud metadata.** A host or URL rule, or a harness host, never allows a connection whose real destination is a cloud metadata address, including in IPv4-mapped form.
-// spec(NETWORK): So under `NETWORK -`, a name you allow reaches your cloud's metadata service through its DNS answer only when an IP rule allows that address.
+// spec(NETWORK): **Cloud metadata and local addresses.** A host or URL rule, or a harness host, never allows a connection whose real destination is a cloud metadata address, including in IPv4-mapped form, or a local address.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches such an address only when an IP rule allows the address too, as `NETWORK +10.20.0.0/16` can for an internal name such as `git.corp.example`.
 #[test]
 fn a_name_reaches_cloud_metadata_only_when_an_ip_rule_allows_the_address() {
     let lines = "NETWORK -\nNETWORK +updates.tool.dev\nNETWORK +https://tool.dev/latest\n";
@@ -503,8 +503,8 @@ const LOCAL: [(&str, &str); 9] = [
     ("::ffff:192.168.1.1", "192.168.1.0/24"),
 ];
 
-// spec(NETWORK): **Local addresses.** A host or URL rule, or a harness host, never allows a connection whose real destination is a local address.
-// spec(NETWORK): So under `NETWORK -`, a name you allow reaches only public addresses that aren't your host's, unless an IP rule allows the address.
+// spec(NETWORK): **Cloud metadata and local addresses.** A host or URL rule, or a harness host, never allows a connection whose real destination is a cloud metadata address, including in IPv4-mapped form, or a local address.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches such an address only when an IP rule allows the address too, as `NETWORK +10.20.0.0/16` can for an internal name such as `git.corp.example`.
 #[test]
 fn a_name_reaches_a_local_address_only_when_an_ip_rule_allows_the_address() {
     let lines = "NETWORK -\nNETWORK +updates.tool.dev\nNETWORK +https://tool.dev/latest\n";
@@ -561,7 +561,7 @@ fn a_name_reaches_a_local_address_only_when_an_ip_rule_allows_the_address() {
     }
 }
 
-// spec(NETWORK): An internal name, such as `git.corp.example`, then needs an IP rule for its addresses as well, such as `NETWORK +10.20.0.0/16`.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches such an address only when an IP rule allows the address too, as `NETWORK +10.20.0.0/16` can for an internal name such as `git.corp.example`.
 #[test]
 fn an_internal_name_needs_an_ip_rule_for_its_addresses() {
     let name = Some("git.corp.example");
@@ -581,7 +581,7 @@ fn an_internal_name_needs_an_ip_rule_for_its_addresses() {
     ));
 }
 
-// spec(NETWORK): As for cloud metadata, the IP rules decide such a connection, or else the default, and a `-` host or URL rule still denies it.
+// spec(NETWORK): The IP rules decide such a connection, or else the default, and a `-` host or URL rule still denies it.
 #[test]
 fn the_ip_rules_or_else_the_default_decide_a_named_connection_to_a_local_address() {
     let name = Some("updates.tool.dev");

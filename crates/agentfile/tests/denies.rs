@@ -12,7 +12,7 @@ fn denies(lines: &str, host: &str, expected: bool) {
     assert_eq!(network.denies(host), expected, "{host} under {lines:?}");
 }
 
-// spec(NETWORK): It answers a name only if some rule, or the default, could allow a connection to it.
+// spec(NETWORK): It answers a name only if a host or URL rule, the harness hosts, or the default could allow a connection to it.
 #[test]
 fn a_port_that_no_rule_names_can_still_be_allowed() {
     denies(
@@ -43,7 +43,8 @@ fn an_ip_rule_with_a_port_allows_a_name_on_that_port() {
     );
 }
 
-// spec(NETWORK): A port suffix limits a host or IP rule to that port.
+// spec(NETWORK): | Host | `+kagi.com`, `+github.com:22` | `kagi.com` and its subdomains, on any port or the given port |
+// spec(NETWORK): | IP or CIDR | `-1.1.1.1`, `+10.1.0.0/16`, `-[2606:4700::]/32:443` | Connections to those addresses, on any port or the given port |
 #[test]
 fn a_port_suffix_limits_a_rule_to_that_port() {
     denies(

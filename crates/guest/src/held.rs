@@ -32,6 +32,7 @@ use std::fs;
 use std::io::PipeReader;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -45,6 +46,18 @@ pub const HELD_WITHIN: Duration = Duration::from_secs(30);
 /// end of the wait. `npx` replaces its command line with a title soon after it
 /// starts, so its command line has to be read before that.
 const EVERY: i32 = 20;
+
+/// The directories whose projects can list servers, for an Antigravity that
+/// starts in `directory` with `argv`: that one, and each that `--add-dir`
+/// adds.
+pub(crate) fn projects(directory: &[u8], argv: &[Vec<u8>]) -> Vec<PathBuf> {
+    let added = (argv.windows(2))
+        .filter(|pair| pair[0] == b"--add-dir")
+        .map(|pair| pair[1].as_slice());
+    ([directory].into_iter().chain(added))
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect()
+}
 
 /// The wait of one run for its servers.
 pub struct Held {
@@ -85,6 +98,14 @@ impl Held {
                 return;
             }
             if Instant::now() >= until {
+                // A process whose server isn't known can be one that has
+                // started and isn't listed.
+                let unlisted = (fs::read_dir(&self.servers.started).into_iter().flatten())
+                    .flatten()
+                    .any(|directory| {
+                        let directory = directory.file_name();
+                        !(listed.iter()).any(|(name, _)| Path::new(name).starts_with(&directory))
+                    });
                 // One that can be several servers doesn't tell which it is.
                 let known: BTreeSet<&str> = (processes.values())
                     .filter(|names| names.len() == 1)
@@ -92,7 +113,7 @@ impl Held {
                     .copied()
                     .collect();
                 let left: BTreeSet<&str> = (listed.iter())
-                    .filter(|(_, server)| server.get("command").is_some())
+                    .filter(|(_, server)| !unlisted && server.get("command").is_some())
                     .map(|(name, _)| name.as_str())
                     .filter(|name| !known.contains(name))
                     .collect();
@@ -247,6 +268,14 @@ fn authority(server: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use extensions::json;
+
+    #[test]
+    fn each_directory_that_antigravity_is_given_can_have_a_project() {
+        let argv = "agy --add-dir /repo --model a --add-dir /shared -p";
+        let argv: Vec<Vec<u8>> = argv.split(' ').map(|arg| arg.into()).collect();
+        let expected = ["/work", "/repo", "/shared"].map(PathBuf::from);
+        assert_eq!(projects(b"/work", &argv), expected);
+    }
 
     #[test]
     fn a_server_s_address_is_its_url_s_host_and_port() {

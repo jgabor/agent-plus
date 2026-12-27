@@ -119,7 +119,7 @@
 
 use crate::antigravity::Transcripts;
 use crate::claude_trace;
-use crate::held::{HELD_WITHIN, Held};
+use crate::held::{self, HELD_WITHIN, Held};
 use crate::linux::{
     self, O_NOFOLLOW, O_NONBLOCK, bytes_waiting, program_has_ended, readable_within,
 };
@@ -438,17 +438,11 @@ pub fn serve(
                 let relays = Some(&context.relays);
                 let transcripts = (start.transcripts.as_deref())
                     .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
-                let shared = (start.shares.iter())
-                    .filter(|share| share.file.is_none() && !share.overlay)
-                    .map(|share| &share.path);
-                let directories = [&start.directory].into_iter().chain(shared);
                 let kept = Kept {
                     held: (start.servers.clone().zip(transcripts.clone())).map(
                         |(servers, transcripts)| Held {
                             servers,
-                            directories: directories
-                                .map(|path| PathBuf::from(OsStr::from_bytes(path)))
-                                .collect(),
+                            directories: held::projects(&start.directory, &start.argv),
                             transcripts,
                         },
                     ),

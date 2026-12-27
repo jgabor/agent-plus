@@ -118,7 +118,7 @@ fn harness(dir: &Path, kept: &[&str], held: &[&str]) -> Command {
 }
 
 // spec(MCP under Antigravity): When Antigravity still holds that prompt 30 seconds after it starts, `ap` ends the start of each MCP server that hasn't started, and the run goes on without it.
-// spec(MCP under Antigravity): This covers the servers of plugins and of the project too.
+// spec(MCP under Antigravity): This covers the servers of plugins, of the project, and of any other `SHARE` or `REPO` directory too.
 #[test]
 fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
     assert_eq!(HELD_WITHIN, Duration::from_secs(30));
@@ -167,11 +167,14 @@ fn a_process_that_can_be_one_of_a_started_server_is_left() {
     );
     fs::create_dir_all(run.0.join("started/notes")).unwrap();
     // The end of `stuck` shows that the limit has passed.
-    run.ends_only(
-        Duration::ZERO,
-        &[REPLACED, REPLACED, "NAME=same sh ./server.sh same"],
-        &["sh ./server.sh stuck"],
-    );
+    let stuck = &["sh ./server.sh stuck"];
+    let same = "NAME=same sh ./server.sh same";
+    run.ends_only(Duration::ZERO, &[REPLACED, REPLACED, same], stuck);
+
+    // One that has started, but that no configuration lists.
+    fs::rename(run.0.join("started/notes"), run.0.join("started/other")).unwrap();
+    fs::remove_file(run.0.join(TRANSCRIPT)).unwrap();
+    run.ends_only(Duration::ZERO, &[REPLACED], stuck);
 }
 
 // spec(MCP under Antigravity): `ap` kills the processes of a stdio server, and closes Antigravity's connections to the host and port of an HTTP server.

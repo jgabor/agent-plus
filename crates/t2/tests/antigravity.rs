@@ -2068,17 +2068,18 @@ fn a_headless_antigravity_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     let (_upstream, port) = start_upstream(&upstream);
     let dir = scratch.root.join("agy-late");
     write_mcp_fixture(&dir.join("mcp"), &held_manifest(LATER, true));
-    // `mute`, the project's, is an HTTP server that takes a request, and never
-    // answers it.
+    // `mute`, of a directory that isn't the working one, is an HTTP server that
+    // takes a request, and never answers it.
     let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mute = (mute.local_addr().unwrap().port(), mute);
     let project = format!(
         r#"{{"mcpServers": {{"mute": {{"serverUrl": "http://host.ap.internal:{}/mcp"}}}}}}"#,
         mute.0
     );
-    fs::create_dir_all(dir.join("app/.agents")).unwrap();
-    fs::write(dir.join("app/.agents/mcp_config.json"), project).unwrap();
-    let extra = "MODE full\nMCP ./mcp\nSHARE ./app rw\n";
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::create_dir_all(dir.join("lib/.agents")).unwrap();
+    fs::write(dir.join("lib/.agents/mcp_config.json"), project).unwrap();
+    let extra = "MODE full\nMCP ./mcp\nSHARE ./app rw\nSHARE ./lib rw\nWORKDIR ~/app\n";
     build_antigravity(&scratch, port, "agy-late", extra);
     set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
     let start = std::time::Instant::now();

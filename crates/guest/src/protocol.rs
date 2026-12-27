@@ -1402,8 +1402,8 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// contents, each file's written only when absent likewise, the directory,
 /// the run's certificate authority, the transcripts' directory, the servers'
 /// configuration directory (followed by where they show as started when
-/// non-empty), and then the session files' directory (followed by its format name when non-empty), each
-/// empty when there is none, the replay fields when
+/// non-empty), and then the session files' directory (followed by its format
+/// name when non-empty), each empty when there is none, the replay fields when
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
 /// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, the
 /// command that finds it, and absolute paths to preserve across each pass, the

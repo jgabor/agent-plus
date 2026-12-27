@@ -401,6 +401,15 @@ impl Bare {
         }
         Ok(false)
     }
+
+    /// What [`Bare::holds`] says now, with nothing remembered from before.
+    /// Two names that only your filesystem takes for one directory, as vfat
+    /// does a long name and its short one, can't be matched before something
+    /// lands under one of them.
+    fn holds_now(&self, host: &Host, path: &[u8]) -> io::Result<bool> {
+        self.found.borrow_mut().clear();
+        self.holds(host, path)
+    }
 }
 
 /// How long `ap diff` keeps reading a share again when a file its records
@@ -1511,7 +1520,17 @@ impl Share<'_> {
         // Nothing else is written here. A directory of the agent's is made
         // only to hold what lands in it, as that lands.
         for (path, temp) in temps {
-            match host.write(&records, path, &temp, self.dir) {
+            let landed = match bare.holds_now(&host, path) {
+                Ok(true) => {
+                    let mut out = Vec::new();
+                    line(&mut out, "skipped", path, IN_BARE);
+                    report.insert(path.to_vec(), out);
+                    continue;
+                }
+                Ok(false) => host.write(&records, path, &temp, self.dir),
+                Err(error) => Err(error),
+            };
+            match landed {
                 Ok(true) => host.note(path),
                 Ok(false) => {}
                 Err(error) => {
@@ -1738,6 +1757,9 @@ impl Replacing {
     }
 }
 
+/// Why a file in a bare repository is skipped.
+const IN_BARE: &str = "it is in a bare repository";
+
 /// Where the agent's changes land.
 #[derive(Clone, Copy)]
 enum Landing<'a> {
@@ -1782,7 +1804,7 @@ fn verdict(
     if let Some(bare) = bare
         && bare.holds(host, path)?
     {
-        return skipped("it is in a bare repository");
+        return skipped(IN_BARE);
     }
     match records.view(path) {
         View::Agent(Entry::Special { kind }) => {

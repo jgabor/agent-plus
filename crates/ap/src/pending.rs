@@ -1081,9 +1081,8 @@ fn git_mode(mode: u32) -> u32 {
 /// records: a `TEMP` record of each file it is about to land, and of the
 /// path beside it where it makes the agent's before it renames it, then a
 /// `BASE` record of each of your files once it landed it, and of what it
-/// left of your directory each time it emptied it, or removed it, to make
-/// way for the agent's file. Only the `TEMP` records are sure to be on disk
-/// after a crash.
+/// left of your directory each time it emptied it, or removed it. Only the
+/// `TEMP` records are sure to be on disk after a crash.
 const RECORDS: &str = "records";
 const LANDED: &str = "landed";
 /// An empty file there, which says that the share is of one file.
@@ -1472,9 +1471,9 @@ impl Share<'_> {
             }
         }
         // Each file and directory this lands, as it lands it, and what is
-        // left of your directory each time it empties or removes it to
-        // make way for the agent's file, so that one stopped before it
-        // rewrites the records doesn't find them changed on your side.
+        // left of your directory each time it empties or removes it, so that
+        // one stopped before it rewrites the records doesn't find them
+        // changed on your side.
         let mut host = host;
         let mut journal = Journal::open(&self.dir.join(LANDED))?;
         let temps = journal.temps(changes.iter().filter(|path| records.written(path)))?;
@@ -1520,6 +1519,9 @@ impl Share<'_> {
                 }
             }
         }
+        let journal = host.journal.take();
+        let mut dirs = journal.map_or_else(BTreeSet::new, |journal| journal.into_inner().dirs);
+        let landed = self.landed()?;
         for (path, error) in failed {
             let why = match error.raw_os_error() {
                 Some(libc::ELOOP) => "a directory on its way is a symlink on your side".to_owned(),
@@ -1528,13 +1530,11 @@ impl Share<'_> {
             let mut out = Vec::new();
             line(&mut out, "failed", &path, &why);
             report.insert(path.clone(), out);
-            // Your file is as it was, so a later `ap apply` can try again.
-            let now = host.stat(&path).ok().flatten();
-            kept.insert(path, now.as_ref().map(Base::of));
+            // A later `ap apply` can try again, unless what you have there
+            // isn't what this one left, such as a directory you just made.
+            let base = last_base(&records, &landed.bases, &path).copied().flatten();
+            kept.insert(path, base);
         }
-        let journal = host.journal.take();
-        let mut dirs = journal.map_or_else(BTreeSet::new, |journal| journal.into_inner().dirs);
-        let landed = self.landed()?;
         // One that was stopped may have synced nothing that it changed, and
         // its journal doesn't say what it deleted.
         if stopped {
@@ -1900,7 +1900,7 @@ fn kept_beneath(
 /// Whether your file at `path` is one an earlier `ap apply` landed, with
 /// nothing changed since, by the journal it left when it was stopped before
 /// it rewrote the records. A directory or nothing there is only what it
-/// left as it made way for the agent's file. A power loss can take the
+/// left as it emptied or removed your directory. A power loss can take the
 /// record that it landed a file, and not the one that it was about to, so a
 /// file with that one counts if it is the same as the agent's in the
 /// share's pending directory, `dir`.

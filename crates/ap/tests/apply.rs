@@ -756,6 +756,47 @@ fn a_directory_you_added_deep_in_one_the_agent_replaced_is_a_change_on_your_side
     }
 }
 
+/// You make a directory once `ap apply` has removed yours, and before it
+/// lands the agent's file there. A FIFO stands in for that file, so `ap`
+/// can't go on until yours is made. The file fails to land, and the next
+/// `ap apply` finds your directory changed on your side, and leaves it.
+// spec(SHARE): Where the agent removed or replaced your directory, `ap apply` leaves each directory at or beneath that path that you changed or added since, even an empty one, whatever it does with the agent's change there.
+#[test]
+fn a_directory_you_make_while_apply_replaces_yours_stays() {
+    let scratch = Scratch::new("added-meanwhile");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "d", 0o644, b"");
+    let file = pending.join("tree/d");
+    fs::remove_file(&file).unwrap();
+    common::mkfifo(&file);
+
+    let mut apply = (scratch.command(&["apply", &run]))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let fifo = common::open_once_read("ap apply's read of the agent's file", &file, || {
+        apply.try_wait().unwrap().is_some()
+    });
+    let fifo = fifo.expect("`ap apply` ended before it read the agent's file");
+    fs::create_dir(share.join("d")).unwrap();
+    drop(fifo);
+    let output = apply.wait_with_output().unwrap();
+
+    assert!(stdout(&output).starts_with("failed d: "), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(scratch.names("d").is_empty());
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "the agent's\n").unwrap();
+    let output = scratch.ap(&["apply", &run]);
+    let why = "it changed on your side after the agent first changed it";
+    assert_eq!(stdout(&output), format!("skipped d: {why}\n"));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(scratch.names("d").is_empty());
+}
+
 /// `ap apply` can't empty your directory, because one in it is read-only,
 /// so the agent's file can't take its place. You changed neither, so the
 /// next one tries again and fails the same way, and takes neither for one

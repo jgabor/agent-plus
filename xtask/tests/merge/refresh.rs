@@ -2032,7 +2032,8 @@ fn a_refresh_merges_no_green_pr_that_came_to_close_another_issue() {
 }
 
 /// `gh pr merge` can fail after its squash, as when it can't delete the
-/// branch. The PR merged all the same, so its issue is closed.
+/// branch. The PR merged all the same, so its issue is closed, and the
+/// refresh prints the error.
 #[test]
 fn a_refresh_closes_the_issue_when_gh_fails_after_its_squash() {
     let repo = Repo::new("refresh-late-failure");
@@ -2050,6 +2051,7 @@ fn a_refresh_closes_the_issue_when_gh_fails_after_its_squash() {
         stdout(&output),
         stderr(&output)
     );
+    assert_says_late_failure(&output, "refresh", 9);
     let calls = repo.calls();
     let (unlabel, close) = (calls.find(&unlabeled(7)), calls.find(&closed(7)));
     assert!(unlabel.is_some() && unlabel < close, "{calls}");

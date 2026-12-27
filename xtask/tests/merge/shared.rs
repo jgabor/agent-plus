@@ -776,6 +776,19 @@ pub fn assert_merged(repo: &Repo, output: &Output) {
     assert!(repo.bin.join("merged").exists(), "gh pr merge never ran");
 }
 
+/// Asserts that `command` printed the error of the `gh pr merge` that failed
+/// after it merged PR `number`, as `merge-fails-late` makes it.
+#[track_caller]
+pub fn assert_says_late_failure(output: &Output, command: &str, number: u64) {
+    let said = stderr(output);
+    let start = format!("{command}: PR {number} merged, but `gh pr merge {number} ");
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with(&start) && line.ends_with("failed: no branch to delete")),
+        "{said}"
+    );
+}
+
 #[track_caller]
 pub fn assert_prepared(repo: &Repo, output: &Output) {
     assert_eq!(

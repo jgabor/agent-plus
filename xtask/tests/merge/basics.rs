@@ -229,8 +229,8 @@ fn a_merge_that_can_not_remove_in_progress_still_merges_and_says_so() {
 }
 
 /// `gh pr merge` can fail after GitHub has squashed the PR, as when deleting
-/// the branch fails. The PR merged all the same, so the merge says so, exits
-/// 0, and removes `in-progress` from the issue.
+/// the branch fails. The PR merged all the same, so the merge says so, prints
+/// the error, exits 0, and removes `in-progress` from the issue.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_whose_squash_lands_before_gh_fails_still_merges_and_unclaims() {
@@ -244,6 +244,7 @@ fn a_merge_whose_squash_lands_before_gh_fails_still_merges_and_unclaims() {
         printed.contains(&format!("merge: PR 9 merged at {head}")),
         "{printed}"
     );
+    assert_says_late_failure(&output, "merge", 9);
     let calls = repo.calls();
     let squash = calls.find("gh pr merge 9 ");
     let release = calls.find(&unlabels(7, "in-progress"));

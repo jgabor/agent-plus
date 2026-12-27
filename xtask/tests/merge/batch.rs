@@ -419,6 +419,9 @@ fn a_batch_goes_on_when_gh_fails_after_a_squash_lands() {
         printed.contains(&format!("merge: PR 10 merged at {head_ten}")),
         "{printed}"
     );
+    for number in [9, 10] {
+        assert_says_late_failure(&first, "merge", number);
+    }
     let calls = repo.calls();
     assert_eq!(proofs(&repo), 1, "{calls}");
     assert_eq!(squashed(&repo, &before), ["Squash PR 9", "Squash PR 10"]);

@@ -1,5 +1,5 @@
-//! The virtual machine monitor: KVM on Linux, and Hypervisor.framework on
-//! macOS, both declared by hand.
+//! The virtual machine monitor: on KVM on Linux, and on Hypervisor.framework on
+//! macOS.
 //!
 //! The hypervisor and the guest's architecture show only in `kvm` and `hvf`,
 //! which run the vCPU, in [`boot`], which loads a kernel and starts the vCPU

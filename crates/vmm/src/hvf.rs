@@ -18,6 +18,9 @@ const EL1H_MASKED: u64 = 0x3c5;
 
 // Classes of exceptions, which bits 26 to 31 of a syndrome hold.
 const WAIT: u64 = 0x01;
+/// The bits of a [`WAIT`] that say which instruction waited.
+const WAIT_KIND: u64 = 3;
+const WFI: u64 = 0;
 const HYPERCALL: u64 = 0x16;
 const SYSTEM_REGISTER: u64 = 0x18;
 const DATA_ABORT: u64 = 0x24;
@@ -285,7 +288,7 @@ impl Vcpu {
         }
         let unhandled = Ok(Some(Stop::Unhandled(exit.syndrome as u32)));
         match exit.syndrome >> 26 & 0x3f {
-            WAIT => Ok(Some(Stop::Halted)),
+            WAIT if exit.syndrome & WAIT_KIND == WFI => Ok(Some(Stop::Halted)),
             HYPERCALL => {
                 let (answer, stop) = firmware(self.register(hv_reg_t::X0)? as u32);
                 self.set_register(hv_reg_t::X0, answer)?;

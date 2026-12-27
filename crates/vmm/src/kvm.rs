@@ -616,7 +616,7 @@ impl Vcpu {
             .ok_or_else(|| io::Error::other("KVM reported port data outside its run area"))?;
         // SAFETY: the range was just checked to lie inside the mapping, and
         // the vCPU isn't running, so nothing else uses it during this borrow.
-        // `run_until_stop` drops the borrow before it enters the guest again.
+        // `run_waking` drops the borrow before it enters the guest again.
         Ok(unsafe {
             std::slice::from_raw_parts_mut(self.run.start().add(io.data_offset as usize), len)
         })

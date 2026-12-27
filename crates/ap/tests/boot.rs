@@ -116,6 +116,9 @@ fn a_signed_ap_boots_a_guest_on_a_mac() {
 #[test]
 fn an_ap_without_the_entitlement_says_what_adds_it() {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ap-without-entitlement");
+    // macOS kills a program whose file changed since it last ran, so each run
+    // makes a new one.
+    let _ = fs::remove_file(&copy);
     fs::copy(env!("CARGO_BIN_EXE_ap"), &copy).unwrap();
     let signed = Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-"])

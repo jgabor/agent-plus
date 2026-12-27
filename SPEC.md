@@ -1188,6 +1188,11 @@ changes, as it keeps the run's log. While a run of the agent is active, `ap rm`
 keeps the agent's persisted state, as it keeps the run's log. Once that run has
 ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 
+A run's record that `ap` can't read in full, as after a power loss, never stops
+`ap rm` or `ap reset`. If the record still says which agent the run started,
+and when, they remove the run with that agent's other runs. Otherwise, they
+leave the run as it is.
+
 ### ap run
 
 <!-- waived: pointer -->
@@ -1213,6 +1218,10 @@ called. A run that no agent called shows `-` there.
 run's status: `running`, or `exited` and the run's exit status. A run that
 has ended shows `exited ?` until its `ap run` records the exit status. The
 status shows in a column `STATUS` before `CALLER`.
+
+When `ap ps -a` can't read a run's record in full, it says so on standard
+error, names the run, and still lists the other runs. It lists that run too, if
+the record still says which agent the run started, and when.
 
 ### ap attach
 

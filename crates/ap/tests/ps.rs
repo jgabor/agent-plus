@@ -14,7 +14,7 @@
 mod common;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -269,6 +269,44 @@ fn ap_ps_a_lists_the_finished_runs_with_logs_and_each_status() {
         "{} is listed",
         deleted.name
     );
+}
+
+// spec(ap ps): When `ap ps -a` can't read a run's record in full, it says so on standard error, names the run, and still lists the other runs.
+// spec(ap ps): It lists that run too, if the record still says which agent the run started, and when.
+#[test]
+fn ap_ps_a_names_the_runs_whose_records_it_can_t_read_and_lists_the_rest() {
+    let scratch = Scratch::new("damaged");
+    let runs = Runs::new(&scratch.store);
+    let good = runs.create("notes", 1_794_567_729 * SECOND).unwrap().name;
+    runs.create_log(&good).unwrap();
+    store::record_exit(&runs.hold(&good).unwrap(), 3).unwrap();
+    // A power loss can leave zeros where the line `EXITED 0` was.
+    let cut = runs.create("notes", 1_794_567_790 * SECOND).unwrap().name;
+    runs.create_log(&cut).unwrap();
+    runs.appending(&cut).unwrap().write_all(&[0; 9]).unwrap();
+    // This one no longer says whose run it is.
+    fs::write(scratch.store.join("runs/lost"), [0; 40]).unwrap();
+    runs.create_log("lost").unwrap();
+
+    let output = scratch.ap(&["ps", "-a"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "NAME      AGENT  STARTED               STATUS\n\
+             {cut}  notes  2026-11-13T11:03:10Z  exited ?\n\
+             {good}  notes  2026-11-13T11:02:09Z  exited 3\n"
+        )
+    );
+    let warnings = String::from_utf8(output.stderr).unwrap();
+    let mut named: Vec<_> = (warnings.lines())
+        .map(|line| line.split(": ").nth(1).unwrap())
+        .collect();
+    named.sort_unstable();
+    let mut damaged = [format!("run {cut}"), "run lost".to_owned()];
+    damaged.sort_unstable();
+    assert_eq!(named, damaged, "{warnings}");
 }
 
 // spec(ap ps): A run with forwarded ports also shows them.

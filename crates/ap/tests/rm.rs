@@ -658,6 +658,52 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
     assert!(kept.join("records").is_file(), "{}", stderr(&run));
 }
 
+// spec(ap rm): A run's record that `ap` can't read in full, as after a power loss, never stops `ap rm` or `ap reset`.
+// spec(ap rm): If the record still says which agent the run started, and when, they remove the run with that agent's other runs.
+// spec(ap rm): Otherwise, they leave the run as it is.
+#[test]
+fn a_record_that_can_t_be_read_stops_no_rm_or_reset() {
+    let scratch = Scratch::new("damaged");
+    let runs = Runs::new(scratch.store());
+    let logged = |agent: &str| {
+        let run = runs.create(agent, 1).unwrap().name;
+        runs.create_log(&run).unwrap();
+        run
+    };
+    // A power loss can leave zeros where the line `EXITED 0` was.
+    let cut = |agent: &str| {
+        let run = logged(agent);
+        runs.appending(&run).unwrap().write_all(&[0; 9]).unwrap();
+        run
+    };
+    let others = cut("other");
+    // This one no longer says whose run it is.
+    let lost = scratch.store().join("runs/lost");
+    fs::write(&lost, [0; 40]).unwrap();
+    runs.create_log("lost").unwrap();
+
+    for args in [&["rm"][..], &["rm", "--force"], &["reset"]] {
+        let dir = scratch.project("notes", SIMPLE, "notes");
+        scratch.build(&dir, SIMPLE_GRANTS);
+        let removed = [logged("notes"), cut("notes")];
+
+        let output = scratch.ap(&[args, &["notes"]].concat());
+
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert_eq!(stderr(&output), "", "{args:?}");
+        for run in &removed {
+            assert!(!scratch.store().join("runs").join(run).exists(), "{args:?}");
+            assert!(runs.log(run).unwrap().is_none(), "{args:?}");
+        }
+        assert!(runs.log(&others).unwrap().is_some(), "{args:?}");
+    }
+
+    scratch.ok_in(&scratch.root, &["rm", "other"]);
+    assert!(runs.log(&others).unwrap().is_none());
+    assert!(lost.exists());
+    assert!(runs.log("lost").unwrap().is_some());
+}
+
 /// Records a finished run of `agent` with one copy-on-write share, and
 /// returns its name and the share's pending directory. The share has no
 /// changes yet.

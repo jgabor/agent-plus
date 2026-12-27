@@ -455,11 +455,14 @@ fn a_refused_udp_datagram_is_dropped_without_an_answer() {
 }
 
 /// The flags of the TCP segment in a frame the stack sent, as `(syn, ack,
-/// rst)`, or `None` if it isn't TCP over IPv4.
+/// rst)`, or `None` if it isn't TCP.
 fn tcp_flags(frame: &[u8]) -> Option<(bool, bool, bool)> {
-    let ethernet = EthernetFrame::new_checked(frame).ok()?;
-    let ip = Ipv4Packet::new_checked(ethernet.payload()).ok()?;
-    let tcp = TcpPacket::new_checked(ip.payload()).ok()?;
+    let segment = match (&frame[12..14], frame[20], frame[23]) {
+        ([0x08, 0x00], _, 6) => &frame[14 + 20..],
+        ([0x86, 0xdd], 6, _) => &frame[14 + 40..],
+        _ => return None,
+    };
+    let tcp = TcpPacket::new_checked(segment).ok()?;
     Some((tcp.syn(), tcp.ack(), tcp.rst()))
 }
 
@@ -1744,6 +1747,82 @@ fn an_address_just_asked_for_is_not_asked_for_again() {
         let syn = readdressed(&syns[0], Some(third), None);
         stack.receive(&syn, start + Duration::from_millis(1960), allow);
         assert_eq!(asks_of(&mut stack), [third]);
+    }
+}
+
+/// Has `stack` refuse the connection that `syn` opens, once it held the SYN
+/// if `held`, and returns the frames it sends.
+fn refused(stack: &mut Stack, syn: &[u8], now: Instant, held: bool) -> Vec<Vec<u8>> {
+    if held {
+        let mut opened = None;
+        stack.receive_holding(syn, now, |flow| {
+            opened = Some(*flow);
+            Verdict::Hold
+        });
+        assert_eq!(
+            transmitted(stack),
+            [] as [Vec<u8>; 0],
+            "answered a held SYN"
+        );
+        stack.release(opened.expect("the SYN opens a flow"), false, now);
+    } else {
+        stack.receive(syn, now, |_| false);
+    }
+    transmitted(stack)
+}
+
+#[test]
+fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
+    let networks = [
+        ("1.1.1.1:443", "10.0.2.99"),
+        ("[2606:4700::1111]:443", "fd00::99"),
+    ];
+    for ((to, silent), held) in networks
+        .into_iter()
+        .flat_map(|network| [(network, false), (network, true)])
+    {
+        let case = format!("{silent}, held {held}");
+        let (to, silent): (SocketAddr, _) = (to.parse().unwrap(), ip(silent));
+        let syn = syn_frame(to);
+        let (mut stack, start, guest) = asked(&[to]);
+        let is_reset = |sent: &[Vec<u8>]| {
+            let flags: Vec<_> = sent.iter().map(|frame| tcp_flags(frame)).collect();
+            flags == [Some((false, true, true))]
+        };
+        let sent = refused(&mut stack, &syn, start, held);
+        assert!(is_reset(&sent), "{case}: {sent:x?}");
+
+        // smoltcp knows 8 addresses, so these make it forget the guest's.
+        let later = start + Duration::from_secs(1);
+        for host in 100..108 {
+            let mut other = arp_reply();
+            other[28..32].copy_from_slice(&[10, 0, 2, host]);
+            stack.receive(&other, later, allow);
+        }
+        // The silent address takes smoltcp's turn.
+        let from_silent = readdressed(&syn, Some(silent), None);
+        let sent = refused(&mut stack, &from_silent, later, held);
+        assert_eq!(sent.len(), 1, "{case}: {sent:x?}");
+        assert_eq!(asks_for(&sent[0]), Some(silent), "{case}");
+
+        let later = later + Duration::from_millis(500);
+        let sent = refused(&mut stack, &syn, later, held);
+        assert_eq!(sent.len(), 1, "{case}: {sent:x?}");
+        assert_eq!(asks_for(&sent[0]), Some(guest[0].ip()), "{case}");
+
+        let mut answering = Guest::new();
+        answering.link.to_guest.extend(sent);
+        answering.iface.poll(
+            SmolInstant::from_millis(0),
+            &mut answering.link,
+            &mut answering.sockets,
+        );
+        let answer = answering.link.from_guest.pop_front();
+        stack.receive(&answer.expect("the guest answers"), later, allow);
+        // The stack may ask for the guest again by now, and doesn't need to.
+        let later = later + Duration::from_secs(1);
+        let sent = refused(&mut stack, &syn, later, held);
+        assert!(is_reset(&sent), "{case}: {sent:x?}");
     }
 }
 

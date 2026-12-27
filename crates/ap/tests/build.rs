@@ -6353,7 +6353,7 @@ fn list_refs(scratch: &Scratch, remote: &Remote, refs: u32) {
 
     let git = scratch.root.join("bin/git");
     let script = fs::read_to_string(&git).unwrap();
-    let scaled = "#!/bin/sh\n[ \"$(ulimit -d)\" = 3145728 ] && ulimit -d 98304\n";
+    let scaled = "#!/bin/sh\n[ \"$(ulimit -Hd)\" = 3145728 ] && ulimit -d 98304\n";
     fs::write(&git, script.replacen("#!/bin/sh\n", scaled, 1)).unwrap();
 
     let packed = remote.bare.join("packed-refs");
@@ -6387,7 +6387,7 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         &ssh,
         format!(
             "#!/bin/sh\n\
-             ulimit -d > {}\n\
+             ulimit -Hd > {}\n\
              unset GIT_PROTOCOL\n\
              for command; do :; done\n\
              exec sh -c \"git ${{command#git-}}\"\n",
@@ -6407,7 +6407,7 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{message}");
         let failed = format!(
-            "Agentfile:3: {url}: git {what} failed, because it needs more than 3 GiB of memory: "
+            "Agentfile:3: {url}: git {what} failed, because it ran out of memory, and may have at most 3 GiB: "
         );
         assert!(message.starts_with(&failed), "{message}");
         assert!(source_lines(&dir).is_empty());

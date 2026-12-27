@@ -189,9 +189,10 @@ const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 /// doesn't count, as for [`ASKED`].
 const REDIRECTED: &str = "The requested URL returned error: 3";
 
-/// What `git` says, in English, when it can't have the memory it asks for.
-/// What the remote itself says doesn't count, as for [`ASKED`].
-const NO_MEMORY: &str = "Out of memory";
+/// What `git`, or a program that it starts, says, in English and in either
+/// case, when it can't have the memory it asks for. What the remote itself
+/// says doesn't count, as for [`ASKED`].
+const NO_MEMORY: &str = "out of memory";
 
 /// How macOS's `sandbox-exec` says that there is no `git`.
 const NO_GIT: &str = "sandbox-exec: execvp() of 'git' failed: No such file";
@@ -453,10 +454,10 @@ impl Work {
 
     /// `command`, which starts `git`, with `credentials`, as this module
     /// says. Of the environment that names git, only `GIT_SSL_CAINFO`, the
-    /// certificates you trust, stays. It speaks English, so that [`ASKED`]
-    /// and [`REDIRECTED`] read what it says, and holds no more than an
-    /// object of [`MAX_OBJECT`], its base, and its delta at once, beside a
-    /// cache of 96 MiB.
+    /// certificates you trust, stays. It speaks English, so that [`ASKED`],
+    /// [`REDIRECTED`], and [`NO_MEMORY`] read what it says, and holds no more
+    /// than an object of [`MAX_OBJECT`], its base, and its delta at once,
+    /// beside a cache of 96 MiB. On Linux, it holds at most [`MAX_DATA`].
     fn with(&self, mut command: Command, credentials: Credentials) -> Command {
         crate::unblock_signals(&mut command);
         #[cfg(target_os = "linux")]
@@ -708,9 +709,12 @@ fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
         };
         let because = if own().any(|line| line.contains(REDIRECTED)) {
             ", because the source redirected".to_string()
-        } else if cfg!(target_os = "linux") && own().any(|line| line.contains(NO_MEMORY)) {
+        } else if cfg!(target_os = "linux")
+            && own().any(|line| line.to_ascii_lowercase().contains(NO_MEMORY))
+        {
+            // `ap` may itself have a lower limit, or the host less left.
             let most = MAX_DATA >> 30;
-            format!(", because it needs more than {most} GiB of memory")
+            format!(", because it ran out of memory, and may have at most {most} GiB")
         } else {
             String::new()
         };
@@ -2313,31 +2317,40 @@ mod tests {
     }
 
     /// After 100 KB from the remote, `ap` still shows what `git` said last,
-    /// and still tells a remote that asked for credentials, or redirected,
-    /// from one that only says so itself, on a line that starts before what
-    /// `ap` keeps.
+    /// and still tells a remote that asked for credentials, or redirected, or
+    /// took too much memory, from one that only says so itself, on a line that
+    /// starts before what `ap` keeps.
     // spec(Sources): `ap` keeps only the last 64 KiB of the messages that `git` writes, which can hold text that the source sends, and an error shows no more of them than that.
     #[test]
     fn what_git_says_after_a_long_message_still_counts() {
         const ASKS: &str = "could not read Username: terminal prompts disabled";
         const REDIRECTS: &str = "The requested URL returned error: 302";
+        const ELSEWHERE: &str = ", because the source redirected";
+        const TAKES: &str = "fatal: Out of memory, calloc failed";
+        let took = match cfg!(target_os = "linux") {
+            true => ", because it ran out of memory, and may have at most 3 GiB",
+            false => "",
+        };
         let lines = "yes 'remote: noise' | head -c 100000; echo";
         let line = "printf 'remote: '; head -c 100000 /dev/zero | tr '\\0' x";
-        for (long, last, asks, redirects) in [
-            (lines, ASKS, true, false),
-            (lines, REDIRECTS, false, true),
-            (line, ASKS, false, false),
-            (line, REDIRECTS, false, false),
+        for (long, last, asks, because) in [
+            (lines, ASKS, true, ""),
+            (lines, REDIRECTS, false, ELSEWHERE),
+            (lines, TAKES, false, took),
+            (lines, "xmalloc: out of memory", false, took),
+            (line, ASKS, false, ""),
+            (line, REDIRECTS, false, ""),
+            (line, TAKES, false, ""),
         ] {
             let error = run_fake(&format!("{{ {long}; echo '{last}'; }} >&2; exit 128"));
             let error = error.unwrap_err();
             let message = error.to_string();
             assert!(message.ends_with(last), "{message}");
             assert_eq!(needs_credentials(&error), asks, "{message}");
-            let because = message.contains("failed, because the source redirected: ");
-            assert_eq!(because, redirects, "{message}");
+            let (failed, shown) = message.split_once(": ").unwrap();
+            assert_eq!(failed, format!("git ls-remote failed{because}"));
             // `printable` escapes each newline. The last one goes.
-            let shown = message.split_once(": ").unwrap().1.replace("\\u{a}", "\n");
+            let shown = shown.replace("\\u{a}", "\n");
             assert_eq!(shown.len(), MAX_SAID - 1, "{message}");
         }
     }

@@ -37,13 +37,13 @@
 //!
 //! A Wayland window's subsurfaces and popups are part of it. The compositor
 //! draws them with it, and tells them when to draw their next frame, as it
-//! tells the window. A popup goes where its positioner puts it. One that
-//! wouldn't fit on the screen there flips, slides, or shrinks, as far as
-//! its positioner allows, when it opens and when its app repositions it.
-//! One that asks for a grab, as a menu does, raises its window, and has the
-//! keyboard until it closes, through Smithay's grabs. The compositor
-//! dismisses it once a click is outside its window, or another window gets
-//! the keyboard.
+//! tells the window. A popup goes where its positioner puts it, over the
+//! window's older ones. One that wouldn't fit on the screen there flips,
+//! slides, or shrinks, as far as its positioner allows, when it opens and
+//! when its app repositions it. One that asks for a grab, as a menu does,
+//! raises its window, and has the keyboard until it closes, through
+//! Smithay's grabs. The compositor dismisses it once a click is outside its
+//! window, or another window gets the keyboard.
 //!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
@@ -110,6 +110,7 @@ use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
 };
 use smithay::desktop::space::RenderZindex;
+use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{
     PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
     Space, Window, WindowSurface, WindowSurfaceType, find_popup_root_surface,
@@ -1835,17 +1836,43 @@ impl State {
             .collect()
     }
 
-    /// Each surface that `window` draws on, as [`surfaces`] gives them, with
-    /// its place on the screen.
+    /// Each surface that `window` draws on, bottom first, with its place on
+    /// the screen: its own surface and that one's subsurfaces, then its
+    /// popups, each with its own subsurfaces.
     fn placed(&self, window: &Window) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
         let Some(origin) = self.origin(window) else {
             return Vec::new();
         };
-        let mut places = surfaces(window);
-        for (_, place) in &mut places {
-            place.loc += origin;
+        let mut places = Vec::new();
+        if let Some(root) = surface_of(window) {
+            tree(&root, origin, &mut places);
+            for (popup, at) in self.popups_of(window) {
+                tree(popup.wl_surface(), origin + at, &mut places);
+            }
         }
         places
+    }
+
+    /// The popups of `window`, bottom first, each with where its surface is
+    /// from the top left corner of the window's own surface. Smithay gives
+    /// them in another order, but a newer popup goes over each older one.
+    fn popups_of(&self, window: &Window) -> Vec<(PopupKind, Point<i32, Logical>)> {
+        let Some(root) = surface_of(window) else {
+            return Vec::new();
+        };
+        let corner = window.geometry().loc;
+        let mut popups: Vec<_> = PopupManager::popups_for_surface(&root)
+            .map(|(popup, at)| {
+                let at = corner + at - popup.geometry().loc;
+                (popup, at)
+            })
+            .collect();
+        // Smithay's shell keeps every popup, oldest first.
+        let oldest_first = self.xdg_shell.popup_surfaces();
+        popups.sort_by_key(|(popup, _)| {
+            (oldest_first.iter()).position(|other| other.wl_surface() == popup.wl_surface())
+        });
+        popups
     }
 
     /// Tells each window to draw its next frame, when one has committed
@@ -1878,8 +1905,12 @@ impl State {
     /// top left corner is.
     fn surface_under(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         let (window, location) = self.space.element_under(at)?;
-        let (surface, offset) =
-            window.surface_under(at - location.to_f64(), WindowSurfaceType::ALL)?;
+        let at = at - location.to_f64();
+        let popup = (self.popups_of(window).iter().rev()).find_map(|(popup, place)| {
+            under_from_surface_tree(popup.wl_surface(), at, *place, WindowSurfaceType::ALL)
+        });
+        let own = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
+        let (surface, offset) = popup.or_else(|| window.surface_under(at, own))?;
         Some((surface, (offset + location).to_f64()))
     }
 
@@ -2206,24 +2237,6 @@ fn is_on_app(under: Option<&(WlSurface, Point<f64, Logical>)>, app: &WlSurface) 
 fn surface_of(target: &impl WaylandFocus) -> Option<WlSurface> {
     let surface = target.wl_surface()?.into_owned();
     surface.is_alive().then_some(surface)
-}
-
-/// Each surface that `window` draws on, bottom first, with its place from
-/// the top left corner of the window's own surface: that surface and its
-/// subsurfaces, then its popups, each with its own subsurfaces.
-fn surfaces(window: &Window) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
-    let mut surfaces = Vec::new();
-    let Some(root) = surface_of(window) else {
-        return surfaces;
-    };
-    tree(&root, Point::default(), &mut surfaces);
-    // Smithay gives the topmost popup first.
-    let popups: Vec<_> = PopupManager::popups_for_surface(&root).collect();
-    for (popup, at) in popups.into_iter().rev() {
-        let at = window.geometry().loc + at - popup.geometry().loc;
-        tree(popup.wl_surface(), at, &mut surfaces);
-    }
-    surfaces
 }
 
 /// Adds `surface`, with its top left corner at `at`, and its subsurfaces,

@@ -907,6 +907,47 @@ fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() 
     compositor.stop();
 }
 
+// spec(OS): A Wayland window's newest popup shows over its others.
+#[test]
+fn a_window_s_newest_popup_shows_over_its_others_and_gets_the_click() {
+    let compositor = Compositor::start("compositor-newest");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&directory.join("window"), 100, 80, 0);
+    let parent = window.xdg_surface.clone();
+    // The first channel of the pixel where every popup below overlaps, and
+    // the surface that gets a click there.
+    let topmost = |window: &mut Opened| {
+        let Ok(Carried::Png(png)) = ask(&compositor, ToCompositor::Capture(1)) else {
+            panic!("no capture of the window");
+        };
+        let (pixels, ..) = decoded(&png);
+        click(&compositor, 45, 35);
+        window.hear(&compositor);
+        (pixels[(35 * 100 + 45) * 3], window.client.under.clone())
+    };
+
+    let tooltip = window.popup(&parent, (10, 10, 50, 40), false);
+    let buffer = window.buffer(&directory.join("tooltip"), 50, 40, 0x0011_1111);
+    window.show_popup(&tooltip, &buffer);
+    assert_eq!(topmost(&mut window), (0x11, Some(tooltip.surface.clone())));
+
+    let menu = window.popup(&parent, (20, 20, 50, 40), false);
+    let buffer = window.buffer(&directory.join("menu"), 50, 40, 0x0022_2222);
+    window.show_popup(&menu, &buffer);
+    assert_eq!(topmost(&mut window), (0x22, Some(menu.surface.clone())));
+
+    // The older one's own popup is newer than both.
+    let nested = window.popup(&tooltip.xdg_surface, (20, 15, 50, 40), false);
+    let buffer = window.buffer(&directory.join("nested"), 50, 40, 0x0033_3333);
+    window.show_popup(&nested, &buffer);
+    assert_eq!(topmost(&mut window), (0x33, Some(nested.surface.clone())));
+
+    window.close_popup(&nested);
+    assert_eq!(topmost(&mut window), (0x22, Some(menu.surface.clone())));
+    compositor.stop();
+}
+
 // spec(OS): A Wayland app's popup that wouldn't fit on the screen there flips, slides, or shrinks to fit, as far as its app allows.
 #[test]
 fn a_popup_that_would_not_fit_on_the_screen_goes_as_its_positioner_asks() {
@@ -1553,6 +1594,8 @@ struct Client {
     /// What the pointer told the window: `enter`, `leave`, `motion`,
     /// `press`, and `release`.
     pointed: Vec<&'static str>,
+    /// The client's surface that the pointer last entered.
+    under: Option<WlSurface>,
     /// The serial of the last press of a button.
     pressed: u32,
     /// The client's surface that has the keyboard.
@@ -1647,7 +1690,10 @@ impl Dispatch<WlPointer, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         let heard = match event {
-            wl_pointer::Event::Enter { .. } => "enter",
+            wl_pointer::Event::Enter { surface, .. } => {
+                client.under = Some(surface);
+                "enter"
+            }
             wl_pointer::Event::Leave { .. } => "leave",
             wl_pointer::Event::Motion { .. } => "motion",
             wl_pointer::Event::Button { state, serial, .. } => match state.into_result() {

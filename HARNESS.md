@@ -1773,8 +1773,8 @@ except where it names boat.dev, a fork, or `boat`:
 - The command prints what the command in the sandbox prints, as it prints
   it, each line on its own stream, and exits with its status. So `gate
   --sandbox` prints the gate's own result lines. The command there gets the
-  [sandbox command timeout](#isolation-and-limits) (45 minutes, overridable
-  with `XTASK_SANDBOX_TIMEOUT_SECONDS`), and fails when it runs out. Every
+  [sandbox command timeout](#isolation-and-limits), which
+  `XTASK_SANDBOX_TIMEOUT_SECONDS` replaces, and fails when it runs out. Every
   call to `boat` has a time limit of its own, and when a command in a fork
   stays silent for 3 minutes, `xtask` probes the fork so a service or
   sandbox that stops answering falls back within 5 minutes, while a command
@@ -2769,9 +2769,9 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Review rounds | 3, or 5 for security, data loss, or concurrency |
 | Minimum free disk | 50 GiB |
 | Sandbox size | On boat.dev, its `default`: 4 vCPUs, 8 GB, and KVM. On the second machine, 6 vCPUs, 8 GiB, and KVM |
-| Sandbox command timeout | 45 minutes (`XTASK_SANDBOX_TIMEOUT_SECONDS`) |
+| Sandbox command timeout | 60 minutes (`XTASK_SANDBOX_TIMEOUT_SECONDS`) |
 | Wait for a fork's home directory | 5 minutes (`XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS`) |
-| Sandbox lifetime | The sandbox command timeout, the wait for the home directory, and 5 minutes (55 minutes) for a fork, and the nightly limit for the warm sandbox's build. The second machine's VM lives as long, with 3 minutes in place of the wait and the 5 minutes |
+| Sandbox lifetime | The sandbox command timeout, the wait for the home directory, and 5 minutes (70 minutes) for a fork, and the nightly limit for the warm sandbox's build. The second machine's VM lives as long, with 3 minutes in place of the wait and the 5 minutes |
 | Start of the second machine's VM | 2 minutes (`XTASK_SANDBOX_READY_TIMEOUT_SECONDS`) |
 | Tries to fork a sandbox | 3 |
 | Boat RPC limit | 30 seconds (4 minutes for `fork --wait` and `new`) |
@@ -2823,7 +2823,9 @@ and caps its `RUST_TEST_THREADS` (which can only lower that cap) so all test
 places together stay within half the tightest of `MemTotal` and the inherited
 slice's `memory.max` and `memory.high` (leaving the other half for other tests,
 builds, agents, and host services) and each job stays within its own limit,
-budgeting 768 MiB per concurrent VM.
+budgeting 768 MiB per concurrent VM. A sandbox runs one command, so `xtask` sets
+one place there (`XTASK_PLACES=1`), and `t2` runs 4 tests at a time on boat.dev
+and 5 on the second machine, in place of 2.
 
 The places stay at 2, below the 10 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates

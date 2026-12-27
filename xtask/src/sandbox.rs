@@ -46,10 +46,10 @@ const MARK: &str = "sandbox: ";
 /// worker installs nothing on the machine.
 const NO_UPDATE: &str = "BOAT_NO_UPDATE";
 const TRIES: u32 = 3;
-/// Time limit for a command in a forked sandbox. A 4-vCPU fork runs `gate`
-/// with `t2` in 20 to 34 minutes (slower than a 16-CPU merge), while a dead
-/// sandbox still falls back within 5 minutes via the silence probe.
-const COMMAND_TIMEOUT_SECONDS: u64 = 45 * 60;
+/// Time limit for a command in a sandbox. `gate` with all of `t2` takes 29 to
+/// 45 minutes in a fork, by how fast its host is, and 20 on the second machine,
+/// while a dead sandbox still falls back within 5 minutes via the silence probe.
+const COMMAND_TIMEOUT_SECONDS: u64 = 60 * 60;
 const COMMAND_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_TIMEOUT_SECONDS";
 /// How much longer a fork lives than its command's timeout and the limit of
 /// the wait for its home directory, for it to start and check out the commit,
@@ -103,9 +103,10 @@ const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1
 /// rustc's incremental cache, because rustc can crash on the one that a fork
 /// gets from the warm sandbox, and can fail to write one in a fork. The warm
 /// sandbox's gate runs with it off too, because Cargo builds again what was
-/// built with another setting.
-const XTASK: &str =
-    "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 && exec cargo xtask \"$@\"";
+/// built with another setting. It also sets one place for test runs, because a
+/// sandbox runs one command. With two, `t2` would leave half of its memory to a
+/// run that never comes, and run 2 tests at a time in place of 4 or 5.
+const XTASK: &str = "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 XTASK_PLACES=1 && exec cargo xtask \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from
 /// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
 /// Cargo directories (`.cargo-lock` inside the directory or up to two levels
@@ -2177,9 +2178,31 @@ pub mod vm {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fail, Out, Place, RunRecord, classify, format_run_record, has_code, vm};
+    use super::{
+        COMMAND_TIMEOUT_SECONDS, Fail, MARGIN_SECONDS, Out, Place, RunRecord,
+        SETTLE_TIMEOUT_SECONDS, classify, format_run_record, has_code, vm,
+    };
     use crate::json::{self, Json};
+    use std::fs;
     use std::sync::mpsc;
+
+    #[test]
+    fn harness_md_gives_the_command_timeout_and_a_forks_lifetime() {
+        let root = crate::workspace::root().unwrap();
+        let text = fs::read_to_string(root.join("HARNESS.md")).unwrap();
+        let timeout = COMMAND_TIMEOUT_SECONDS / 60;
+        let margin = MARGIN_SECONDS / 60;
+        let lifetime = timeout + SETTLE_TIMEOUT_SECONDS / 60 + margin;
+        for start in [
+            format!("| Sandbox command timeout | {timeout} minutes ("),
+            format!(
+                "| Sandbox lifetime | The sandbox command timeout, the wait for the home directory, and {margin} minutes ({lifetime} minutes) for a fork,"
+            ),
+        ] {
+            let found = text.lines().any(|line| line.starts_with(&start));
+            assert!(found, "no row starts with `{start}`");
+        }
+    }
 
     #[test]
     fn a_vm_that_never_stops_printing_still_runs_out_of_time() {

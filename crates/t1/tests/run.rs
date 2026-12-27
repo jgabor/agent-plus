@@ -1295,9 +1295,18 @@ fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
 
 /// The name of the one active run, as `ap ps` lists it.
 fn only_run(scratch: &Scratch) -> String {
-    let rows = scratch.ps();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    rows[0].split_whitespace().next().unwrap().to_owned()
+    only_run_since(scratch, &[])
+}
+
+/// The name of the one active run that `earlier`, the rows of an earlier
+/// `ap ps`, doesn't list.
+fn only_run_since(scratch: &Scratch, earlier: &[String]) -> String {
+    let name = |row: &str| row.split_whitespace().next().unwrap().to_owned();
+    let earlier: Vec<String> = earlier.iter().map(|row| name(row)).collect();
+    let mut rows = scratch.ps();
+    rows.retain(|row| !earlier.contains(&name(row)));
+    assert_eq!(rows.len(), 1, "{rows:?}, after {earlier:?}");
+    name(&rows[0])
 }
 
 // spec(ap attach): `ap attach <run>` connects your terminal to an active run.
@@ -2729,6 +2738,31 @@ fn a_failed_test_stops_the_ap_run_it_started_under_timeout() {
     assert_eq!(scratch.ps(), Vec::<String>::new());
 }
 
+/// A test can start a run while the run before it, whose guard has dropped,
+/// is still ending, and so is still listed.
+#[test]
+fn a_run_starts_while_the_run_before_it_is_still_ending() {
+    let scratch = scratch("still-ending");
+    scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (run, earlier) = start_headless(&scratch, "sleepy");
+    // The end of `ap run` kills the run process, even one that `SIGSTOP`
+    // stopped. So this holds the two things that keep the run listed until
+    // the run process has exited: the pipe that the cleanup process reads to
+    // its end before it removes the socket, and the lock on the record.
+    let cleanup = started_as(run.0.id(), b"ap-run-cleanup\0");
+    let pipe = format!("/proc/{cleanup}/fd/0");
+    let _pipe = File::options().write(true).open(pipe).unwrap();
+    drop(run);
+    let records = scratch.home.join(".local/share/ap/runs");
+    let record = File::open(records.join(&earlier)).unwrap();
+    record.lock().unwrap();
+    assert_eq!(only_run(&scratch), earlier);
+
+    let (_run, name) = start_headless(&scratch, "sleepy");
+    assert_ne!(name, earlier);
+    assert_eq!(scratch.ps().len(), 2);
+}
+
 /// Starts a headless run of `agent`, and returns it and its name, once the
 /// harness has reported, which the fake one does before it sleeps.
 fn start_headless(scratch: &Scratch, agent: &str) -> (Started, String) {
@@ -2782,17 +2816,17 @@ fn run_command(scratch: &Scratch, agent: &str, prompt: &str, env: &[(&str, &str)
 }
 
 /// Starts `command`, a headless `ap run`, and returns it, its name, and the
-/// harness's report, once the harness has reported.
+/// harness's report, once the harness has reported. An earlier run may still
+/// be listed, because its processes can outlive its `ap run` for a while.
 fn start_run(scratch: &Scratch, mut command: Command) -> (Started, String, String) {
+    let earlier = scratch.ps();
     let mut run = Started(command.spawn().unwrap());
     let mut report = String::new();
     BufReader::new(run.0.stdout.take().unwrap())
         .read_line(&mut report)
         .unwrap();
     assert!(report.starts_with("{\"arguments\":"), "{report}");
-    let rows = scratch.ps();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let name = rows[0].split_whitespace().next().unwrap().to_owned();
+    let name = only_run_since(scratch, &earlier);
     (run, name, report)
 }
 

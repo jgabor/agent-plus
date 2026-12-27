@@ -1295,9 +1295,18 @@ fn a_signal_ends_ap_while_its_terminal_takes_no_output() {
 
 /// The name of the one active run, as `ap ps` lists it.
 fn only_run(scratch: &Scratch) -> String {
-    let rows = scratch.ps();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    rows[0].split_whitespace().next().unwrap().to_owned()
+    only_run_since(scratch, &[])
+}
+
+/// The name of the one active run that `earlier`, the rows of an earlier
+/// `ap ps`, doesn't list.
+fn only_run_since(scratch: &Scratch, earlier: &[String]) -> String {
+    let name = |row: &str| row.split_whitespace().next().unwrap().to_owned();
+    let earlier: Vec<String> = earlier.iter().map(|row| name(row)).collect();
+    let mut rows = scratch.ps();
+    rows.retain(|row| !earlier.contains(&name(row)));
+    assert_eq!(rows.len(), 1, "{rows:?}, after {earlier:?}");
+    name(&rows[0])
 }
 
 // spec(ap attach): `ap attach <run>` connects your terminal to an active run.
@@ -2807,17 +2816,17 @@ fn run_command(scratch: &Scratch, agent: &str, prompt: &str, env: &[(&str, &str)
 }
 
 /// Starts `command`, a headless `ap run`, and returns it, its name, and the
-/// harness's report, once the harness has reported.
+/// harness's report, once the harness has reported. An earlier run may still
+/// be listed, because its processes can outlive its `ap run` for a while.
 fn start_run(scratch: &Scratch, mut command: Command) -> (Started, String, String) {
+    let earlier = scratch.ps();
     let mut run = Started(command.spawn().unwrap());
     let mut report = String::new();
     BufReader::new(run.0.stdout.take().unwrap())
         .read_line(&mut report)
         .unwrap();
     assert!(report.starts_with("{\"arguments\":"), "{report}");
-    let rows = scratch.ps();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let name = rows[0].split_whitespace().next().unwrap().to_owned();
+    let name = only_run_since(scratch, &earlier);
     (run, name, report)
 }
 

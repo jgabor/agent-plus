@@ -443,22 +443,37 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
     assert!(root.join("finished").exists(), "{}", stderr(&output));
 }
 
+/// Writes its environment to `environment` in the target directory.
 const SEES: &str = include_str!("fixtures/gate/sees.rs");
 
-/// The tests run with a home of their own in the target directory, and with
-/// the caller's homes for cargo and rustup, which find their toolchain there.
-#[test]
-fn the_tests_run_with_a_scratch_home() {
-    let root = packages("scratch-home", &[("a", SEES)]);
+/// Runs the gate, which exits with `code`, for a caller with a home and XDG
+/// directories of its own. The test that wrote its environment last had a
+/// home in the target directory, and the caller's homes for cargo and rustup,
+/// which find their toolchain there.
+fn assert_gate_gives_a_scratch_home(root: &Path, code: i32) {
     let rustup = common::rustup_home();
     let mut env = common::caller(&root.join("caller"));
     env.push(("RUSTUP_HOME", rustup.display().to_string()));
     let env: Vec<(&str, &str)> = env.iter().map(|(name, value)| (*name, &**value)).collect();
-    let output = xtask_with(&root, &["gate"], &env);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let seen = fs::read_to_string(root.join("environment")).unwrap();
+    let output = xtask_with(root, &["gate"], &env);
+    assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
     let target = root.join("target");
+    let seen = fs::read_to_string(target.join("environment")).unwrap();
     common::assert_scratch_home(&seen, &target, &common::cargo_home(), &rustup);
+}
+
+#[test]
+fn the_tests_run_with_a_scratch_home() {
+    let root = packages("scratch-home", &[("a", SEES)]);
+    assert_gate_gives_a_scratch_home(&root, 0);
+}
+
+/// The pin is stale, so the gate stops before the rest of the tests, which
+/// would write their environment over the pin check's.
+#[test]
+fn the_pin_check_runs_with_a_scratch_home() {
+    let root = pin_workspace("pin-scratch-home", "old\n", "new\n");
+    assert_gate_gives_a_scratch_home(&root, 1);
 }
 
 /// Tests that take about 0, 4, and 7 seconds. In name order, `c` starts as
@@ -546,8 +561,8 @@ fn a_stale_quote_fails_the_gate_before_the_tests() {
 
 /// The check that the gate runs first, by its name, as it runs the one that
 /// says the compositor's layer holds the compositor built here. It holds
-/// while the workspace's `sources` match its `pin`, and adds a line to `ran`
-/// each time it runs.
+/// while the workspace's `sources` match its `pin`. Each time it runs, it adds
+/// a line to `ran`, and writes its environment as `SEES` does.
 const PIN_CHECK: &str = include_str!("fixtures/gate/pin_check.rs");
 
 /// A repository whose `erofs` package has the pin check, and beside it in
@@ -555,7 +570,7 @@ const PIN_CHECK: &str = include_str!("fixtures/gate/pin_check.rs");
 /// package does. Its `pin` and `sources` hold what they're given.
 fn pin_workspace(name: &str, pin: &str, sources: &str) -> PathBuf {
     let root = packages(name, &[("erofs", GOOD), ("demo", FINISHES)]);
-    let program = format!("{PIN_CHECK}\n{FINISHES}");
+    let program = format!("{PIN_CHECK}\n{SEES}\n{FINISHES}");
     common::write(&root, "erofs/tests/round_trip.rs", &program);
     fs::write(root.join("pin"), pin).unwrap();
     fs::write(root.join("sources"), sources).unwrap();

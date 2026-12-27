@@ -23,14 +23,15 @@ use std::time::Instant;
 
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium};
-use smoltcp::socket::{raw, tcp, udp};
-use smoltcp::time::Instant as SmolInstant;
+use smoltcp::socket::{Socket, raw, tcp, udp};
+use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use smoltcp::wire::{
-    ETHERNET_HEADER_LEN, EthernetAddress, EthernetFrame, EthernetProtocol, HardwareAddress,
-    IPV4_HEADER_LEN, IPV6_HEADER_LEN, IpAddress, IpCidr, IpProtocol, IpVersion, Ipv4Packet,
-    Ipv4Repr, Ipv6ExtHeader, Ipv6ExtHeaderRepr, Ipv6FragmentHeader, Ipv6FragmentRepr,
-    Ipv6HopByHopHeader, Ipv6HopByHopRepr, Ipv6OptionFailureType, Ipv6OptionRepr, Ipv6Packet,
-    Ipv6Repr, TcpControl, TcpPacket, TcpRepr, UDP_HEADER_LEN, UdpPacket, UdpRepr,
+    ArpOperation, ArpPacket, ArpRepr, ETHERNET_HEADER_LEN, EthernetAddress, EthernetFrame,
+    EthernetProtocol, HardwareAddress, IPV4_HEADER_LEN, IPV6_HEADER_LEN, Icmpv6Message,
+    Icmpv6Packet, IpAddress, IpCidr, IpProtocol, IpVersion, Ipv4Packet, Ipv4Repr, Ipv6ExtHeader,
+    Ipv6ExtHeaderRepr, Ipv6FragmentHeader, Ipv6FragmentRepr, Ipv6HopByHopHeader, Ipv6HopByHopRepr,
+    Ipv6OptionFailureType, Ipv6OptionRepr, Ipv6Packet, Ipv6Repr, TcpControl, TcpPacket, TcpRepr,
+    UDP_HEADER_LEN, UdpPacket, UdpRepr,
 };
 
 /// Bytes each TCP connection buffers in each direction.
@@ -48,6 +49,12 @@ const UDP_PORTS: usize = 32;
 /// How long the reset of a forgotten connection, or a UDP reply, may wait for
 /// the guest's address to answer.
 const ADDRESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the stack waits before it asks for the same address again, which
+/// is how long smoltcp waits before it asks for any.
+const ASK_AGAIN: SmolDuration = SmolDuration::from_secs(1);
+/// The addresses the stack asks for in that time, which is as many as UDP
+/// replies can wait for at once.
+const ASKS: usize = UDP_PORTS * UDP_DATAGRAMS;
 /// The largest Ethernet frame on the link, without its check sequence.
 const MAX_FRAME: usize = 1514;
 /// The largest IP packet that a frame holds.
@@ -113,7 +120,7 @@ pub struct Datagram {
 }
 
 pub struct Stack {
-    mac: EthernetAddress,
+    config: Config,
     iface: Interface,
     sockets: SocketSet<'static>,
     link: Link,
@@ -139,23 +146,10 @@ pub struct Stack {
 impl Stack {
     pub fn new(config: Config) -> Stack {
         let start = Instant::now();
-        let mac = EthernetAddress(config.mac);
         let mut link = Link::default();
-        let mut iface_config = IfaceConfig::new(HardwareAddress::Ethernet(mac));
-        iface_config.random_seed = config.seed;
-        let mut iface = Interface::new(iface_config, &mut link, SmolInstant::from_millis(0));
-        iface.update_ip_addrs(|addrs| {
-            let (v4, v4_prefix) = config.ipv4;
-            let (v6, v6_prefix) = config.ipv6;
-            // Two addresses fit smoltcp's default IFACE_MAX_ADDR_COUNT.
-            addrs.push(IpCidr::new(IpAddress::Ipv4(v4), v4_prefix)).ok();
-            addrs.push(IpCidr::new(IpAddress::Ipv6(v6), v6_prefix)).ok();
-        });
-        // Take every destination as the stack's own, so a connection to any
-        // address ends here.
-        iface.set_any_ip(true);
+        let iface = interface(&config, &mut link);
         Stack {
-            mac,
+            config,
             iface,
             sockets: SocketSet::new(Vec::new()),
             link,
@@ -236,8 +230,22 @@ impl Stack {
     /// Runs the stack's timers, and sends what its sockets have queued.
     pub fn poll(&mut self, now: Instant) {
         let at = self.at(now);
-        self.iface.poll(at, &mut self.link, &mut self.sockets);
-        let (iface, link) = (&mut self.iface, &mut self.link);
+        let (iface, link, config) = (&mut self.iface, &mut self.link, &self.config);
+        link.asked.retain(|_, last| at < *last + ASK_AGAIN);
+        iface.poll(at, link, &mut self.sockets);
+        // smoltcp doesn't say which connection waits, so this asks for the
+        // address of each. If the stack has asked for none lately, then one
+        // waits only because its address is off the stack's subnets.
+        if std::mem::take(&mut link.waits) && !link.asked.is_empty() {
+            for (_, socket) in self.sockets.iter() {
+                if let Socket::Tcp(socket) = socket
+                    && let (Some(local), Some(remote)) =
+                        (socket.local_endpoint(), socket.remote_endpoint())
+                {
+                    link.ask(config, at, local.into(), remote.into());
+                }
+            }
+        }
         self.replies.retain_mut(|reply| {
             let late = (reply.waiting)
                 .is_some_and(|since| now.saturating_duration_since(since) >= ADDRESS_WAIT);
@@ -253,6 +261,9 @@ impl Stack {
                 if link.tx.len() == sent {
                     break;
                 }
+            }
+            if std::mem::take(&mut link.waits) {
+                link.ask(config, at, reply.from, reply.to);
             }
             // One that waits for the guest's address stays.
             reply.waiting.get_or_insert(now);
@@ -424,7 +435,7 @@ impl Stack {
     pub fn unbind(&mut self, port: u16) {
         if let Some(handle) = self.udp.remove(&port) {
             self.sockets.remove(handle);
-            self.replies.retain(|reply| reply.port != port);
+            self.replies.retain(|reply| reply.from.port() != port);
         }
     }
 
@@ -472,14 +483,15 @@ impl Stack {
             return false;
         };
         while !self.has_room(port, payload.len()) {
-            let waiting = |reply: &Reply| reply.port == port && reply.waiting.is_some();
+            let waiting = |reply: &Reply| reply.from.port() == port && reply.waiting.is_some();
             let Some(oldest) = self.replies.iter().position(waiting) else {
                 return false;
             };
             self.replies.remove(oldest);
         }
         self.replies.push(Reply {
-            port,
+            from,
+            to,
             len: payload.len(),
             sockets,
             waiting: None,
@@ -489,7 +501,11 @@ impl Stack {
 
     /// Whether `port` can queue another reply, of `len` bytes.
     fn has_room(&self, port: u16, len: usize) -> bool {
-        let queued = || self.replies.iter().filter(|reply| reply.port == port);
+        let queued = || {
+            self.replies
+                .iter()
+                .filter(|reply| reply.from.port() == port)
+        };
         let bytes: usize = queued().map(|reply| reply.len).sum();
         queued().count() < UDP_DATAGRAMS && bytes + len <= UDP_BUFFER
     }
@@ -508,7 +524,7 @@ impl Stack {
             return Seen::Drop;
         };
         let to = ethernet.dst_addr();
-        let ours = to == self.mac;
+        let ours = to == EthernetAddress(self.config.mac);
         if !ours && !to.is_broadcast() && !to.is_multicast() {
             return Seen::Drop;
         }
@@ -667,10 +683,61 @@ impl Stack {
     }
 }
 
+/// The stack's addresses, each with its subnet.
+fn subnets(config: &Config) -> [IpCidr; 2] {
+    let ((v4, v4_prefix), (v6, v6_prefix)) = (config.ipv4, config.ipv6);
+    [
+        IpCidr::new(v4.into(), v4_prefix),
+        IpCidr::new(v6.into(), v6_prefix),
+    ]
+}
+
+/// A smoltcp interface that is the stack's place on the guest's link.
+fn interface(config: &Config, link: &mut Link) -> Interface {
+    let mac = EthernetAddress(config.mac);
+    let mut iface_config = IfaceConfig::new(HardwareAddress::Ethernet(mac));
+    iface_config.random_seed = config.seed;
+    let mut iface = Interface::new(iface_config, link, SmolInstant::from_millis(0));
+    // Two addresses fit smoltcp's default IFACE_MAX_ADDR_COUNT.
+    iface.update_ip_addrs(|addrs| addrs.extend(subnets(config)));
+    // Take every destination as the stack's own, so a connection to any
+    // address ends here.
+    iface.set_any_ip(true);
+    iface
+}
+
+/// The address whose MAC address `frame` asks for, with an ARP request or a
+/// neighbor solicitation. `None` if it asks for none.
+fn asks_for(frame: &[u8]) -> Option<IpAddress> {
+    let ethernet = EthernetFrame::new_checked(frame).ok()?;
+    match ethernet.ethertype() {
+        EthernetProtocol::Arp => {
+            let arp = ArpPacket::new_checked(ethernet.payload()).ok()?;
+            match ArpRepr::parse(&arp).ok()? {
+                ArpRepr::EthernetIpv4 {
+                    operation: ArpOperation::Request,
+                    target_protocol_addr,
+                    ..
+                } => Some(target_protocol_addr.into()),
+                _ => None,
+            }
+        }
+        EthernetProtocol::Ipv6 => {
+            let ip = Ipv6Packet::new_checked(ethernet.payload()).ok()?;
+            if ip.next_header() != IpProtocol::Icmpv6 {
+                return None;
+            }
+            let icmp = Icmpv6Packet::new_checked(ip.payload()).ok()?;
+            (icmp.msg_type() == Icmpv6Message::NeighborSolicit).then(|| icmp.target_addr().into())
+        }
+        _ => None,
+    }
+}
+
 /// A UDP datagram for the guest.
 struct Reply {
-    /// The port it is from.
-    port: u16,
+    from: SocketAddr,
+    to: SocketAddr,
     /// The bytes of its payload.
     len: usize,
     /// The one socket that sends it, apart from the stack's others, so that
@@ -802,10 +869,43 @@ enum Seen {
 struct Link {
     rx: VecDeque<Vec<u8>>,
     tx: VecDeque<Vec<u8>>,
+    /// When the stack last asked for each address, for as long as it doesn't
+    /// ask again. Empty only once smoltcp may ask for any.
+    asked: BTreeMap<IpAddress, SmolInstant>,
+    /// Whether a socket had a packet that smoltcp made no frame of. Either
+    /// it asked for some address too lately to ask for this one, or this one
+    /// is off the stack's subnets.
+    waits: bool,
+}
+
+impl Link {
+    /// Asks for the address of `to`, which a packet from `from` waits for,
+    /// unless the stack just did. smoltcp asks for one address a second,
+    /// whichever it is, so one that never answers could take each turn. A
+    /// new interface has asked for none yet.
+    fn ask(&mut self, config: &Config, at: SmolInstant, from: SocketAddr, to: SocketAddr) {
+        let address = to.ip().into();
+        let near = subnets(config)
+            .iter()
+            .any(|net| net.contains_addr(&address));
+        if !near || self.asked.contains_key(&address) || self.asked.len() >= ASKS {
+            return;
+        }
+        if let Some(mut sockets) = whole(from, to, &[]) {
+            interface(config, self).poll_egress(at, self, &mut sockets);
+        }
+    }
 }
 
 struct RxToken(Vec<u8>);
-struct TxToken<'a>(&'a mut VecDeque<Vec<u8>>);
+
+/// Room for one frame to the guest.
+struct TxToken<'a> {
+    link: &'a mut Link,
+    at: SmolInstant,
+    /// Whether it is for a socket's packet, which waits if no frame comes.
+    waits: bool,
+}
 
 impl phy::RxToken for RxToken {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
@@ -814,11 +914,25 @@ impl phy::RxToken for RxToken {
 }
 
 impl phy::TxToken for TxToken<'_> {
-    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(mut self, len: usize, f: F) -> R {
+        self.waits = false;
         let mut frame = vec![0; len];
         let result = f(&mut frame);
-        self.0.push_back(frame);
+        // smoltcp doesn't know what [`Link::ask`] asked for, so this drops a
+        // request that repeats one. smoltcp still counts it as sent, and so
+        // does the time here.
+        let again = asks_for(&frame)
+            .is_some_and(|address| self.link.asked.insert(address, self.at).is_some());
+        if !again {
+            self.link.tx.push_back(frame);
+        }
         result
+    }
+}
+
+impl Drop for TxToken<'_> {
+    fn drop(&mut self) {
+        self.link.waits |= self.waits;
     }
 }
 
@@ -826,13 +940,22 @@ impl Device for Link {
     type RxToken<'a> = RxToken;
     type TxToken<'a> = TxToken<'a>;
 
-    fn receive(&mut self, _: SmolInstant) -> Option<(RxToken, TxToken<'_>)> {
+    fn receive(&mut self, at: SmolInstant) -> Option<(RxToken, TxToken<'_>)> {
         let frame = self.rx.pop_front()?;
-        Some((RxToken(frame), TxToken(&mut self.tx)))
+        let answer = TxToken {
+            link: self,
+            at,
+            waits: false,
+        };
+        Some((RxToken(frame), answer))
     }
 
-    fn transmit(&mut self, _: SmolInstant) -> Option<TxToken<'_>> {
-        Some(TxToken(&mut self.tx))
+    fn transmit(&mut self, at: SmolInstant) -> Option<TxToken<'_>> {
+        Some(TxToken {
+            link: self,
+            at,
+            waits: true,
+        })
     }
 
     fn capabilities(&self) -> DeviceCapabilities {

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,7 +47,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `git` in `root`, reading no configuration but the repository's own.
+/// `git` in `root`, reading no configuration but the repository's own. It
+/// packs nothing on its own, as it otherwise can in the background after a
+/// commit.
 fn git(root: &Path) -> Command {
     let mut git = Command::new("git");
     git.current_dir(root)
@@ -60,7 +62,10 @@ fn git(root: &Path) -> Command {
         .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
         .env("GIT_COMMITTER_NAME", "A")
         .env("GIT_COMMITTER_EMAIL", "a@example.com")
-        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false");
     git
 }
 
@@ -1349,6 +1354,60 @@ fn an_object_is_looked_for_again_once_an_index_is_gone() {
     }
 }
 
+/// Waits until a change to the directory of the packs would show in its times,
+/// which before Linux 6.13 are only as fine as the kernel's tick.
+fn wait_to_change_packs(root: &Path) {
+    let changed = |path: &Path| {
+        let metadata = fs::metadata(path).unwrap();
+        (metadata.ctime(), metadata.ctime_nsec())
+    };
+    let last = changed(&root.join(".git/objects/pack"));
+    let probe = root.join(".git/probe");
+    while {
+        fs::write(&probe, "a").unwrap();
+        changed(&probe) <= last
+    } {}
+}
+
+/// From #2719: git can write a loose object to a pack, and remove its file,
+/// once the packs are found. An object that was never there, which is looked
+/// for first, doesn't use up the one time that they are found again.
+#[test]
+fn an_object_git_packs_since_the_packs_were_found_still_reads() {
+    let root = init("packed-since");
+    let absent = id(&"a".repeat(40));
+    let pack = |contents: &[u8]| {
+        commit(&root, "a", contents);
+        let head = id(&text(&root, &["rev-parse", "HEAD"]));
+        let loose = Repository::at(root.join(".git")).loose_object(&head);
+        run(&root, &["repack", "-d"]);
+        assert_all_packed(&root);
+        (head, loose.unwrap().unwrap())
+    };
+    let (first, object) = pack(b"one\n");
+    let found = || {
+        let repo = Repository::at(root.join(".git"));
+        assert_eq!(repo.object(&first).unwrap().as_ref(), Some(&object));
+        assert!(repo.object(&absent).unwrap().is_none());
+        assert!(!repo.contains(&absent).unwrap());
+        repo
+    };
+    let repos = [found(), found(), found()];
+    wait_to_change_packs(&root);
+    let (second, object) = pack(b"two\n");
+    assert_eq!(repos[0].object(&second).unwrap().as_ref(), Some(&object));
+    assert_eq!(repos[1].kind(&second).unwrap(), Some(Kind::Commit));
+    assert!(repos[2].contains(&second).unwrap());
+    // They are found again only once, so an agent that keeps writing packs
+    // can't keep the read going.
+    let (third, _) = pack(b"three\n");
+    for repo in &repos {
+        assert!(repo.object(&absent).unwrap().is_none());
+        assert!(repo.object(&third).unwrap().is_none());
+        assert_eq!(repo.object(&second).unwrap().as_ref(), Some(&object));
+    }
+}
+
 /// Reads by path, and has git pack everything again, in a pack of another
 /// name, right after each of the first `races` lists of the packs.
 struct Racing {
@@ -1375,6 +1434,30 @@ impl Reader for Racing {
 
     fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         ByPath.link(path)
+    }
+}
+
+/// An agent can fill the directory of the packs with files that no limit
+/// counts, so lookups that find nothing list it only once each time it
+/// changes.
+#[test]
+fn packs_are_listed_again_only_once_they_change() {
+    let root = init("listed-once");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-d"]);
+    let reader = Arc::new(Racing {
+        root: root.clone(),
+        races: 0,
+        lists: AtomicUsize::new(0),
+    });
+    let repo = Repository::at(root.join(".git")).read_by(reader.clone());
+    for lists in [1, 2] {
+        for digit in ["a", "b", "c"] {
+            assert!(repo.object(&id(&digit.repeat(40))).unwrap().is_none());
+        }
+        assert_eq!(reader.lists.load(Ordering::Relaxed), lists);
+        wait_to_change_packs(&root);
+        fs::write(root.join(".git/objects/pack/tmp"), "").unwrap();
     }
 }
 

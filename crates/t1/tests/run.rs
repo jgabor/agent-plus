@@ -2729,6 +2729,31 @@ fn a_failed_test_stops_the_ap_run_it_started_under_timeout() {
     assert_eq!(scratch.ps(), Vec::<String>::new());
 }
 
+/// A test can start a run while the run before it, whose guard has dropped,
+/// is still ending, and so is still listed.
+#[test]
+fn a_run_starts_while_the_run_before_it_is_still_ending() {
+    let scratch = scratch("still-ending");
+    scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (run, earlier) = start_headless(&scratch, "sleepy");
+    // The end of `ap run` kills the run process, even one that `SIGSTOP`
+    // stopped. So this holds the two things that keep the run listed until
+    // the run process has exited: the pipe that the cleanup process reads to
+    // its end before it removes the socket, and the lock on the record.
+    let cleanup = started_as(run.0.id(), b"ap-run-cleanup\0");
+    let pipe = format!("/proc/{cleanup}/fd/0");
+    let _pipe = File::options().write(true).open(pipe).unwrap();
+    drop(run);
+    let records = scratch.home.join(".local/share/ap/runs");
+    let record = File::open(records.join(&earlier)).unwrap();
+    record.lock().unwrap();
+    assert_eq!(only_run(&scratch), earlier);
+
+    let (_run, name) = start_headless(&scratch, "sleepy");
+    assert_ne!(name, earlier);
+    assert_eq!(scratch.ps().len(), 2);
+}
+
 /// Starts a headless run of `agent`, and returns it and its name, once the
 /// harness has reported, which the fake one does before it sleeps.
 fn start_headless(scratch: &Scratch, agent: &str) -> (Started, String) {

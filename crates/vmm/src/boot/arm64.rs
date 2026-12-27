@@ -28,7 +28,7 @@ pub const DEVICE_TREE_ADDRESS: u64 = 0x1_0000;
 pub(crate) const DISTRIBUTOR: u64 = 0xc000_0000;
 const DISTRIBUTOR_SIZE: u64 = 0x1_0000;
 /// The interrupt controller's redistributor for the one vCPU, which is two
-/// frames of 64 KiB.
+/// frames of 64 KiB. Hypervisor.framework keeps the 32 MiB from here for it.
 pub(crate) const REDISTRIBUTOR: u64 = 0xc200_0000;
 const REDISTRIBUTOR_SIZE: u64 = 0x2_0000;
 pub(crate) const SERIAL: u64 = 0xcf00_0000;
@@ -451,7 +451,7 @@ mod tests {
         let mut end = MOST_MEMORY;
         for (address, size) in [
             (DISTRIBUTOR, DISTRIBUTOR_SIZE),
-            (REDISTRIBUTOR, REDISTRIBUTOR_SIZE),
+            (REDISTRIBUTOR, 32 << 20),
             (SERIAL, u64::from(REGISTERS)),
         ] {
             assert!(address >= end, "{address:#x} is taken");

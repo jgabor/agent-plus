@@ -232,8 +232,12 @@ fn ap_time_requires_rfc3339_utc() {
     for invalid in [
         "",
         "2026-12-01",
+        "2026/12-01T10:00:00Z",
+        "2026-12/01T10:00:00Z",
         "2026-12-01 10:00:00Z",
         "2026-12-01t10:00:00Z",
+        "2026-12-01T10.00:00Z",
+        "2026-12-01T10:00.00Z",
         "2026-12-01T10:00:00z",
         "2026-12-01T10:00:00+00:00",
         "2026-12-01T12:00:00+02:00",
@@ -462,6 +466,24 @@ fn ap_usage_and_ap_model_are_only_on_a_turn_s_successful_answer() {
     ] {
         let value = extensions::json::parse(result).unwrap();
         assert!(Answer::read_with_meta(method, &value).is_err());
+    }
+}
+
+#[test]
+fn an_empty_ap_model_is_refused_on_write_and_on_read() {
+    let answer = Answer::Prompt {
+        stop_reason: StopReason::EndTurn,
+    };
+    let empty = TranscriptMeta {
+        model: Some(String::new()),
+        ..TranscriptMeta::default()
+    };
+    let read = extensions::json::parse(r#"{"stopReason":"end_turn","_meta":{"ap/model":""}}"#);
+    for refusal in [
+        answer.value_with_meta(&empty).unwrap_err(),
+        Answer::read_with_meta(Method::Prompt, &read.unwrap()).unwrap_err(),
+    ] {
+        assert_eq!(refusal.0, "result._meta.ap/model is empty");
     }
 }
 

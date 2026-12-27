@@ -78,8 +78,9 @@ pub enum Effect<R> {
     /// Sends a line, one ACP message, to a called run.
     Send(Arc<R>, String),
     /// Reads a new called run, which has this name, until it ends, and gives
-    /// each message to [`Chain::from_run`], each call to [`Chain::call`], and
-    /// its end to [`Chain::ended`].
+    /// each message to [`Chain::from_run`], each call to [`Chain::call`], each
+    /// call that it gave up on to [`Chain::gave_up`], and its end to
+    /// [`Chain::ended`].
     Relay(String, Arc<R>),
     /// Stops a called run.
     Stop(Arc<R>),

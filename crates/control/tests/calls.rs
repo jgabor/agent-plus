@@ -559,6 +559,9 @@ fn a_run_stops_once_its_caller_gives_up_on_the_call_that_started_it() {
     prompted(&deep, 0);
     helper.give_up(5);
     deep.wait_stopped();
+    // The chain has done all that giving up does once it takes the next call.
+    helper.call(6, Call::List);
+    helper.answer(6);
     assert!(!helper.stopped());
     chain.end();
 }

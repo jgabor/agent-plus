@@ -205,7 +205,8 @@ pub(crate) const STARTED: u8 = 25;
 /// `ap run` would refuse the session, for the reason in the body.
 pub(crate) const REFUSED: u8 = 26;
 /// A program in the guest calls an agent: the call's id, as a
-/// little-endian `u32`, then the guest's frame of the call.
+/// little-endian `u32`, then the guest's frame of the call, or nothing once
+/// the guest gave up on that call.
 const CALL: u8 = 27;
 /// The answer to a call of an agent: the call's id, as [`CALL`] has it,
 /// then the frames that answer it.

@@ -11894,7 +11894,7 @@ mod tests {
     /// The stack that `nanocodec`'s decoder gets. On its AVX2 path, which it
     /// takes on a CPU without its whole AVX-512 set, its debug build's 16x16
     /// inverse transform takes more than the 2 MiB that a test's thread has by
-    /// default.
+    /// default. Its largest frame there, the 64x64 one's, is 7 MiB.
     const NANOCODEC_STACK: usize = 16 * 1024 * 1024;
 
     #[test]
@@ -11916,8 +11916,12 @@ mod tests {
                 assert!(av1_input(&input) >= 1);
             }
         };
-        let thread = std::thread::Builder::new().stack_size(NANOCODEC_STACK);
-        if let Err(panic) = thread.spawn(check).unwrap().join() {
+        let thread = std::thread::Builder::new()
+            .name("nanocodec".to_owned())
+            .stack_size(NANOCODEC_STACK)
+            .spawn(check)
+            .unwrap();
+        if let Err(panic) = thread.join() {
             panic::resume_unwind(panic);
         }
     }

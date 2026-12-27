@@ -501,15 +501,17 @@ fn a_tool_call_too_long_as_acp_starts_and_ends_with_no_content_and_no_input() {
         let ended = seen(&patch("completed", id, path, context));
         assert_eq!(ended, [(false, held, false)]);
     }
-    // A command is both the call's title and its input.
+    // A search's query is both the call's title and its input.
     for (id, length, held) in [("call_3", fits, true), ("call_4", long, false)] {
-        let command = "x".repeat(length);
-        let line = format!(
-            r#"{{"method":"item/started","params":{{"threadId":"thr_1","turnId":"turn_1","item":{{"type":"commandExecution","id":"{id}","command":"{command}","cwd":"/work","status":"inProgress"}}}}}}"#
-        );
-        assert!(line.len() < acp::MAX_MESSAGE);
-        let started = seen(format!("{line}\n").as_bytes());
-        assert_eq!(started, [(true, 0, held)]);
+        for (event, letter, starts) in [("started", "x", true), ("completed", "y", false)] {
+            let query = letter.repeat(length);
+            let line = format!(
+                r#"{{"method":"item/{event}","params":{{"threadId":"thr_1","turnId":"turn_1","item":{{"type":"webSearch","id":"{id}","query":"{query}","action":null}}}}}}"#
+            );
+            assert!(line.len() < acp::MAX_MESSAGE);
+            let sent = seen(format!("{line}\n").as_bytes());
+            assert_eq!(sent, [(starts, 0, held)]);
+        }
     }
     // A path is in the call's title and its location, so one this long leaves
     // no start that fits.

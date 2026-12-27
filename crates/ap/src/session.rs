@@ -834,28 +834,19 @@ impl<W: Write> SessionTranscript<W> {
                     return;
                 };
                 let turn = self.open_turns.remove(pos);
-                let usage_of = |value: &acp::Value| {
-                    value
-                        .get("_meta")
-                        .and_then(|meta| meta.get("ap/usage"))
-                        .and_then(|usage| TurnUsage::read(usage, "result._meta.ap/usage").ok())
-                };
                 if turn.cancelled {
-                    let usage = result.as_ref().ok().and_then(usage_of);
+                    let usage = (result.ok())
+                        .and_then(|result| control::prompt_answer(&result).ok())
+                        .and_then(|(_, usage)| usage);
                     self.write_prompt_answer(id, StopReason::Cancelled, usage, model);
                     return;
                 }
                 match result {
-                    Ok(value) => match Answer::read(Method::Prompt, &value) {
-                        Ok(Answer::Prompt { stop_reason }) => {
-                            self.write_prompt_answer(id, stop_reason, usage_of(&value), model);
+                    Ok(result) => match control::prompt_answer(&result) {
+                        Ok((stop_reason, usage)) => {
+                            self.write_prompt_answer(id, stop_reason, usage, model);
                         }
-                        Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
-                        Err(why) => {
-                            let message =
-                                format!("the agent's answer to the prompt is refused: {}", why.0);
-                            self.write_error_answer(id, message);
-                        }
+                        Err(why) => self.write_error_answer(id, why),
                     },
                     Err(failed) if failed.code == Error::AUTH_REQUIRED => {
                         let agent = &self.agent;

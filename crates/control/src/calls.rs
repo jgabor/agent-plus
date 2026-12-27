@@ -19,8 +19,8 @@
 //! the run that called it: [`serve`] gives each [`Question`] to the asker
 //! that `ap` gives it, which asks you, or drops it, which answers no.
 
-use crate::{Host, Received, Run, Start, Started, lock, next, outcome_line};
-use acp::{Answer, Content, Error, Id, Message, Method, Notification, Outcome, Request};
+use crate::{Host, Received, Run, Start, Started, lock, next, outcome_line, prompt_answer};
+use acp::{Content, Error, Id, Message, Notification, Outcome, Request};
 use acp::{OptionKind, PermissionOption, RequestPermission, SessionUpdate, StopReason};
 use agentfile::Policy;
 use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest, frames};
@@ -537,12 +537,11 @@ impl<R: Run + 'static> Chain<R> {
                     return Vec::new();
                 }
                 let stop = match result {
-                    Ok(result) => match Answer::read(Method::Prompt, &result) {
-                        Ok(Answer::Prompt { stop_reason }) => Ok(stop_reason),
-                        _ => Err(format!(
-                            "the turn of run {name} failed: its answer is malformed"
-                        )),
-                    },
+                    Ok(result) => prompt_answer(&result)
+                        .map(|(stop_reason, _)| stop_reason)
+                        .map_err(|_| {
+                            format!("the turn of run {name} failed: its answer is malformed")
+                        }),
                     Err(failed) => {
                         let why = format!("the turn of run {name} failed: {}", failed.message);
                         if failed.code == Error::AUTH_REQUIRED {

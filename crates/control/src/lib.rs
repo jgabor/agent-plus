@@ -37,7 +37,7 @@ pub mod calls;
 use acp::{
     AgentCapabilities, AgentInfo, Answer, Content, Error, Id, Location, Message, Method,
     NewSession, Notification, Outcome, Refusal, Request, RequestPermission, RunInfo, SessionInfo,
-    SessionUpdate, StopReason, ToolCallUpdate, ToolContent, TranscriptMeta, Value,
+    SessionUpdate, StopReason, ToolCallUpdate, ToolContent, TranscriptMeta, TurnUsage, Value,
 };
 use agentfile::Policy;
 use guest::protocol::Call;
@@ -706,24 +706,14 @@ impl<'a, R> Connection<'a, R> {
                 };
                 let answered = match (prompt.cancelled, result) {
                     (true, result) => {
-                        let usage = result
-                            .ok()
-                            .and_then(|value| Answer::read_with_meta(Method::Prompt, &value).ok())
-                            .and_then(|(_, meta)| meta.usage);
+                        let usage = (result.ok())
+                            .and_then(|result| prompt_answer(&result).ok())
+                            .and_then(|(_, usage)| usage);
                         Ok(prompt_result(StopReason::Cancelled, usage))
                     }
-                    (false, Ok(result)) => Answer::read_with_meta(Method::Prompt, &result)
-                        .map(|(answer, meta)| match answer {
-                            Answer::Prompt { stop_reason } => {
-                                prompt_result(stop_reason, meta.usage)
-                            }
-                            other => other.value(),
-                        })
-                        .map_err(|why| {
-                            let why =
-                                format!("the agent's answer to the prompt is refused: {}", why.0);
-                            error(Error::INTERNAL, why)
-                        }),
+                    (false, Ok(result)) => prompt_answer(&result)
+                        .map(|(stop_reason, usage)| prompt_result(stop_reason, usage))
+                        .map_err(|why| error(Error::INTERNAL, why)),
                     (false, Err(failed)) if failed.code == Error::AUTH_REQUIRED => {
                         // The turn ends once the run has.
                         let agent = &session.agent;
@@ -793,9 +783,23 @@ fn error(code: i32, message: impl Into<String>) -> Error {
     }
 }
 
+/// The stop reason and the tokens in `result`, the guest's answer to a
+/// prompt, or why it is refused. The client, the run's transcript, and an
+/// agent that called the run all have the turn end as this says.
+pub fn prompt_answer(result: &Value) -> Result<(StopReason, Option<TurnUsage>), String> {
+    match Answer::read_with_meta(Method::Prompt, result) {
+        Ok((Answer::Prompt { stop_reason }, meta)) => Ok((stop_reason, meta.usage)),
+        Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
+        Err(why) => Err(format!(
+            "the agent's answer to the prompt is refused: {}",
+            why.0
+        )),
+    }
+}
+
 /// The result of a `session/prompt` response, preserving only `ap/usage` in
 /// `_meta` when present.
-fn prompt_result(stop_reason: StopReason, usage: Option<acp::TurnUsage>) -> Value {
+fn prompt_result(stop_reason: StopReason, usage: Option<TurnUsage>) -> Value {
     let answer = Answer::Prompt { stop_reason };
     let meta = TranscriptMeta {
         usage,

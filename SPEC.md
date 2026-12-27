@@ -2035,13 +2035,13 @@ a longer one is an error.
 When `key` or `type` presses keys for a keysym, those keys give it in the
 desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a
 keysym that no key gives that way is refused. Once the key for `shift` is held,
-a key that gives a keysym with Shift wins over one that gives it without, so
-`ctrl+shift+less` gives `<` in the US layout, but AltGr is never held just for
-that. `key` also takes a keysym's number or a character's code point in
-hexadecimal, such as `0x100002b` or `U2212`, as XKB names a keysym that its list
-has no name for. `ctrl`, `alt`, `shift`, and `super` press the key that gives
-`Control_L`, `Alt_L`, `Shift_L`, or `Super_L` alone in that layout, or else
-`Control_R`, `Alt_R`, `Shift_R`, or `Super_R`.
+a key that gives a keysym with Shift wins over one that gives it without, if
+both need AltGr, or neither does and it isn't held, so `ctrl+shift+less` gives
+`<` in the US layout. `key` also takes a keysym's number or a character's code
+point in hexadecimal, such as `0x100002b` or `U2212`, as XKB names a keysym that
+its list has no name for. `ctrl`, `alt`, `shift`, and `super` press the key that
+gives `Control_L`, `Alt_L`, `Shift_L`, or `Super_L` alone in that layout, or
+else `Control_R`, `Alt_R`, `Shift_R`, or `Super_R`.
 
 `type` is the exception, because it types any text: the compositor in the guest,
 and not the virtual keyboard, types a text with a character that isn't printable

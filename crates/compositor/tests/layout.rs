@@ -355,7 +355,7 @@ fn codes(layout: &Layout, keys: &str) -> Vec<u16> {
     pressed.map(|event| event.code).collect()
 }
 
-// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, so `ctrl+shift+less` gives `<` in the US layout, but AltGr is never held just for that.
+// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, if both need AltGr, or neither does and it isn't held, so `ctrl+shift+less` gives `<` in the US layout.
 #[test]
 fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
     for (layout, variant, options) in LAYOUTS {
@@ -388,7 +388,7 @@ fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
     }
 }
 
-// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, so `ctrl+shift+less` gives `<` in the US layout, but AltGr is never held just for that.
+// spec(OS): Once the key for `shift` is held, a key that gives a keysym with Shift wins over one that gives it without, if both need AltGr, or neither does and it isn't held, so `ctrl+shift+less` gives `<` in the US layout.
 #[test]
 fn ctrl_shift_less_gives_less_and_a_key_without_shift_keeps_its_place() {
     let us = keymap("us", "", "");

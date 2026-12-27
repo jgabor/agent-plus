@@ -636,9 +636,9 @@ impl Layout {
     /// `Alt_R`, `Shift_R`, or `Super_R`. Any other is the XKB name of a
     /// keysym that a key gives in this layout, which presses the keys it is
     /// held with first. Once Shift's key is held, a key that gives the
-    /// keysym with Shift wins, unless only that key needs AltGr, or AltGr is
-    /// held and would change what it gives. A key that two names press is
-    /// pressed once. Fails with the reason, and no
+    /// keysym with Shift wins over one that gives it without, if both need
+    /// AltGr, or neither does and it isn't held. A key that two names press
+    /// is pressed once. Fails with the reason, and no
     /// events, for a name with no key.
     pub fn key_events(&self, keys: &str) -> Result<Vec<Event>, String> {
         let alone = |keysym| match self.keys(keysym)? {
@@ -651,7 +651,8 @@ impl Layout {
             let alt_gr = alt_gr.filter(|code| codes.contains(code));
             let shifted = self.shifted.get(&keysym).map(Vec::as_slice);
             let shifted = shifted.filter(|keys| {
-                codes.contains(&keys[0]) && alt_gr.is_none_or(|code| keys.contains(&code))
+                let held = &keys[..keys.len() - 1];
+                codes.contains(&held[0]) && alt_gr.is_none_or(|code| held.contains(&code))
             });
             shifted.or_else(|| self.keys(keysym))
         };
@@ -1550,6 +1551,22 @@ xkb_symbols "test" {
             ("ISO_Level3_Shift+0x32", &[84, 3]),
             ("0xb9", &[84, 2]),
             ("shift+0xb9", &[KEY_LEFTSHIFT, 84, 16]),
+            ("shift+ISO_Level3_Shift+0xb9", &[KEY_LEFTSHIFT, 84, 16]),
+        ] {
+            assert_eq!(pressed(&layout, keys), expected, "{keys}");
+        }
+        // Here AltGr's own key gives `Multi_key` with Shift, so it can't be
+        // pressed for it once it is held.
+        let keymap = KEYMAP
+            .replace("[ 0xfe03 ]", "[ 0xfe03, Multi_key ]")
+            .replace("[          exclam ]", "[ Multi_key ]");
+        let layout = Layout::from_keymap(&keymap, 0).unwrap();
+        for (keys, expected) in [
+            ("shift+Multi_key", &[KEY_LEFTSHIFT, 84][..]),
+            (
+                "ISO_Level3_Shift+shift+Multi_key",
+                &[84, KEY_LEFTSHIFT, 192],
+            ),
         ] {
             assert_eq!(pressed(&layout, keys), expected, "{keys}");
         }

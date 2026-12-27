@@ -184,10 +184,8 @@ impl NewFile {
 
     /// Makes the file, and opens it for writing. Fails if something is there.
     pub fn create(&self) -> io::Result<File> {
-        File::options()
-            .write(true)
-            .create_new(true)
-            .open(&self.path)
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        open_at(&self.dir, &self.name, flags)
     }
 }
 
@@ -312,12 +310,13 @@ fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
     }
 }
 
-/// Opens `name` in `dir` with `flags`, refusing a symlink there.
+/// Opens `name` in `dir` with `flags`, refusing a symlink there. A file that
+/// this makes gets the mode that `File::create` gives one.
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     // SAFETY: the descriptor is open, and the name is a valid C string
     // that outlives the call.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o666) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }

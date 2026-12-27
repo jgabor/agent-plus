@@ -1124,7 +1124,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// Code passes over it, and nothing further below is looked at.
     ///
     /// Each file is looked at once, however many nested folders a manifest
-    /// names, and counts for the first of them.
+    /// names, and counts for the nearest of them. Claude Code scans them all at
+    /// the same time, so that one reaches the file first.
     fn command_files(&self, folders: &[String]) -> Vec<(Option<String>, String)> {
         if folders.is_empty() {
             return Vec::new();
@@ -1144,15 +1145,15 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut found = Vec::new();
         for file in markdown {
             let parent = parent(file);
-            let mut first: Option<usize> = None;
+            let mut nearest = None;
             for dir in skill::ancestors(parent).chain([parent]) {
                 if dir != parent && skills.contains_key(dir) {
-                    first = None;
+                    nearest = None;
                 } else if let Some(&at) = listed.get(dir) {
-                    first = Some(first.map_or(at, |first| first.min(at)));
+                    nearest = Some(at);
                 }
             }
-            let Some(at) = first else {
+            let Some(at) = nearest else {
                 continue;
             };
             let named = match skills.get(parent) {

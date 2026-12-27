@@ -2099,9 +2099,9 @@ const TARGETS: [Target; 54] = [
             // harness `h` in `/w`, which only the host sends.
             concat!(
                 "\x03\0\0\0#{}",
-                "\x2f\0\0\0$\x01\0\0\0\0\0\0\0\0\0",
+                "\x30\0\0\0$\x01\0\0\0\0\0\0\0\0\0",
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-                "h\0/w\0\0\0\0",
+                "h\0/w\0\0\0\0\0",
             ),
             // That session again, with a driver that takes an error named
             // `CatalogNotReady` to mean signed out.

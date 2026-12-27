@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use ap::paths::HostPath;
+use ap::paths::{HostPath, NewFile};
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -263,4 +263,55 @@ fn a_file_swapped_for_a_fifo_after_the_check_does_not_hang_the_open() {
         opened.is_ok(),
         "the open must return, not wait for a writer"
     );
+}
+
+// spec(SHARE): A symlink inside the share appears to the guest as a symlink and is resolved inside the guest, never on your host, so it can't reach host files outside the share.
+#[test]
+fn a_new_file_is_made_in_the_directory_that_was_checked() {
+    let scratch = Scratch::new("new-file");
+    let [out, old, other] = ["out", "old", "other"].map(|name| scratch.root.join(name));
+    fs::create_dir(&out).unwrap();
+    fs::create_dir(&other).unwrap();
+    // Making a file takes no permission to list its directory.
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
+    let file = NewFile::check(&out.join("new")).unwrap();
+    assert!(!out.join("new").exists());
+
+    fs::rename(&out, &old).unwrap();
+    symlink(&other, &out).unwrap();
+    file.create().unwrap();
+    assert!(old.join("new").is_file());
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+
+    // Whatever is there by now is kept, even a symlink to nothing.
+    let refused = |file: &NewFile| file.create().unwrap_err().kind();
+    assert_eq!(refused(&file), ErrorKind::AlreadyExists);
+    fs::remove_file(old.join("new")).unwrap();
+    symlink(other.join("new"), old.join("new")).unwrap();
+    assert_eq!(refused(&file), ErrorKind::AlreadyExists);
+    assert!(!other.join("new").exists());
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_new_file_needs_a_name_that_nothing_has() {
+    let scratch = Scratch::new("new-file-name");
+    let kind = |path: PathBuf| NewFile::check(&path).err().map(|error| error.kind());
+    fs::create_dir(scratch.root.join("dir")).unwrap();
+    assert_eq!(kind(scratch.root.join("dir/new")), None);
+    assert_eq!(
+        kind(scratch.root.join("dir")),
+        Some(ErrorKind::AlreadyExists)
+    );
+    assert_eq!(
+        kind(scratch.root.join("none/new")),
+        Some(ErrorKind::NotFound)
+    );
+    // A path that ends in a slash names a directory.
+    assert_eq!(
+        kind(scratch.root.join("new/")),
+        Some(ErrorKind::IsADirectory)
+    );
+    assert_eq!(kind(PathBuf::from("/")), Some(ErrorKind::IsADirectory));
+    assert!(!scratch.root.join("new").exists());
 }

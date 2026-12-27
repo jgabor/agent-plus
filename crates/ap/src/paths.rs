@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -135,6 +136,58 @@ impl HostPath {
             ),
             _ => with_path(&self.path, error),
         })
+    }
+}
+
+/// A file to make later, at a path that was checked now. It keeps the
+/// directory that holds the path open, so the file is made there even if the
+/// path leads elsewhere by then.
+pub struct NewFile {
+    path: PathBuf,
+    dir: File,
+    name: CString,
+}
+
+impl NewFile {
+    /// Checks that a file can be made at `path`, and that nothing is there,
+    /// not even a symlink. The file this makes to find out is removed.
+    pub fn check(path: &Path) -> io::Result<NewFile> {
+        let bytes = path.as_os_str().as_bytes();
+        // A slash at the end stays in the name, so that making the file
+        // fails as it does for the whole path.
+        let named = bytes.iter().rposition(|&byte| byte != b'/').unwrap_or(0);
+        let (dir, name) = match bytes[..named].iter().rposition(|&byte| byte == b'/') {
+            Some(slash) => bytes.split_at(slash + 1),
+            None => (&b"."[..], bytes),
+        };
+        let file = NewFile {
+            path: path.to_owned(),
+            dir: File::options()
+                .read(true)
+                .custom_flags(SEARCH)
+                .open(OsStr::from_bytes(dir))?,
+            name: c_name(name)?,
+        };
+        file.create()?;
+        // SAFETY: the descriptor is open, and the name is a valid C string
+        // that outlives the call.
+        match unsafe { libc::unlinkat(file.dir.as_raw_fd(), file.name.as_ptr(), 0) } {
+            0 => Ok(file),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// The path, as it was given.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Makes the file, and opens it for writing. Fails if something is there.
+    pub fn create(&self) -> io::Result<File> {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .open(&self.path)
     }
 }
 

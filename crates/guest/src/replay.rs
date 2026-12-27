@@ -910,9 +910,11 @@ impl Replayer {
             return;
         }
         self.is_added = true;
+        let is_replaced = place < before.updates.len();
         let turn = std::mem::take(&mut self.same_turn);
-        if !is_prompt {
-            // The run added this turn from its prompt on.
+        // The run added this turn from its prompt on. A prompt starts the next
+        // turn, unless it is a later part of one that was another before.
+        if !is_prompt || (is_replaced && !turn.has_updates) {
             for line in turn.lines {
                 self.line(line.as_deref(), emit);
             }

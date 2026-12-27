@@ -824,20 +824,22 @@ fn a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop() {
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert!(!never.exists());
 
-    // The harness exits once the desktop has drawn.
+    // The harness exits once the desktop has drawn. The file that lets it
+    // comes from the host, through the share, because the run can end before a
+    // command in the guest that made the file could say so.
     let path = scratch.root.join("exited.webm");
     let mut command = scratch.command(&[
         "run",
         "stepped",
         "--record=exited.webm",
         "-p",
-        "await /tmp/drawn",
+        "await /home/agent/client/drawn",
     ]);
     command.current_dir(&scratch.root);
     let (mut run, name, _) = scratch.start(command);
     let _client = show_client(&scratch, &name, 300);
     recorded_until(&path, |frame| brightness(frame, 0..300) > 64);
-    scratch.sh(&name, "touch /tmp/drawn");
+    fs::write(scratch.root.join("stepped/client/drawn"), "").unwrap();
     assert_eq!(run.0.wait().unwrap().code(), Some(0));
     let frames = recorded_frames(&path, true);
     assert_eq!(frames[0], (0, true), "{frames:?}");

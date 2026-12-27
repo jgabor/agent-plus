@@ -19,7 +19,7 @@ mod theirs;
 use acp::{
     Answer, Content, MAX_MESSAGE, Message, Method, Notification, Request, SessionUpdate, StopReason,
 };
-use guest::replay::{self, Options, Outcome, Resumed, Snapshot};
+use guest::replay::{self, Options, Outcome, Snapshot};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,14 +69,15 @@ fn default_options(cwd: &str) -> Options {
     }
 }
 
-/// What the snapshot has of a session that replayed `updates`, and gives its
-/// prompts no ID.
-fn resumed(id: &str, updates: usize) -> Resumed {
-    Resumed {
-        id: id.to_owned(),
-        updates,
-        ..Resumed::default()
-    }
+/// Checks that `snapshot` has a resumed session `id`, which replayed as many
+/// `updates` and gave its prompts no ID.
+fn assert_resumed(snapshot: &Snapshot, id: &str, updates: usize) {
+    let resumed = snapshot.resumed.as_ref().expect("a resumed session");
+    assert_eq!((resumed.id.as_str(), resumed.updates.len()), (id, updates));
+    assert!(
+        resumed.prompts.is_empty() && resumed.unread == 0,
+        "{resumed:?}"
+    );
 }
 
 fn update_msg(session_id: &str, update: Json) -> Json {
@@ -559,7 +560,7 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     };
     let snap = replay::snapshot(acp_command(&harness, &dir, &[]), &base_options, HANG_GUARD)
         .expect("pre-run snapshot succeeds");
-    assert_eq!(snap.resumed, Some(resumed(parent_id, 3)));
+    assert_resumed(&snap, parent_id, 3);
 
     let mut updated = initial_updates;
     updated.push(user_text(parent_id, "Second prompt"));
@@ -595,16 +596,49 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     assert!(text.contains("Second reply"), "{text}");
 }
 
+/// The messages of a run that resumed the session `sid`, and whether something
+/// was left out. The session replayed `before` ahead of the run, and replays
+/// `after` since. Its last update is `minutes` newer.
+fn replay_resumed(
+    harness: &Path,
+    dir: &Path,
+    sid: &str,
+    before: &[Json],
+    after: &[Json],
+    minutes: i32,
+) -> (Vec<String>, bool) {
+    let options = Options {
+        resume: true,
+        ..default_options("/home/agent/work")
+    };
+    let write = |minute: i32, updates: &[Json]| {
+        let header = serde_json::json!({
+            "sessionId": sid,
+            "cwd": "/home/agent/work",
+            "updatedAt": format!("2026-12-21T12:{minute:02}:00Z"),
+        });
+        write_replay_session(dir, sid, &header, updates);
+    };
+    write(30, before);
+    let snapshot = replay::snapshot(acp_command(harness, dir, &[]), &options, HANG_GUARD)
+        .expect("pre-run snapshot succeeds");
+    write(30 + minutes, after);
+    let command = acp_command(harness, dir, &[]);
+    let outcome = replay::run(command, &options, &snapshot, HANG_GUARD);
+    assert!(outcome.completed, "{outcome:?}");
+    assert_valid_acp_messages(&outcome.messages);
+    let messages = (outcome.messages.iter())
+        .map(|message| String::from_utf8_lossy(message).into_owned())
+        .collect();
+    (messages, outcome.left_out)
+}
+
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 #[test]
 fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
     let (_turn, harness) = turn();
     let dir = temp_dir("resume-undo");
     let sid = "ses-undo";
-    let options = Options {
-        resume: true,
-        ..default_options("/home/agent/work")
-    };
     let text = |text: &str| serde_json::json!({"type": "text", "text": text});
     let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
     let turn_of = |id: &str| {
@@ -613,33 +647,12 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
             agent_text(sid, &format!("Reply {id}")),
         ]
     };
-    let write = |minute: u32, updates: &[Json]| {
-        let header = serde_json::json!({
-            "sessionId": sid,
-            "cwd": "/home/agent/work",
-            "updatedAt": format!("2026-12-21T12:{minute:02}:00Z"),
-        });
-        write_replay_session(&dir, sid, &header, updates);
-    };
     let [kept, undone, undone_too, new] = ["kept", "undone", "undone too", "new"].map(turn_of);
     // `acp` can't read an image, which came before the run.
     let old_image = user_message(sid, "kept", image.clone());
     let kept = [kept[0].clone(), old_image, kept[1].clone()];
-    write(0, &[&kept[..], &undone, &undone_too].concat());
-    let snapshot = replay::snapshot(acp_command(&harness, &dir, &[]), &options, HANG_GUARD)
-        .expect("pre-run snapshot succeeds");
-
-    let replay = |updates: &[Json]| {
-        write(1, updates);
-        let command = acp_command(&harness, &dir, &[]);
-        let outcome = replay::run(command, &options, &snapshot, HANG_GUARD);
-        assert!(outcome.completed, "{outcome:?}");
-        assert_valid_acp_messages(&outcome.messages);
-        let messages: Vec<_> = (outcome.messages.iter())
-            .map(|message| String::from_utf8_lossy(message).into_owned())
-            .collect();
-        (messages, outcome.left_out)
-    };
+    let before = [&kept[..], &undone, &undone_too].concat();
+    let replay = |updates: &[Json]| replay_resumed(&harness, &dir, sid, &before, updates, 1);
 
     // The replay is shorter than the one before the run.
     let (messages, left_out) = replay(&[&kept[..], &new].concat());
@@ -664,6 +677,126 @@ fn replay_keeps_the_new_turns_of_a_resumed_session_that_lost_an_earlier_one() {
     let unread = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {}});
     let longer = [&kept[..], &undone, &undone_too, &[update_msg(sid, unread)]].concat();
     assert_eq!(replay(&longer), (Vec::new(), true));
+}
+
+// spec(ap trace under Antigravity): So the turns that a resumed run added are those from the first one that Antigravity didn't replay the same before the run, also after you rewind the conversation with `/rewind`.
+// spec(ap trace under Antigravity): When you rewind the conversation and a turn comes out exactly as the one it replaced, the transcript leaves that turn out.
+// spec(ap trace under Antigravity): If the run added no other turn, `ap trace` then says on standard error that the transcript leaves something out.
+#[test]
+fn replay_keeps_the_new_turns_after_a_rewind_when_prompts_have_no_id() {
+    let (_turn, harness) = turn();
+    let dir = temp_dir("resume-rewind");
+    let sid = "ses-rewind";
+    let said = |name: &str| {
+        vec![
+            user_text(sid, &format!("Prompt {name}")),
+            agent_text(sid, &format!("Reply {name}")),
+        ]
+    };
+    // Every call has an ID of its own, also when nothing else is new.
+    let called = |id: &str| {
+        let call = serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": "ls",
+            "kind": "execute",
+            "status": "completed",
+        });
+        let [part, more] = ["Part one, ", "part two"].map(|text| user_text(sid, text));
+        let thought = agent_text(sid, "I'll look.");
+        vec![part, more, thought, update_msg(sid, call)]
+    };
+    let [one, two, three, new] = ["one", "two", "three", "new"].map(said);
+    let before = [one.clone(), called("call-1"), two.clone(), three.clone()].concat();
+    let replay =
+        |after: &[Json], minutes| replay_resumed(&harness, &dir, sid, &before, after, minutes);
+    let prompts = |messages: &[String]| -> Vec<String> {
+        (messages.iter())
+            .filter_map(|message| {
+                serde_json::from_str::<Json>(message)
+                    .unwrap()
+                    .pointer("/params/prompt/0/text")
+                    .cloned()
+            })
+            .map(|text| text.as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // The replay is shorter than the one before the run, or as long, or longer.
+    let first = [one.clone(), called("call-1")].concat();
+    for more in [
+        vec![],
+        vec![two.clone()],
+        vec![two.clone(), three.clone(), one.clone()],
+    ] {
+        let after = [&first[..], &new, &more.concat()].concat();
+        let (messages, left_out) = replay(&after, 1);
+        assert!(!left_out, "{messages:?}");
+        assert_eq!(messages.len(), 3 * (1 + more.len()), "{messages:?}");
+        assert_eq!(prompts(&messages)[0], "Prompt new");
+    }
+
+    // A prompt that you send again makes a new turn, which starts as the old.
+    let (messages, left_out) = replay(&[one.clone(), called("call-2")].concat(), 1);
+    assert!(!left_out, "{messages:?}");
+    assert_eq!(prompts(&messages), ["Part one, part two"]);
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert!(messages[2].contains("call-2"), "{messages:?}");
+
+    // So does one whose later part is another, also if `acp` can't read it.
+    let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
+    let image = serde_json::json!({"sessionUpdate": "user_message_chunk", "content": image});
+    let part = called("call-1")[0].clone();
+    for (other, text, is_unread) in [
+        (user_text(sid, "part three"), "Part one, part three", false),
+        (update_msg(sid, image), "Part one, ", true),
+    ] {
+        let after = [&one[..], &[part.clone(), other, agent_text(sid, "Reply")]].concat();
+        let (messages, left_out) = replay(&after, 1);
+        assert_eq!(left_out, is_unread, "{messages:?}");
+        assert_eq!(prompts(&messages), [text]);
+        assert_eq!(messages.len(), 3, "{messages:?}");
+    }
+
+    // So does one that got no answer before the run.
+    let asked = [one.clone(), vec![two[0].clone()]].concat();
+    let answered = [one.clone(), two.clone()].concat();
+    let (messages, left_out) = replay_resumed(&harness, &dir, sid, &asked, &answered, 1);
+    assert!(!left_out, "{messages:?}");
+    assert_eq!(prompts(&messages), ["Prompt two"]);
+    assert_eq!(messages.len(), 3, "{messages:?}");
+
+    // A part of a new turn that `acp` can't read is reported, also where the
+    // old turn had the same.
+    let unread = serde_json::json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {},
+        "messageId": "step-1",
+    });
+    let with_unread = |reply: &str| {
+        vec![
+            two[0].clone(),
+            update_msg(sid, unread.clone()),
+            agent_text(sid, reply),
+        ]
+    };
+    let [old, new] = ["Old", "New"].map(with_unread);
+    let (messages, left_out) = replay_resumed(&harness, &dir, sid, &old, &new, 1);
+    assert!(left_out, "{messages:?}");
+    assert_eq!(messages.len(), 3, "{messages:?}");
+
+    // One in an earlier turn isn't.
+    let after = [&old[..], &one].concat();
+    let (messages, left_out) = replay_resumed(&harness, &dir, sid, &old, &after, 1);
+    assert!(!left_out, "{messages:?}");
+    assert_eq!(prompts(&messages), ["Prompt one"]);
+
+    // The session goes back in time when you only rewind it.
+    assert_eq!(replay(&one, -1), (Vec::new(), false));
+    // It's newer when the same prompt got the same answer.
+    for after in [&before, &one] {
+        assert_eq!(replay(after, 1), (Vec::new(), true));
+    }
 }
 
 #[test]
@@ -854,7 +987,7 @@ fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_se
         HANG_GUARD,
     )
     .expect("direct target snapshot succeeds even when hidden from session/list");
-    assert_eq!(snap_other.resumed, Some(resumed(old_other, 2)));
+    assert_resumed(&snap_other, old_other, 2);
 
     write_replay_session(
         &dir,
@@ -1511,6 +1644,7 @@ fn assert_golden(dir: &Path, name: &str, options: &Options, snapshot: &Snapshot)
 }
 
 // spec(ap trace across harnesses): | `antigravity` | `agy acp` `session/list` and `session/load` run offline in the guest after `agy` exits, reading `<id>.db` under `~/.gemini/antigravity-cli/conversations/` (see [PERSIST](#persist)); requires `authenticate` (`gemini-api-key`) with a `GEMINI_API_KEY` (a placeholder works offline with no sign-in), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call` (one update per call with final status, locations, input, output, and `diff` for file edits), and `agent_message_chunk`, and replays the whole conversation from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | None (prints `-`): `session/load` returns `agy acp`'s default model in `models.currentModelId` and `configOptions` rather than the model the run used | None (prints `-`) | None (`session/load` emits no per-turn stop reason; an executor error such as exhausted output-token retries replays as an `agent_message_chunk`) | The transcript while active or if killed before exit (replay runs only after `agy` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own `.db` hidden from `session/list`; the parent replay keeps only the `invoke_subagent` `tool_call` with no output); `plan` updates (`update_steps` replays as a `tool_call`); tool-call progress updates before completion. Nothing is left out of earlier turns on compaction: compacted turns replay in full, while the compaction checkpoint summary itself is omitted |
+// spec(ap trace under Antigravity): Antigravity replays a prompt with no ID and no time.
 #[test]
 fn replay_reads_what_antigravity_replays() {
     let (_turn, _) = turn();
@@ -1527,6 +1661,12 @@ fn replay_reads_what_antigravity_replays() {
     let snapshot = replay::snapshot(recorded(&dir, "antigravity/headless"), &options, HANG_GUARD)
         .expect("the snapshot before the run succeeds");
     assert_golden(&dir, "antigravity/resume", &options, &snapshot);
+
+    // The run after that rewinds the session first.
+    let snapshot = replay::snapshot(recorded(&dir, "antigravity/resume"), &options, HANG_GUARD)
+        .expect("the snapshot before the rewind succeeds");
+    assert!(snapshot.resumed.as_ref().unwrap().prompts.is_empty());
+    assert_golden(&dir, "antigravity/rewind", &options, &snapshot);
 
     options.resume = false;
     assert_golden(&dir, "antigravity/left-out", &options, &Snapshot::empty());

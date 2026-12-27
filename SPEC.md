@@ -5290,6 +5290,17 @@ standard error that the answer may be cut short, even if it is whole.
 Antigravity's warning that the run ended with no output can still be on
 standard error.
 
+#### ap trace under Antigravity
+
+- Antigravity replays a prompt with no ID and no time. So the turns that a
+  resumed run added are those from the first one that Antigravity didn't
+  replay the same before the run, also after you rewind the conversation with
+  `/rewind`.
+- When you rewind the conversation and a turn comes out exactly as the one it
+  replaced, the transcript leaves that turn out. If the run added no other
+  turn, `ap trace` then says on standard error that the transcript leaves
+  something out.
+
 #### ap acp under Antigravity
 
 - For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.

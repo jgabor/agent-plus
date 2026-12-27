@@ -452,7 +452,7 @@ fn sandboxed(
     let fall_back = |fork: Option<&str>, why: &str| {
         let Some(here) = here else {
             let result = Err(Problem(format!(
-                "{why}, and a command with `--sandbox-only` never runs here"
+                "nothing ran the command, because `--sandbox-only` never runs it here, and {why}"
             )));
             log(Place::Nowhere, fork, result_exit(&result), Some(why));
             return result;

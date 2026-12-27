@@ -25,7 +25,7 @@ pub fn run() -> Result<Verdict, Problem> {
             "`refresh` works on a repository, so run it at the top of a git checkout".to_string(),
         ));
     }
-    let Some(_running) = lock::refresh_slot(&root)? else {
+    let Some(running) = lock::refresh_slot(&root)? else {
         println!("refresh: another refresh runs, so this one proves nothing");
         return Ok(Verdict::Pass);
     };
@@ -33,6 +33,7 @@ pub fn run() -> Result<Verdict, Problem> {
     let mut waiting = list(&gh)?;
     let mut refresh = Refresh {
         root: &root,
+        running: &running,
         gh: &gh,
         verdict: Verdict::Pass,
         rows: Vec::new(),
@@ -150,6 +151,8 @@ fn in_turns(waiting: Vec<Waiting>, handed_first: bool) -> Vec<Waiting> {
 /// One run of the refresh.
 struct Refresh<'a> {
     root: &'a Path,
+    /// Held for the whole run.
+    running: &'a Hold,
     gh: &'a Gh,
     verdict: Verdict,
     rows: Vec<Row>,
@@ -728,7 +731,8 @@ impl Refresh<'_> {
         {
             return *passed;
         }
-        let failed = prove_main(self.root, &main).unwrap_or_else(|Problem(why)| Some(why));
+        let failed =
+            prove_main(self.root, &main, self.running).unwrap_or_else(|Problem(why)| Some(why));
         let passed = failed.is_none();
         failed.into_iter().for_each(unproven);
         self.main_proof = Some((main, passed));
@@ -1044,12 +1048,15 @@ fn current_head(root: &Path, gh: &Gh, pr: &OpenPr) -> Option<String> {
 /// What failed in the gate of this commit of `main`, if anything did, in a tree
 /// of its own. The gate gets the merge timeout, as a PR's proof does, because
 /// one that hangs would otherwise hold the refresh, and every refresh after it,
-/// for good.
-fn prove_main(root: &Path, main: &str) -> Result<Option<String>, Problem> {
+/// for good. The timeout starts once the gate has its place and the activity
+/// lock, because other work holds them.
+fn prove_main(root: &Path, main: &str, running: &Hold) -> Result<Option<String>, Problem> {
     println!("refresh: proving `main`, to tell a fault of this machine from the PR's");
     let tree = merge::Tree::of_main(root, main)?;
+    let hold = lock::place(&tree.path, Some(running))?.share()?;
+    let _giving_way = hold.give_way()?;
     let seconds = merge::timeout_seconds();
-    Ok(match gate_within(&tree.path, seconds)? {
+    Ok(match gate_within(&tree.path, seconds, Some(&hold))? {
         Gated::Passed => None,
         Gated::Failed(why) => Some(why),
         Gated::TimedOut => Some(format!("its gate ran past the {seconds} second timeout")),
@@ -1064,9 +1071,10 @@ pub enum Gated {
     TimedOut,
 }
 
-/// Runs the gate of `tree`, for at most `seconds`, which count its wait for a
-/// place.
-pub fn gate_within(tree: &Path, seconds: u64) -> Result<Gated, Problem> {
+/// Runs the gate of `tree`, for at most `seconds`, in the place that `hold`
+/// has. Without one, the gate takes a place itself, and `seconds` count its
+/// wait.
+pub fn gate_within(tree: &Path, seconds: u64, hold: Option<&Hold>) -> Result<Gated, Problem> {
     let mut command = Command::new(this_program()?);
     command
         .arg("gate")
@@ -1075,6 +1083,9 @@ pub fn gate_within(tree: &Path, seconds: u64) -> Result<Gated, Problem> {
         // toolchain file of `tree`.
         .env_remove("RUSTUP_TOOLCHAIN")
         .stdout(Stdio::piped());
+    if let Some(hold) = hold {
+        hold.pass_to(&mut command);
+    }
     let mut failed = Vec::new();
     let (status, timed_out) = within(&mut command, seconds, |line| {
         println!("{line}");

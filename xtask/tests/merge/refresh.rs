@@ -497,6 +497,7 @@ fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
         .spawn()
         .unwrap();
     common::wait_for_a_waiter(&repo.root.join(".git/xtask/place-0.lock"));
+    let ahead = common::locked(&repo.root.join(".git/xtask/ahead.lock"));
     // The limit is what the test is about, so it waits for it to pass.
     #[expect(clippy::disallowed_methods, reason = "the wait outlasts the limit")]
     thread::sleep(LIMIT + Duration::from_secs(1));
@@ -509,6 +510,7 @@ fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
     // `main` passes, so the failure is the PR's.
     let calls = repo.calls();
     assert!(calls.contains(&unlabeled(9)), "{calls}{said}");
+    assert!(ahead, "the refresh waited in the queue");
 }
 
 /// A token that can't write issues can still unlabel the PR, and the comment

@@ -74,7 +74,8 @@ enum Rank {
     /// Ahead of the queue. The nightly job has one limit for the whole night,
     /// so it can't wait behind the queue, and keeps the place it gets.
     Nightly,
-    /// Ahead of all. The merge slot's holder keeps its place too.
+    /// Ahead of all. The holder of a slot that merges wait for keeps its place
+    /// too.
     Slot,
 }
 
@@ -547,7 +548,8 @@ pub fn nightly(root: &Path, seconds: u64) -> Result<Option<Hold>, Problem> {
 /// `slot`, gets its place ahead of every run that waits for one, and keeps
 /// it to the end, because every merge waits for a proof under the slot. It
 /// tries the last place first, which every merge reserves from its wait for
-/// the slot, so it rarely waits.
+/// the slot, so it rarely waits. The refresh passes its own slot for its gate
+/// of `main`, because it merges nothing until that gate ends.
 ///
 /// The place comes with the target directory, held alone and taken first, so
 /// a run never holds a place while it waits for the directory. A nested run

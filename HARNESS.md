@@ -762,9 +762,10 @@ A proof that runs no bench asks for nothing, and one that stops before its
 bench lets the turnstile go at once.
 
 **Giving way.** A bench waits at most 5 minutes for a command under `cargo xtask
-run`, or for the nightly job. A proof's bench waits from when it asks. Once a
-bench has waited that long, the run or the job holds every process it started
-still, lets go of the lock until the bench ends, and then lets them go on. It
+run`, for the nightly job, or for the [refresh](#refresh)'s gate of `main`. A
+proof's bench waits from when it asks. Once a bench has waited that long, the
+run, the job, or the refresh holds every process it started still, lets go of
+the lock until the bench ends, and then lets them go on. It
 says so on stderr as it pauses and as it goes on. A process whose parent had
 already ended goes on, as a daemon does. A pause lasts as long as the bench,
 about a minute, and longer when a proof's journey ran long or the machine is
@@ -774,8 +775,8 @@ minutes.
 
 **Places.** A run of the tests also takes one of a set number of places, so
 only that many run at once in a repository, across all its worktrees, and
-the rest wait their turn. The gate, a merge, `prepare`, the nightly job,
-`score`, `gaps`, `record`, `roadmap --details`, and `cargo xtask run` each
+the rest wait their turn. The gate, a merge, `prepare`, the nightly job, the
+refresh's gate of `main`, `score`, `gaps`, `record`, `roadmap --details`, and `cargo xtask run` each
 take one, before the activity lock, so a run that waits for a place never
 holds up a bench. A nested `xtask`
 inherits its parent's place, and the kernel frees a place when its holder
@@ -811,6 +812,10 @@ the slot, and keeps it to the end, because its one limit covers the whole
 night. It leaves the last place to a merge that reserves it, as other runs do.
 Between its checks, it lets go of the activity lock while a bench waits for
 it.
+
+The refresh's gate of `main` takes its place as a proof under the slot does, and
+can take the last place while a merge reserves it, because the refresh merges
+nothing until that gate ends. It keeps the place to the end.
 
 **A build outside `xtask`.** In a worker's worktree on Linux, Cargo refuses to
 compile, lint, or run what it built unless `cargo xtask` started it, and names
@@ -2358,9 +2363,10 @@ It proves each approved PR alone, as follows:
    error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own
    gate on the newest `main`, in a tree of its own. Whether it passes or fails,
    that counts for later failures in the run until `main` moves, as when a PR
-   merges. The next failure then proves the newer one. That gate gets the merge
-   timeout, which here counts its wait for a place too. It is stopped there,
-   with every command it started, and that counts as a `main` that fails. It is
+   merges. The next failure then proves the newer one. That gate takes its
+   [place](#check-tiers) ahead of the queue, and gets the merge timeout once it
+   has the place and the activity lock. It is stopped at the timeout, with
+   every command it started, and that counts as a `main` that fails. It is
    stopped the same way when the refresh itself stops. So a run where every PR
    is proven pays nothing more. If `main` fails too, the fault is the machine's
    or `main`'s. Then no PR that failed that way on that `main` loses

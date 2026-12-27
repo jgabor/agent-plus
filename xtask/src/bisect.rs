@@ -225,7 +225,7 @@ fn first_bad<'a, 'b>(
         let Ok(left) = deadline.limit(u64::MAX) else {
             break;
         };
-        match refresh::gate_within(&tree.path, left)? {
+        match refresh::gate_within(&tree.path, left, None)? {
             Gated::Passed => low = middle + 1,
             Gated::Failed(why) => {
                 eprintln!("nightly: {commit}: {why}");

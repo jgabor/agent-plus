@@ -1921,18 +1921,26 @@ fn version(text: &str) -> Option<[u32; 3]> {
     Some([numbers.next()??, numbers.next()??, numbers.next()??])
 }
 
-/// Runs a cargo command, with its output on our stderr, so that stdout carries
-/// only the result. `CC` and `CXX` point at a program that fails, so a build
-/// that tries to compile C fails even if the floors missed it. In a merge,
-/// our input is the pipe to the supervisor, which the tree's code mustn't
-/// reach.
-pub fn cargo_passes(root: &Path, args: &[&str]) -> Result<bool, Problem> {
-    let status = Command::new("cargo")
+/// A cargo command with a scratch home. `CC` and `CXX` point at a program that
+/// fails, so a build that tries to compile C fails even if the floors missed
+/// it. In a merge, our input is the pipe to the supervisor, which the tree's
+/// code mustn't reach.
+pub fn cargo(root: &Path, args: &[&str]) -> Result<Command, Problem> {
+    let mut command = Command::new("cargo");
+    command
         .args(args)
         .current_dir(root)
         .env("CC", "false")
         .env("CXX", "false")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    testrun::scratch_home(root, &mut command)?;
+    Ok(command)
+}
+
+/// Runs a cargo command, with its output on our stderr, so that stdout carries
+/// only the result.
+pub fn cargo_passes(root: &Path, args: &[&str]) -> Result<bool, Problem> {
+    let status = cargo(root, args)?
         .stdout(Stdio::from(io::stderr()))
         .status()
         .map_err(no_cargo)?;

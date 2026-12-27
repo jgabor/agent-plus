@@ -12,8 +12,8 @@
 use ap::terminal::Terminal;
 use guest::mcp::{Calls, Carried, Client, Offered, Tool};
 use guest::protocol::{
-    Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
-    PassThroughConfig, ProtocolError, Servers, ToCompositor, ToGuest, ToHost,
+    Call, Computer, ConfigKey, ConfigSetting, Driver, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
+    PassThroughConfig, ProtocolError, Servers, Start, ToCompositor, ToGuest, ToHost,
 };
 use guest::session::Drive;
 use std::cell::Cell;
@@ -2103,6 +2103,13 @@ const TARGETS: [Target; 54] = [
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
                 "h\0/w\0\0\0\0",
             ),
+            // That session again, with a driver that takes an error named
+            // `CatalogNotReady` to mean signed out.
+            concat!(
+                "\x3e\0\0\0$\x01\0\0\0CatalogNotReady\0\0\0\0\0\0",
+                "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+                "h\0/w\0\0\0\0",
+            ),
             // Frames one byte too long: for an ACP message, and for any
             // other.
             "\x02\0\x40\0#",
@@ -2207,6 +2214,16 @@ const TARGETS: [Target; 54] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#,
             ),
+            // The same for a refusal with the name that the configuration says
+            // means signed out, whatever its code.
+            concat!(
+                "@signed-out=CatalogNotReady\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no","data":{"errorName":"CatalogNotReady"}}}"#,
+            ),
             // A prompt that waits for the session and then for the harness's
             // servers, which drops the update the harness sends meanwhile.
             concat!(
@@ -2226,6 +2243,7 @@ const TARGETS: [Target; 54] = [
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
             "@servers\n",
+            "@signed-out=CatalogNotReady\n",
             "~",
             ">",
             ">!",
@@ -2244,6 +2262,7 @@ const TARGETS: [Target; 54] = [
             "\"id\":\"q\",",
             "\"result\":",
             "\"error\":{\"code\":-32603,\"message\":\"no\"}",
+            "\"error\":{\"code\":-32603,\"message\":\"no\",\"data\":{\"errorName\":\"CatalogNotReady\"}}",
             "\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}",
             "{\"protocolVersion\":1}",
             "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API key\"}]}",
@@ -4950,6 +4969,10 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
             && !mode.is_empty()
         {
             config.mode = Some(mode.to_owned());
+        } else if let Some(name) = token.strip_prefix("signed-out=")
+            && !name.is_empty()
+        {
+            config.signed_out_error = Some(name.to_owned());
         } else if let Some(rest) = token.strip_prefix("id:")
             && let Some((key, value)) = rest.split_once('=')
             && !key.is_empty()
@@ -4971,19 +4994,49 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
     config
 }
 
+/// Checks that `config`, which `header` gave, reaches the guest as it left the
+/// host. It can be refused only when `header` holds a NUL or is longer than
+/// one text may be.
+fn config_crosses(header: &str, config: &PassThroughConfig) {
+    let start = Start {
+        argv: vec![b"h".to_vec()],
+        env: Vec::new(),
+        directory: b"/w".to_vec(),
+        shares: Vec::new(),
+        files: Vec::new(),
+        absent_files: Vec::new(),
+        authority: Vec::new(),
+        transcripts: None,
+        session_files: None,
+        replay: None,
+        prompt: None,
+        terminal: None,
+    };
+    let sent = ToGuest::Session(start, Driver::PassThrough(config.clone()));
+    let mut wire = Vec::new();
+    match sent.write(&mut wire) {
+        Ok(()) => assert_eq!(ToGuest::read(&mut wire.as_slice()).unwrap(), Some(sent)),
+        Err(error) => assert!(
+            header.contains('\0') || header.len() > MAX_TEXT,
+            "{error:?} for {header:?}"
+        ),
+    }
+}
+
 /// Plays `input` through the pass-through driver a line at a time, and then
 /// ends the host's input, unless a line that is just `>!` ended it earlier.
-/// An optional first line starting with `@` configures [`PassThroughConfig`].
-/// A line that is just `~` ends the wait for the harness's servers. Any
-/// other line that starts with `>` is a message from the host, which
-/// sends none once its input ends, and any other line is the harness's
-/// output, which comes in two parts. Returns how many messages reached the
-/// host, and whether the session failed.
+/// An optional first line starting with `@` configures [`PassThroughConfig`],
+/// which [`config_crosses`] also sends over the wire. A line that is just `~`
+/// ends the wait for the harness's servers. Any other line that starts with
+/// `>` is a message from the host, which sends none once its input ends, and
+/// any other line is the harness's output, which comes in two parts. Returns
+/// how many messages reached the host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let mut lines = input.split('\n').peekable();
     let config = match lines.peek().and_then(|line| line.strip_prefix('@')) {
         Some(header) => {
             let config = pass_through_config(header);
+            config_crosses(header, &config);
             lines.next();
             config
         }
@@ -5236,7 +5289,7 @@ impl PassedThrough {
 /// the host's is Claude Code's. Returns how many messages reached the host,
 /// and whether Claude Code's input ended.
 fn claude_input(input: &str) -> (usize, bool) {
-    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Claude, "/work");
+    let (mut driver, sent) = guest::session::start(Driver::Claude, "/work");
     let mut drove = Drove::default();
     drove.check(input, sent);
     for line in input.split('\n') {
@@ -5469,7 +5522,7 @@ fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
 /// the harness's. Returns how many messages reached the host, and whether
 /// Codex's input ended.
 fn codex_input(input: &str) -> (usize, bool) {
-    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Codex, "/work");
+    let (mut driver, sent) = guest::session::start(Driver::Codex, "/work");
     let mut coded = Coded::default();
     coded.check(input, sent);
     for line in input.split('\n') {
@@ -10824,7 +10877,14 @@ mod tests {
             .collect();
         assert_eq!(
             read,
-            [(0, 0, 0), (2, 1, 0), (0, 0, 2), (0, 0, 2), (0, 0, 0)]
+            [
+                (0, 0, 0),
+                (2, 1, 0),
+                (0, 1, 0),
+                (0, 0, 2),
+                (0, 0, 2),
+                (0, 0, 0),
+            ]
         );
     }
 
@@ -10856,6 +10916,7 @@ mod tests {
                 (1, false),
                 (0, true),
                 (1, false),
+                (1, true),
                 (1, true),
                 (1, false),
             ]

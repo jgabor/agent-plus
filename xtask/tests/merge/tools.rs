@@ -56,3 +56,47 @@ fn the_fake_gh_refuses_to_squash_a_head_that_moved() {
     let output = repo.squash_at(&proven);
     repo.assert_unmerged(&output, &main, &head, "Head branch was modified");
 }
+
+impl Repo {
+    /// Posts `state` as the `xtask/gate` of `head`, as `xtask` does.
+    fn post_gate(&self, head: &str, state: &str) {
+        let output = self.output(
+            self.command(self.bin.join("gh"))
+                .args(["api", "-X", "POST"])
+                .arg(format!("repos/{{owner}}/{{repo}}/statuses/{head}"))
+                .args(["-f", &format!("state={state}")])
+                .args(["-f", "context=xtask/gate", "-f", "description=d"]),
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+}
+
+/// GitHub's ruleset on `main` wants a green `xtask/gate` on the head, and
+/// only its newest state counts.
+#[test]
+fn the_fake_gh_refuses_to_squash_a_head_whose_gate_is_not_green() {
+    let repo = Repo::new("squash-not-green");
+    let (main, head) = (repo.origin(&["rev-parse", "refs/heads/main"]), repo.head());
+    let why = "is not mergeable: the base branch policy prohibits the merge";
+    for posted in [&[][..], &["pending"], &["success", "failure"]] {
+        for state in posted {
+            repo.post_gate(&head, state);
+        }
+        repo.assert_unmerged(&repo.squash_at(&head), &main, &head, why);
+    }
+    repo.post_gate(&head, "success");
+    let output = repo.squash_at(&head);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// The ruleset allows no other merge method, and `gh` picks none by itself.
+#[test]
+fn the_fake_gh_refuses_to_merge_without_squash() {
+    let repo = Repo::new("squash-only");
+    let (main, head) = (repo.origin(&["rev-parse", "refs/heads/main"]), repo.head());
+    repo.post_gate(&head, "success");
+    for method in [&[][..], &["--merge"], &["--rebase"]] {
+        let output = repo.merge_at(&head, method);
+        repo.assert_unmerged(&output, &main, &head, "only `--squash` can merge");
+    }
+}

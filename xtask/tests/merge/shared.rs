@@ -734,19 +734,16 @@ impl Repo {
     /// What the fake `gh` does with the squash of PR 9 at `head`, which
     /// `merge` asks for, as a merge button does.
     pub fn squash_at(&self, head: &str) -> Output {
-        let args = [
-            "pr",
-            "merge",
-            "9",
-            "-R",
-            "o/r",
-            "--squash",
-            "--delete-branch",
-        ];
+        self.merge_at(head, &["--squash"])
+    }
+
+    /// [`Repo::squash_at`], with the flags in `method` in place of `--squash`.
+    pub fn merge_at(&self, head: &str, method: &[&str]) -> Output {
         self.output(
             self.command(self.bin.join("gh"))
-                .args(args)
-                .args(["--match-head-commit", head]),
+                .args(["pr", "merge", "9", "-R", "o/r"])
+                .args(method)
+                .args(["--delete-branch", "--match-head-commit", head]),
         )
     }
 

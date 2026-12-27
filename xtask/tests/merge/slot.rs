@@ -1006,7 +1006,7 @@ fn a_label_the_checks_do_not_read_can_change_during_the_proof() {
 #[test]
 fn a_killed_merge_keeps_the_slot_until_its_squash_finishes() {
     let repo = Repo::new("squash-outlives");
-    let killed = repo.merge_running("gh pr merge", "kill -9 $PPID; sleep 2");
+    let killed = repo.merge_running("gh pr merge", KILLED_IN_ITS_SQUASH);
     assert_eq!(killed.status.code(), None);
     let output = repo.merge();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

@@ -32,6 +32,10 @@ const SPEC: &str = "# A\n\nOne. Two.\n";
 pub const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 pub const NO_CHECK: &str = "pub fn f() {}\n";
 pub const FAST: &str = "fn main() {}\n";
+/// A `RUN_COMMAND` that kills the merge once GitHub has accepted its squash,
+/// which lands 2 seconds later. The next merge posts its `pending` as it waits
+/// for the slot, and that comes too late to stop the squash.
+pub const KILLED_IN_ITS_SQUASH: &str = "accepted='kill -9 $PPID; sleep 2'";
 pub const SLOW: &str =
     "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
 pub const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
@@ -878,7 +882,8 @@ find_head() {{
 # `gh pr merge` after it. It refuses any method but `--squash`, and a head
 # that isn't the one `--match-head-commit` names, that is behind `main`, or
 # whose newest `xtask/gate` isn't green. Otherwise it puts one commit on
-# `main`, with the head's tree, and the PR is merged from then on.
+# `main`, with the head's tree, and the PR is merged from then on. A
+# `RUN_COMMAND` can set `accepted` to what runs just before that commit.
 # It keeps the head in the branch's `head-` file, and deletes the branch when
 # asked, unless `merge-fails-late` fails it first.
 squash() {{
@@ -902,6 +907,7 @@ squash() {{
     echo "X Pull request o/r#$number is not mergeable: the base branch policy prohibits the merge." >&2
     return 1
   fi
+  eval "$accepted"
   squashed=$('{git}' --git-dir '{origin}' commit-tree -p "$main" -m "Squash PR $number" "$head^{{tree}}") &&
     '{git}' --git-dir '{origin}' update-ref refs/heads/main "$squashed" "$main" || return 1
   echo merged >> '{bin}/merges'; echo "$head" > "{bin}/head-$branch"; : > "{bin}/merged-$number"

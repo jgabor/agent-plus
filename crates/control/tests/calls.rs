@@ -527,8 +527,18 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
     chain.call(2, wait("helper1"));
     assert_eq!(chain.answer(2), refused(why));
 
+    // An answer whose total isn't the sum of its other two counts is refused,
+    // as a session's client has it.
+    chain.call(7, message("helper1", "count"));
+    let (prompt, _) = prompted(&helper, 1);
+    let usage = json!({"inputTokens": 10, "outputTokens": 5, "totalTokens": 99});
+    let answer = json!({"stopReason": "end_turn", "_meta": {"ap/usage": usage}});
+    helper.guest(result(prompt, answer));
+    let why = "the turn of run helper1 failed: its answer is malformed";
+    assert_eq!(chain.answer(7), refused(why));
+
     chain.call(3, message("helper1", "again"));
-    prompted(&helper, 1);
+    prompted(&helper, 2);
     helper.end("the harness exited with status 1");
     let why = "run helper1 ended: the harness exited with status 1";
     assert_eq!(chain.answer(3), refused(why));

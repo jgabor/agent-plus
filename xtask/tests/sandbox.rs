@@ -1329,7 +1329,7 @@ fn exec_script(repo: &Repo, n: u32) -> String {
 }
 
 #[test]
-fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
+fn a_command_in_a_sandbox_has_no_incremental_cache_and_the_one_place() {
     let forked = Repo::new("incremental-fork");
     let output = forked.xtask(&["gate", "--sandbox"]).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1342,7 +1342,7 @@ fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
         fs::create_dir_all(repo.temp.join("home/agent-plus")).unwrap();
         common::write_tool(
             &repo.bin.join("cargo"),
-            "#!/bin/sh\necho \"${CARGO_INCREMENTAL-unset} $*\"\n",
+            "#!/bin/sh\necho \"${CARGO_INCREMENTAL-unset} ${XTASK_PLACES-unset} $*\"\n",
         );
         let output = repo
             .command("sh")
@@ -1350,7 +1350,7 @@ fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
             .env_remove("CARGO_INCREMENTAL")
             .output()
             .unwrap();
-        assert_eq!(stdout(&output), "0 xtask gate\n", "{}", stderr(&output));
+        assert_eq!(stdout(&output), "0 1 xtask gate\n", "{}", stderr(&output));
     }
 }
 

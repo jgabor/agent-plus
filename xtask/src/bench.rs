@@ -117,19 +117,18 @@ impl Guest {
     /// guest of this machine's architecture: the kernel's, or the `OS minimal`
     /// layer's, then each layer's above it. A pin with no digest names none.
     fn digests(self, text: &str) -> Vec<String> {
-        let layers = os_layers(text).into_iter();
+        let files = os_layers(text).into_iter();
+        let digest = |(_, digest)| digest;
         match self {
-            Guest::Os => layers.map(|(_, digest)| digest).collect(),
-            // The kernel's pin names x86_64's at its top level, and arm64's in
-            // a table of its name.
+            Guest::Os => files.map(digest).collect(),
+            // The kernel's pin names x86_64's at its top level, where the OS
+            // image's names `minimal`, and arm64's in a table of its name.
             Guest::Kernel => {
-                let pin = toml::document(text).ok();
-                let own = pin.as_ref().and_then(|pin| {
-                    let arm64 = cfg!(target_arch = "aarch64");
-                    let table = if arm64 { pin.table("arm64")? } else { pin };
-                    table.str("sha256")
-                });
-                own.map(str::to_string).into_iter().collect()
+                let own = match cfg!(target_arch = "aarch64") {
+                    true => "arm64",
+                    false => "minimal",
+                };
+                files.filter(|(name, _)| name == own).map(digest).collect()
             }
         }
     }
@@ -168,8 +167,9 @@ pub fn os_layers(text: &str) -> Vec<(String, String)> {
 }
 
 /// The OS layers that `text` names for an `arm64` guest or an x86_64 one. As
-/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one, and a
-/// layer without it has none for arm64.
+/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one. A layer
+/// without it, which `ap` has none of for arm64, gives x86_64's here, and no
+/// store or tree on that machine holds its file.
 fn os_layers_for(arm64: bool, text: &str) -> Vec<(String, String)> {
     let Ok(document) = toml::document(text) else {
         return Vec::new();
@@ -177,20 +177,17 @@ fn os_layers_for(arm64: bool, text: &str) -> Vec<(String, String)> {
     let Some(minimal) = document.str("sha256") else {
         return Vec::new();
     };
-    let tables = document.entries().filter_map(|(name, value)| match value {
-        Value::Table(table) => Some((name, table.str("sha256")?)),
+    let above = document.entries().filter_map(|(name, value)| match value {
+        Value::Table(table) if !name.ends_with("_arm64") => Some((name, table.str("sha256")?)),
         _ => None,
     });
+    let own = |name: &str| {
+        let table = arm64.then(|| document.table(&format!("{name}_arm64")))??;
+        table.str("sha256")
+    };
     std::iter::once(("minimal", minimal))
-        .chain(tables)
-        .filter_map(|(table, digest)| {
-            let name = match (arm64, table.strip_suffix("_arm64")) {
-                (true, Some(name)) => name,
-                (false, None) => table,
-                _ => return None,
-            };
-            Some((name.to_string(), digest.to_string()))
-        })
+        .chain(above)
+        .map(|(name, digest)| (name.to_string(), own(name).unwrap_or(digest).to_string()))
         .collect()
 }
 
@@ -1518,16 +1515,14 @@ mod tests {
     #[test]
     fn each_os_layer_is_the_one_for_the_guests_architecture() {
         let pin = "sha256 = \"0a\"\n\n[minimal_arm64]\nsha256 = \"1a\"\n\n\
-                   [standard]\nsha256 = \"0b\"\n\n\
-                   [standard_arm64]\nsha256 = \"1b\"\n\n\
-                   [compositor]\nsha256 = \"0c\"\n";
+                   [standard]\nsha256 = \"0b\"\n";
         let layers = |arm64| {
             let layers = os_layers_for(arm64, pin).into_iter();
             layers.map(|(name, digest)| format!("{name} {digest}"))
         };
-        assert!(layers(false).eq(["minimal 0a", "standard 0b", "compositor 0c"]));
-        // A layer that isn't built for arm64 yet never gives x86_64's.
-        assert!(layers(true).eq(["minimal 1a", "standard 1b"]));
+        assert!(layers(false).eq(["minimal 0a", "standard 0b"]));
+        // A layer that isn't built for arm64 yet has x86_64's.
+        assert!(layers(true).eq(["minimal 1a", "standard 0b"]));
     }
 
     #[test]

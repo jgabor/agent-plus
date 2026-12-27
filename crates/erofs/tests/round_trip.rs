@@ -1244,9 +1244,9 @@ fn os_arch() -> (u16, &'static str) {
 
 /// `guest/os/build.sh` runs this on each layer but the compositor's, above the
 /// ones below it. Every program there, and every library, is for the
-/// architecture that `AP_OS_ARCH` names, and what else can be run is a script or text. Go's
-/// source is left out, because it holds objects for each architecture that Go
-/// builds for, and its tests read programs for others.
+/// architecture that `AP_OS_ARCH` names, and what else can be run is a script
+/// or text. Go's source is left out, because it holds objects for each
+/// architecture that Go builds for, and its tests read programs for others.
 #[test]
 #[ignore = "needs AP_OS_IMAGE and AP_OS_ARCH, which guest/os/build.sh sets"]
 fn the_os_layer_holds_programs_of_its_architecture() {

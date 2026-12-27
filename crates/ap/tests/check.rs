@@ -1392,8 +1392,8 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     let found = printed(&command.output().unwrap(), 0);
     fs::remove_dir_all(&scratch.root).unwrap();
     let (lint, contract) = found.split_at(SKILLS * PARAGRAPHS - 1);
-    let other = (lint.iter())
-        .find(|line| !line.starts_with("Agentfile:2: warning: duplicate-text: line "));
+    let other =
+        (lint.iter()).find(|line| !line.starts_with("Agentfile:2: warning: duplicate-text: line "));
     assert_eq!(other, None);
     assert_eq!(contract, warnings);
 }

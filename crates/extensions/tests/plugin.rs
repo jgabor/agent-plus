@@ -1298,22 +1298,48 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     assert_eq!(read["agents"], ["other"]);
 }
 
+// Claude Code 2.1.323 lists the same names for each of these plugins, with a
+// skill and its command as one.
+//
+// spec(PLUGIN): A folder with a `SKILL.md`, with `SKILL` in any case, gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.
 #[test]
 fn a_folder_in_both_skills_and_commands_gives_both() {
-    let source = Source::new(&[
+    let lint = ("skills", &["lint"][..]);
+    let deploy = ("commands", &["deploy"][..]);
+    let extra = ["extra/lint/SKILL.md", "extra/lint/notes.md"];
+    let cases = [
+        // The skill's own file isn't a command too, nor is one beside it.
         (
-            CLAUDE_CODE,
-            r#"{"name": "p", "skills": "./extra", "commands": "./extra"}"#,
+            r#", "skills": "./extra", "commands": "./extra""#,
+            &[extra[0], extra[1], "extra/deploy.md"][..],
+            &[lint, deploy][..],
         ),
-        ("extra/lint/SKILL.md", &skill("lint")),
-        ("extra/deploy.md", ""),
-    ]);
-    // The skill's own file isn't a command too.
-    for target in BOTH {
-        assert_eq!(
-            names(&source.plugin(target)),
-            listed(&[("skills", &["lint"]), ("commands", &["deploy"])])
-        );
+        (
+            r#", "skills": "./extra/lint", "commands": "./extra""#,
+            &extra[..],
+            &[lint][..],
+        ),
+        // So one with the skill's name doesn't clash with it.
+        (
+            r#", "skills": "./lint", "commands": "./lint""#,
+            &["lint/SKILL.md", "lint/lint.md"][..],
+            &[lint][..],
+        ),
+        (
+            "",
+            &["commands/lint/SKILL.md", "commands/lint/notes.md"][..],
+            &[("commands", &["lint"][..])][..],
+        ),
+    ];
+    for (keys, files, read) in cases {
+        let manifest = format!(r#"{{"name": "p"{keys}}}"#);
+        let text = skill("lint");
+        let mut all = vec![(CLAUDE_CODE, manifest.as_str())];
+        all.extend(files.iter().map(|file| (*file, text.as_str())));
+        for target in BOTH {
+            let plugin = Source::new(&all).plugin(target);
+            assert_eq!(names(&plugin), listed(read), "{manifest}");
+        }
     }
 }
 

@@ -502,9 +502,7 @@ fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
     #[expect(clippy::disallowed_methods, reason = "the wait outlasts the limit")]
     thread::sleep(LIMIT + Duration::from_secs(1));
     place.unlock().unwrap();
-    let freed = Instant::now();
     let output = repo.ended(child);
-    eprintln!("MEASURED {:?}", freed.elapsed());
     let said = stderr(&output);
     assert!(!said.contains("can't be proven on this machine"), "{said}");
     // `main` passes, so the failure is the PR's.

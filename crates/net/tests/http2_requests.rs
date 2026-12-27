@@ -711,3 +711,57 @@ fn small_http2_requests_pass_only_as_the_server_takes_them() {
     assert_eq!(passed, 1 + count);
     assert!(!check.holding());
 }
+
+/// Requests that the guest opens and doesn't end, each with a body to come.
+/// Those after the first take few bytes, because they name their headers by
+/// their index.
+fn unended(count: u32) -> Vec<Frame> {
+    let mut fields = request("/allowed");
+    fields.push(header("content-length", "1"));
+    (0..count)
+        .map(|request| headers(2 * request + 1, fields.clone(), false))
+        .collect()
+}
+
+// spec(NETWORK): The guest can have at most 1,024 HTTP/2 requests on a connection that it has neither ended nor reset, and the proxy resets the connection when it opens one more.
+#[test]
+fn a_guest_can_leave_1024_http2_requests_open() {
+    const OPEN: u32 = 1024;
+    let next = |stream| headers(stream, request("/allowed"), true);
+    let mut sent = unended(OPEN);
+    // Each one that the guest ends or resets leaves room for another.
+    sent.push(data(1, b"a", true));
+    sent.push(next(2 * OPEN + 1));
+    sent.push(headers(2 * OPEN + 3, request("/allowed"), false));
+    sent.push(Frame::RstStream { stream: 3, code: 8 });
+    sent.push(headers(2 * OPEN + 5, request("/allowed"), false));
+    let passed = fed(&client(&sent), 1000);
+    assert_eq!(passed.fed, Ok(()));
+    assert!(passed.frames[1..] == sent);
+    // One more is refused, even one that the guest ends at once.
+    sent.push(next(2 * OPEN + 7));
+    let passed = fed(&client(&sent), 1000);
+    assert_eq!(passed.fed, Err(Refused));
+    sent.pop();
+    assert!(passed.frames[1..] == sent);
+}
+
+/// The server takes each request, so only the count of those left open
+/// limits what the check holds.
+#[test]
+fn http2_requests_left_open_take_little_memory() {
+    const LIMIT: usize = 1 << 18;
+    let input = client(&unended(100_000));
+    let mut check = NameCheck::http2(NAME);
+    let mut out = Vec::new();
+    let (fed, held) = peak(|| {
+        for piece in input.chunks(1000) {
+            out.clear();
+            check.taken();
+            check.feed(piece, &mut out)?;
+        }
+        Ok(())
+    });
+    assert!(held < LIMIT, "{held}");
+    assert_eq!(fed, Err(Refused));
+}

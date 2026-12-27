@@ -103,9 +103,10 @@ const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1
 /// rustc's incremental cache, because rustc can crash on the one that a fork
 /// gets from the warm sandbox, and can fail to write one in a fork. The warm
 /// sandbox's gate runs with it off too, because Cargo builds again what was
-/// built with another setting.
-const XTASK: &str =
-    "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 && exec cargo xtask \"$@\"";
+/// built with another setting. It also sets one place for test runs, because a
+/// sandbox runs one command. With two, `t2` would leave half of its memory to a
+/// run that never comes, and run 2 tests at a time in place of 4 or 5.
+const XTASK: &str = "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 XTASK_PLACES=1 && exec cargo xtask \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from
 /// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
 /// Cargo directories (`.cargo-lock` inside the directory or up to two levels

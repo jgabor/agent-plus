@@ -6,7 +6,8 @@
 //! It also removes the agent's finished runs, their logs, and their
 //! transcripts. An active run keeps its log and transcript, until `ap rm` of
 //! that name runs again, which then removes them even though the agent is
-//! gone.
+//! gone. A record that doesn't say whose run it is stays, with all that the
+//! run left, and stops nothing.
 //!
 //! It holds the agent's lock until it has removed the runs. A run of the
 //! agent that starts meanwhile either finds its agent gone, and fails before
@@ -158,7 +159,7 @@ pub fn runs_where(
     mut has: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> std::io::Result<Vec<String>> {
     let mut found = Vec::new();
-    for run in runs.list()? {
+    for run in runs.list()?.runs {
         if run.agent == name && has(&run.name)? {
             found.push(run);
         }
@@ -202,7 +203,7 @@ pub fn remove_runs_and_state(
 fn remove_runs(runs: &::store::Runs, name: &str, force: bool) -> std::io::Result<(usize, bool)> {
     let mut removed = 0;
     let mut active = false;
-    for run in (runs.list()?).into_iter().filter(|run| run.agent == name) {
+    for run in (runs.list()?.runs.into_iter()).filter(|run| run.agent == name) {
         if runs.active(&run.name)? {
             active = true;
         } else {

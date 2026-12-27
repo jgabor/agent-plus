@@ -378,7 +378,7 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     let runs = Runs::new(scratch.store());
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        let listed = runs.list().unwrap();
+        let listed = runs.list().unwrap().runs;
         run.exited() || listed.iter().any(|run| runs.active(&run.name).unwrap())
     });
 
@@ -433,7 +433,7 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
     mkfifo(&gate);
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        let listed = runs.list().unwrap();
+        let listed = runs.list().unwrap().runs;
         run.exited() || listed.iter().any(|run| runs.active(&run.name).unwrap())
     });
 
@@ -617,7 +617,7 @@ fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
         "ap: agent notes was removed or rebuilt while the run started\n"
     );
     let runs = Runs::new(scratch.store());
-    assert_eq!(runs.list().unwrap(), Vec::new());
+    assert_eq!(runs.list().unwrap().runs, Vec::new());
 }
 
 // spec(PERSIST): Persisted state lives in the store, under the agent's name, together with the sign-in from `AUTH login`.

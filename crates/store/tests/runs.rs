@@ -92,7 +92,7 @@ fn a_run_ends_when_its_hold_drops_though_a_copy_of_the_file_is_open() {
 fn a_run_keeps_its_status_and_log_until_it_is_removed() {
     let root = store_root("kept");
     let runs = Runs::new(&root);
-    assert_eq!(runs.list().unwrap(), Vec::new());
+    assert_eq!(runs.list().unwrap().runs, Vec::new());
     let run = runs.create("notes", 1).unwrap();
     let other = runs.create("other", 2).unwrap();
     assert!(runs.log(&run.name).unwrap().is_none());
@@ -120,7 +120,7 @@ fn a_run_keeps_its_status_and_log_until_it_is_removed() {
     drop(held);
     let kept = runs.get(&run.name).unwrap().unwrap();
     assert_eq!((kept.exited, kept.ports), (Some(3), ports.to_vec()));
-    let mut listed = runs.list().unwrap();
+    let mut listed = runs.list().unwrap().runs;
     listed.sort_by_key(|run| run.started);
     assert_eq!(
         listed
@@ -134,7 +134,7 @@ fn a_run_keeps_its_status_and_log_until_it_is_removed() {
     runs.remove(&run.name).unwrap();
     assert_eq!(runs.get(&run.name).unwrap(), None);
     assert!(runs.log(&run.name).unwrap().is_none());
-    assert_eq!(runs.list().unwrap(), vec![other]);
+    assert_eq!(runs.list().unwrap().runs, vec![other]);
     assert!(runs.remove("../agents").is_err());
     assert!(runs.log("../agents").is_err());
 }

@@ -129,7 +129,7 @@ impl Scratch {
     fn runs(&self) -> (usize, usize) {
         let runs = Runs::new(self.store());
         (
-            runs.list().unwrap().len(),
+            runs.list().unwrap().runs.len(),
             runs.list_pending().unwrap().len(),
         )
     }

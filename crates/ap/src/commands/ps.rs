@@ -5,7 +5,8 @@
 //! agent, and when it started, in UTC.
 //!
 //! `ap ps -a` reads the store's runs instead, and lists each one that is
-//! active or has a log, with its status.
+//! active or has a log, with its status. It names each run whose record it
+//! can't read in full on standard error.
 //!
 //! When a run it lists is active and forwards ports, a last column shows
 //! each, as its record keeps them. When another agent called a run it lists,
@@ -40,7 +41,12 @@ pub fn run(all: bool) -> u8 {
         return 1;
     };
     let listed = match all {
-        true => kept(&Runs::new(&root)),
+        true => kept(&Runs::new(&root)).map(|(rows, warnings)| {
+            for warning in warnings {
+                output::eprintln(format_args!("ap: {warning}"));
+            }
+            rows
+        }),
         false => active(&root).map(|runs| {
             runs.into_iter()
                 .map(|run| Row { run, status: None })
@@ -103,11 +109,18 @@ struct Row {
 /// The runs that are active or have a log, with their status: `running`, or
 /// `exited` and the status its `ap run` recorded, or `?` if there is none,
 /// because its `ap run` hasn't recorded it yet, or was killed. Only an
-/// active run keeps its ports.
-fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
+/// active run keeps its ports. A warning for each record that can't be read
+/// in full comes with them, in the order of the runs' names.
+fn kept(runs: &Runs) -> io::Result<(Vec<Row>, Vec<String>)> {
+    let listed = runs.list()?;
+    let mut warnings: Vec<String> = (listed.unreadable.into_iter())
+        .map(|record| record.error)
+        .collect();
     let mut kept = Vec::new();
-    for run in runs.list()? {
-        let mut run = run;
+    for mut run in listed.runs {
+        if let Some(damage) = &run.damage {
+            warnings.push(format!("run {}: {damage}", run.name));
+        }
         let status = if runs.active(&run.name)? {
             "running".to_owned()
         } else if runs.log(&run.name)?.is_some() {
@@ -126,7 +139,8 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
             status: Some(status),
         });
     }
-    Ok(kept)
+    warnings.sort_unstable();
+    Ok((kept, warnings))
 }
 
 /// The header and a row per run, newest first, in aligned columns, with a

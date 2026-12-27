@@ -12,6 +12,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use agentfile::{Secrets, Settings};
+use ap::network::{Asked, Hidden, Injection, NoUdp};
 use ap::output;
 
 /// The arguments of `ap inspect`.
@@ -72,7 +74,7 @@ pub fn run(args: &Args) -> u8 {
 /// it may, 1 if it may not, 2 if `destination` can't be read, and 125 if
 /// `ap` can't answer.
 fn ask(name: &str, destination: &str) -> u8 {
-    let asked = match ap::network::Asked::read(destination) {
+    let asked = match Asked::read(destination) {
         Ok(asked) => asked,
         Err(message) => {
             output::eprintln(format_args!("ap: {message}"));
@@ -83,10 +85,12 @@ fn ask(name: &str, destination: &str) -> u8 {
         // A run with no `--network` flag decides by these rules too.
         let instructions = ap::store::declared(&agent).map_err(|error| format!("ap: {error}"))?;
         let unread = || format!("ap: agent {name}'s rules can't be read");
-        let settings = agentfile::Settings::read(&instructions).map_err(|_| unread())?;
+        let settings = Settings::read(&instructions).map_err(|_| unread())?;
         let reserved = ap::adapter::reserved(settings.agent.harness, settings.provider());
         let args = ap::network::arguments(reserved.hosts, &instructions);
-        ap::network::answer(&args, &asked).ok_or_else(unread)
+        let secrets = Secrets::read(&instructions).map_err(|_| unread())?;
+        let injection = bound(&secrets, &settings);
+        ap::network::answer(&args, &injection, &asked).ok_or_else(unread)
     });
     let answer = match answer {
         Ok(answer) => answer,
@@ -102,12 +106,49 @@ fn ask(name: &str, destination: &str) -> u8 {
         output::eprintln(format_args!("ap: {error}"));
         return 125;
     }
-    if let (true, ap::network::Asked::Name { name, .. }) = (answer.allows, &asked) {
+    if let (true, Asked::Name { name, .. }) = (answer.allows, &asked) {
+        let last = match answer.no_udp {
+            None => "or by the name check",
+            Some(NoUdp::UrlRules) => {
+                "by the name check, by a `-` URL rule or the request path, or by the host's URL rules, for traffic that isn't HTTP"
+            }
+            Some(NoUdp::Decryption) => {
+                "by the name check, or by the host's decryption, for UDP such as QUIC"
+            }
+        };
         output::eprintln(format_args!(
-            "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check"
+            "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, {last}"
         ));
     }
     if answer.allows { 0 } else { 1 }
+}
+
+/// The hosts that a run puts the hidden secrets of `secrets` in requests to,
+/// with no secret's value, which only a run reads.
+fn bound(secrets: &Secrets, settings: &Settings) -> Injection {
+    let hidden = |hosts, required| Hidden {
+        hosts,
+        required,
+        ..Hidden::default()
+    };
+    let key = (secrets.auth)
+        .and_then(|auth| ap::adapter::sign_in(settings.agent.harness, settings.provider(), auth))
+        // A token has none, and the guest gets its value.
+        .filter(|sign_in| !sign_in.hosts.is_empty())
+        .map(|sign_in| {
+            hidden(
+                sign_in.hosts.iter().map(|host| host.to_string()).collect(),
+                true,
+            )
+        });
+    Injection {
+        secrets: (secrets.secrets.iter())
+            .filter(|secret| !secret.visible)
+            .map(|secret| hidden(secret.hosts.clone(), false))
+            .chain(key)
+            .collect(),
+        ..Injection::default()
+    }
 }
 
 /// The agent named `name`, and the grants approved for its Agentfile.

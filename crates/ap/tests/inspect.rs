@@ -303,9 +303,17 @@ fn usage_lists_inspect() {
 /// Builds the agent `name`, a Claude Code agent with these `NETWORK` rules,
 /// and approves them.
 fn network_agent(scratch: &Scratch, name: &str, rules: &[&str]) {
-    let lines: String = rules
-        .iter()
-        .map(|rule| format!("NETWORK {rule}\n"))
+    let lines: Vec<String> = (rules.iter())
+        .map(|rule| format!("NETWORK {rule}"))
+        .collect();
+    granted_agent(scratch, name, &lines);
+}
+
+/// Builds the agent `name`, a Claude Code agent with these lines, each of
+/// which is a grant, and approves them.
+fn granted_agent(scratch: &Scratch, name: &str, lines: &[impl AsRef<str>]) {
+    let lines: String = (lines.iter())
+        .map(|line| format!("{}\n", line.as_ref()))
         .collect();
     let dir = scratch.project(
         name,
@@ -739,6 +747,80 @@ fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     ] {
         answers(&scratch, agent, &[(destination, line)]);
     }
+}
+
+/// Fails unless `agent` allows each destination, and its note names the ways
+/// a run can still deny any name, then `more`.
+fn notes_name(scratch: &Scratch, agent: &str, destinations: &[&str], more: &str) {
+    for destination in destinations {
+        let (status, _, err) = ask(scratch, agent, destination);
+        assert_eq!(status, Some(0), "{destination}: {err}");
+        let checks = "by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to,";
+        let (_, named) = err
+            .split_once(checks)
+            .unwrap_or_else(|| panic!("{destination}: {err}"));
+        assert_eq!(named, format!(" {more}\n"), "{destination}");
+    }
+}
+
+/// The end of the note for a name whose traffic the proxy doesn't read.
+const NAME_CHECK: &str = "or by the name check";
+
+// spec(ap inspect): For a host with URL rules, asked about without a URL, it also names a `-` URL rule, the request path, and, for traffic that isn't HTTP, the host's URL rules.
+#[test]
+fn inspect_network_says_what_a_host_s_url_rules_can_still_deny() {
+    let scratch = Scratch::new("network-url-rules");
+    let more = "by the name check, by a `-` URL rule or the request path, or by the host's URL rules, for traffic that isn't HTTP";
+    // The `-` URL rule also has the proxy decrypt the host, but the host's
+    // URL rules are what deny UDP to it.
+    let closed = ["-", "+codeberg.org", "-https://codeberg.org/private/"];
+    network_agent(&scratch, "closed", &closed);
+    let hosts = ["codeberg.org", "codeberg.org:443", "codeberg.org:22"];
+    notes_name(&scratch, "closed", &hosts, more);
+    // A URL has its request, which the answer decided.
+    let url = ["https://codeberg.org/forgejo"];
+    notes_name(&scratch, "closed", &url, NAME_CHECK);
+    network_agent(&scratch, "open", &["+", "-https://codeberg.org/private/"]);
+    notes_name(&scratch, "open", &["codeberg.org"], more);
+    notes_name(&scratch, "open", &["github.com"], NAME_CHECK);
+}
+
+// spec(ap inspect): For any other host asked about without a URL, it also names the host's decryption when that denies UDP, such as QUIC, on the port you give, or on any port if you give none.
+#[test]
+fn inspect_network_says_that_a_host_s_decryption_can_still_deny_udp() {
+    let scratch = Scratch::new("network-decryption");
+    let more = "by the name check, or by the host's decryption, for UDP such as QUIC";
+    // A narrower `-` rule under a `+` rule.
+    network_agent(&scratch, "narrowed", EXAMPLE);
+    notes_name(
+        &scratch,
+        "narrowed",
+        &["github.com", "github.com:443"],
+        more,
+    );
+    let unread = ["github.com:22", "https://github.com/x"];
+    notes_name(&scratch, "narrowed", &unread, NAME_CHECK);
+    // A harness host is decrypted only for its key.
+    let api = [
+        "api.anthropic.com",
+        "api.anthropic.com:443",
+        "api.anthropic.com:22",
+    ];
+    notes_name(&scratch, "narrowed", &api, NAME_CHECK);
+    granted_agent(&scratch, "keyed", &["AUTH key", "NETWORK -"]);
+    notes_name(&scratch, "keyed", &api, more);
+    // A hidden secret's bound host, but not a visible one's.
+    let secrets = [
+        "SECRET HIDDEN @hidden.example.com",
+        "SECRET SHOWN @shown.example.com visible",
+        "NETWORK -",
+        "NETWORK +example.com",
+    ];
+    granted_agent(&scratch, "secrets", &secrets);
+    let hidden = ["hidden.example.com", "HIDDEN.example.com:443"];
+    notes_name(&scratch, "secrets", &hidden, more);
+    let unread = ["hidden.example.com:22", "shown.example.com"];
+    notes_name(&scratch, "secrets", &unread, NAME_CHECK);
 }
 
 // spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.

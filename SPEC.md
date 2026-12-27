@@ -4339,6 +4339,16 @@ as a headless or an interactive run's is under Antigravity and OpenCode:
 - When a non-resumed run modifies an earlier persisted session, `ap` skips that
   session and `ap trace` says on standard error that the transcript leaves
   something out.
+- Where a transcript holds several replayed sessions, they come one after
+  another, from the earliest `updatedAt` that the harness's `session/list`
+  gives to the latest, whatever the UTC offset of each.
+- A session that `session/list` gives no `updatedAt` comes before every one
+  that has it.
+- A session whose `updatedAt` isn't a valid RFC 3339 time comes before every
+  one whose `updatedAt` is, and several of them are in the byte order of that
+  text.
+- Replayed sessions that these rules leave level are in the byte order of their
+  IDs.
 
 ### ap acp across harnesses
 

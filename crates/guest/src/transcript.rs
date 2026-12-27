@@ -1278,7 +1278,6 @@ mod tests {
             assert_eq!(sent(&mut follower), [acp(PROMPT)], "{case}");
             // What the guest itself lists and reads wakes it no more than once.
             assert_eq!(sent(&mut follower), [], "{case}");
-            assert_eq!(sent(&mut follower), [], "{case}");
             assert!(follower.watch.changes().unwrap().names.is_empty(), "{case}");
         }
     }

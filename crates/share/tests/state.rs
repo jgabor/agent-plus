@@ -788,6 +788,7 @@ fn add_records_to_a_state() {
         &b"DIR \"repo/new\" 755\n"[..],
         b"FILE \"repo/new/c\" 644\n",
         b"FILE \"repo/src/d\" 644\n",
+        b"DELETE \"repo/gone/e\"\n",
     ];
     share::records::add(Path::new(&dir), b"repo", &lines.map(<[u8]>::to_vec)).unwrap();
 }

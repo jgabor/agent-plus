@@ -280,24 +280,21 @@ pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
 }
 
 /// Syncs each copy in the directory `tree` that `lines`, whole records, name,
-/// and the directory that names it. A record of a deletion can name one that
-/// isn't there.
+/// and the directory that names it. A `DELETE` names none.
 fn sync_copies(tree: &Path, lines: &[Vec<u8>]) -> io::Result<()> {
     let mut copies = BTreeSet::new();
     for line in lines {
         let mut words = Words::new(line.strip_suffix(b"\n").unwrap_or(line));
-        words.bare();
-        if let Some(path) = words.quoted() {
+        if words.bare() != Some(b"DELETE")
+            && let Some(path) = words.quoted()
+        {
             let copy = tree.join(OsStr::from_bytes(&path));
             copies.extend(copy.parent().map(Path::to_owned));
             copies.insert(copy);
         }
     }
     for copy in copies {
-        match File::open(copy) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            copy => copy?.sync_all()?,
-        }
+        File::open(copy)?.sync_all()?;
     }
     Ok(())
 }

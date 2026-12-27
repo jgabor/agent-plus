@@ -951,13 +951,13 @@ mod tests {
             )
             .output()
             .expect("this test runs another under strace, which must be on PATH");
+        let traced = fs::read_to_string(&trace).unwrap();
+        fs::remove_file(&trace).unwrap();
         let said = [output.stdout, output.stderr].concat();
         let said = String::from_utf8_lossy(&said);
         assert!(output.status.success(), "{said}");
         assert!(said.contains("1 passed"), "{said}");
-        let traced = fs::read_to_string(&trace).unwrap();
         assert!(traced.contains("EIO"), "{traced}");
-        fs::remove_file(&trace).unwrap();
     }
 
     // A destination can move above the last one, or beneath it, where the

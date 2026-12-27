@@ -1,22 +1,36 @@
-//! The arguments and refusals of `ap boot`. Nothing here boots, because a test
-//! binary is GNU-linked. The boots themselves are in the package `t1`.
+//! The arguments and refusals of `ap boot`, and what it does on a Mac. Nothing
+//! here boots on Linux, because a test binary is GNU-linked there. Those boots
+//! are in the package `t1`.
 
 use ap::boot;
+#[cfg(target_os = "macos")]
+use ap::fetch;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "macos")]
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::process::{Command, Output};
+
+fn ap(args: &[&str]) -> Output {
+    run(Path::new(env!("CARGO_BIN_EXE_ap")), args)
+}
+
+fn run(program: &Path, args: &[&str]) -> Output {
+    command(program).args(args).output().unwrap()
+}
 
 /// `HOME` points inside the build directory, so that nothing can touch the
 /// owner's store.
-fn ap(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ap"))
-        .args(args)
+fn command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
         .env_clear()
-        .env("HOME", Path::new(env!("CARGO_TARGET_TMPDIR")))
-        .output()
-        .unwrap()
+        .env("HOME", Path::new(env!("CARGO_TARGET_TMPDIR")));
+    command
 }
 
 #[test]
@@ -82,6 +96,61 @@ fn the_ap_that_a_test_starts_is_signed_with_the_entitlement() {
         entitlements.contains("com.apple.security.hypervisor"),
         "{output:?}"
     );
+}
+
+// spec(Host requirements): | macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
+#[cfg(target_os = "macos")]
+#[test]
+fn a_signed_ap_boots_a_guest_on_a_mac() {
+    let output = ap(&["boot", "--timeout", "60"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let release = String::from_utf8(output.stdout).unwrap();
+    let pinned = format!("/kernel-arm64-{}/", release.trim_end());
+    let url = fetch::kernel().url;
+    assert!(url.contains(&pinned), "{url} isn't of {release}");
+}
+
+// spec(Host requirements): Without it, a command that starts a VM fails, and the error names the entitlement, and `codesign` as the program that adds it.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_ap_without_the_entitlement_says_what_adds_it() {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ap-without-entitlement");
+    fs::copy(env!("CARGO_BIN_EXE_ap"), &copy).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&copy)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let output = run(&copy, &["boot"]);
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for name in ["`com.apple.security.hypervisor`", "`codesign`"] {
+        assert!(stderr.contains(name), "{stderr}");
+    }
+}
+
+/// The guest's own `ap api` waits for a client that never comes.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_guest_that_hangs_on_a_mac_is_stopped_at_the_timeout() {
+    let child = command(Path::new(env!("CARGO_BIN_EXE_ap")))
+        .args(["boot", "--timeout", "5", "--", "ap", "api"])
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let group = child.id() as i32;
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(124), "{output:?}");
+    let socket = String::from_utf8_lossy(&output.stdout);
+    assert!(socket.contains("ap-api.sock"), "{output:?}");
+    // SAFETY: `kill` takes plain integers, and signal 0 only asks whether the
+    // group still has a process.
+    assert_eq!(unsafe { libc::kill(-group, 0) }, -1, "a process stays");
 }
 
 #[test]

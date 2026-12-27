@@ -462,11 +462,13 @@ that counts there includes a file that doesn't.
 **Tests on macOS.** `cargo xtask run cargo test --workspace` passes on a Mac
 that has the video tools below, and fails there only for a fault on macOS. A
 test, or the part of one, that needs Linux is compiled for Linux only, with
-`#[cfg(target_os = "linux")]`. It boots a VM, builds for x86_64 musl, needs a
-systemd scope or a limit on the memory or time of a process tree, reads
-`/proc`, makes a Linux system call or passes Linux's number for an option or a
-signal, makes a file name that APFS refuses or folds, or reaches code that
-doesn't run on macOS yet, such as `ap run` and the share server. The Mac runs
+`#[cfg(target_os = "linux")]`. It builds for x86_64 musl, needs a systemd scope
+or a limit on the memory or time of a process tree, reads `/proc`, makes a
+Linux system call or passes Linux's number for an option or a signal, makes a
+file name that APFS refuses or folds, or reaches code that doesn't run on macOS
+yet, such as `ap run`, the share server, and what a guest does past its boot. A
+Mac's process can have only one VM, so the tests of one program that start one
+take turns there. The Mac runs
 every other test, and the gate on Linux runs them all for `main` as it is. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
 `quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,

@@ -1,61 +1,17 @@
-//! Hypervisor.framework on Apple Silicon, through functions declared by hand.
-//!
-//! The declarations follow the headers of the macOS 15 SDK, in
-//! `Hypervisor.framework/Headers`. The tests compare each one with the crate
-//! `applevisor-sys`.
+//! Hypervisor.framework on Apple Silicon.
+
+use applevisor_sys::*;
 
 use crate::deadline::Deadline;
 use crate::serial::{self, Serial};
 use crate::{Bus, GuestMemory, Stop, Waker, boot, run};
-use std::ffi::c_void;
 use std::io;
 use std::marker::PhantomData;
+use std::mem;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-#[link(name = "Hypervisor", kind = "framework")]
-unsafe extern "C" {
-    fn hv_vm_create(config: *mut c_void) -> i32;
-    fn hv_vm_destroy() -> i32;
-    fn hv_vm_map(address: *mut c_void, guest_address: u64, size: usize, flags: u64) -> i32;
-    fn hv_gic_config_create() -> *mut c_void;
-    fn hv_gic_config_set_distributor_base(config: *mut c_void, address: u64) -> i32;
-    fn hv_gic_config_set_redistributor_base(config: *mut c_void, address: u64) -> i32;
-    fn hv_gic_create(config: *mut c_void) -> i32;
-    fn hv_gic_set_spi(interrupt: u32, level: bool) -> i32;
-    fn hv_vcpu_create(vcpu: *mut u64, exit: *mut *const Exit, config: *mut c_void) -> i32;
-    fn hv_vcpu_destroy(vcpu: u64) -> i32;
-    fn hv_vcpu_run(vcpu: u64) -> i32;
-    fn hv_vcpus_exit(vcpus: *const u64, count: u32) -> i32;
-    fn hv_vcpu_get_reg(vcpu: u64, register: u32, value: *mut u64) -> i32;
-    fn hv_vcpu_set_reg(vcpu: u64, register: u32, value: u64) -> i32;
-    fn hv_vcpu_set_sys_reg(vcpu: u64, register: u16, value: u64) -> i32;
-}
-
-unsafe extern "C" {
-    fn os_release(object: *mut c_void);
-}
-
-/// `HV_DENIED`.
-const DENIED: i32 = 0xfae9_4007_u32 as i32;
-/// `HV_BUSY`.
-const BUSY: i32 = 0xfae9_4002_u32 as i32;
-
-/// `HV_MEMORY_READ`, `HV_MEMORY_WRITE`, and `HV_MEMORY_EXEC`.
-const READ_WRITE_EXECUTE: u64 = 1 | 2 | 4;
-
-// `HV_EXIT_REASON_*`.
-const CANCELED: u32 = 0;
-const EXCEPTION: u32 = 1;
-
-// `HV_REG_*`. The registers X0 to X30 have their own numbers.
-const X0: u32 = 0;
-const PC: u32 = 31;
-const CPSR: u32 = 34;
-/// `HV_SYS_REG_MPIDR_EL1`.
-const MPIDR_EL1: u16 = 0xc005;
 
 /// EL1 with its own stack pointer, and every interrupt masked.
 const EL1H_MASKED: u64 = 0x3c5;
@@ -69,18 +25,10 @@ const DATA_ABORT: u64 = 0x24;
 /// The number of the first shared interrupt.
 const FIRST_SHARED: u32 = 32;
 
-/// `hv_vcpu_exit_t`, with the exception that it holds.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct Exit {
-    reason: u32,
-    syndrome: u64,
-    virtual_address: u64,
-    physical_address: u64,
-}
-
 /// What a call of the framework named `call` returned.
-fn check(call: &str, result: i32) -> io::Result<()> {
+fn check(call: &str, result: hv_return_t) -> io::Result<()> {
+    const DENIED: hv_return_t = hv_error_t::HV_DENIED as hv_return_t;
+    const BUSY: hv_return_t = hv_error_t::HV_BUSY as hv_return_t;
     match result {
         0 => Ok(()),
         DENIED => Err(io::Error::new(
@@ -128,7 +76,12 @@ impl Vm {
         // SAFETY: the range is one that `memory` has mapped, and `Machine`
         // ends the VM before it unmaps it.
         check("hv_vm_map", unsafe {
-            hv_vm_map(memory.start().cast(), 0, memory.size(), READ_WRITE_EXECUTE)
+            hv_vm_map(
+                memory.start().cast(),
+                0,
+                memory.size(),
+                HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
+            )
         })?;
         Ok(Self {
             machine: Rc::new(machine),
@@ -177,7 +130,7 @@ impl Vm {
     pub fn expose_cpu_features(&self, vcpu: &Vcpu) -> io::Result<()> {
         // SAFETY: this thread made the vCPU, which can't leave it.
         check("hv_vcpu_set_sys_reg", unsafe {
-            hv_vcpu_set_sys_reg(vcpu.id, MPIDR_EL1, 0)
+            hv_vcpu_set_sys_reg(vcpu.id, hv_sys_reg_t::MPIDR_EL1, 0)
         })
     }
 
@@ -220,7 +173,7 @@ impl Interrupt<'_> {
 /// Kicks a vCPU out of the guest. The framework keeps a kick that comes while
 /// the vCPU isn't in the guest, and ends its next run at once.
 #[derive(Clone, Copy)]
-pub struct Kick(u64);
+pub struct Kick(hv_vcpu_t);
 
 impl Kick {
     /// Kicks the vCPU.
@@ -237,9 +190,9 @@ impl Kick {
 
 /// One virtual CPU. It can't leave the thread that made it.
 pub struct Vcpu {
-    id: u64,
+    id: hv_vcpu_t,
     /// Where the framework says why a run ended. It lives as long as the vCPU.
-    exit: *const Exit,
+    exit: *const hv_vcpu_exit_t,
     /// A VM can't end before its vCPU.
     _machine: Rc<Machine>,
 }
@@ -252,7 +205,7 @@ impl Drop for Vcpu {
 }
 
 impl Vcpu {
-    fn register(&self, register: u32) -> io::Result<u64> {
+    fn register(&self, register: hv_reg_t) -> io::Result<u64> {
         let mut value = 0;
         // SAFETY: this thread made the vCPU, and `value` is a local.
         check("hv_vcpu_get_reg", unsafe {
@@ -261,7 +214,7 @@ impl Vcpu {
         Ok(value)
     }
 
-    fn set_register(&self, register: u32, value: u64) -> io::Result<()> {
+    fn set_register(&self, register: hv_reg_t, value: u64) -> io::Result<()> {
         // SAFETY: this thread made the vCPU.
         check("hv_vcpu_set_reg", unsafe {
             hv_vcpu_set_reg(self.id, register, value)
@@ -271,9 +224,9 @@ impl Vcpu {
     /// Has the vCPU start at `address` in EL1, with its MMU off and `x0` as
     /// given.
     pub(crate) fn start_at(&self, address: u64, x0: u64) -> io::Result<()> {
-        self.set_register(PC, address)?;
-        self.set_register(X0, x0)?;
-        self.set_register(CPSR, EL1H_MASKED)
+        self.set_register(hv_reg_t::PC, address)?;
+        self.set_register(hv_reg_t::X0, x0)?;
+        self.set_register(hv_reg_t::CPSR, EL1H_MASKED)
     }
 
     /// Runs the guest on this thread until it stops, or `timeout` passes. The
@@ -303,23 +256,29 @@ impl Vcpu {
         unsafe {
             run::until_stop(Kick(this.id), deadline, waker, bus, |bus, timed_out| {
                 check("hv_vcpu_run", hv_vcpu_run(this.id))?;
-                // The vCPU stopped, so the framework doesn't write this.
-                let exit = this.exit.read_volatile();
-                this.handle_exit(exit, timed_out, serial, bus)
+                this.handle_exit(timed_out, serial, bus)
             })
         }
     }
 
-    /// Handles `exit`. Returns why the vCPU stops, or `None` if the guest can
-    /// go on.
+    /// Handles the exit that ended the last run. Returns why the vCPU stops,
+    /// or `None` if the guest can go on.
     fn handle_exit(
         &self,
-        exit: Exit,
         timed_out: &AtomicBool,
         serial: &mut Serial,
         bus: &mut impl Bus,
     ) -> io::Result<Option<Stop>> {
-        match exit.reason {
+        const CANCELED: u32 = hv_exit_reason_t::CANCELED as u32;
+        const EXCEPTION: u32 = hv_exit_reason_t::EXCEPTION as u32;
+        // SAFETY: the vCPU stopped, so the framework doesn't write this. The
+        // reason is read as a number, because a macOS newer than the crate can
+        // give one that its type doesn't have.
+        let (reason, exit) = unsafe {
+            let reason = (&raw const (*self.exit).reason).cast::<u32>();
+            (reason.read(), (*self.exit).exception)
+        };
+        match reason {
             CANCELED => return Ok(timed_out.load(Ordering::SeqCst).then_some(Stop::TimedOut)),
             EXCEPTION => {}
             other => return Ok(Some(Stop::Unhandled(other))),
@@ -328,8 +287,8 @@ impl Vcpu {
         match exit.syndrome >> 26 & 0x3f {
             WAIT => Ok(Some(Stop::Halted)),
             HYPERCALL => {
-                let (answer, stop) = firmware(self.register(X0)?);
-                self.set_register(X0, answer)?;
+                let (answer, stop) = firmware(self.register(hv_reg_t::X0)? as u32);
+                self.set_register(hv_reg_t::X0, answer)?;
                 Ok(stop)
             }
             SYSTEM_REGISTER if unlocks_debugging(exit.syndrome) => {
@@ -350,7 +309,7 @@ impl Vcpu {
 
     /// Moves the guest past the instruction that it is at.
     fn pass(&self) -> io::Result<()> {
-        self.set_register(PC, self.register(PC)?.wrapping_add(4))
+        self.set_register(hv_reg_t::PC, self.register(hv_reg_t::PC)?.wrapping_add(4))
     }
 
     /// Carries out the guest's `access` to `address`, which is outside its
@@ -368,10 +327,9 @@ impl Vcpu {
         let mut data = [0; 8];
         let data = &mut data[..access.size];
         if access.write {
-            // Register 31 is the one that is always zero.
             let value = match access.register {
-                31 => 0,
-                register => self.register(register)?,
+                Some(register) => self.register(register)?,
+                None => 0,
             };
             data.copy_from_slice(&value.to_le_bytes()[..access.size]);
             match port {
@@ -385,18 +343,20 @@ impl Vcpu {
             None => bus.mmio_read(address, data),
         }
         match access.register {
-            31 => Ok(()),
-            register => self.set_register(register, access.extend(data)),
+            Some(register) => self.set_register(register, access.extend(data)),
+            None => Ok(()),
         }
     }
 }
+
 /// The guest's access to a device, as its syndrome describes it.
 #[derive(Debug, PartialEq, Eq)]
 struct Access {
     write: bool,
     /// How many bytes, up to 8.
     size: usize,
-    register: u32,
+    /// Where the value is, or `None` for the register that is always zero.
+    register: Option<hv_reg_t>,
     /// A read fills the register with copies of the sign bit.
     signed: bool,
     /// The register is 64 bits wide, and not 32.
@@ -412,7 +372,7 @@ impl Access {
         bit(24).then(|| Self {
             write: bit(6),
             size: 1 << (syndrome >> 22 & 3),
-            register: (syndrome >> 16 & 31) as u32,
+            register: general_register(syndrome >> 16 & 31),
             signed: bit(21),
             wide: bit(15),
         })
@@ -435,6 +395,14 @@ impl Access {
     }
 }
 
+/// The register that an instruction gives as `number`, or `None` for 31, which
+/// is always zero.
+fn general_register(number: u64) -> Option<hv_reg_t> {
+    // SAFETY: the type is as wide as a `u32`, and gives the registers from X0
+    // to X30 the numbers from 0 to 30.
+    (number < 31).then(|| unsafe { mem::transmute::<u32, hv_reg_t>(number as u32) })
+}
+
 /// Whether the exception with this `syndrome` is the guest's write to one of
 /// the two registers that lock its debug registers, `OSLAR_EL1` and
 /// `OSDLR_EL1`. Linux clears both locks as it starts. The framework has
@@ -448,13 +416,13 @@ fn unlocks_debugging(syndrome: u64) -> bool {
 }
 
 /// Answers the guest's call of its firmware, whose number is `call`, by version
-/// 0.2 of Arm's Power State Coordination Interface: what the call returns, and why the vCPU
-/// stops if it does.
-fn firmware(call: u64) -> (u64, Option<Stop>) {
-    const VERSION: u64 = 0x8400_0000;
-    const MIGRATE_INFO_TYPE: u64 = 0x8400_0006;
-    const SYSTEM_OFF: u64 = 0x8400_0008;
-    const SYSTEM_RESET: u64 = 0x8400_0009;
+/// 0.2 of Arm's Power State Coordination Interface: what the call returns, and
+/// why the vCPU stops if it does.
+fn firmware(call: u32) -> (u64, Option<Stop>) {
+    const VERSION: u32 = 0x8400_0000;
+    const MIGRATE_INFO_TYPE: u32 = 0x8400_0006;
+    const SYSTEM_OFF: u32 = 0x8400_0008;
+    const SYSTEM_RESET: u32 = 0x8400_0009;
     const VERSION_0_2: u64 = 2;
     /// The firmware can run on any CPU, so it never has to move.
     const NEEDS_NO_MIGRATION: u64 = 2;
@@ -464,5 +432,97 @@ fn firmware(call: u64) -> (u64, Option<Stop>) {
         MIGRATE_INFO_TYPE => (NEEDS_NO_MIGRATION, None),
         SYSTEM_OFF | SYSTEM_RESET => (0, Some(Stop::Shutdown)),
         _ => (NOT_SUPPORTED, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The syndrome of a data abort, by the instruction that caused it.
+    const fn abort(size: u64, signed: bool, register: u64, wide: bool, write: bool) -> u64 {
+        DATA_ABORT << 26
+            | 1 << 24
+            | size << 22
+            | (signed as u64) << 21
+            | register << 16
+            | (wide as u64) << 15
+            | (write as u64) << 6
+    }
+
+    #[test]
+    fn a_syndrome_describes_the_guest_s_access() {
+        // strh w3, [x0]
+        let store = Access::from_syndrome(abort(1, false, 3, false, true)).unwrap();
+        assert_eq!(
+            store,
+            Access {
+                write: true,
+                size: 2,
+                register: Some(hv_reg_t::X3),
+                signed: false,
+                wide: false,
+            }
+        );
+        // ldr xzr, [x0]
+        let load = Access::from_syndrome(abort(3, false, 31, true, false)).unwrap();
+        assert_eq!((load.write, load.size, load.register), (false, 8, None));
+        // ldp x1, x2, [x0] leaves no description.
+        let pair = abort(3, false, 1, true, false) & !(1 << 24);
+        assert_eq!(Access::from_syndrome(pair), None);
+    }
+
+    #[test]
+    fn a_read_fills_the_whole_register_as_its_instruction_says() {
+        let read = |size, signed, wide, data: &[u8]| {
+            Access::from_syndrome(abort(size, signed, 0, wide, false))
+                .unwrap()
+                .extend(data)
+        };
+        assert_eq!(read(0, false, false, &[0x80]), 0x80);
+        assert_eq!(read(0, true, false, &[0x80]), 0xffff_ff80);
+        assert_eq!(read(0, true, true, &[0x80]), 0xffff_ffff_ffff_ff80);
+        assert_eq!(read(1, true, true, &[0xff, 0x7f]), 0x7fff);
+        assert_eq!(read(2, false, false, &[1, 2, 3, 0x84]), 0x8403_0201);
+        assert_eq!(read(3, false, true, &[0xff; 8]), u64::MAX);
+    }
+
+    #[test]
+    fn an_instruction_s_number_names_its_register() {
+        assert_eq!(general_register(0), Some(hv_reg_t::X0));
+        assert_eq!(general_register(17), Some(hv_reg_t::X17));
+        assert_eq!(general_register(30), Some(hv_reg_t::X30));
+        assert_eq!(general_register(31), None);
+    }
+
+    #[test]
+    fn only_clearing_the_debug_locks_is_let_through() {
+        // What the pinned kernel's `msr osdlr_el1, xzr` and `msr oslar_el1,
+        // xzr` gave on an M1.
+        assert!(unlocks_debugging(0x6228_07e6));
+        assert!(unlocks_debugging(0x6228_07e0));
+        // The same registers from X0, and a read of the first.
+        assert!(unlocks_debugging(0x6228_0406));
+        assert!(!unlocks_debugging(0x6228_07e7));
+        assert!(!unlocks_debugging(0x6228_07e4));
+    }
+
+    #[test]
+    fn the_firmware_turns_the_machine_off_and_knows_little_else() {
+        assert_eq!(firmware(0x8400_0000), (2, None));
+        assert_eq!(firmware(0x8400_0008).1, Some(Stop::Shutdown));
+        assert_eq!(firmware(0x8400_0009).1, Some(Stop::Shutdown));
+        // `CPU_ON`, since a guest has one CPU.
+        assert_eq!(firmware(0xc400_0003), (u64::MAX, None));
+    }
+
+    #[test]
+    fn a_program_without_the_entitlement_is_told_what_adds_it() {
+        let denied = check("hv_vm_create", hv_error_t::HV_DENIED as hv_return_t).unwrap_err();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        let busy = check("hv_vm_create", hv_error_t::HV_BUSY as hv_return_t).unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::ResourceBusy);
+        let other = check("hv_vm_map", hv_error_t::HV_BAD_ARGUMENT as hv_return_t).unwrap_err();
+        assert_eq!(other.to_string(), "hv_vm_map failed with 0xfae94003");
     }
 }

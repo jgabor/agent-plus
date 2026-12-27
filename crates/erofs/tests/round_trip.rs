@@ -1479,11 +1479,16 @@ fn the_compositor_layer_holds_only_the_compositor() {
     assert!(owners.values().all(|owner| *owner == (0, 0)), "{owners:?}");
 }
 
-/// The scripts that build the OS layers. The first two build every layer, and
-/// the third the ones above `minimal`. `standard.sh` also gives the last, which
-/// builds the compositor, its Rust toolchain.
+/// The scripts in `guest/os/` that build `layer`, an OS layer as the pin names
+/// it. `rust.sh` installs Rust for the script after it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const OS_SCRIPTS: [&str; 4] = ["build.sh", "debian.sh", "standard.sh", "compositor.sh"];
+fn os_scripts(layer: &str) -> &'static [&'static str] {
+    match layer.trim_end_matches("_arm64") {
+        "minimal" => &["build.sh", "debian.sh"],
+        "compositor" => &["build.sh", "debian.sh", "rust.sh", "compositor.sh"],
+        _ => &["build.sh", "debian.sh", "rust.sh", "standard.sh"],
+    }
+}
 
 /// The guest runs the OS layers that `guest/os/pin.toml` pins, not ones built
 /// here. Its `[scripts]` table has the digest of the scripts that built each
@@ -1493,26 +1498,25 @@ const OS_SCRIPTS: [&str; 4] = ["build.sh", "debian.sh", "standard.sh", "composit
 #[test]
 fn each_pinned_os_layer_was_built_by_the_scripts_here() {
     let root = workspace();
+    let mut pins = os_pins(&root);
+    let built_by = pins.remove("scripts").expect("the pin has a scripts table");
+
     let mut found: Vec<_> = fs::read_dir(root.join("guest/os"))
         .expect("list guest/os")
         .map(|entry| entry.expect("read guest/os").file_name())
         .filter(|name| name.as_bytes().ends_with(b".sh"))
         .collect();
     found.sort();
-    let mut known = OS_SCRIPTS;
+    let layers = pins.keys();
+    let mut known: Vec<_> = layers.flat_map(|l| os_scripts(l).iter().copied()).collect();
     known.sort();
-    assert_eq!(found, known, "OS_SCRIPTS has each script in guest/os/");
+    known.dedup();
+    assert_eq!(found, known, "os_scripts has each script in guest/os/");
 
-    let mut pins = os_pins(&root);
-    let built_by = pins.remove("scripts").expect("the pin has a scripts table");
     let mut stale = String::new();
     for (layer, table) in pins {
-        let scripts = match layer.trim_end_matches("_arm64") {
-            "minimal" => &OS_SCRIPTS[..2],
-            "compositor" => &OS_SCRIPTS[..],
-            _ => &OS_SCRIPTS[..3],
-        };
-        let files = scripts.iter().map(|name| Path::new("guest/os").join(name));
+        let scripts = os_scripts(&layer).iter();
+        let files = scripts.map(|name| Path::new("guest/os").join(name));
         let here = digest(&root, Vec::new(), files);
         if here != pinned(&built_by, &layer) {
             let tag = layer.replace('_', "-");
@@ -1584,7 +1588,7 @@ fn pinned<'a>(table: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("a table in guest/os/pin.toml has no {key}"))
 }
 
-/// The SHA-256 of what the compositor's layer is built from: the scripts,
+/// The SHA-256 of what the compositor's layer is built from: its scripts,
 /// because a rebase can take a layer that others built, each
 /// package that Cargo builds the compositor from, by name, version, and
 /// features, and each file of the packages that the workspace at `root` holds,
@@ -1629,7 +1633,7 @@ fn compositor_sources(root: &Path) -> String {
     let packages = (packages.into_iter())
         .flat_map(|p| (p + "\n").into_bytes())
         .collect();
-    let scripts = OS_SCRIPTS.iter();
+    let scripts = os_scripts("compositor").iter();
     let mut files: Vec<_> = scripts
         .map(|name| Path::new("guest/os").join(name))
         .collect();

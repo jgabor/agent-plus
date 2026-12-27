@@ -1220,8 +1220,9 @@ has ended shows `exited ?` until its `ap run` records the exit status. The
 status shows in a column `STATUS` before `CALLER`.
 
 When `ap ps -a` can't read a run's record in full, it says so on standard
-error, names the run, and still lists the other runs. It lists that run too, if
-the record still says which agent the run started, and when.
+error, names the run, and still lists the other runs. It lists that run as it
+lists any other, if the record still says which agent the run started, and
+when.
 
 ### ap attach
 

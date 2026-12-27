@@ -22,7 +22,7 @@ pub fn default_root(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
 /// The Agentfile edition this `ap` builds and runs.
 pub const SUPPORTED_EDITION: u32 = ::store::DEFAULT_EDITION;
 
-/// Formats a warning about a stored agent record, escaping any untrusted
+/// Formats a warning about a record in the store, escaping any untrusted
 /// characters from disk.
 pub fn warning(message: impl std::fmt::Display) -> String {
     format!("warning: {}", crate::output::chosen(message))

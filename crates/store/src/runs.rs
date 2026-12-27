@@ -128,7 +128,7 @@ pub struct Run {
     /// chain's first run, then each run below it, down to the run that
     /// called it. A run that you started has none.
     pub chain: Vec<String>,
-    /// Why the lines after `STARTED` couldn't all be read, if they couldn't.
+    /// The first line of the record that couldn't be read, if there is one.
     pub damage: Option<String>,
 }
 
@@ -891,6 +891,7 @@ mod tests {
         let forward = |host, guest| Forward { host, guest };
         assert_eq!(run.ports, [forward(5174, 5173), forward(9000, 8080)]);
         assert_eq!(run.chain, Vec::<String>::new());
+        assert_eq!(run.damage, None);
         let text = "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf a1b2c3d4\nEXITED 143\n";
         let run = read_record("e5f6g7h8", text).unwrap();
         assert_eq!(run.chain, ["k3x9q2mf", "a1b2c3d4"]);
@@ -905,26 +906,30 @@ mod tests {
         ] {
             assert!(read_record("k3x9q2mf", bad).is_err(), "{bad:?}");
         }
-        // A record that says whose run it is, and when it started, reads
-        // without its bad lines.
-        for damaged in [
-            "AGENT notes\nSTARTED 12\n\0\0\0\0\0\0\0\0\0",
-            "AGENT notes\nSTARTED 12\nPORT 80 80\n\0\0\0\0\0\0\0\0\0",
-            "AGENT notes\nAGENT notes\nSTARTED 12\n",
-            "AGENT notes\nSTARTED 12\nPORT 80\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 0\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 65536\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 80 80\n",
-            "AGENT notes\nSTARTED 12\nEXITED 256\n",
-            "AGENT notes\nSTARTED 12\nEXITED 1\nEXITED 2\n",
-            "AGENT notes\nSTARTED 12\nCHAIN \n",
-            "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf  a1b2c3d4\n",
-            "AGENT notes\nSTARTED 12\nCHAIN K3x9q2mf\n",
-            "AGENT notes\nSTARTED 12\nCHAIN a\nCHAIN b\n",
+        // A record that says whose run it is, and when it started, reads as
+        // it would without its bad lines.
+        for (damaged, kept) in [
+            ("\0\0\0\0\0\0\0\0\0", ""),
+            ("PORT 80 80\n\0\0\0\0\0\0\0\0\0", "PORT 80 80\n"),
+            ("AGENT other\n", ""),
+            ("STARTED 13\n", ""),
+            ("PORT 80\n", ""),
+            ("PORT 80 0\n", ""),
+            ("PORT 80 65536\n", ""),
+            ("PORT 80 80 80\n", ""),
+            ("EXITED 256\n", ""),
+            ("EXITED 1\nEXITED 2\n", "EXITED 1\n"),
+            ("CHAIN \n", ""),
+            ("CHAIN k3x9q2mf  a1b2c3d4\n", ""),
+            ("CHAIN K3x9q2mf\n", ""),
+            ("CHAIN a\nCHAIN b\n", "CHAIN a\n"),
         ] {
-            let run = read_record("k3x9q2mf", damaged).unwrap();
-            assert_eq!((&*run.agent, run.started), ("notes", 12), "{damaged:?}");
-            assert!(run.damage.is_some(), "{damaged:?}");
+            let read = |lines: &str| {
+                read_record("k3x9q2mf", &format!("AGENT notes\nSTARTED 12\n{lines}")).unwrap()
+            };
+            let mut run = read(damaged);
+            assert!(run.damage.take().is_some(), "{damaged:?}");
+            assert_eq!(run, read(kept), "{damaged:?}");
         }
     }
 }

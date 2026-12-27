@@ -272,7 +272,7 @@ fn ap_ps_a_lists_the_finished_runs_with_logs_and_each_status() {
 }
 
 // spec(ap ps): When `ap ps -a` can't read a run's record in full, it says so on standard error, names the run, and still lists the other runs.
-// spec(ap ps): It lists that run too, if the record still says which agent the run started, and when.
+// spec(ap ps): It lists that run as it lists any other, if the record still says which agent the run started, and when.
 #[test]
 fn ap_ps_a_names_the_runs_whose_records_it_can_t_read_and_lists_the_rest() {
     let scratch = Scratch::new("damaged");
@@ -300,10 +300,10 @@ fn ap_ps_a_names_the_runs_whose_records_it_can_t_read_and_lists_the_rest() {
         )
     );
     let warnings = String::from_utf8(output.stderr).unwrap();
-    let mut named: Vec<_> = (warnings.lines())
-        .map(|line| line.split(": ").nth(1).unwrap())
+    let named: Vec<_> = (warnings.lines())
+        .map(|line| line.strip_prefix("ap: warning: ").unwrap())
+        .map(|warning| warning.split_once(": bad line ").unwrap().0)
         .collect();
-    named.sort_unstable();
     let mut damaged = [format!("run {cut}"), "run lost".to_owned()];
     damaged.sort_unstable();
     assert_eq!(named, damaged, "{warnings}");

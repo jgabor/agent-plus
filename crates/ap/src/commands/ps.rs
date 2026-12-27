@@ -43,7 +43,7 @@ pub fn run(all: bool) -> u8 {
     let listed = match all {
         true => kept(&Runs::new(&root)).map(|(rows, warnings)| {
             for warning in warnings {
-                output::eprintln(format_args!("ap: {warning}"));
+                output::eprintln(format_args!("ap: {}", ap::store::warning(warning)));
             }
             rows
         }),
@@ -113,13 +113,13 @@ struct Row {
 /// in full comes with them, in the order of the runs' names.
 fn kept(runs: &Runs) -> io::Result<(Vec<Row>, Vec<String>)> {
     let listed = runs.list()?;
-    let mut warnings: Vec<String> = (listed.unreadable.into_iter())
-        .map(|record| record.error)
+    let mut warnings: Vec<(String, String)> = (listed.unreadable.into_iter())
+        .map(|record| (record.name, record.error))
         .collect();
     let mut kept = Vec::new();
     for mut run in listed.runs {
         if let Some(damage) = &run.damage {
-            warnings.push(format!("run {}: {damage}", run.name));
+            warnings.push((run.name.clone(), format!("run {}: {damage}", run.name)));
         }
         let status = if runs.active(&run.name)? {
             "running".to_owned()
@@ -140,6 +140,7 @@ fn kept(runs: &Runs) -> io::Result<(Vec<Row>, Vec<String>)> {
         });
     }
     warnings.sort_unstable();
+    let warnings = warnings.into_iter().map(|(_, warning)| warning).collect();
     Ok((kept, warnings))
 }
 
@@ -234,6 +235,7 @@ mod tests {
                 exited: None,
                 ports: Vec::new(),
                 chain: Vec::new(),
+                damage: None,
             },
             status: None,
         }

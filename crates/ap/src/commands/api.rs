@@ -101,22 +101,20 @@ fn serve() -> Result<libc::c_int, String> {
         return Err(at(&socket)(error));
     }
     let short = runs::short_path(&opened, SOCKET);
-    let listener = bind(&short).map_err(at(&socket))?;
+    let listener = Arc::new(bind(&short).map_err(at(&socket))?);
     output::println(socket.display());
 
     let serving = Arc::new(Mutex::new(Serving::default()));
-    let signals = serving.clone();
-    thread::spawn(move || take_signals(&signals, &short));
+    let (signals, stopped) = (serving.clone(), listener.clone());
+    thread::spawn(move || take_signals(&signals, &stopped));
     thread::scope(|scope| {
         loop {
-            // The signal's own connection needs a descriptor, so each accept
-            // looks for the signal too, in case none is free.
+            // Once the signal came, an accept that fails, for whatever reason,
+            // is the last.
             let accepted = runs::accept_next(
-                || {
-                    if lock(&serving).ended_by.is_some() {
-                        return Ok(None);
-                    }
-                    listener.accept().map(Some)
+                || match listener.accept() {
+                    Err(_) if lock(&serving).ended_by.is_some() => Ok(None),
+                    accepted => accepted.map(Some),
                 },
                 runs::pause_accepting,
             );
@@ -207,10 +205,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Takes the signals of [`taken_signals`], which are blocked already, until
-/// one that ends `ap api`. It ends each connection both ways, and connects
-/// to `socket`, so that the loop that takes connections sees it, and stops.
+/// one that ends `ap api`. It ends each connection both ways, and shuts down
+/// `listener`, so that the loop that takes connections sees it, and stops.
 /// Each signal after it stays blocked, and changes nothing.
-fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
+fn take_signals(serving: &Mutex<Serving>, listener: &UnixListener) {
     let set = taken_signals();
     let signal = loop {
         let mut signal = 0;
@@ -228,7 +226,10 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
         let _ = stream.shutdown(Shutdown::Both);
     }
     drop(held);
-    let _ = UnixStream::connect(socket);
+    // Linux then fails an accept that waits, and each later one. This needs
+    // no descriptor, which a connection would, and none may be free.
+    // SAFETY: this takes no pointer, and the socket is open.
+    unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
 }
 
 /// What the control API needs of your host: the store at `root`, and where

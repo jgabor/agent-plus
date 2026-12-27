@@ -9,8 +9,8 @@ use std::ffi::{
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::mem::size_of;
-use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{self as unix_fs, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
@@ -103,6 +103,8 @@ const LINK_POLL: Duration = Duration::from_millis(1);
 const AT_FDCWD: c_int = -100;
 const RENAME_NOREPLACE: c_uint = 1;
 const CLONE_NEWNET: c_long = 0x4000_0000;
+const PIDFD_OPEN: c_long = 434;
+const PIDFD_GETFD: c_long = 438;
 
 pub use numbers::O_NOFOLLOW;
 use numbers::{INOTIFY_ADD_WATCH, INOTIFY_INIT1, RENAMEAT2, SETFSGID, SETFSUID, UNSHARE};
@@ -934,7 +936,121 @@ pub fn group_runs(group: u32) -> bool {
 /// process whose parent has ended is beneath it no longer, so this has to come
 /// before `pid` ends.
 pub fn groups_beneath(pid: u32) -> BTreeSet<u32> {
-    let processes: Vec<[u32; 3]> = (fs::read_dir("/proc").into_iter().flatten().flatten())
+    let mut groups = BTreeSet::from([pid]);
+    // To signal group 1 is to signal every process.
+    let beneath = beneath(pid).into_iter().map(|[_, _, group]| group);
+    groups.extend(beneath.filter(|group| *group > 1));
+    groups
+}
+
+/// The process ids of the children of the process `pid`.
+pub fn children_of(pid: u32) -> Vec<u32> {
+    (processes().into_iter())
+        .filter(|[_, parent, _]| *parent == pid)
+        .map(|[own, _, _]| own)
+        .collect()
+}
+
+/// Kills the process `pid`, and each process beneath it. One that has ended
+/// meanwhile needs nothing.
+pub fn kill_tree(pid: u32) {
+    // All are found first, because a process whose parent has ended is no
+    // longer beneath it.
+    let beneath = beneath(pid).into_iter().map(|[own, _, _]| own);
+    for pid in [pid].into_iter().chain(beneath) {
+        if let Ok(pid) = c_int::try_from(pid) {
+            let _ = send_signal(pid, SIGKILL);
+        }
+    }
+}
+
+/// Shuts down each TCP connection of the process `pid` to one of the
+/// addresses in `to`, also one that is still being made, so that the process
+/// finds it closed.
+pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
+    let mut sockets = BTreeSet::new();
+    for file in ["tcp", "tcp6"] {
+        // A kernel without IPv6 has no `tcp6`.
+        let listed = fs::read_to_string(format!("/proc/{pid}/net/{file}")).unwrap_or_default();
+        for line in listed.lines().skip(1) {
+            let mut fields = line.split_ascii_whitespace();
+            if let (Some(remote), Some(inode)) = (fields.nth(2), fields.nth(6))
+                && remote_address(remote).is_some_and(|remote| to.contains(&remote))
+            {
+                sockets.insert(format!("socket:[{inode}]"));
+            }
+        }
+    }
+    if sockets.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: the call takes no pointer, and returns a new descriptor.
+    let process = unsafe { new_fd(syscall(PIDFD_OPEN, pid, 0)) }?;
+    for entry in fs::read_dir(format!("/proc/{pid}/fd"))?.flatten() {
+        let is_one = fs::read_link(entry.path())
+            .is_ok_and(|target| target.to_str().is_some_and(|it| sockets.contains(it)));
+        let number = entry.file_name().to_str().and_then(|it| it.parse().ok());
+        let (true, Some(number)) = (is_one, number) else {
+            continue;
+        };
+        let number: c_int = number;
+        // SAFETY: as above.
+        let socket = unsafe { new_fd(syscall(PIDFD_GETFD, process.as_raw_fd(), number, 0)) };
+        // The process can close it at any time.
+        let _ = socket.and_then(|socket| TcpStream::from(socket).shutdown(Shutdown::Both));
+    }
+    Ok(())
+}
+
+/// The descriptor that a system call `returned`.
+///
+/// # Safety
+///
+/// A `returned` that isn't an error is an open descriptor that nothing else
+/// owns.
+unsafe fn new_fd(returned: c_long) -> io::Result<OwnedFd> {
+    match RawFd::try_from(returned) {
+        // SAFETY: the caller says that this is an open descriptor of its own.
+        Ok(fd) if fd >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The address in `text`, from a line of `/proc/net/tcp` or `/proc/net/tcp6`:
+/// each 32 bits of it in hexadecimal, as this machine reads them, a `:`, and
+/// the port. An IPv4 address in an IPv6 socket is that IPv4 address.
+fn remote_address(text: &str) -> Option<SocketAddr> {
+    let (address, port) = text.split_once(':')?;
+    let words = (0..address.len()).step_by(8).map(|at| {
+        let word = address.get(at..at + 8)?;
+        Some(u32::from_str_radix(word, 16).ok()?.to_ne_bytes())
+    });
+    let bytes = words.collect::<Option<Vec<[u8; 4]>>>()?.concat();
+    let address = match <[u8; 4]>::try_from(&bytes[..]) {
+        Ok(bytes) => IpAddr::from(bytes),
+        Err(_) => IpAddr::from(<[u8; 16]>::try_from(&bytes[..]).ok()?),
+    };
+    let port = u16::from_str_radix(port, 16).ok()?;
+    Some(SocketAddr::new(address.to_canonical(), port))
+}
+
+/// Each process beneath the process `pid`, as [`processes`] gives it.
+fn beneath(pid: u32) -> Vec<[u32; 3]> {
+    let processes = processes();
+    let mut beneath = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(of) = parents.pop() {
+        for process in processes.iter().filter(|[_, parent, _]| *parent == of) {
+            parents.push(process[0]);
+            beneath.push(*process);
+        }
+    }
+    beneath
+}
+
+/// Each process, with its parent and its group.
+fn processes() -> Vec<[u32; 3]> {
+    (fs::read_dir("/proc").into_iter().flatten().flatten())
         .filter_map(|entry| {
             let stat = fs::read(entry.path().join("stat")).ok()?;
             let stat = String::from_utf8_lossy(&stat);
@@ -948,17 +1064,7 @@ pub fn groups_beneath(pid: u32) -> BTreeSet<u32> {
             };
             Some([own, parent, group])
         })
-        .collect();
-    let mut groups = BTreeSet::from([pid]);
-    let mut parents = vec![pid];
-    while let Some(of) = parents.pop() {
-        for [own, _, group] in processes.iter().filter(|[_, parent, _]| *parent == of) {
-            parents.push(*own);
-            // To signal group 1 is to signal every process.
-            groups.extend((*group > 1).then_some(*group));
-        }
-    }
-    groups
+        .collect()
 }
 
 /// Starts a session whose controlling terminal is standard input, as a
@@ -1232,6 +1338,26 @@ mod oracle {
     use super::*;
     use std::mem::offset_of;
 
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn a_remote_address_is_read_as_the_kernel_writes_it() {
+        for (text, address) in [
+            ("0100007F:1F90", Some("127.0.0.1:8080")),
+            ("00000000000000000000000001000000:0050", Some("[::1]:80")),
+            (
+                "0000000000000000FFFF00000100007F:01BB",
+                Some("127.0.0.1:443"),
+            ),
+            ("0100007F", None),
+            ("0100007:1F90", None),
+            ("0100007F0100007F:1F90", None),
+            ("0100007F:11F90", None),
+        ] {
+            let expected = address.map(|address| address.parse().unwrap());
+            assert_eq!(remote_address(text), expected, "{text}");
+        }
+    }
+
     /// Each constant is the one that `libc` has by the same name.
     macro_rules! constants {
         ($($name:ident)*) => {
@@ -1275,6 +1401,8 @@ mod oracle {
         assert!(SETFSGID == libc::SYS_setfsgid);
         assert!(SETFSUID == libc::SYS_setfsuid);
         assert!(UNSHARE == libc::SYS_unshare);
+        assert!(PIDFD_OPEN == libc::SYS_pidfd_open);
+        assert!(PIDFD_GETFD == libc::SYS_pidfd_getfd);
         assert!(HOST_CID == libc::VMADDR_CID_HOST);
         assert!(crate::MS_NOSUID == MS_NOSUID && crate::MS_NODEV == MS_NODEV);
         assert!(crate::MS_NOEXEC == libc::MS_NOEXEC);

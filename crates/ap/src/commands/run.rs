@@ -3521,6 +3521,7 @@ fn start_image(
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
         transcripts: ap::adapter::transcripts(harness, taking).map(Into::into),
+        servers: ap::adapter::held_servers(harness, taking),
         session_files,
         replay,
         prompt: prepared.prompt,

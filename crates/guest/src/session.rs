@@ -72,15 +72,17 @@ pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 /// A server of the plugin in the directory `plugin` has the name that
 /// [`plugin_server`] gives.
 pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
-    let names = named_servers(config, plugin)
-        .into_iter()
-        .map(|(name, _)| name);
-    (names)
-        .filter(|name| {
-            let mut parts = name.split('/');
-            !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
-        })
+    (named_servers(config, plugin).into_iter())
+        .map(|(name, _)| name)
+        .filter(|name| names_directory(name))
         .collect()
+}
+
+/// Whether each part of `name` between `/` is a file name, so that a server
+/// of that name has a directory below [`Servers::started`].
+pub fn names_directory(name: &str) -> bool {
+    let mut parts = name.split('/');
+    !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// Each server in `config`, the contents of an `mcp_config.json`, by the

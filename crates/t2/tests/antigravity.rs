@@ -2059,24 +2059,47 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP under Antigravity): A headless Antigravity run holds the first prompt for longer than those 15 seconds, because Antigravity does so by itself.
+// spec(MCP under Antigravity): When Antigravity still holds that prompt 30 seconds after it starts, `ap` ends the start of each MCP server that hasn't started, and the run goes on without it.
+// spec(MCP under Antigravity): `ap` kills the processes of a stdio server, and closes Antigravity's connections to the host and port of an HTTP server.
 #[test]
 fn a_headless_antigravity_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     let scratch = Scratch::new("antigravity-headless-late");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    write_mcp_fixture(
-        &scratch.root.join("agy-late/mcp"),
-        &held_manifest(LATER, false),
+    let dir = scratch.root.join("agy-late");
+    write_mcp_fixture(&dir.join("mcp"), &held_manifest(LATER, true));
+    // `mute`, the project's, is an HTTP server that takes a request, and never
+    // answers it.
+    let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mute = (mute.local_addr().unwrap().port(), mute);
+    let project = format!(
+        r#"{{"mcpServers": {{"mute": {{"serverUrl": "http://host.ap.internal:{}/mcp"}}}}}}"#,
+        mute.0
     );
-    build_antigravity(&scratch, port, "agy-late", "MODE full\nMCP ./mcp\n");
+    fs::create_dir_all(dir.join("app/.agents")).unwrap();
+    fs::write(dir.join("app/.agents/mcp_config.json"), project).unwrap();
+    let extra = "MODE full\nMCP ./mcp\nSHARE ./app rw\n";
+    build_antigravity(&scratch, port, "agy-late", extra);
+    set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
+    let start = std::time::Instant::now();
     let ran = headless(&scratch, &upstream, "agy-late");
-    assert_eq!(ran.code, Some(0), "{ran:?}");
+    let took = start.elapsed();
+    // The server that started still answers.
+    ran.assert_answered("late");
+    assert!(noted_in(&ran.requests).is_some(), "{ran:?}");
+    // Antigravity's own limit is 5 minutes for each try.
+    assert!(took >= guest::held::HELD_WITHIN, "{took:?}");
+    assert!(took < Duration::from_secs(300), "{took:?}");
+    let mute = mute.1.set_nonblocking(true).and_then(|()| mute.1.accept());
+    assert!(mute.is_ok(), "Antigravity never asked `mute`: {mute:?}");
     // The first request holds no tool's output yet.
     let first: String = (ran.requests.iter())
         .filter(|request| !request.contains("functionResponse"))
         .map(String::as_str)
         .collect();
     assert!(lists_server(&first, "notes"), "{first}");
+    assert!(!lists_server(&first, "stuck"), "{first}");
+    assert!(!lists_server(&first, "mute"), "{first}");
 }
 
 // spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt too for each server in the `mcp_config.json` of a plugin in `~/.gemini/config/plugins`, so the prompt sees each one that starts within those 15 seconds.

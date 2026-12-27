@@ -121,6 +121,10 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
+        servers: Some(Servers {
+            config: "/home/agent/.harness/config".to_owned(),
+            started: "/home/agent/.harness/started".to_owned(),
+        }),
         session_files: Some(SessionFiles {
             directory: b"/home/agent/.harness/sessions".to_vec(),
             format: SessionFormat::Claude,
@@ -147,6 +151,16 @@ fn without_transcripts(message: ToGuest) -> ToGuest {
     };
     ToGuest::Start(Start {
         transcripts: None,
+        ..start
+    })
+}
+
+fn without_servers(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Start(Start {
+        servers: None,
         ..start
     })
 }
@@ -329,6 +343,8 @@ fn every_message_survives_the_wire() {
         without_authority(start(Some(b"Hi"))),
         without_transcripts(start(None)),
         without_transcripts(start(Some(b"Hi"))),
+        without_servers(start(None)),
+        without_servers(start(Some(b"Hi"))),
         without_session_files(start(None)),
         without_session_files(start(Some(b"Hi"))),
         without_files(start(Some(b"Hi"))),
@@ -540,6 +556,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
         transcripts: Some(b"/t".to_vec()),
+        servers: Some(Servers {
+            config: "/m".to_owned(),
+            started: "/o".to_owned(),
+        }),
         session_files: Some(SessionFiles {
             directory: b"/n".to_vec(),
             format: SessionFormat::PassThrough,
@@ -564,7 +584,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         &1u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0passthrough\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/m\0/o\0/n\0passthrough\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -586,6 +606,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
             transcripts: Some(b"/t".to_vec()),
+            servers: Some(Servers {
+                config: "/m".to_owned(),
+                started: "/o".to_owned(),
+            }),
             session_files: Some(SessionFiles {
                 directory: b"/n".to_vec(),
                 format: SessionFormat::PassThrough,
@@ -625,6 +649,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files: None,
         replay: None,
         prompt: None,
@@ -761,6 +786,20 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         },
         Start {
             transcripts: Some(b"/t\0".to_vec()),
+            ..base.clone()
+        },
+        Start {
+            servers: Some(Servers {
+                config: "m".to_owned(),
+                started: "/o".to_owned(),
+            }),
+            ..base.clone()
+        },
+        Start {
+            servers: Some(Servers {
+                config: "/m".to_owned(),
+                started: "/o\0".to_owned(),
+            }),
             ..base.clone()
         },
         Start {
@@ -1997,6 +2036,7 @@ fn replay_round_trips_and_validates() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files: None,
         replay: None,
         prompt: Some(b"hello".to_vec()),
@@ -2198,6 +2238,7 @@ fn replay_round_trips_and_validates() {
             absent_files: Vec::new(),
             authority: Vec::new(),
             transcripts: None,
+            servers: None,
             session_files: Some(SessionFiles {
                 directory: b"/n".to_vec(),
                 format,

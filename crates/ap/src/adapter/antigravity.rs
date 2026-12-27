@@ -22,7 +22,8 @@
 //! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
 //! because `agy acp` answers `session/new` before it has started them, and
 //! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
-//! run doesn't count. It holds it for the project's own servers too, which
+//! run doesn't count. In a headless run, Antigravity itself holds the prompt,
+//! for as long as 10 minutes, so [`guest::held`] ends that hold. It holds it for the project's own servers too, which
 //! [`guest::agent::add_project_servers`] lists in [`MCP_CONFIG`] while
 //! Antigravity starts, because `agy acp` on its own starts them only once it
 //! takes a prompt. Its environment turns automatic updates off with
@@ -489,12 +490,24 @@ pub fn session_driver(
         mode: session_mode,
         config_options,
         reject_permissions: effective == Mode::Read,
-        servers: Some(Servers {
-            config: CONFIG_DIR.to_owned(),
-            started: MCP_STARTED.to_owned(),
-        }),
+        servers: Some(servers()),
         signed_out_error: None,
     }
+}
+
+/// Where Antigravity lists its MCP servers, and shows each that it started.
+fn servers() -> Servers {
+    Servers {
+        config: CONFIG_DIR.to_owned(),
+        started: MCP_STARTED.to_owned(),
+    }
+}
+
+/// The MCP servers whose hold on the first prompt the guest ends in a headless
+/// run, as [`guest::held`] says, or `None` for other runs. A session's driver
+/// waits for them, and an interactive run doesn't.
+pub(super) fn held_servers(taking: Taking) -> Option<Servers> {
+    (taking == Taking::Headless).then(servers)
 }
 
 /// The directory in [`PLUGINS`] of the plugin named `name`, which

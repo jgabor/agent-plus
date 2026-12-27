@@ -134,6 +134,7 @@ impl Boots for Scratch {
             ],
             authority: Vec::new(),
             transcripts: None,
+            servers: None,
             session_files: None,
             replay: None,
             // The prompt follows the script, as its `$0`.

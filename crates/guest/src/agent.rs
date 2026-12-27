@@ -119,6 +119,7 @@
 
 use crate::antigravity::Transcripts;
 use crate::claude_trace;
+use crate::held::{HELD_WITHIN, Held};
 use crate::linux::{
     self, O_NOFOLLOW, O_NONBLOCK, bytes_waiting, program_has_ended, readable_within,
 };
@@ -435,9 +436,21 @@ pub fn serve(
                     None => FromHost::Stop(channel.split_reader()?),
                 };
                 let relays = Some(&context.relays);
+                let transcripts = (start.transcripts.as_deref())
+                    .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
+                let shared = start.shares.iter().map(|share| &share.path);
+                let directories = [&start.directory].into_iter().chain(shared);
                 let kept = Kept {
-                    transcripts: (start.transcripts.as_deref())
-                        .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path)))),
+                    held: (start.servers.clone().zip(transcripts.clone())).map(
+                        |(servers, transcripts)| Held {
+                            servers,
+                            directories: directories
+                                .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+                                .collect(),
+                            transcripts,
+                        },
+                    ),
+                    transcripts,
                     follower,
                     replay,
                 };
@@ -1690,6 +1703,8 @@ fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
 struct Kept {
     /// What it left out of its output.
     transcripts: Option<Transcripts>,
+    /// Its wait for its MCP servers.
+    held: Option<Held>,
     /// The run's turns.
     follower: Option<Follower>,
     /// ACP replay configuration and optional `--resume` baseline.
@@ -1938,6 +1953,10 @@ fn run(
         );
     }
     follow(kept.follower, &updates, &ended)?;
+    if let Some(held) = kept.held {
+        let (harness, ended) = (child.id(), ended.try_clone()?);
+        thread::spawn(move || held.end_after(HELD_WITHIN, harness, ended));
+    }
     drop(ended);
     wait(status, updates, ended_writer);
     match session {
@@ -2079,7 +2098,7 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
     let until = Instant::now() + within;
     let started = Path::new(&servers.started);
     let directories: Vec<PathBuf> = (configured_servers(Path::new(&servers.config)).iter())
-        .map(|name| started.join(name))
+        .map(|(name, _)| started.join(name))
         .collect();
     while !directories.iter().all(|directory| directory.is_dir()) {
         let left = until.saturating_duration_since(Instant::now());
@@ -2094,15 +2113,35 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
     }
 }
 
-/// The directory name of each server that the harness starts on its own,
-/// from its configuration directory `config`: the user's, and those of each
-/// plugin that isn't turned off. Each file is read without following a
+/// Each server that a headless Antigravity 1.5.30 starts, by the name of its
+/// directory in `servers.started`: those that [`configured_servers`] finds,
+/// and those of the project at each of `directories`. Where two have the same
+/// name, both are here, and only one starts.
+pub(crate) fn listed_servers(servers: &Servers, directories: &[PathBuf]) -> Vec<(String, Value)> {
+    let config = Path::new(&servers.config);
+    let mut listed = configured_servers(config);
+    let read = || {
+        directories
+            .iter()
+            .flat_map(|directory| project_servers(config, directory))
+    };
+    match as_agent(|| read().collect::<Vec<_>>()) {
+        Ok(projects) => listed.extend(projects),
+        Err(error) => eprintln!("ap: can't read the project's MCP servers: {error}"),
+    }
+    listed.retain(|(name, _)| session::names_directory(name));
+    listed
+}
+
+/// Each server that the harness starts on its own, by the name of its
+/// directory, from its configuration directory `config`: the user's, and those
+/// of each plugin that isn't turned off. Each file is read without following a
 /// symlink, and one that can't be read at once names nothing, so no FIFO
 /// the agent put there holds the session up.
-fn configured_servers(config: &Path) -> Vec<String> {
+fn configured_servers(config: &Path) -> Vec<(String, Value)> {
     let read = |file: PathBuf| contents(open_unfollowed(&file));
     let file = extensions::mcp::Format::Antigravity.file();
-    let mut names = session::server_names(&read(config.join(file)), None);
+    let mut found = session::named_servers(&read(config.join(file)), None);
     let off = session::plugins_off(&read(config.join("config.json")));
     let plugins = fs::read_dir(config.join("plugins"));
     for plugin in plugins.into_iter().flatten().flatten() {
@@ -2110,10 +2149,11 @@ fn configured_servers(config: &Path) -> Vec<String> {
             && !off.contains(&name)
         {
             let servers = read(plugin.path().join(file));
-            names.extend(session::server_names(&servers, Some(&name)));
+            found.extend(session::named_servers(&servers, Some(&name)));
         }
     }
-    names
+    found.retain(|(name, _)| session::names_directory(name));
+    found
 }
 
 /// What `file` holds, to [`MAX_BODY`], or nothing, if it can't be read, or
@@ -2166,7 +2206,8 @@ pub fn add_project_servers(
     directory: &Path,
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
-    let mut taken = configured_servers(config);
+    let taken = configured_servers(config).into_iter();
+    let mut taken: Vec<String> = taken.map(|(name, _)| name).collect();
     let mut added = as_agent(|| project_servers(config, directory))?;
     added.retain(|(name, _)| {
         let new = !taken.contains(name);

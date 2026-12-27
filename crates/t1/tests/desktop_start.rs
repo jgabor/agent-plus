@@ -94,6 +94,7 @@ fn boot(compositor: Compositor, args: &[&str], input: &Input) -> Booted {
             absent_files: Vec::new(),
             authority: Vec::new(),
             transcripts: None,
+            servers: None,
             session_files: None,
             replay: None,
             prompt: Some(b"go".to_vec()),

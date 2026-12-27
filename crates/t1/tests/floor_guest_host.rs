@@ -2790,6 +2790,7 @@ fn vm_owner_process() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files,
         replay: None,
         prompt: None,

@@ -58,9 +58,9 @@
 //! windows until the client's shows, calls `launch` for `/x11-client`, then
 //! `windows`, and prints each answer as above, the first list's first. Last,
 //! it calls `focus` for the first client's window, unmaps that window, as an
-//! app hides one, and once the list has lost it, calls `focus` for the other.
-//! Once X's input focus is there, X says that the unmapped window isn't
-//! active, or the probe fails. The clients keep their windows until the
+//! app hides one, and once the compositor has handled that, calls `focus` for
+//! the other. Once X's input focus is there, X says that the unmapped window
+//! isn't active, or the probe fails. The clients keep their windows until the
 //! machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
@@ -347,6 +347,7 @@ fn batch() -> Vec<u8> {
 /// module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
+    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::ConnectionExt as _;
 
     let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
@@ -358,22 +359,29 @@ fn x11() -> Vec<u8> {
     let window = x11_id(&mut said, "window");
     let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
     let mut stdout = framed("answer", &shown);
+    let (display, screen) = x11rb::connect(None).unwrap();
+    focused(&display, window);
     for answer in [
         ask(&call("launch", r#"{"command":["/x11-client"]}"#)),
         ask(&call("windows", "{}")),
     ] {
         stdout.extend(framed("answer", &answer));
     }
-    let (display, _) = x11rb::connect(None).unwrap();
+    unfocused(&display, window);
     ask(&call("focus", r#"{"window":1}"#));
     focused(&display, window);
     display.unmap_window(window).unwrap().check().unwrap();
-    windows_until(|said| !said.contains(r#""id":1,"title""#));
+    // The window manager gives a window back to the root as it handles the
+    // unmap, so the compositor handles `focus` after that. The list can lose
+    // the window before, because XWayland takes its surface on another
+    // connection.
+    let root = display.setup().roots[screen].root;
+    while display.query_tree(window).unwrap().reply().unwrap().parent != root {}
     ask(&call("focus", r#"{"window":2}"#));
-    // X itself takes the focus from a window that unmaps, and gives it to
-    // none, which is 0, or to the root, which is 1. The compositor gives it
-    // to the other client's window once it has done all that the unmap asks.
-    let elsewhere = |focus| focus > 1 && focus != window;
+    // X itself gives the focus to none once the window unmaps, and the
+    // compositor to the other client's window, after all it did for the
+    // unmap.
+    let elsewhere = |focus| focus != x11rb::NONE && focus != window;
     while !elsewhere(display.get_input_focus().unwrap().reply().unwrap().focus) {}
     assert!(!active(&display, window), "the unmapped window is active");
     // The clients keep their windows until the machine powers off, so
@@ -512,6 +520,7 @@ fn x11_menu() -> Vec<u8> {
     let other = client(&[]);
     let other_window = x11_id(&mut said, "window");
     shown(1);
+    focused(&display, other_window);
     let x11 = client(&[
         "250", "150", "200", "100", "420", "120", "200", "100", "280", "180",
     ]);
@@ -520,6 +529,8 @@ fn x11_menu() -> Vec<u8> {
     let [_, window] = [(); 2].map(|()| x11_id(&mut said, "window"));
     let [first, second] = [(); 2].map(|()| x11_id(&mut said, "menu"));
     shown(3);
+    // So the last wait for the focus sees no focus from before this.
+    unfocused(&display, other_window);
     // X has the pointer in a menu only once the compositor gives the menu's
     // surface the pointer, which takes a buffer the compositor has, and
     // XWayland hears of it only after the compositor draws what it has.

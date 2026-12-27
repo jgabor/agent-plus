@@ -19,6 +19,7 @@ use crate::agent::open_unfollowed;
 use extensions::json::{self, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind::{InvalidData, NotFound};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -37,42 +38,66 @@ impl Transcripts {
     pub fn before_run(directory: &Path) -> Transcripts {
         Transcripts {
             directory: directory.to_owned(),
-            before: lengths(directory),
+            before: lengths(directory).unwrap_or_default(),
         }
     }
 
     /// What the model answered in the run's turn after `printed`, which is
     /// what Antigravity printed. Nothing when the transcripts don't tell:
     /// when what they say the model answered doesn't start with `printed`,
-    /// or when a prompt from the user is new in none of them, or in two.
-    pub fn unprinted(&self, printed: &[u8]) -> Vec<u8> {
-        let mut answers = (lengths(&self.directory).into_iter()).filter_map(|(path, length)| {
+    /// or when a prompt from the user is new in none of them, or in two. An
+    /// error, for the user, when one of them can't be read, as when a rule in
+    /// `PERMISSIONS` denies it.
+    pub fn unprinted(&self, printed: &[u8]) -> Result<Vec<u8>, String> {
+        let answers = self.answers().map_err(|error| {
+            format!(
+                "the answer may be cut short, because Antigravity's transcript in {} can't be read: {error}",
+                self.directory.display()
+            )
+        })?;
+        Ok(match &answers[..] {
+            [answer] => (answer.strip_prefix(printed)).unwrap_or_default().to_vec(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The [`answer`] in what the run added to each transcript that has one
+    /// there.
+    fn answers(&self) -> io::Result<Vec<Vec<u8>>> {
+        let mut answers = Vec::new();
+        for (path, length) in lengths(&self.directory)? {
             let before = self.before.get(&path).copied().unwrap_or(0);
             if length <= before {
-                return None;
+                continue;
             }
-            answer_in(&path, before, length - before).ok().flatten()
-        });
-        match (answers.next(), answers.next()) {
-            (Some(answer), None) => (answer.strip_prefix(printed)).unwrap_or_default().to_vec(),
-            _ => Vec::new(),
+            match answer_in(&path, before, length - before) {
+                Ok(answer) => answers.extend(answer),
+                // It was read, but isn't a transcript, or is no longer there.
+                Err(error) if matches!(error.kind(), InvalidData | NotFound) => {}
+                Err(error) => return Err(error),
+            }
         }
+        Ok(answers)
     }
 }
 
 /// The transcript of each conversation beneath `directory` that has one, and
-/// its length.
-fn lengths(directory: &Path) -> BTreeMap<PathBuf, u64> {
-    let Ok(conversations) = fs::read_dir(directory) else {
-        return BTreeMap::new();
+/// its length. None when there is no `directory`.
+fn lengths(directory: &Path) -> io::Result<BTreeMap<PathBuf, u64>> {
+    let conversations = match fs::read_dir(directory) {
+        Err(error) if error.kind() == NotFound => return Ok(BTreeMap::new()),
+        conversations => conversations?,
     };
-    (conversations.flatten())
-        .filter_map(|conversation| {
-            let path = conversation.path().join(TRANSCRIPT);
-            let metadata = path.symlink_metadata().ok()?;
-            metadata.is_file().then_some((path, metadata.len()))
-        })
-        .collect()
+    let mut lengths = BTreeMap::new();
+    for conversation in conversations {
+        let path = conversation?.path().join(TRANSCRIPT);
+        if let Ok(metadata) = path.symlink_metadata()
+            && metadata.is_file()
+        {
+            lengths.insert(path, metadata.len());
+        }
+    }
+    Ok(lengths)
 }
 
 /// The [`answer`] in the `added` bytes that the transcript at `path` has after
@@ -89,7 +114,7 @@ fn answer(steps: impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut answer: Option<Vec<u8>> = None;
     let mut denied = false;
     for line in steps.lines() {
-        let step = json::parse(&line?).ok_or(io::ErrorKind::InvalidData)?;
+        let step = json::parse(&line?).ok_or(InvalidData)?;
         let member = |name| step.get(name).and_then(Value::as_str);
         match (member("source"), member("type"), member("status")) {
             (Some("USER_EXPLICIT"), Some("USER_INPUT"), _) => {
@@ -132,6 +157,7 @@ fn without_thoughts(text: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
 
     const PROMPT: &str = r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nGo.\n</USER_REQUEST>"}"#;
     const LOOKS: &str = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"First I look.","tool_calls":[{"name":"run_command","args":{}}]}"#;
@@ -180,7 +206,7 @@ mod tests {
     }
 
     fn unprinted(run: &Transcripts, printed: &str) -> String {
-        String::from_utf8(run.unprinted(printed.as_bytes())).unwrap()
+        String::from_utf8(run.unprinted(printed.as_bytes()).unwrap()).unwrap()
     }
 
     // spec(Run under Antigravity): It prints nothing more when that transcript doesn't start with what was printed, or when another conversation in the guest got a prompt during the run, such as from an `agy -p` that the agent ran.
@@ -301,5 +327,33 @@ mod tests {
         std::os::unix::fs::symlink(&plain, brain.path("linked")).unwrap();
         fs::create_dir(brain.path("directory")).unwrap();
         assert_eq!(unprinted(&run, ""), "First I look.\n");
+    }
+
+    // spec(Run under Antigravity): When `ap` can't read that transcript, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` says on standard error that the answer may be cut short, even if it is whole.
+    #[test]
+    fn a_transcript_that_cannot_be_read_says_so() {
+        let brain = Brain::new("unread");
+        brain.add("old", &[PROMPT, LOOKS]);
+        let run = brain.before_run();
+        let deny = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // One that the run added nothing to doesn't matter.
+        deny(&brain.path("old"), 0o000);
+        assert_eq!(unprinted(&run, ""), "");
+        // One of these could have the run's prompt, so neither tells.
+        brain.add("a", &[PROMPT, LOOKS]);
+        brain.add("b", &[PROMPT, ANSWERS]);
+        deny(&brain.path("b"), 0o000);
+        let says = format!(
+            "the answer may be cut short, because Antigravity's transcript in {} can't be read: Permission denied (os error 13)",
+            brain.0.display()
+        );
+        assert_eq!(run.unprinted(b""), Err(says.clone()));
+        // A rule for the directory denies its listing.
+        deny(&brain.path("b"), 0o600);
+        deny(&brain.0, 0o300);
+        assert_eq!(run.unprinted(b""), Err(says));
+        deny(&brain.0, 0o700);
     }
 }

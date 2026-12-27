@@ -2438,9 +2438,9 @@ fn type_into(
 
 /// Sends the program's output as it arrives, then, if it succeeds, what
 /// `transcripts` has of the model's answer that it left out of its standard
-/// output, as [`Transcripts::unprinted`] says. Then it sends the program's
-/// status, once the host has taken what each of `relays` has left, as
-/// [`Relays`] says.
+/// output, or why that can't be told, as [`Transcripts::unprinted`] says.
+/// Then it sends the program's status, once the host has taken what each of
+/// `relays` has left, as [`Relays`] says.
 fn report(
     received: &Receiver<Update>,
     channel: &mut impl Write,
@@ -2467,8 +2467,13 @@ fn report(
     };
     drain(received, send)?;
     if let (Some(transcripts), true) = (transcripts, status.success()) {
-        for rest in transcripts.unprinted(&printed).chunks(MAX_OUTPUT) {
-            ToHost::Stdout(rest.to_vec()).write(channel)?;
+        match transcripts.unprinted(&printed) {
+            Ok(rest) => {
+                for rest in rest.chunks(MAX_OUTPUT) {
+                    ToHost::Stdout(rest.to_vec()).write(channel)?;
+                }
+            }
+            Err(reason) => ToHost::Stderr(format!("ap: {reason}\n").into_bytes()).write(channel)?,
         }
     }
     let killed = status.signal().is_some() || relays.is_some_and(Relays::was_stopped);
@@ -2717,6 +2722,7 @@ mod tests {
 
     // spec(Run under Antigravity): When a headless Antigravity run exits 0 before it has printed all that the model answered, as it can on a busy machine, `ap run` prints the rest, from the transcript that Antigravity keeps of the conversation.
     // spec(Run under Antigravity): Antigravity's warning that the run ended with no output can still be on standard error.
+    // spec(Run under Antigravity): When `ap` can't read that transcript, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` says on standard error that the answer may be cut short, even if it is whole.
     #[test]
     fn what_a_harness_leaves_out_of_its_answer_comes_from_its_transcript_if_it_succeeds() {
         // The rest doesn't fit in one message.
@@ -2733,15 +2739,19 @@ mod tests {
         ];
         let whole = format!("First.\n{rest}\n");
         let root = std::env::temp_dir().join(format!("ap-left-out-{}", std::process::id()));
-        for (printed, status, expected) in [
-            ("", 0, whole.as_str()),
-            ("First.\n", 0, &whole),
-            ("First.\n", 1, "First.\n"),
+        for (mode, printed, status, expected) in [
+            (0o600, "", 0, whole.as_str()),
+            (0o600, "First.\n", 0, &whole),
+            (0o600, "First.\n", 1, "First.\n"),
+            (0o000, "First.\n", 0, "First.\n"),
+            (0o000, "First.\n", 1, "First.\n"),
         ] {
             let _ = fs::remove_dir_all(&root);
             let logs = root.join("made/.system_generated/logs");
             fs::create_dir_all(&logs).unwrap();
-            fs::write(logs.join("transcript_full.jsonl"), steps.join("\n")).unwrap();
+            let transcript = logs.join("transcript_full.jsonl");
+            fs::write(&transcript, steps.join("\n")).unwrap();
+            fs::set_permissions(&transcript, fs::Permissions::from_mode(mode)).unwrap();
             let directory = root.join("transcripts");
             fs::create_dir(&directory).unwrap();
             let transcripts = Transcripts::before_run(&directory);
@@ -2784,7 +2794,14 @@ mod tests {
             }
             let output = String::from_utf8(output).unwrap();
             assert!(output == expected, "{printed:?}, {status}: {output:.80}");
-            assert_eq!(warned, b"no output\n");
+            let mut warnings = "no output\n".to_owned();
+            if (mode, status) == (0o000, 0) {
+                warnings += &format!(
+                    "ap: the answer may be cut short, because Antigravity's transcript in {} can't be read: Permission denied (os error 13)\n",
+                    directory.display()
+                );
+            }
+            assert_eq!(String::from_utf8(warned).unwrap(), warnings);
             assert_eq!(end, Some(ToHost::Exited(status)));
         }
         fs::remove_dir_all(&root).unwrap();

@@ -1075,7 +1075,7 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
     assert_eq!(source.problem(CLAUDE_CODE), Problem::Missing("name"));
 }
 
-// spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, or a command inside two folders that it lists, is read once, as the first component that reached it.
+// spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, is read once, as the first component that reached it.
 // spec(PLUGIN): Except in `.codex-plugin/plugin.json`, a skill inside a skill read before belongs to it, so the order of a Claude Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 #[test]
 fn a_file_is_read_as_one_component_at_most() {
@@ -1100,7 +1100,7 @@ fn a_file_is_read_as_one_component_at_most() {
         listed(&[
             ("skills", &["x"]),
             // Nested folders don't make one file many commands.
-            ("commands", &["b:c:x"]),
+            ("commands", &["x"]),
             ("hooks", &["Stop"]),
             ("servers", &["db"]),
         ])
@@ -1189,7 +1189,7 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 // Claude Code 2.1.323 lists these names in its `system/init` message, with
 // `--plugin-dir`.
 //
-// spec(PLUGIN): `ap` names the commands of a Claude Code plugin as Claude Code does, except for one inside two folders that its manifest lists.
+// spec(PLUGIN): `ap` names the commands of a Claude Code plugin as Claude Code does.
 // spec(PLUGIN): A file that the `commands` key names is read before each folder that it names, so `["./commands", "./commands/x/b.md"]` gives the command `b`, and not `x:b`.
 // spec(PLUGIN): In an object, a `source` can be a folder, whose commands take their names from their files and folders, and nothing else in the object.
 #[test]
@@ -1223,6 +1223,40 @@ fn a_manifest_s_commands_are_read_from_its_files_and_then_its_folders() {
     assert_eq!(
         commands(&format!(r#", "commands": {{{folder}, {named}}}"#), &files),
         pairs(&[("named", "more/sub/two.md"), ("one", "more/one.md")])
+    );
+}
+
+// Claude Code 2.1.323 lists these names too, in either order.
+//
+// spec(PLUGIN): A command inside two folders that the key names takes its name from the nearer one, whatever their order, so `["./a", "./a/b"]` gives the command `x` for `a/b/x.md`, and not `b:x`.
+#[test]
+fn a_command_in_two_listed_folders_is_named_from_the_nearer_one() {
+    let named = |folders: &str, files: &[&str]| {
+        let mut found = commands(&format!(r#", "commands": [{folders}]"#), files);
+        found.sort();
+        found
+    };
+    for folders in [r#""./a", "./a/b""#, r#""./a/b", "./a""#] {
+        assert_eq!(
+            named(folders, &["a/b/x.md"]),
+            pairs(&[("x", "a/b/x.md")]),
+            "{folders}"
+        );
+    }
+    let files = ["a/b/c/x.md", "a/b/y.md", "a/z.md"];
+    for folders in [r#""./a", "./a/b/c""#, r#""./a/b/c", "./a""#] {
+        assert_eq!(
+            named(folders, &files),
+            pairs(&[("b:y", files[1]), ("x", files[0]), ("z", files[2])]),
+            "{folders}"
+        );
+    }
+
+    // So is a folder that is one command itself.
+    let files = ["a/b/c/SKILL.md", "a/foo/SKILL.md", "a/foo/deep/z.md"];
+    assert_eq!(
+        named(r#""./a", "./a/foo", "./a/foo/deep", "./a/b/c""#, &files),
+        pairs(&[("c", files[0]), ("foo", files[1]), ("z", files[2])])
     );
 }
 

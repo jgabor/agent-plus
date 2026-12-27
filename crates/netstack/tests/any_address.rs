@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use netstack::{Config, Flow, Stack, Verdict};
+use netstack::{Config, Connection, Flow, Stack, Verdict};
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{tcp, udp};
@@ -1792,7 +1792,8 @@ fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
         let sent = refused(&mut stack, &syn, start, held);
         assert!(is_reset(&sent), "{case}: {sent:x?}");
 
-        // smoltcp knows 8 addresses, so these make it forget the guest's.
+        // smoltcp knows 8 addresses, so these make it forget the guest's. A
+        // minute wouldn't, because the guest's SYN renews what expired.
         let later = start + Duration::from_secs(1);
         for host in 100..108 {
             let mut other = arp_reply();
@@ -1826,22 +1827,34 @@ fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
     }
 }
 
+/// A stack that accepted the connection that [`syn_frame`] opens to `to`,
+/// and knows the guest's MAC address, when it did, and the connection.
+fn connected(to: SocketAddr) -> (Stack, Instant, Connection) {
+    let mut stack = stack();
+    let now = Instant::now();
+    let mut guest = Guest::new();
+    guest.connect(to, 49152);
+    exchange_by(&mut guest, &mut stack, now, || now, allow, |frame| frame);
+    let connection = stack.accept().expect("the stack accepted the connection");
+    (stack, now, connection)
+}
+
+#[test]
+fn a_refused_syn_that_an_open_connection_takes_has_the_stack_ask_for_no_address() {
+    let to: SocketAddr = "1.1.1.1:443".parse().unwrap();
+    let (mut stack, now, _) = connected(to);
+    // Longer than the stack keeps what it asked for.
+    let now = now + Duration::from_secs(2);
+    for held in [false, true] {
+        let sent = refused(&mut stack, &syn_frame(to), now, held);
+        assert_eq!(sent, [] as [Vec<u8>; 0], "held {held}");
+    }
+}
+
 #[test]
 fn an_open_connection_s_data_keeps_no_refused_one_from_its_reset() {
     let to: SocketAddr = "1.1.1.1:443".parse().unwrap();
-    let mut stack = stack();
-    let start = Instant::now();
-    let mut guest = Guest::new();
-    guest.connect(to, 49152);
-    exchange_by(
-        &mut guest,
-        &mut stack,
-        start,
-        || start,
-        allow,
-        |frame| frame,
-    );
-    let open = stack.accept().expect("the stack accepted the connection");
+    let (mut stack, start, open) = connected(to);
     let [silent, other] = ["10.0.2.99", "10.0.2.98"].map(ip);
     let [from_silent, from_other] =
         [silent, other].map(|source| readdressed(&syn_frame(to), Some(source), None));
@@ -1862,20 +1875,7 @@ fn a_connection_from_off_the_link_has_the_stack_ask_for_no_address() {
         ("[2606:4700::1111]:443", "2001:db8::2"),
     ] {
         let to: SocketAddr = to.parse().unwrap();
-        let mut stack = stack();
-        let start = Instant::now();
-        let mut guest = Guest::new();
-        guest.connect(to, 49152);
-        exchange_by(
-            &mut guest,
-            &mut stack,
-            start,
-            || start,
-            allow,
-            |frame| frame,
-        );
-        stack.accept().expect("the stack accepted the connection");
-        let mut now = start;
+        let (mut stack, mut now, _) = connected(to);
         stack.receive(
             &readdressed(&syn_frame(to), Some(ip(off)), None),
             now,

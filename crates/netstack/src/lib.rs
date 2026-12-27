@@ -234,24 +234,29 @@ impl Stack {
         let (iface, link, config) = (&mut self.iface, &mut self.link, &self.config);
         link.asked.retain(|_, last| at < *last + ASK_AGAIN);
         iface.poll(at, link, &mut self.sockets);
-        // smoltcp made no frame of the reset, which waits in no socket.
-        if let Some(Flow::Tcp {
-            source,
-            destination,
-        }) = link.refused.take()
-        {
-            link.ask(config, at, destination, source);
-        }
-        // smoltcp doesn't say which connection waits, so this asks for the
-        // address of each. If the stack has asked for none lately, then one
-        // waits only because its address is off the stack's subnets.
-        if std::mem::take(&mut link.waits) && !link.asked.is_empty() {
-            for (_, socket) in self.sockets.iter() {
-                if let Socket::Tcp(socket) = socket
-                    && let (Some(local), Some(remote)) =
-                        (socket.local_endpoint(), socket.remote_endpoint())
-                {
-                    link.ask(config, at, local.into(), remote.into());
+        let (refused, waits) = (link.refused.take(), std::mem::take(&mut link.waits));
+        // If the stack has asked for no address lately, then a packet waits
+        // only because its address is off the stack's subnets, and a refused
+        // SYN has no answer only because an open connection took it.
+        if !link.asked.is_empty() {
+            // The reset waits in no socket, so the guest's next SYN gets it.
+            if let Some(Flow::Tcp {
+                source,
+                destination,
+            }) = refused
+            {
+                link.ask(config, at, destination, source);
+            }
+            // smoltcp doesn't say which connection waits, so this asks for
+            // the address of each.
+            if waits {
+                for (_, socket) in self.sockets.iter() {
+                    if let Socket::Tcp(socket) = socket
+                        && let (Some(local), Some(remote)) =
+                            (socket.local_endpoint(), socket.remote_endpoint())
+                    {
+                        link.ask(config, at, local.into(), remote.into());
+                    }
                 }
             }
         }

@@ -221,10 +221,11 @@ pub fn integer(value: &Value) -> Option<i64> {
 }
 
 /// A JSON number that is a whole number from `0` to `u64::MAX`, written with
-/// no sign, fraction, or exponent.
+/// no sign, fraction, or exponent: `u64`'s parser refuses each but a leading
+/// `+`, which no JSON number has.
 pub fn uint(value: &Value) -> Option<u64> {
     match value {
-        Value::Number(text) if text.bytes().all(|b| b.is_ascii_digit()) => text.parse().ok(),
+        Value::Number(text) => text.parse().ok(),
         _ => None,
     }
 }
@@ -232,9 +233,7 @@ pub fn uint(value: &Value) -> Option<u64> {
 /// A JSON number that fits in a finite `f64`.
 pub fn float(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(text) if !text.starts_with('+') => {
-            text.parse::<f64>().ok().filter(|number| number.is_finite())
-        }
+        Value::Number(text) => text.parse::<f64>().ok().filter(|number| number.is_finite()),
         _ => None,
     }
 }

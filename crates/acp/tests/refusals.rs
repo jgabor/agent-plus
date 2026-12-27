@@ -384,6 +384,14 @@ fn usage_update_user_message_and_load_session_refuse_invalid_members() {
             "params.update.used is not a non-negative whole number",
         ),
         (
+            r#"{"sessionUpdate":"usage_update","used":1e1,"size":10}"#,
+            "params.update.used is not a non-negative whole number",
+        ),
+        (
+            r#"{"sessionUpdate":"usage_update","used":-0,"size":10}"#,
+            "params.update.used is not a non-negative whole number",
+        ),
+        (
             r#"{"sessionUpdate":"usage_update","used":1,"size":10,"cost":{"currency":"USD"}}"#,
             "params.update.cost.amount is missing",
         ),

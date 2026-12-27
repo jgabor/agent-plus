@@ -547,8 +547,9 @@ impl Perform for State {
 }
 
 /// A sequence that the output has begun and not ended. A filter passes a
-/// control sequence whole, but a string goes on for as long as its sender
-/// likes, and the byte that names a character set can come later.
+/// control sequence or an image for kitty whole, and no other APC, SOS, or PM.
+/// But an OSC or a DCS goes on for as long as its sender likes, and the byte
+/// that names a character set can come later.
 #[derive(Default)]
 struct Unfinished {
     reading: Reading,
@@ -563,8 +564,7 @@ enum Reading {
     Escape,
     /// In an OSC, which `BEL` ends too.
     Osc,
-    /// In a DCS, an APC, or another string.
-    String,
+    Dcs,
 }
 
 impl Unfinished {
@@ -588,7 +588,7 @@ impl Unfinished {
             (Reading::Escape, 0x20..0x30) => Reading::Escape,
             (Reading::Escape, _) if self.begun.len() > 1 => Reading::Text,
             (Reading::Escape, b']') => Reading::Osc,
-            (Reading::Escape, b'P' | b'X' | b'^' | b'_') => Reading::String,
+            (Reading::Escape, b'P') => Reading::Dcs,
             (Reading::Escape, _) => Reading::Text,
             (string, _) => string,
         };
@@ -600,12 +600,12 @@ impl Unfinished {
 
     /// What begins the sequence on another terminal, so that the rest of it
     /// ends it there. Nothing shows for the rest of a string that was too
-    /// long: no terminal has an OSC 9999, and each ignores a privacy message.
+    /// long, because no terminal has an OSC 9999, or a DCS that ends in `z`.
     fn begun(&self) -> &str {
         match self.reading {
             Reading::Text => "",
             Reading::Osc if self.begun.len() > MAX_STRING => "\x1b]9999;",
-            Reading::String if self.begun.len() > MAX_STRING => "\x1b^",
+            Reading::Dcs if self.begun.len() > MAX_STRING => "\x1bPz",
             _ => &self.begun,
         }
     }

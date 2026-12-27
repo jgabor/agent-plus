@@ -2889,11 +2889,8 @@ mod tests {
             ("\x1b]0;half a ", "title\x1b\\"),
             ("\x1b]8;;https://exam", "ple.com\x1b\\"),
             ("\x1bPq#0;2;0;0;0", "#0~~\x1b\\"),
-            ("\x1b_Gf=24;AAAA", "BBBB\x1b\\"),
-            ("\x1b^half a ", "message\x1b\\"),
-            ("\x1bXhalf a ", "string\x1b\\"),
             // `CAN` ends a string, and so does the start of a sequence.
-            ("\x1b_Gf=24;AAAA", "BBBB\x18"),
+            ("\x1bPq#0;2;0;0;0", "#0~~\x18"),
             // So does the 8-bit form of what ends it.
             ("\x1bPq#0;2;0;0;0", "#0~~\u{9c}"),
             ("\x1b]0;half a ", "title\x1b[31m"),
@@ -2916,6 +2913,9 @@ mod tests {
             };
             assert_eq!(shows(&drawn), shows(&long), "{drawn:?}");
         }
+        // An image for kitty reaches no terminal before it is whole.
+        let drawn = drawn_after("shown\x1b_Gf=24;AAAA");
+        assert!(!drawn.contains("AAAA"), "{drawn:?}");
     }
 
     /// The keyboard of a terminal, as what it is sent sets it: `vte` reads

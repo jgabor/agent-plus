@@ -764,6 +764,7 @@ pub(crate) mod tests {
     use std::thread;
     use zbus::connection::{self, Connection};
     use zbus::interface;
+    use zbus::wire::Variant;
 
     const WINDOW: &str = "/org/a11y/atspi/accessible/0";
     const BUTTON: &str = "/org/a11y/atspi/accessible/1";
@@ -1178,6 +1179,11 @@ pub(crate) mod tests {
             error.to_string().contains("org.freedesktop.DBus.Error"),
             "{error}"
         );
+        // One about an element under the window's fails the whole tree.
+        let failed = "org.freedesktop.DBus.Error.Failed";
+        let mut app = listing(failed, &[WINDOW], &[FADING]);
+        let error = app.window(WINDOW).unwrap_err();
+        assert!(error.to_string().contains(failed), "{error}");
     }
 
     /// Takes the client's side of the handshake on `stream`, and says Hello,
@@ -1228,6 +1234,94 @@ pub(crate) mod tests {
             }
         });
         App::accept(ours).unwrap()
+    }
+
+    /// An element that goes away once it has said that it takes one action.
+    const FADING: &str = "/org/a11y/atspi/accessible/3";
+
+    /// The path that at-spi2-core lists for a child that is missing.
+    const NULL: &str = "/org/a11y/atspi/null";
+
+    /// An app that lists `windows`, and lists `children` under the window's
+    /// element, which is named by its path, as each element is. It has only
+    /// the window's element, the button, the panel, and, until it is asked for
+    /// its action's name, [`FADING`], and it answers a call to any other object
+    /// with the error `gone`.
+    fn listing(gone: &'static str, windows: &[&'static str], children: &[&'static str]) -> App {
+        let (windows, children) = (windows.to_vec(), children.to_vec());
+        answering(move |call| {
+            let header = call.header();
+            let path = header.path().unwrap().as_str();
+            let member = header.member().unwrap().as_str();
+            let under = match path {
+                ROOT => &windows[..],
+                WINDOW => &children[..],
+                _ => &[],
+            };
+            let reply = Message::method_return(&header);
+            let reply = match (path, member) {
+                (ROOT | WINDOW | BUTTON | PANEL | FADING, "GetChildren") => {
+                    let child = |path: &&str| ("", OwnedObjectPath::try_from(*path).unwrap());
+                    reply.build(&under.iter().map(child).collect::<Vec<_>>())
+                }
+                (WINDOW | BUTTON | PANEL, "GetInterfaces") => reply.build(&vec![ACCESSIBLE]),
+                (FADING, "GetInterfaces") => reply.build(&vec![ACCESSIBLE, ACTION]),
+                (WINDOW | BUTTON | PANEL | FADING, "GetRole") => reply.build(&0u32),
+                (WINDOW | BUTTON | PANEL | FADING, "Get") => {
+                    let (interface, _) = call.body().deserialize::<(String, String)>().unwrap();
+                    match &interface[..] {
+                        ACTION => reply.build(&Variant::from(1)),
+                        _ => reply.build(&Variant::from(path)),
+                    }
+                }
+                _ => Message::error(&header, gone).build(&"no such object"),
+            };
+            reply.unwrap().data().bytes().to_vec()
+        })
+    }
+
+    // spec(OS): `ui_tree` leaves out an element that the app lists but no longer has, as when it goes away while the tree is read.
+    #[test]
+    fn an_element_that_goes_away_is_left_out_and_the_rest_are_read() {
+        const GONE: &str = "/org/a11y/atspi/accessible/4";
+        // at-spi2-core and Qt answer with the first, and GTK 4 with the second.
+        for error in [
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "org.freedesktop.DBus.Error.UnknownMethod",
+        ] {
+            for gone in [GONE, NULL, FADING] {
+                // Another window's element goes away before its name is read.
+                let mut app = listing(error, &[GONE, WINDOW], &[BUTTON, gone, PANEL]);
+                let window = app.window(WINDOW).unwrap();
+                let ids: Vec<&str> = window.children.iter().map(|child| &child.id[..]).collect();
+                assert_eq!(ids, [BUTTON, PANEL], "{error} {gone}");
+                assert_eq!(window.unread, 0, "{error} {gone}");
+            }
+        }
+    }
+
+    // spec(OS): Such an element counts toward those limits, but not in `unread`.
+    #[test]
+    fn an_element_that_goes_away_counts_toward_the_limits_but_not_in_unread() {
+        // With the window's element, the last button is one element too many.
+        let mut children = vec![BUTTON; MAX_ELEMENTS];
+        children[0] = NULL;
+        let gone = "org.freedesktop.DBus.Error.UnknownObject";
+        let mut app = listing(gone, &[WINDOW], &children);
+        // A guard against a hang, as for the element limit.
+        app.limit = Duration::from_secs(60);
+        let window = app.window(WINDOW).unwrap();
+        assert_eq!(window.children.len(), MAX_ELEMENTS - 2);
+        assert_eq!(window.unread, 1);
+    }
+
+    // spec(OS): A window whose own element goes away is a tool error.
+    #[test]
+    fn a_window_whose_own_element_goes_away_is_an_error() {
+        let gone = "org.freedesktop.DBus.Error.UnknownObject";
+        let mut app = listing(gone, &[FADING], &[]);
+        let error = app.window(FADING).unwrap_err();
+        assert!(error.to_string().contains(gone), "{error}");
     }
 
     #[test]

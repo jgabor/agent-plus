@@ -2131,10 +2131,13 @@ window's element, or more than a mebibyte of text in its IDs, names, and
 actions, `ui_tree` returns the elements that come before the first one that
 would take it past one of those limits, in the order its JSON lists them. An
 element whose `children` leaves out some of the elements under it has
-`unread` too, the number that it leaves out. A window whose element alone
-holds more than a mebibyte of text is a tool error, and so is an element
-that takes more than 32 actions, or an app that doesn't finish answering
-within 5 seconds.
+`unread` too, the number that it leaves out. `ui_tree` leaves out an element
+that the app lists but no longer has, as when it goes away while the tree is
+read. Such an element counts toward those limits, but not in `unread`. A
+window whose own element goes away is a tool error. A window whose element
+alone holds more than a mebibyte of text is a tool error, and so is an
+element that takes more than 32 actions, or an app that doesn't finish
+answering within 5 seconds.
 
 `launch` runs the program in a process group of its own, with the harness's
 environment and working directory, as `ap exec` runs a command, with an empty

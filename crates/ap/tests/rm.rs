@@ -511,7 +511,14 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
                 stopped(start.pid) || blocks(start.pid, libc::SIGTSTP) || !in_job(start.pid, &run)
             });
             starts.go_on(&start);
-            wait_until("the run to stop", || run.exited() || stopped(run.id()));
+            wait_until("the run to stop", || {
+                // The process may have more of these calls to make before its
+                // program starts, and `ap run` can't stop until then.
+                if let Some(start) = starts.next() {
+                    starts.go_on(&start);
+                }
+                run.exited() || stopped(run.id())
+            });
             signal_job(&run, libc::SIGCONT);
         } else {
             starts.go_on(&start);
@@ -526,17 +533,12 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
         "{}",
         stderr(&run)
     );
-    // The cleanup process, which leaves the job, the network process, and
-    // the run process.
+    // The cleanup process as it leaves the job, the network process, and the
+    // run process.
     let calls: Vec<_> = held.iter().map(|(_, call)| *call).collect();
     assert_eq!(
         calls,
-        [
-            libc::SYS_setpgid,
-            libc::SYS_execve,
-            libc::SYS_execve,
-            libc::SYS_execve
-        ]
+        [libc::SYS_setpgid, libc::SYS_execve, libc::SYS_execve]
     );
 }
 

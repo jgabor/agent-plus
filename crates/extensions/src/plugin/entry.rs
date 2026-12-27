@@ -26,8 +26,8 @@ use std::io;
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, command_name, events,
-    invalid, once, path, paths, take,
+    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, events, invalid, once,
+    path, paths, stem,
 };
 use crate::json::{self, Layout, Value};
 
@@ -206,7 +206,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut all = match (has, key) {
             (Some(has), _) => list(has)?,
             (None, "agents") => {
-                let agents = take(&mut self.markdown_files(), "agents");
+                let agents = self.agent_files();
                 if agents.iter().any(|(folders, _)| !folders.is_empty()) {
                     return Err(Problem::Folders);
                 }
@@ -230,8 +230,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
     /// The commands in `value`, an entry's, after the plugin's own, which
     /// `has` names, or else after those in `commands/`. They stay paths unless
-    /// either names each command.
-    fn with_commands(&self, has: Option<&Value>, value: &Value) -> Result<Value, Error> {
+    /// either names each command, or `value` names one in `commands/`, which
+    /// Claude Code loads as a folder first.
+    fn with_commands(&mut self, has: Option<&Value>, value: &Value) -> Result<Value, Error> {
         let at = |problem| invalid(CLAUDE_CODE, problem);
         let mut added = value.clone();
         if let Value::Object(commands) = &mut added {
@@ -244,25 +245,48 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             return Ok(added);
         };
         if has.as_object().is_none() && added.as_object().is_none() {
-            let mut all = Vec::new();
-            for value in [has, &added] {
-                let paths = paths(value, "commands", what).map_err(at)?;
-                all.extend(paths.into_iter().map(|raw| Value::String(raw.to_string())));
+            let own = paths(has, "commands", what).map_err(at)?;
+            let added = paths(&added, "commands", what).map_err(at)?;
+            let in_default =
+                |raw: &&str| path(raw, false).is_ok_and(|path| path.starts_with("commands/"));
+            if !is_default || !added.iter().any(in_default) {
+                let all = own.into_iter().chain(added);
+                let all = all.map(|raw| Value::String(raw.to_string()));
+                return Ok(Value::Array(all.collect()));
             }
-            return Ok(Value::Array(all));
         }
         // What an object says of each command, by its name.
         let mut said: Members = Vec::new();
         let mut names = BTreeMap::new();
-        // Each command's file, with its name if a folder gives it.
+        // Each command's file, with its name if a folder gives it. Claude Code
+        // loads the default folder first, and a folder that either lists after
+        // each file that either names. What it passes over in the default
+        // folder, it doesn't load from a path either.
         let mut files = Vec::new();
-        let mut in_folders = Vec::new();
-        let mut markdown = self.markdown_files();
-        for value in [has, &added] {
+        if is_default {
+            files.extend(self.take_commands(&["commands".to_string()]));
+        }
+        let mut folders = Vec::new();
+        let mut add = |raw| -> Result<(), Error> {
+            let path = path(raw, false).map_err(at)?;
+            if self.is_dir(&path) {
+                folders.push(path);
+            } else if self.taken.insert(path.clone()) {
+                files.push((None, path));
+            }
+            Ok(())
+        };
+        let own = (!is_default).then_some(has);
+        for value in own.into_iter().chain([&added]) {
             if let Value::Object(commands) = value {
                 for (name, command) in commands {
                     if let Some(raw) = command.get("source").and_then(Value::as_str) {
-                        files.push((path(raw, false).map_err(at)?, None));
+                        // The reader takes no command with both, and one whose
+                        // source has another name would be lost here.
+                        if command.get("content").is_some() {
+                            return Err(at(Problem::Command(name.clone())));
+                        }
+                        add(raw)?;
                     }
                     let place = *names.entry(name).or_insert(said.len());
                     match said.get_mut(place) {
@@ -273,23 +297,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 continue;
             }
             for raw in paths(value, "commands", what).map_err(at)? {
-                let path = path(raw, false).map_err(at)?;
-                if !self.is_dir(&path) {
-                    files.push((path, None));
-                    continue;
-                }
-                for (folders, file) in take(&mut markdown, &path) {
-                    let name = command_name(&folders, &file);
-                    in_folders.push((file, Some(name)));
-                }
+                add(raw)?;
             }
         }
-        // Claude Code loads the default folder first, and a folder that either
-        // lists after each file that either names.
-        let files = match is_default {
-            true => [in_folders, files].concat(),
-            false => [files, in_folders].concat(),
-        };
+        files.extend(self.take_commands(&folders));
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {
@@ -301,18 +312,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 None => inline.push((CLAUDE_CODE.to_string(), (name, command))),
             }
         }
-        let mut seen = BTreeSet::new();
-        let files = files.into_iter().filter_map(|(file, name)| {
-            if !seen.insert(file.clone()) {
-                return None;
-            }
+        let files = files.into_iter().map(|(name, file)| {
             let said = by_file.remove(&file).filter(|_| name.is_none());
             let plain = || {
                 let source = vec![("source".to_string(), dotted(&file))];
-                let name = name.unwrap_or_else(|| command_name("", &file));
+                let name = name.unwrap_or_else(|| stem(&file).to_string());
                 (name, Value::Object(source))
             };
-            Some((file.clone(), said.unwrap_or_else(plain)))
+            (file.clone(), said.unwrap_or_else(plain))
         });
         let mut all: Members = Vec::new();
         let mut named = BTreeMap::new();
@@ -331,6 +338,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             all.push((name, command));
         }
         Ok(Value::Object(all))
+    }
+
+    /// The commands in `folders` that no path or folder gave before, each with
+    /// its name. The files that Claude Code passes over count as given too.
+    fn take_commands(&mut self, folders: &[String]) -> Vec<(Option<String>, String)> {
+        let mut found = self.command_files(folders);
+        found.retain(|(name, file)| self.taken.insert(file.clone()) && name.is_some());
+        found
     }
 
     /// The hooks in `value`, an entry's, and, with a manifest, the plugin's

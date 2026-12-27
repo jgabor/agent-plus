@@ -215,6 +215,20 @@ pub struct Command {
 }
 
 impl Command {
+    /// The command in `file`, with nothing that a manifest sets.
+    fn plain(name: String, file: String) -> Command {
+        Command {
+            name,
+            body: Body::File(file, 0),
+            description: None,
+            argument_hint: None,
+            model: None,
+            allowed_tools: None,
+            fields: Vec::new(),
+            runs_shell: false,
+        }
+    }
+
     /// The file that declares this command, relative to the plugin's root:
     /// its Markdown file, or [`CLAUDE_CODE`] for an inline command.
     pub fn file(&self) -> &str {
@@ -289,15 +303,6 @@ impl Agent {
             fields: skill::given(&fields),
             body,
         }
-    }
-}
-
-/// The name of the command in `file`, in the folders `folders` of the one that
-/// holds commands, with `:` between them.
-fn command_name(folders: &str, file: &str) -> String {
-    match folders {
-        "" => stem(file).to_string(),
-        folders => format!("{folders}:{}", stem(file)),
     }
 }
 
@@ -651,41 +656,38 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             None => {}
         }
 
+        let mut folders = Vec::new();
         match key("commands") {
-            None => self.commands_in("commands", &mut self.markdown_files())?,
+            None => folders.push("commands".to_string()),
             Some(Value::Object(entries)) => {
                 for (name, entry) in entries {
-                    let Some(mut command) = self.command(name, entry).map_err(at)? else {
-                        continue;
-                    };
-                    let file = match &command.body {
-                        Body::File(file, _) => file.clone(),
-                        Body::Inline(_) => CLAUDE_CODE.to_string(),
-                    };
-                    self.front_matter(&mut command)?;
-                    self.parts.commands.push((command, file));
+                    let command = self.command(name, entry, &mut folders).map_err(at)?;
+                    if let Some(command) = command {
+                        self.push_command(command)?;
+                    }
                 }
             }
             Some(value) => {
                 let what = "a path, a list of paths, or an object";
-                let mut markdown = self.markdown_files();
                 for raw in paths(value, "commands", what).map_err(at)? {
-                    let path = path(raw, false).map_err(at)?;
-                    if self.is_dir(&path) {
-                        // `skills` may have named it too.
-                        self.commands_in(&path, &mut markdown)?;
-                        continue;
-                    }
-                    if let Some(file) = self.markdown(raw).map_err(at)? {
-                        self.push_command(String::new(), file)?;
+                    if let Some(file) = self.command_file(raw, &mut folders).map_err(at)? {
+                        self.push_command(Command::plain(stem(&file).to_string(), file))?;
                     }
                 }
+            }
+        }
+        for (name, file) in self.command_files(&folders) {
+            let Some(name) = name else {
+                continue;
+            };
+            if self.taken.insert(file.clone()) {
+                self.push_command(Command::plain(name, file))?;
             }
         }
 
         match key("agents") {
             None => {
-                for (folders, file) in take(&mut self.markdown_files(), "agents") {
+                for (folders, file) in self.agent_files() {
                     self.agent(&file, &folders)?;
                 }
             }
@@ -1018,10 +1020,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// files relative to `dir`: by `skill::codex_find` for [`Scan::Deep`],
     /// and by `skill::find` for the others.
     fn find(&mut self, dir: &str, inside: Vec<&str>, scan: Scan) -> Result<(), Error> {
-        let name = match dir.rsplit_once('/') {
-            Some((_, last)) => last,
-            None if dir.is_empty() => self.directory,
-            None => dir,
+        let name = match dir {
+            "" => self.directory,
+            dir => last(dir),
         };
         let open = &mut self.open;
         let open = |path: &str| open(&join(dir, path));
@@ -1052,16 +1053,21 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// A command from an entry in the manifest's `commands` object, unless
-    /// its file was read before.
-    fn command(&mut self, name: &str, entry: &Value) -> Result<Option<Command>, Problem> {
+    /// its file was read before. A folder goes to `folders` instead.
+    fn command(
+        &mut self,
+        name: &str,
+        entry: &Value,
+        folders: &mut Vec<String>,
+    ) -> Result<Option<Command>, Problem> {
         let wrong = || Problem::Command(name.to_string());
         let Value::Object(_) = entry else {
             return Err(wrong());
         };
         let body = match (text(entry, "source")?, text(entry, "content")?) {
-            (Some(raw), None) => match self.markdown(raw)? {
-                Some(file) if self.taken.insert(file.clone()) => Body::File(file, 0),
-                _ => return Ok(None),
+            (Some(raw), None) => match self.command_file(raw, folders)? {
+                Some(file) => Body::File(file, 0),
+                None => return Ok(None),
             },
             (None, Some(content)) => Body::Inline(content.to_string()),
             _ => return Err(wrong()),
@@ -1095,32 +1101,80 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }))
     }
 
-    /// Each of `markdown` in `dir` and below it is a command, named by its
-    /// path from `dir`.
-    fn commands_in(&mut self, dir: &str, markdown: &mut BTreeSet<&str>) -> Result<(), Error> {
-        for (folders, file) in take(markdown, dir) {
-            self.push_command(folders, file)?;
+    /// The Markdown file of the command that a manifest names as `raw`, unless
+    /// it was read before. A folder goes to `folders` instead.
+    fn command_file(
+        &mut self,
+        raw: &str,
+        folders: &mut Vec<String>,
+    ) -> Result<Option<String>, Problem> {
+        let path = path(raw, false)?;
+        if self.is_dir(&path) {
+            folders.push(path);
+            return Ok(None);
         }
-        Ok(())
+        let file = self.markdown(raw)?;
+        Ok(file.filter(|file| self.taken.insert(file.clone())))
     }
 
-    /// The command in `file`, named after the folders it is in and its
-    /// file's name, unless the file was read before.
-    fn push_command(&mut self, folders: String, file: String) -> Result<(), Error> {
-        if !self.taken.insert(file.clone()) {
-            return Ok(());
+    /// The name and the file of each command in `folders`, as Claude Code
+    /// 2.1.323 finds them. A command is named by its path from its folder, with
+    /// `:` between the parts. A folder with a `SKILL.md`, in any case, is one
+    /// command itself: a file beside it comes without a name, because Claude
+    /// Code passes over it, and nothing further below is looked at.
+    ///
+    /// Each file is looked at once, however many nested folders a manifest
+    /// names, and counts for the first of them.
+    fn command_files(&self, folders: &[String]) -> Vec<(Option<String>, String)> {
+        if folders.is_empty() {
+            return Vec::new();
         }
-        let mut command = Command {
-            name: command_name(&folders, &file),
-            body: Body::File(file.clone(), 0),
-            description: None,
-            argument_hint: None,
-            model: None,
-            allowed_tools: None,
-            fields: Vec::new(),
-            runs_shell: false,
-        };
+        let mut listed = BTreeMap::new();
+        for (at, folder) in folders.iter().enumerate() {
+            listed.entry(folder.as_str()).or_insert(at);
+        }
+        let files = self.files.iter().copied();
+        let markdown = files.filter(|path| path.ends_with(".md"));
+        let mut skills = BTreeMap::new();
+        for file in markdown.clone() {
+            if stem(file).eq_ignore_ascii_case("SKILL") {
+                skills.entry(parent(file)).or_insert(file);
+            }
+        }
+        let mut found = Vec::new();
+        for file in markdown {
+            let parent = parent(file);
+            let mut first: Option<usize> = None;
+            for dir in skill::ancestors(parent).chain([parent]) {
+                if dir != parent && skills.contains_key(dir) {
+                    first = None;
+                } else if let Some(&at) = listed.get(dir) {
+                    first = Some(first.map_or(at, |first| first.min(at)));
+                }
+            }
+            let Some(at) = first else {
+                continue;
+            };
+            let named = match skills.get(parent) {
+                Some(skill) if *skill != file => None,
+                Some(_) => Some(parent),
+                None => file.strip_suffix(".md"),
+            };
+            let prefix = prefix(&folders[at]);
+            let name = named.map(|named| {
+                let name = named.strip_prefix(&prefix).unwrap_or(last(named));
+                name.replace('/', ":")
+            });
+            found.push((at, (name, file.to_string())));
+        }
+        found.sort_by_key(|(at, _)| *at);
+        found.into_iter().map(|(_, command)| command).collect()
+    }
+
+    /// Adds `command`, with what its text sets.
+    fn push_command(&mut self, mut command: Command) -> Result<(), Error> {
         self.front_matter(&mut command)?;
+        let file = command.file().to_string();
         self.parts.commands.push((command, file));
         Ok(())
     }
@@ -1330,10 +1384,13 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         below(&self.files, dir).next().is_some()
     }
 
-    /// The Markdown files, to [`take`] those in a folder from.
-    fn markdown_files(&self) -> BTreeSet<&'a str> {
-        let files = self.files.iter().copied();
-        files.filter(|path| path.ends_with(".md")).collect()
+    /// Each Markdown file in `agents/` and below it, after the folders between,
+    /// joined by `:`.
+    fn agent_files(&self) -> Vec<(String, String)> {
+        below(&self.files, "agents")
+            .filter(|path| path.ends_with(".md"))
+            .map(|path| (parent(path).replace('/', ":"), join("agents", path)))
+            .collect()
     }
 
     /// The file a manifest names as `raw`, which must be there, or `None`
@@ -1557,24 +1614,6 @@ fn below<'f, 'a>(
     from(files, &prefix).map_while(move |path| path.strip_prefix(&prefix))
 }
 
-/// Takes the files in `dir` and below it out of `markdown`, each with the
-/// folders between, joined by `:`. So however many nested folders a manifest
-/// names, each file is listed for one of them.
-fn take(markdown: &mut BTreeSet<&str>, dir: &str) -> Vec<(String, String)> {
-    let found: Vec<&str> = below(markdown, dir).collect();
-    (found.into_iter())
-        .map(|path| {
-            let folders = match path.rsplit_once('/') {
-                Some((folders, _)) => folders.replace('/', ":"),
-                None => String::new(),
-            };
-            let file = join(dir, path);
-            markdown.remove(file.as_str());
-            (folders, file)
-        })
-        .collect()
-}
-
 /// What each path in `dir` and below it starts with.
 fn prefix(dir: &str) -> String {
     match dir {
@@ -1602,8 +1641,18 @@ pub(crate) fn join(dir: &str, path: &str) -> String {
 
 /// A file's name, without `.md`.
 fn stem(file: &str) -> &str {
-    let name = file.rsplit_once('/').map_or(file, |(_, name)| name);
+    let name = last(file);
     name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// The last part of `path`.
+fn last(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, last)| last)
+}
+
+/// The folder that `path` is in, which is empty at the root.
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 /// The hooks in a hooks file, whose events are under its `hooks` key.

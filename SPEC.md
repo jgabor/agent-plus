@@ -1623,6 +1623,8 @@ it, and stay commands.
 - An answer that would be longer than 4 MiB is an error that says so
   instead. A longer question is answered as no, and a longer update is
   dropped.
+- A harness's question that nests more than 64 arrays and objects deep once
+  its adapter has translated it is answered as no.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.

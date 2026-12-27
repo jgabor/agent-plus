@@ -169,6 +169,7 @@ fn edit_write_and_notebook_edit_give_a_diff_of_the_file_they_changed() {
 // spec(ap acp across harnesses): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity or OpenCode, whose turn ends there.
 // spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else, unless the harness writes it as text in the turn.
 // spec(ap acp across harnesses): Questions that `ap acp` declines because they want an answer other than yes or no include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
+// spec(Messages): A harness's question that nests more than 64 arrays and objects deep once its adapter has translated it is answered as no.
 #[test]
 fn each_answer_to_a_question_reaches_claude_code() {
     let sent = golden("questions");
@@ -190,7 +191,7 @@ fn each_answer_to_a_question_reaches_claude_code() {
             vec![AllowOnce, AllowAlways, RejectOnce],
             vec![AllowOnce, RejectOnce],
             vec![AllowOnce, RejectOnce],
-            vec![AllowOnce, RejectOnce],
+            vec![AllowOnce, AllowAlways, RejectOnce],
         ]
     );
     let responses: Vec<String> = (to_claude("questions").iter())
@@ -224,17 +225,20 @@ fn each_answer_to_a_question_reaches_claude_code() {
             "decline",
             "decline",
             "deny",
+            "deny",
             "error"
         ]
     );
-    // An answer too deep to write is a deny that says why.
-    let deep = (to_claude("questions").into_iter())
-        .find(|line| text(path(line, &["response", "request_id"])) == Some("r11"))
-        .unwrap();
-    assert_eq!(
-        text(path(&deep, &["response", "response", "message"])),
-        Some("ap couldn't pass this question or its answer on, so it refused this tool call")
-    );
+    // A question or an answer too deep to write is a deny that says why.
+    for id in ["r11", "r12"] {
+        let deep = (to_claude("questions").into_iter())
+            .find(|line| text(path(line, &["response", "request_id"])) == Some(id))
+            .unwrap();
+        assert_eq!(
+            text(path(&deep, &["response", "response", "message"])),
+            Some("ap couldn't pass this question or its answer on, so it refused this tool call")
+        );
+    }
     // The turn goes on after the refusal, to its end.
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }

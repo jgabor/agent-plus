@@ -839,8 +839,9 @@ fn answered(asked: Asked, result: Result<Value, Error>) -> Option<Out> {
         Some(OptionKind::AllowAlways) => allow(Some(asked.suggestions.clone())),
         _ => deny(REFUSED),
     };
-    // The input is a level deeper in the answer than in Claude Code's
-    // request, so an input that only just fit there is refused.
+    // The rules are a level deeper in the answer than in Claude Code's
+    // request, and the question holds none, so rules that only just fit
+    // there are refused.
     to_harness(&success(&asked.request, response))
         .or_else(|| to_harness(&success(&asked.request, deny(UNSENT))))
 }

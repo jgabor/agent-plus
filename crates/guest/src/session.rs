@@ -1250,19 +1250,14 @@ pub(crate) fn call_update(call: SessionUpdate) -> Option<Out> {
             raw_input: None,
             ..call.clone()
         }),
-        SessionUpdate::ToolCallUpdate(call) => SessionUpdate::ToolCallUpdate(bare(call)),
+        SessionUpdate::ToolCallUpdate(call) => SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            content: call.content.as_ref().map(|_| Vec::new()),
+            raw_input: None,
+            ..call.clone()
+        }),
         other => other.clone(),
     };
     update(call).or_else(|| update(bare))
-}
-
-/// `call`, with no content and no input.
-fn bare(call: &ToolCallUpdate) -> ToolCallUpdate {
-    ToolCallUpdate {
-        content: call.content.as_ref().map(|_| Vec::new()),
-        raw_input: None,
-        ..call.clone()
-    }
 }
 
 /// The options of a harness's question about a tool call: allow it once,
@@ -1281,20 +1276,18 @@ pub(crate) fn options(always: bool) -> Vec<PermissionOption> {
     options
 }
 
-/// The request `id` that asks the host about the tool call `call`, or, if
-/// that is too long for a message, about the same call with no content
-/// and no input. Nothing, if even that is too long.
+/// The request `id` that asks the host about the tool call `call`, or
+/// nothing if it is too long for a message, or nests too deep for one. The
+/// harness then gets a no, because the client can't see what it would allow.
 pub(crate) fn ask(id: i64, call: ToolCallUpdate, options: Vec<PermissionOption>) -> Option<Out> {
-    let request = |tool_call| Message::Request {
+    to_host(&Message::Request {
         id: Id::Number(id),
         request: Request::RequestPermission(RequestPermission {
             session_id: String::new(),
-            tool_call,
-            options: options.clone(),
+            tool_call: call,
+            options,
         }),
-    };
-    let bare = bare(&call);
-    to_host(&request(call)).or_else(|| to_host(&request(bare)))
+    })
 }
 
 /// The kind of the option that the host's answer `result` to a question

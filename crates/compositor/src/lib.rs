@@ -3129,6 +3129,9 @@ impl XwmHandler for State {
     fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
         self.unmap_x11(&x11);
         if !x11.is_override_redirect() {
+            // It has lost the keyboard, and X keeps its state for when its
+            // app maps it again.
+            let _ = x11.set_activated(false);
             let _ = x11.set_mapped(false);
         }
     }

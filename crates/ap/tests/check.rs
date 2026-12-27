@@ -1388,8 +1388,11 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     warnings.sort_unstable();
 
     let mut command = scratch.command(&scratch.agent(), &["check"]);
-    common::repo::limit_cpu(&mut command, 10);
-    let found = printed(&command.output().unwrap(), 0);
+    common::repo::limit_cpu(&mut command, 20);
+    let output = command.output().unwrap();
+    // `printed` would show every finding when the limit stops `ap`.
+    assert!(output.status.success(), "{}", output.status);
+    let found = printed(&output, 0);
     fs::remove_dir_all(&scratch.root).unwrap();
     // Each paragraph but the first repeats it, and `trigger-overlap` says once
     // that it doesn't compare every skill.

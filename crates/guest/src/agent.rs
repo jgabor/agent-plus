@@ -2818,8 +2818,7 @@ mod tests {
                 None,
                 Kept {
                     transcripts: Some(transcripts),
-                    follower: None,
-                    replay: None,
+                    ..Kept::default()
                 },
             )
             .unwrap();
@@ -2906,7 +2905,7 @@ mod tests {
                     let kept = Kept {
                         transcripts: None,
                         follower,
-                        replay: None,
+                        ..Kept::default()
                     };
                     let from_host = FromHost::Nothing;
                     run(command, &mut host, from_host, harness_refused, None, kept)

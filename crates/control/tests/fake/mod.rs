@@ -217,7 +217,15 @@ impl FakeRun {
 
     /// The guest makes `call`, whose answer has this ID.
     pub fn call(&self, id: u32, call: Call) {
-        self.0.guest.send(Ok(Received::Call(id, call))).unwrap();
+        self.0
+            .guest
+            .send(Ok(Received::Call(id, Some(call))))
+            .unwrap();
+    }
+
+    /// The guest gives up on its call with this ID.
+    pub fn give_up(&self, id: u32) {
+        self.0.guest.send(Ok(Received::Call(id, None))).unwrap();
     }
 
     /// The answer to the guest's call with this ID, once it has one.

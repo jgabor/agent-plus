@@ -1218,11 +1218,12 @@ fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> As
 
 /// A first run's chain: where its calls go, and the thread that answers
 /// them.
-type Chain = (mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>);
+type Chain = (mpsc::Sender<(u32, Option<Call>)>, thread::JoinHandle<()>);
 
 impl Calls {
-    /// Passes on the call with this id: to the chain, or to `client`.
-    fn call<W: Write>(&mut self, id: u32, call: Call, client: Option<&AskingClient<W>>) {
+    /// Passes on the call with this id, or with `None`, that the guest gave
+    /// up on it: to the chain, or to `client`.
+    fn call<W: Write>(&mut self, id: u32, call: Option<Call>, client: Option<&AskingClient<W>>) {
         if let Some((first, host, to_run, asker)) = self.first.take() {
             let (calls, taken) = mpsc::channel();
             let served = thread::spawn(move || {

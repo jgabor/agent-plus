@@ -39,8 +39,8 @@ pub const MAX_OPEN: usize = 8;
 /// memory.
 pub const MAX_TURN_TEXT: usize = 64 * 1024;
 /// How many calls can wait on one run at once. Only the run that started it
-/// calls it, and its guest has at most this many connections open, so only
-/// a guest that gave up on its calls meets the limit.
+/// calls it, whose guest has at most this many connections open, and a call
+/// that the guest gave up on no longer waits.
 const MAX_WAITING: usize = 64;
 
 /// The run that made a call: the chain's first run, or a run that the chain
@@ -78,8 +78,9 @@ pub enum Effect<R> {
     /// Sends a line, one ACP message, to a called run.
     Send(Arc<R>, String),
     /// Reads a new called run, which has this name, until it ends, and gives
-    /// each message to [`Chain::from_run`], each call to [`Chain::call`], and
-    /// its end to [`Chain::ended`].
+    /// each message to [`Chain::from_run`], each call to [`Chain::call`], each
+    /// call that it gave up on to [`Chain::gave_up`], and its end to
+    /// [`Chain::ended`].
     Relay(String, Arc<R>),
     /// Stops a called run.
     Stop(Arc<R>),
@@ -199,6 +200,8 @@ struct Called<R> {
     policy: Policy,
     /// The run that started it.
     caller: Caller,
+    /// The ID of that run's call that started it.
+    start: u32,
     turn: Turn,
     /// The `stop_agent` calls that wait for it to end.
     stopping: Vec<u32>,
@@ -230,6 +233,8 @@ enum Turn {
 struct Starting {
     caller: Caller,
     id: u32,
+    /// Whether the caller has given up on the call.
+    given_up: bool,
     agent: String,
     prompt: String,
 }
@@ -283,6 +288,27 @@ impl<R: Run + 'static> Chain<R> {
         }
     }
 
+    /// What `from` giving up on its call with this ID does: the call waits
+    /// for nothing more, and the run that it started stops, even as it
+    /// starts, or once its first turn has ended, because `from` never got
+    /// its name.
+    pub fn gave_up(&mut self, from: &Caller, id: u32) -> Vec<Effect<R>> {
+        for starting in self.starting.values_mut() {
+            starting.given_up |= starting.caller == *from && starting.id == id;
+        }
+        let mut effects = Vec::new();
+        for called in self.runs.values_mut().filter(|run| run.caller == *from) {
+            if let Turn::Going { waiting, .. } = &mut called.turn {
+                waiting.retain(|call| *call != id);
+            }
+            called.stopping.retain(|call| *call != id);
+            if called.start == id {
+                effects.extend(called.run.clone().map(Effect::Stop));
+            }
+        }
+        effects
+    }
+
     fn start(
         &mut self,
         to: To<R>,
@@ -325,6 +351,7 @@ impl<R: Run + 'static> Chain<R> {
         let starting = Starting {
             caller: from,
             id,
+            given_up: false,
             agent,
             prompt,
         };
@@ -342,10 +369,11 @@ impl<R: Run + 'static> Chain<R> {
         let Starting {
             caller,
             id,
+            given_up,
             agent,
             prompt,
         } = starting;
-        let to = self.to(&caller);
+        let to = self.to(&caller).filter(|_| !given_up);
         let started = match started {
             Ok(started) => started,
             Err(failed) => {
@@ -359,7 +387,7 @@ impl<R: Run + 'static> Chain<R> {
         let run = Arc::new(started.run);
         let name = started.name;
         let mut effects = vec![Effect::Relay(name.clone(), run.clone())];
-        // Its caller has ended, so it stops as it starts.
+        // Its caller has ended, or gave up on it, so it stops as it starts.
         let Some(to) = to.filter(|_| !self.ended) else {
             effects.push(Effect::Stop(run.clone()));
             let called = Called {
@@ -367,6 +395,7 @@ impl<R: Run + 'static> Chain<R> {
                 agent,
                 policy: started.policy,
                 caller,
+                start: id,
                 turn: Turn::Stopped,
                 stopping: Vec::new(),
             };
@@ -388,6 +417,7 @@ impl<R: Run + 'static> Chain<R> {
             agent,
             policy: started.policy,
             caller,
+            start: id,
             turn,
             stopping: Vec::new(),
         };
@@ -719,7 +749,7 @@ fn keep_last(text: &mut String, part: &str) {
 pub fn serve<H: Host>(
     host: &H,
     first: First,
-    calls: Receiver<(u32, Call)>,
+    calls: Receiver<(u32, Option<Call>)>,
     answer: impl Fn(u32, &[u8]) + Sync,
     ask: impl Fn(Question) + Sync,
 ) {
@@ -747,14 +777,19 @@ struct Driver<'a, H: Host, A, Q> {
 }
 
 impl<H: Host, A: Fn(u32, &[u8]) + Sync, Q: Fn(Question) + Sync> Driver<'_, H, A, Q> {
-    /// Carries out the call with this ID that `from` made.
+    /// Carries out the call with this ID that `from` made, or with `None`,
+    /// gave up on.
     fn call<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
         from: Caller,
         id: u32,
-        call: Call,
+        call: Option<Call>,
     ) {
+        let Some(call) = call else {
+            let effects = lock(&self.chain).gave_up(&from, id);
+            return self.perform(scope, effects);
+        };
         // Only these read your store, and not under the lock.
         let agents = match call {
             Call::List | Call::Start { .. } => self

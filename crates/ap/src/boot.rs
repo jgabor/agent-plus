@@ -133,9 +133,9 @@ pub enum Report<'a> {
     /// byte.
     Open(&'a [u8]),
     /// A program in the guest calls an agent, as the call with this id,
-    /// which [`Input::answer_call`] answers. The guest chose every byte of
-    /// the call.
-    Call(u32, &'a Call),
+    /// which [`Input::answer_call`] answers, or with `None`, gave up on that
+    /// call. The guest chose every byte of the call.
+    Call(u32, &'a Option<Call>),
 }
 
 /// What a machine hands on from its guest: a report, or one of a harness's
@@ -871,7 +871,7 @@ enum Piece {
     Exec(u32, ToHost),
     ExecTook(u32),
     Open(Vec<u8>),
-    Call(u32, Call),
+    Call(u32, Option<Call>),
     Acp(Vec<u8>),
     LeftOut,
     Model(Vec<u8>),
@@ -1880,9 +1880,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// reads it once it has all come, reports it with an id of its own,
     /// and sends the answer that [`Input::answer_call`] gives that id, then
     /// closes the connection. A malformed request is refused. One that ends
-    /// before its answer is sent, or that comes before the init's request
-    /// is sent or after the machine is finished, is reset, and an answer
-    /// that comes after that is dropped. Each goes on beside the others.
+    /// before its answer is sent is reported again, as given up on, and
+    /// reset, and its answer is dropped. One that comes before the init's
+    /// request is sent, or after the machine is finished, is reset. Each
+    /// goes on beside the others.
     fn serve_calls(&mut self) {
         // Only a run takes calls, and an answer comes only once its call
         // was reported, so one for no connection here has nowhere to go.
@@ -1900,7 +1901,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     calling = match ToHost::read(&mut &frame[..]) {
                         Ok(Some(ToHost::Call(call))) => {
                             self.called = self.called.wrapping_add(1);
-                            self.report(Report::Call(self.called, &call));
+                            self.report(Report::Call(self.called, &Some(call)));
                             Calling::Asked(self.called)
                         }
                         _ => Calling::Answering(frames(&[ToGuest::Refused(MALFORMED.into())]), 0),
@@ -1911,13 +1912,13 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 }
             }
             if let Calling::Asked(id) = calling {
-                match answers.remove(&id) {
-                    Some(frames) => calling = Calling::Answering(frames, 0),
-                    None if self.vsock.guest_finished(connection) => {
-                        self.vsock.reset(connection);
-                        continue;
-                    }
-                    None => {}
+                if self.vsock.guest_finished(connection) {
+                    self.report(Report::Call(id, &None));
+                    self.vsock.reset(connection);
+                    continue;
+                }
+                if let Some(frames) = answers.remove(&id) {
+                    calling = Calling::Answering(frames, 0);
                 }
             }
             if let Calling::Answering(frames, sent) = &mut calling {
@@ -2925,7 +2926,7 @@ mod tests {
         Exec(u32, ToHost),
         ExecTook(u32),
         Open(Vec<u8>),
-        Call(u32, Call),
+        Call(u32, Option<Call>),
         Acp(Vec<u8>),
         LeftOut,
         Model(Vec<u8>),
@@ -4589,9 +4590,9 @@ mod tests {
         assert_eq!(driver.seen(), []);
         driver.connect(MORE_CALLING, CALL_PORT);
         driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
-        assert_eq!(driver.seen(), [Seen::Call(1, Call::List)]);
+        assert_eq!(driver.seen(), [Seen::Call(1, Some(Call::List))]);
         driver.packet(CALLING, CALL_PORT, OP_RW, 0, &frame[5..]);
-        assert_eq!(driver.seen(), [Seen::Call(2, call)]);
+        assert_eq!(driver.seen(), [Seen::Call(2, Some(call))]);
         // Each answer goes to its own call, in the order that they come.
         let turn = frames(&[ToGuest::Turn {
             run: "helper1".to_owned(),
@@ -4613,23 +4614,29 @@ mod tests {
     }
 
     #[test]
-    fn a_call_that_the_guest_ends_before_its_answer_is_reset_and_gets_none() {
+    fn a_call_that_the_guest_gives_up_on_is_reported_and_reset_and_gets_no_answer() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
         driver.seen();
         driver.connect(CALLING, CALL_PORT);
         driver.say(CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
-        assert_eq!(driver.seen(), [Seen::Call(1, Call::List)]);
+        assert_eq!(driver.seen(), [Seen::Call(1, Some(Call::List))]);
         driver.packet(CALLING, CALL_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
         assert!(driver.was_reset(CALLING));
+        assert_eq!(driver.seen(), [Seen::Call(1, None)]);
         input.answer_call(1, &frames(&[ToGuest::Done]));
         driver.woken();
         assert_eq!(driver.received(CALLING), []);
         // The next call has an id of its own.
         driver.connect(MORE_CALLING, CALL_PORT);
         driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
-        assert_eq!(driver.seen(), [Seen::Call(2, Call::List)]);
+        assert_eq!(driver.seen(), [Seen::Call(2, Some(Call::List))]);
+        // An answer that comes as the guest gives up reaches no one either.
+        input.answer_call(2, &frames(&[ToGuest::Done]));
+        driver.packet(MORE_CALLING, CALL_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+        assert!(driver.was_reset(MORE_CALLING));
+        assert_eq!(driver.seen(), [Seen::Call(2, None)]);
         assert!(!driver.shut_down(INIT));
     }
 

@@ -369,6 +369,20 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
+/// The body of a call of `tool` with `arguments`, a JSON object, in MCP's
+/// `2026-07-28`, whose client gives up on it by closing its connection.
+fn modern_call(tool: &str, arguments: &str) -> String {
+    format!(
+        concat!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":{},"#,
+            r#""arguments":{},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+        ),
+        json::string(tool),
+        arguments
+    )
+}
+
 /// Calls `wait_agent` from inside the run `from`, for the turn of the run
 /// `run`, which goes on, on more connections than the server holds at once,
 /// a half of them at a time, and closes each half once all of it is open.
@@ -390,19 +404,56 @@ done
 until answers "$2"; do :; done
 echo answered
 "#;
-    let wait = format!(
-        concat!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"wait_agent","#,
-            r#""arguments":{},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-            r#""io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
-        ),
-        naming(run, None)
-    );
+    let wait = modern_call("wait_agent", &naming(run, None));
     let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let (wait, list) = (server::post("", &wait), server::post("", list));
     let tried = scratch.ap(&["exec", from, "bash", "-c", SCRIPT, "bash", &wait, &list]);
     let stdout = String::from_utf8_lossy(&tried.stdout);
     assert_eq!(stdout, "answered\n", "{tried:?}");
+}
+
+// spec(Agents calling agents): When a client gives up on `start_agent`, the run that the call started stops, because its caller never got its name.
+#[test]
+fn a_run_whose_start_was_given_up_on_stops_while_its_turn_goes_on() {
+    /// Sends its first argument to the server, and hangs up once told to.
+    const SCRIPT: &str = r#"
+exec 3<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&3
+until [[ -e /tmp/give-up ]]; do sleep 0.1; done
+"#;
+    let scratch = scratch("give-up");
+    scratch.build("boss", &agentfile("POLICY +helper\n"));
+    scratch.build("helper", &agentfile(""));
+    let mut client = editor_of_boss(&scratch);
+    let boss = first_run(&scratch, &mut client);
+
+    let started = r#"{"agent":"helper","prompt":"await /tmp/go"}"#;
+    let request = server::post("", &modern_call("start_agent", started));
+    let run = thread::scope(|scope| {
+        let calling =
+            scope.spawn(|| scratch.ap(&["exec", &boss, "bash", "-c", SCRIPT, "bash", &request]));
+        let run = await_another_run(&scratch, "helper", &[]);
+        let why = await_known(&scratch, &boss, &run);
+        assert_eq!(why, format!("the turn of run {run} goes on"));
+        let told = scratch.ap(&["exec", &boss, "touch", "/tmp/give-up"]);
+        assert_eq!(told.status.code(), Some(0), "{told:?}");
+        let called = calling.join().unwrap();
+        assert_eq!(called.status.code(), Some(0), "{called:?}");
+        run
+    });
+    // Nothing else stops it: a turn that ends leaves its run open.
+    let deadline = Instant::now() + LINE_WAIT;
+    while !runs_of(&scratch, "helper").is_empty() {
+        assert!(Instant::now() < deadline, "run {run} goes on");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(ended(&scratch, &run), ["exited", "143"]);
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
 // spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).

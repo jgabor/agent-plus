@@ -403,9 +403,10 @@ pub fn session_driver(provider: Option<&str>) -> PassThroughConfig {
 
 /// The variables a run of OpenCode gets when `MODEL` names `provider`:
 /// [`DISABLE_AUTOUPDATE`], and [`DISABLE_FREE_MODELS`] when that is another
-/// provider. OpenCode 2.5.1 sends an interactive run's prompt to the first
-/// model it lists when `MODEL`'s isn't listed yet, and it lists its free models
-/// first.
+/// provider. OpenCode 2.5.1 lists its free models first, and an interactive run
+/// uses one of them until `MODEL`'s is listed. [`first_prompt`] moves the run's
+/// own prompt to `MODEL`, but not one that you type before then, or any prompt
+/// when OpenCode doesn't offer `MODEL`.
 pub fn environment(provider: Option<&str>) -> Vec<(String, String)> {
     let free = disables_free_models(provider).then_some(DISABLE_FREE_MODELS);
     (std::iter::once(DISABLE_AUTOUPDATE).chain(free))

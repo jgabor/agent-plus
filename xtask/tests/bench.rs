@@ -31,7 +31,7 @@ const BUILD_BUDGETS: &str = "[[budget]]\nkey = \"noop_build_ms\"\nname = \"build
 /// An `ap build` that fails unless it has an approval file, a directory with
 /// an Agentfile, and an `Agentfile.lock` whose harness its `HOME`'s download
 /// cache holds, and counts its runs in its `HOME`.
-const BUILDS: &str = "use std::io::Write;\nfn main() -> std::process::ExitCode {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    if args.first().map(String::as_str) != Some(\"build\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    let asks = \"NETWORK +\\nPOLICY +\\n\";\n    let Some(file) = args.iter().find_map(|a| a.strip_prefix(\"--approve=\")) else {\n        eprint!(\"ap: Agentfile asks for these grants:\\n{}ap: approve them on a terminal, or with `--approve=<file>`\\n\", asks.lines().map(|l| format!(\"  {l}\\n\")).collect::<String>());\n        return std::process::ExitCode::from(1);\n    };\n    let approved = std::fs::read_to_string(file).ok();\n    let dir = std::path::Path::new(args.last().unwrap());\n    if approved.as_deref() != Some(asks) || !dir.join(\"Agentfile\").is_file() {\n        eprintln!(\"ap: needs approval {args:?}\");\n        return std::process::ExitCode::from(1);\n    }\n    let home = std::env::var(\"HOME\").unwrap();\n    let lock = std::fs::read_to_string(dir.join(\"Agentfile.lock\")).unwrap_or_default();\n    let digest = lock.strip_prefix(\"HARNESS claude 0.0.0 \").map(str::trim_end).unwrap_or_default();\n    if digest.len() != 64 || !std::path::Path::new(&home).join(\".cache/ap\").join(digest).is_file() {\n        eprintln!(\"ap: Agentfile.lock locks no harness the cache holds\");\n        return std::process::ExitCode::from(1);\n    }\n    // sleep\n    let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/builds\")).unwrap();\n    writeln!(runs, \"build\").unwrap();\n    std::process::ExitCode::SUCCESS\n}\n";
+const BUILDS: &str = "use std::io::Write;\nfn main() -> std::process::ExitCode {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    if args.first().map(String::as_str) != Some(\"build\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    let asks = \"NETWORK +\\nPOLICY +\\n\";\n    let Some(file) = args.iter().find_map(|a| a.strip_prefix(\"--approve=\")) else {\n        eprint!(\"ap: Agentfile asks for these grants:\\n{}ap: approve them on a terminal, or with `--approve=<file>`\\n\", asks.lines().map(|l| format!(\"  {l}\\n\")).collect::<String>());\n        return std::process::ExitCode::from(1);\n    };\n    let approved = std::fs::read_to_string(file).ok();\n    let dir = std::path::Path::new(args.last().unwrap());\n    if approved.as_deref() != Some(asks) || !dir.join(\"Agentfile\").is_file() {\n        eprintln!(\"ap: needs approval {args:?}\");\n        return std::process::ExitCode::from(1);\n    }\n    let home = std::env::var(\"HOME\").unwrap();\n    let lock = std::fs::read_to_string(dir.join(\"Agentfile.lock\")).unwrap_or_default();\n    let digest = match lock.trim_end().split(' ').collect::<Vec<_>>()[..] { [\"HARNESS\", \"claude\", \"0.0.0\", \"x86_64\", x86_64, \"arm64\", arm64] if x86_64 == arm64 => x86_64, _ => \"\" };\n    if digest.len() != 64 || !std::path::Path::new(&home).join(\".cache/ap\").join(digest).is_file() {\n        eprintln!(\"ap: Agentfile.lock locks no harness the cache holds\");\n        return std::process::ExitCode::from(1);\n    }\n    // sleep\n    let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/builds\")).unwrap();\n    writeln!(runs, \"build\").unwrap();\n    std::process::ExitCode::SUCCESS\n}\n";
 const SLOW: &str =
     "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
 const JOURNEY: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\n";
@@ -456,8 +456,8 @@ fn a_lockfile_line_the_base_rejects_leaves_the_base_measured() {
     let repo = Repo::with("build-lock", BUILD_BUDGETS, BUILDS, &[]);
     let newer = BUILDS
         .replace(
-            "lock.strip_prefix",
-            "lock.lines().next().unwrap_or_default().strip_prefix",
+            "lock.trim_end()",
+            "lock.lines().next().unwrap_or_default()",
         )
         .replace(
             "    // sleep",
@@ -528,7 +528,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             let lock = std::fs::read_to_string(dir.join("Agentfile.lock")).unwrap_or_default();
-            let digest = lock.strip_prefix("HARNESS claude 0.0.0 ").map(str::trim_end).unwrap_or_default();
+            let digest = match lock.trim_end().split(' ').collect::<Vec<_>>()[..] { ["HARNESS", "claude", "0.0.0", "x86_64", x86_64, "arm64", arm64] if x86_64 == arm64 => x86_64, _ => "" };
             if digest.len() != 64 || !home.join(".cache/ap").join(digest).is_file() {
                 eprintln!("ap: Agentfile.lock locks no harness the cache holds");
                 return ExitCode::from(1);
@@ -749,7 +749,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             let lock = std::fs::read_to_string(dir.join("Agentfile.lock")).unwrap_or_default();
-            let digest = lock.strip_prefix("HARNESS claude 0.0.0 ").map(str::trim_end).unwrap_or_default();
+            let digest = match lock.trim_end().split(' ').collect::<Vec<_>>()[..] { ["HARNESS", "claude", "0.0.0", "x86_64", x86_64, "arm64", arm64] if x86_64 == arm64 => x86_64, _ => "" };
             if digest.len() != 64 || !home.join(".cache/ap").join(digest).is_file() {
                 eprintln!("ap: Agentfile.lock locks no harness the cache holds");
                 return ExitCode::from(1);

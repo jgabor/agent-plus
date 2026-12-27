@@ -31,6 +31,10 @@ const USAGE_STATUS: i32 = 2;
 const NOOP_HARNESS: &str = "fake harness\n";
 const NOOP_HARNESS_SHA256: &str =
     "1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c";
+/// The lockfile that pins `NOOP_HARNESS`, for each architecture that a guest can
+/// have, so no build asks the harness's publisher for a digest. A test of `ap`
+/// reads a copy of it, which a test here compares.
+const LOCK: &str = "HARNESS claude 0.0.0 x86_64 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c arm64 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c\n";
 /// The fixed directory that `noop_build_ms` rebuilds: the Agentfile of
 /// journey step 5, with its files, and a lockfile that pins `NOOP_HARNESS`.
 const NOOP_FILES: &[(&str, &str)] = &[
@@ -38,10 +42,7 @@ const NOOP_FILES: &[(&str, &str)] = &[
         "Agentfile",
         "AGENT claude\nOS minimal\nSYSTEM ./system.md\nPROMPT Review the notes.\nMODEL opus\nADD ./data\nADD ./src /work\nSHARE ./out\n",
     ),
-    (
-        "Agentfile.lock",
-        "HARNESS claude 0.0.0 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c\n",
-    ),
+    ("Agentfile.lock", LOCK),
     ("system.md", "Be careful.\n"),
     ("data", "one\n"),
     ("src/main.rs", "fn main() {}\n"),
@@ -1165,7 +1166,7 @@ fn runs(
     for (agent, agentfile) in agents.iter().flatten() {
         fs::create_dir_all(agent).map_err(problem)?;
         fs::write(agent.join("Agentfile"), agentfile).map_err(problem)?;
-        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
+        let lock = LOCK.replace(NOOP_HARNESS_SHA256, &digest);
         fs::write(agent.join("Agentfile.lock"), lock).map_err(problem)?;
     }
     let name_of = |binary: &Path| SIDES[side(binary, base)];
@@ -1473,7 +1474,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, Guest, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
+        Copies, Guest, LOCK, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
         interleaved, interval, median, os_layers_for, parse_budgets,
     };
     use crate::Problem;
@@ -1640,7 +1641,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noop_lockfile_pins_the_harness_by_its_digest() {
+    fn the_lockfile_pins_the_noop_harness_by_its_digest_for_both_architectures() {
         // macOS has `shasum`, and may lack `sha256sum`, as the journey's
         // step 5 allows.
         let mut hasher = Command::new("sha256sum")
@@ -1664,14 +1665,10 @@ mod tests {
         let output = hasher.wait_with_output().unwrap();
         let digest = String::from_utf8(output.stdout).unwrap();
         assert_eq!(digest.split(' ').next(), Some(NOOP_HARNESS_SHA256));
-        let lock = NOOP_FILES
-            .iter()
-            .find(|(path, _)| *path == "Agentfile.lock")
-            .map(|(_, content)| *content);
-        assert_eq!(
-            lock,
-            Some(format!("HARNESS claude 0.0.0 {NOOP_HARNESS_SHA256}\n").as_str())
-        );
+        let pins = LOCK.matches(NOOP_HARNESS_SHA256).count();
+        assert_eq!(pins, 2, "{LOCK}");
+        let read_by_ap = include_str!("../../crates/ap/tests/golden/bench/Agentfile.lock");
+        assert_eq!(LOCK, read_by_ap);
     }
 
     #[test]

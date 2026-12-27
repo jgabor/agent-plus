@@ -32,6 +32,10 @@ const SPEC: &str = "# A\n\nOne. Two.\n";
 pub const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 pub const NO_CHECK: &str = "pub fn f() {}\n";
 pub const FAST: &str = "fn main() {}\n";
+/// A `RUN_COMMAND` that kills the merge once GitHub has accepted its squash,
+/// which lands 2 seconds later. The next merge posts its `pending` as it waits
+/// for the slot, and that comes too late to stop the squash.
+pub const KILLED_IN_ITS_SQUASH: &str = "accepted='kill -9 $PPID; sleep 2'";
 pub const SLOW: &str =
     "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
 pub const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
@@ -734,19 +738,16 @@ impl Repo {
     /// What the fake `gh` does with the squash of PR 9 at `head`, which
     /// `merge` asks for, as a merge button does.
     pub fn squash_at(&self, head: &str) -> Output {
-        let args = [
-            "pr",
-            "merge",
-            "9",
-            "-R",
-            "o/r",
-            "--squash",
-            "--delete-branch",
-        ];
+        self.merge_at(head, &["--squash"])
+    }
+
+    /// [`Repo::squash_at`], with the flags in `method` in place of `--squash`.
+    pub fn merge_at(&self, head: &str, method: &[&str]) -> Output {
         self.output(
             self.command(self.bin.join("gh"))
-                .args(args)
-                .args(["--match-head-commit", head]),
+                .args(["pr", "merge", "9", "-R", "o/r"])
+                .args(method)
+                .args(["--delete-branch", "--match-head-commit", head]),
         )
     }
 
@@ -878,17 +879,20 @@ find_head() {{
   head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch")
 }}
 # Merges PR $1 as GitHub does under the ruleset on `main`, with the flags of
-# `gh pr merge` after it. It refuses a head that isn't the one
-# `--match-head-commit` names, or that is behind `main`. Otherwise it puts one
-# commit on `main`, with the head's tree, and the PR is merged from then on.
+# `gh pr merge` after it. It refuses any method but `--squash`, and a head
+# that isn't the one `--match-head-commit` names, that is behind `main`, or
+# whose newest `xtask/gate` isn't green. Otherwise it puts one commit on
+# `main`, with the head's tree, and the PR is merged from then on. A
+# `RUN_COMMAND` can set `accepted` to what runs just before that commit.
 # It keeps the head in the branch's `head-` file, and deletes the branch when
 # asked, unless `merge-fails-late` fails it first.
 squash() {{
-  number=$1; shift; expected=; delete=
+  number=$1; shift; method=; expected=; delete=
   while [ $# -gt 0 ]; do
-    case "$1" in --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
+    case "$1" in --squash) method=1 ;; --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
     shift
   done
+  if [ -z "$method" ]; then echo 'only `--squash` can merge into this base branch' >&2; return 1; fi
   find_head "$number"
   main=$('{git}' --git-dir '{origin}' rev-parse refs/heads/main)
   if [ -n "$expected" ] && [ "$head" != "$expected" ]; then
@@ -899,6 +903,11 @@ squash() {{
     echo "X Pull request o/r#$number is not mergeable: the head branch is not up to date with the base branch." >&2
     return 1
   fi
+  if ! grep -qs '"state":"success"' "{bin}/status-$head"; then
+    echo "X Pull request o/r#$number is not mergeable: the base branch policy prohibits the merge." >&2
+    return 1
+  fi
+  eval "$accepted"
   squashed=$('{git}' --git-dir '{origin}' commit-tree -p "$main" -m "Squash PR $number" "$head^{{tree}}") &&
     '{git}' --git-dir '{origin}' update-ref refs/heads/main "$squashed" "$main" || return 1
   echo merged >> '{bin}/merges'; echo "$head" > "{bin}/head-$branch"; : > "{bin}/merged-$number"

@@ -49,7 +49,7 @@ fn land_waits_for_the_merge_slot() {
 #[test]
 fn land_keeps_the_slot_until_its_squash_finishes() {
     let repo = Repo::new("land-outlives").on_main();
-    let killed = repo.land_running("gh pr merge", "kill -9 $PPID; sleep 2");
+    let killed = repo.land_running("gh pr merge", KILLED_IN_ITS_SQUASH);
     assert_eq!(killed.status.code(), None);
     let output = repo.land();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

@@ -4995,7 +4995,8 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
 }
 
 /// Checks that `config`, which `header` gave, reaches the guest as it left the
-/// host, and that only a text with a NUL or one that is too long is refused.
+/// host. It can be refused only when `header` holds a NUL or is longer than
+/// one text may be.
 fn config_crosses(header: &str, config: &PassThroughConfig) {
     let start = Start {
         argv: vec![b"h".to_vec()],

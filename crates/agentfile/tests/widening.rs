@@ -293,6 +293,20 @@ fn removing_a_deny_rule_widens() {
         widened("NETWORK +\nNETWORK -evil.com\n", "NETWORK +\n"),
         [Widening::Unblock(host(Sign::Deny, "evil.com"))]
     );
+    // The proxy checks less without each of these rules too, and the rule
+    // that went is the only one to show.
+    for (rest, gone) in [
+        ("NETWORK +\n", "NETWORK -https://github.com/x"),
+        (
+            "NETWORK -\nNETWORK +github.com\n",
+            "NETWORK -gist.github.com",
+        ),
+    ] {
+        assert_eq!(
+            shown(&format!("{rest}{gone}\n"), rest),
+            [format!("{gone} is gone")]
+        );
+    }
 }
 
 #[test]

@@ -1496,8 +1496,13 @@ fn a_file_in_place_of_your_directory_with_a_repository_is_skipped() {
     // The agent empties each directory before it replaces it.
     for path in [
         "vendor/.git/HEAD",
+        "vendor/.git",
         "vendor/lib.rs",
         "mirror/sub/HEAD",
+        "mirror/sub/objects",
+        "mirror/sub/refs",
+        "mirror/sub",
+        "empty/.git",
         "upper/.GIT",
     ] {
         delete(share, &pending, path);
@@ -3602,57 +3607,50 @@ fn an_interrupted_apply_lands_a_file_where_it_removed_your_directory() {
 }
 
 /// From #1801: an `ap apply` killed once it emptied your directories only
-/// in part, here because a file in a read-only directory in each stays,
-/// leaves each one as it was then. Once you can remove the file, the next
-/// one lands the agent's file in place of the directory you left as it
-/// was, and keeps it pending where you changed a file in it since.
+/// in part, before it removes the last file or the first directory in them,
+/// leaves each one as it was then. The next one lands the agent's file in
+/// place of the directory you left as it was, and keeps it pending where
+/// you changed a file in it since.
 #[test]
 fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
-    use std::os::unix::process::ExitStatusExt;
-    let scratch = Scratch::new("interrupted-emptied");
-    let share = &scratch.share;
-    for dir in ["d", "e"] {
-        fs::create_dir_all(share.join(dir).join("sub")).unwrap();
-        fs::write(share.join(dir).join("x"), "yours\n").unwrap();
-        fs::write(share.join(dir).join("sub/y"), "yours\n").unwrap();
-        let sub = share.join(dir).join("sub");
-        fs::set_permissions(sub, fs::Permissions::from_mode(0o555)).unwrap();
-    }
-    fs::write(share.join("big"), "yours\n").unwrap();
-    let (run, pending) = scratch.run("notes", 1);
-    let large = vec![b'x'; 1 << 20];
-    // The agent empties each directory before it replaces it, and `big`
-    // lands first.
-    for dir in ["d", "e"] {
-        for path in ["sub/y", "sub", "x"] {
-            delete(share, &pending, &format!("{dir}/{path}"));
+    for (nth, left) in [(4, &["y"][..]), (5, &[])] {
+        let scratch = Scratch::new(&format!("interrupted-emptied-{nth}"));
+        let share = &scratch.share;
+        for dir in ["d", "e"] {
+            fs::create_dir_all(share.join(dir).join("sub")).unwrap();
+            fs::write(share.join(dir).join("x"), "yours\n").unwrap();
+            fs::write(share.join(dir).join("sub/y"), "yours\n").unwrap();
         }
-        change(share, &pending, dir, 0o644, b"the agent's\n");
-    }
-    change(share, &pending, "big", 0o644, &large);
+        let (run, pending) = scratch.run("notes", 1);
+        // The agent empties each directory before it replaces it.
+        for dir in ["d", "e"] {
+            for path in ["sub/y", "sub", "x"] {
+                delete(share, &pending, &format!("{dir}/{path}"));
+            }
+            change(share, &pending, dir, 0o644, b"the agent's\n");
+        }
 
-    let mut command = scratch.command(&["apply", &run]);
-    limit_file_size(&mut command, libc::SIG_DFL);
-    let output = command.output().unwrap();
+        // It removes the files in `e`, then those in `d`, `sub/y` last.
+        scratch.killed(&["apply", &run], "unlinkat", nth, &[]);
 
-    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
-    for dir in ["d", "e"] {
-        assert_eq!(scratch.names(dir), ["sub"]);
-        let sub = share.join(dir).join("sub");
-        fs::set_permissions(sub, fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in ["d", "e"] {
+            assert_eq!(scratch.names(dir), ["sub"], "{nth}");
+        }
+        assert_eq!(scratch.names("d/sub"), left, "{nth}");
+        assert!(scratch.names("e/sub").is_empty(), "{nth}");
+        fs::write(share.join("e/sub/y"), "yours, again\n").unwrap();
+        let output = scratch.ap(&["apply", &run]);
+        let why = "it changed on your side after the agent first changed it";
+        assert_eq!(
+            stdout(&output),
+            format!("skipped e: {why}\nskipped e/sub/y: {why}\n"),
+            "{nth}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(scratch.names(""), ["d", "e"], "{nth}");
+        assert_eq!(scratch.read("d"), "the agent's\n");
+        assert_eq!(scratch.read("e/sub/y"), "yours, again\n");
     }
-    fs::write(share.join("e/sub/y"), "yours, again\n").unwrap();
-    let output = scratch.ap(&["apply", &run]);
-    let why = "it changed on your side after the agent first changed it";
-    assert_eq!(
-        stdout(&output),
-        format!("skipped e: {why}\nskipped e/sub/y: {why}\n")
-    );
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert_eq!(scratch.names(""), ["big", "d", "e"]);
-    assert_eq!(scratch.read("d"), "the agent's\n");
-    assert_eq!(scratch.read("e/sub/y"), "yours, again\n");
-    assert_eq!(fs::read(share.join("big")).unwrap(), large);
 }
 
 /// From #1801: `ap apply` removes the rest of your directory that the

@@ -614,14 +614,14 @@ impl Host {
         Ok(names)
     }
 
-    /// Calls `found` with each of your files at or beneath `path` that
-    /// isn't a directory.
-    fn beneath(&self, path: &[u8], found: &mut dyn FnMut(Vec<u8>)) -> io::Result<()> {
+    /// Calls `found` with each of your files and directories at or beneath
+    /// `path`, and whether it is a directory.
+    fn beneath(&self, path: &[u8], found: &mut dyn FnMut(Vec<u8>, bool)) -> io::Result<()> {
         let Some(metadata) = self.stat(path)? else {
             return Ok(());
         };
+        found(path.to_vec(), metadata.is_dir());
         if !metadata.is_dir() {
-            found(path.to_vec());
             return Ok(());
         }
         for name in self.names(path)? {
@@ -708,47 +708,18 @@ impl Host {
         }
     }
 
-    /// Removes each empty directory of yours at or beneath `path` that the
-    /// agent's view doesn't have, deepest first. One that isn't empty
-    /// stays, holding files that weren't applied, such as git-ignored ones,
-    /// and so does one of `conflicts`, which changed on your side too. Each
-    /// removal is noted as [`Host::removed`] says.
-    fn prune(
-        &self,
-        records: &Records,
-        bare: &Bare,
-        conflicts: &BTreeMap<Vec<u8>, Option<Base>>,
-        path: &[u8],
-    ) {
-        // Beneath a directory the agent sees as yours, only paths it has
-        // records of differ, and each of those is pruned on its own.
-        // Nothing is ever applied under `.git` or in a bare repository, and
-        // that includes removing a repository's empty directories.
-        let view = records.view(path);
-        let git = path.split(|&byte| byte == b'/').any(is_dot_git);
-        if path.is_empty()
-            || git
-            || bare.git
-            || matches!(view, View::Yours)
-            || !matches!(self.stat(path), Ok(Some(m)) if m.is_dir())
-            || !matches!(bare.holds(self, path), Ok(false))
-        {
-            return;
-        }
-        for name in self.names(path).unwrap_or_default() {
-            let mut inner = path.to_vec();
-            join(&mut inner, &name);
-            self.prune(records, bare, conflicts, &inner);
-        }
-        if matches!(view, View::Agent(Entry::Dir { .. })) || conflicts.contains_key(path) {
-            return;
-        }
-        let (parent, name) = split(path);
-        if let Ok(Some(dir)) = self.dir(parent)
-            && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
-        {
-            self.touch(parent);
-            self.removed(records, conflicts, path);
+    /// Removes each of your directories in `going` that is empty, deepest
+    /// first. One that isn't stays, holding files that weren't applied, such
+    /// as git-ignored ones, or a directory that isn't in `going`.
+    fn prune(&self, going: &BTreeSet<Vec<u8>>) {
+        for path in going.iter().rev() {
+            let (parent, name) = split(path);
+            if let Ok(Some(dir)) = self.dir(parent)
+                && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
+            {
+                self.touch(parent);
+                self.removed(going, path);
+            }
         }
     }
 
@@ -843,7 +814,8 @@ impl Host {
 
     /// Puts what `make` makes at `temp`, beside `path`, in its place, in
     /// one rename, so whatever happens, your file at `path` is either as it
-    /// was or the agent's. An empty directory of yours there makes way.
+    /// was or the agent's. A directory you made there since stays, and the
+    /// rename fails.
     fn replace(
         &self,
         records: &Records,
@@ -855,7 +827,8 @@ impl Host {
         let dir = self.make_dir(records, parent)?;
         let name = CString::new(name).map_err(io::Error::other)?;
         let temp = CString::new(split(temp).1).map_err(io::Error::other)?;
-        let rename = || {
+        self.touch(parent);
+        let made = make(&dir, &temp).and_then(|()| {
             // SAFETY: both names are NUL-terminated, and outlive the call.
             match unsafe {
                 libc::renameat(
@@ -868,14 +841,6 @@ impl Host {
                 0 => Ok(()),
                 _ => Err(io::Error::last_os_error()),
             }
-        };
-        self.touch(parent);
-        let made = make(&dir, &temp).and_then(|()| match rename() {
-            Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                unlink(&dir, name.as_bytes(), libc::AT_REMOVEDIR)?;
-                rename()
-            }
-            renamed => renamed,
         });
         if made.is_err() {
             let _ = unlink(&dir, temp.as_bytes(), 0);
@@ -916,12 +881,11 @@ impl Host {
     }
 
     /// Once `ap apply` removes what you had at `path`, adds to the journal
-    /// what is left at it and at the directory above it, for each where
-    /// the agent wrote a file or symlink, but those of `conflicts`, which
-    /// stay pending as they were.
-    fn removed(&self, records: &Records, conflicts: &BTreeMap<Vec<u8>, Option<Base>>, path: &[u8]) {
+    /// what is left at it and at the directory above it, for each that is one
+    /// of `going`, so that a later one doesn't take it for your change.
+    fn removed(&self, going: &BTreeSet<Vec<u8>>, path: &[u8]) {
         for at in [path, split(path).0] {
-            if records.written(at) && !conflicts.contains_key(at) {
+            if going.contains(at) {
                 self.note(at);
             }
         }
@@ -1357,7 +1321,7 @@ impl Share<'_> {
         };
         // A git-ignored file its `HEAD` holds stays where the agent changed
         // it, so it is counted, whether you have it or not.
-        let mut paths = changed(&records, &host)?;
+        let (mut paths, _) = changed(&records, &host)?;
         if let Some(replacing) = &replacing {
             paths.extend(replacing.stays(&records));
         }
@@ -1471,7 +1435,22 @@ impl Share<'_> {
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
         let bare = Bare::new(directory, &records);
-        for path in changed(&records, &host)? {
+        let (paths, dirs) = changed(&records, &host)?;
+        // Each directory of yours that goes once it is empty. These are
+        // chosen before anything changes, because removing a file in one
+        // changes it. Nothing is ever applied under `.git` or in a bare
+        // repository, and that includes removing a repository's empty
+        // directories. One that can't be looked up stays.
+        let goes = |dir: &Vec<u8>| {
+            let git = bare.git || dir.split(|&byte| byte == b'/').any(is_dot_git);
+            !git && matches!(bare.holds(&host, dir), Ok(false))
+                && matches!(
+                    changed_on_your_side(&records, &landed.bases, &host, dir),
+                    Ok(false)
+                )
+        };
+        let going: BTreeSet<_> = dirs.into_iter().filter(goes).collect();
+        for path in paths {
             let landing = Landing::Files(&bare);
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
                 Verdict::History | Verdict::Landed => {}
@@ -1513,15 +1492,13 @@ impl Share<'_> {
                 continue;
             }
             match host.remove(path) {
-                Ok(()) => host.removed(&records, &kept, path),
+                Ok(()) => host.removed(&going, path),
                 Err(error) => {
                     failed.insert(path.clone(), error);
                 }
             }
         }
-        for path in records.entries.keys().rev() {
-            host.prune(&records, &bare, &kept, path);
-        }
+        host.prune(&going);
         // Nothing else is written here. A directory of the agent's is made
         // only to hold what lands in it, as that lands.
         for (path, temp) in temps {
@@ -1643,6 +1620,16 @@ impl Share<'_> {
                 files.insert(path.clone());
             }
             entry_record(&mut out, path, &entry);
+        }
+        // What you had beneath each one that stays, as this left it, so that
+        // a later `ap apply` doesn't take it for something you added since.
+        for path in records.bases.keys() {
+            if !kept.contains_key(path)
+                && parents(path).any(|parent| kept.contains_key(parent))
+                && let Some(base) = last_base(records, landed, path)
+            {
+                base_record(&mut out, path, base.as_ref());
+            }
         }
         self.replace(RECORDS, &out)?;
         // The journal keeps only the directories it made above what stays,
@@ -1849,7 +1836,7 @@ fn verdict(
     }
     // A branch import leaves your working tree as it is, so a file you
     // changed too isn't skipped there. Your directory the agent wrote over
-    // changed with any file in it.
+    // changed with anything in it.
     if branch.is_none() {
         if landed_by_apply(records, landed, host, dir, path)? {
             return Ok(Verdict::Landed);
@@ -2045,10 +2032,12 @@ fn entry_record(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
     out.push(b'\n');
 }
 
-/// Every path whose file differs between yours and the agent's view, in
+/// Every path whose file differs between yours and the agent's view, and
+/// each directory of yours that the agent's view doesn't have, both in
 /// order.
-fn changed(records: &Records, host: &Host) -> io::Result<BTreeSet<Vec<u8>>> {
+fn changed(records: &Records, host: &Host) -> io::Result<(BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>)> {
     let mut paths = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
     for (path, entry) in &records.entries {
         if let Entry::Dir { opaque: false, .. } = entry {
             // A directory where you have a file replaces it.
@@ -2064,22 +2053,27 @@ fn changed(records: &Records, host: &Host) -> io::Result<BTreeSet<Vec<u8>>> {
         }
         // Whatever the agent put here hides what you have at and beneath
         // it, unless it made a directory that shows yours.
-        host.beneath(path, &mut |yours| {
-            if !matches!(records.view(&yours), View::Yours) {
+        host.beneath(path, &mut |yours, dir| match records.view(&yours) {
+            View::Yours => {}
+            View::Agent(Entry::Dir { .. }) if dir => {}
+            _ if dir => {
+                dirs.insert(yours);
+            }
+            _ => {
                 paths.insert(yours);
             }
         })?;
     }
-    Ok(paths)
+    Ok((paths, dirs))
 }
 
 /// Whether your file at `path` changed since an earlier `ap apply` last
 /// changed it, by the journal it left, or else since the agent first
 /// changed it, by the record the share server kept of it then. The agent
 /// empties a directory before it removes or replaces it, and the share
-/// server keeps a record of each file it removes, so a file of yours it has
-/// no record of, beneath what it removed or replaced and recorded, is one
-/// you put there since.
+/// server keeps a record of each file and directory it removes, so one of
+/// yours it has no record of, beneath what it removed or replaced and
+/// recorded, is one you put there since.
 fn changed_on_your_side(
     records: &Records,
     landed: &BTreeMap<Vec<u8>, Option<Base>>,
@@ -2104,8 +2098,8 @@ fn last_base<'a>(
     landed.get(path).or(records.bases.get(path))
 }
 
-/// Whether a file of yours at any depth in your directory at `path`
-/// changed on your side.
+/// Whether a file or directory of yours at any depth in your directory at
+/// `path` changed on your side.
 fn changed_beneath(
     records: &Records,
     landed: &BTreeMap<Vec<u8>, Option<Base>>,
@@ -2113,9 +2107,9 @@ fn changed_beneath(
     path: &[u8],
 ) -> io::Result<bool> {
     let mut yours = Vec::new();
-    host.beneath(path, &mut |file| yours.push(file))?;
-    for file in yours {
-        if changed_on_your_side(records, landed, host, &file)? {
+    host.beneath(path, &mut |inner, _| yours.push(inner))?;
+    for inner in yours {
+        if changed_on_your_side(records, landed, host, &inner)? {
             return Ok(true);
         }
     }

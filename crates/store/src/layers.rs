@@ -542,7 +542,8 @@ fn stored_level(path: &Path) -> io::Result<Option<i8>> {
 /// Syncs `dir` and every directory above it, so that an entry's name and
 /// each directory on its path survive a power loss. A directory that existed
 /// may have been made by a writer that was killed before syncing it. A
-/// directory above `dir` that can be passed through but not read is skipped.
+/// directory above `dir` that can be passed through but not read is skipped,
+/// and so is one that can't be synced, such as an autofs mount.
 pub(crate) fn sync_up_from(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()?;
     for dir in dir.ancestors().skip(1) {
@@ -554,7 +555,10 @@ pub(crate) fn sync_up_from(dir: &Path) -> io::Result<()> {
             dir
         };
         match File::open(dir) {
-            Ok(file) => file.sync_all()?,
+            Ok(file) => match file.sync_all() {
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+                synced => synced?,
+            },
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
             Err(error) => return Err(error),
         }

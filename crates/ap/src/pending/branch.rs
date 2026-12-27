@@ -102,21 +102,12 @@ impl<'a> Agent<'a> {
 
     /// The agent's file at `path` in its `.git`, or `None` if it has no
     /// regular file or symlink there. Nothing on the way is a symlink, and
-    /// a file longer than `MAX_OBJECT` is refused. One that the records name
-    /// and the tree has lost, which the agent moved or removed since they
-    /// were read, is `NotFound`, but a table, which `Refs` looks for again.
+    /// a file longer than `MAX_OBJECT` is refused.
     fn file(&self, path: &str) -> Result<Option<Content>, git::Error> {
         let inner = format!(".git/{path}");
         let written = || read_beneath(&self.dir.join("tree"), &inner);
-        let table = path.starts_with("reftable/");
         let read = match self.records.view(inner.as_bytes()) {
-            View::Agent(Entry::File { .. }) => match written() {
-                Ok(None) if !table => Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("the agent's {inner} is gone"),
-                )),
-                read => read,
-            },
+            View::Agent(Entry::File { .. }) => written(),
             View::Agent(Entry::Symlink { target }) => Ok(Some(Content::Link(target.clone()))),
             View::Agent(_) => return Ok(None),
             View::Absent => Ok(None),
@@ -126,7 +117,7 @@ impl<'a> Agent<'a> {
         // can name one that it wrote since the records were read. Git gives
         // no two tables one name, and changes none, so the tree holds it.
         let read = match read {
-            Ok(None) if table => written(),
+            Ok(None) if path.starts_with("reftable/") => written(),
             read => read,
         };
         read.map_err(|error| match error.kind() {
@@ -137,28 +128,26 @@ impl<'a> Agent<'a> {
         })
     }
 
-    /// The commit the agent's `HEAD` names, if it names one, and each ref
-    /// looked for on the way that the records say isn't a file of the
-    /// agent's. There are none if all that was read is from the records, as
-    /// what they say is from one moment. What is from the tree can be newer.
+    /// The commit the agent's `HEAD` names, if it names one, and each file
+    /// looked for on the way that wasn't read from the tree, so that it is as
+    /// the records say. No reftable is one: git lists tables that it never
+    /// changes.
     fn head(&self) -> Result<(Option<Id>, Vec<String>), git::Error> {
-        let newer = Cell::new(false);
         let recorded = RefCell::new(Vec::new());
         let files = |path: &str| {
             let file = self.file(path)?;
-            match self.records.view(format!(".git/{path}").as_bytes()) {
-                View::Agent(Entry::File { .. }) => newer.set(true),
-                _ if path.starts_with("refs/") => recorded.borrow_mut().push(path.to_owned()),
-                _ => {}
+            let inner = format!(".git/{path}");
+            let written = matches!(
+                self.records.view(inner.as_bytes()),
+                View::Agent(Entry::File { .. })
+            );
+            if !(written && file.is_some() || path.starts_with("reftable/")) {
+                recorded.borrow_mut().push(inner);
             }
             Ok(file)
         };
         let head = Refs::open(&files, MAX_OBJECT)?.resolve("HEAD")?;
-        let recorded = match newer.get() {
-            true => recorded.take(),
-            false => Vec::new(),
-        };
-        Ok((head, recorded))
+        Ok((head, recorded.take()))
     }
 
     /// The object named `id`, from the agent's objects or yours. Its
@@ -815,28 +804,24 @@ impl Share<'_> {
     ///
     /// While the run is active, the agent can make, move, or pack a branch
     /// between reading the records and reading its `HEAD` or `packed-refs`
-    /// from the tree. What the records say of a ref that those lead to can
-    /// then be too old, and the tree alone can't say, where a stopped `ap
-    /// apply` can leave an old one. Git writes a ref before `HEAD` names it,
-    /// and packs it before its file goes, so records read after that have
-    /// it. So they are right about a ref once two reads in a row look for it
-    /// there.
+    /// from the tree. What the records say of another file can then be too
+    /// old, and the tree alone can't say, where a stopped `ap apply` can
+    /// leave an old one. Git writes a ref before `HEAD` names it, and packs
+    /// it before its file goes, so by then the records have that too. So the
+    /// commit counts once they say no more of each file they stood for.
     pub(super) fn read_with_head(&self) -> io::Result<(Records, Result<Option<Id>, String>)> {
-        let mut last = Vec::new();
         again(PATIENCE, || {
-            let records = self.read()?;
-            let head = match Agent::new(self, &records).head() {
-                Err(git::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            let text = self.counted()?;
+            let records = Records::read(&text).map_err(io::Error::other)?;
+            let head = or_why(Agent::new(self, &records).head())?;
+            if let Ok((_, recorded)) = &head {
+                let now = self.counted()?;
+                let since = now.strip_prefix(text.as_slice()).unwrap_or(&now);
+                let since = Records::read(since).map_err(io::Error::other)?;
+                let same = |path: &String| matches!(since.view(path.as_bytes()), View::Yours);
+                if !recorded.iter().all(same) {
                     return Ok(Err(KEPT_CHANGING.to_owned()));
                 }
-                head => or_why(head)?,
-            };
-            if let Ok((_, recorded)) = &head
-                && !recorded.is_empty()
-                && last != *recorded
-            {
-                last.clone_from(recorded);
-                return Ok(Err(KEPT_CHANGING.to_owned()));
             }
             Ok(Ok((records, head.map(|(head, _)| head))))
         })

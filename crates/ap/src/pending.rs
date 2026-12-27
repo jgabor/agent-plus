@@ -1264,9 +1264,14 @@ impl Share<'_> {
 
     /// The share's records, as much of them as counts by its tree.
     fn read(&self) -> io::Result<Records> {
-        let text = self.text(RECORDS)?;
-        let counted = records::counted_in(&text, &self.dir.join("tree"));
-        Records::read(&text[..counted]).map_err(io::Error::other)
+        Records::read(&self.counted()?).map_err(io::Error::other)
+    }
+
+    /// The text of those records.
+    fn counted(&self) -> io::Result<Vec<u8>> {
+        let mut text = self.text(RECORDS)?;
+        text.truncate(records::counted_in(&text, &self.dir.join("tree")));
+        Ok(text)
     }
 
     /// The share's journal, whose bases are what an `ap apply` left at each

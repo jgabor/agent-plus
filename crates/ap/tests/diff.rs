@@ -2104,6 +2104,8 @@ fn commits_on_a_branch_the_agent_makes_while_the_share_is_read_are_counted() {
 /// From #3611: the agent's git packs its refs once `ap diff` has read the
 /// records, as `git gc --auto` can. They name a loose ref that is gone then,
 /// and say that `packed-refs` is as you had it, where the branch is older.
+/// Then it renames the packed branch once `ap diff` has read the records, so
+/// `packed-refs` lacks the branch that they say its `HEAD` names.
 // spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2127,18 +2129,24 @@ fn commits_on_a_branch_the_agent_packs_while_the_share_is_read_are_counted() {
     repo::land(&guest, share, &pending);
     let _held = scratch.runs().hold(&run).unwrap();
 
-    let output = diff_while(&scratch, &run, &pending, || {
+    let packed = diff_while(&scratch, &run, &pending, || {
         repo::run(&guest, &["pack-refs", "--all"]);
         repo::land(&guest, share, &pending);
         fs::remove_file(pending.join("tree/.git/refs/heads/main")).unwrap();
         record(&pending, "DELETE \".git/refs/heads/main\"");
     });
+    let renamed = diff_while(&scratch, &run, &pending, || {
+        repo::run(&guest, &["branch", "-m", "work"]);
+        repo::land(&guest, share, &pending);
+    });
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        format!("branch ap/notes/{run} would carry 1 commit\n")
-    );
+    for output in [packed, renamed] {
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("branch ap/notes/{run} would carry 1 commit\n")
+        );
+    }
 }
 
 // spec(SHARE): A file of yours that is special, or that you can't read, gets one line that says so when the agent changed, removed, or replaced it, before all that the agent has there.

@@ -6345,6 +6345,97 @@ fn a_private_ssh_source_uses_your_ssh_agent_once_you_approve_it() {
     );
 }
 
+/// Gives the remote `refs` more refs, and the `git` that `ap` starts a 32nd
+/// of the memory that `ap` gives it, so that a ref here stands for 32.
+#[cfg(target_os = "linux")]
+fn list_refs(scratch: &Scratch, remote: &Remote, refs: u32) {
+    use std::io::{BufWriter, Write};
+
+    let git = scratch.root.join("bin/git");
+    let script = fs::read_to_string(&git).unwrap();
+    let scaled = "#!/bin/sh\n[ \"$(ulimit -Hd)\" = 3145728 ] && ulimit -d 98304\n";
+    fs::write(&git, script.replacen("#!/bin/sh\n", scaled, 1)).unwrap();
+
+    let packed = remote.bare.join("packed-refs");
+    let before = fs::read_to_string(&packed).unwrap();
+    let (header, own) = before.split_once('\n').unwrap();
+    assert!(header.contains("sorted") && own.contains(" refs/heads/"));
+    let head = remote.head();
+    let mut file = BufWriter::new(fs::File::create(&packed).unwrap());
+    writeln!(file, "{header}").unwrap();
+    for change in 0..refs {
+        writeln!(file, "{head} refs/changes/{change:08}/1").unwrap();
+    }
+    file.write_all(own.as_bytes()).unwrap();
+    file.flush().unwrap();
+}
+
+/// A remote lists as many refs as 19 million here to a `git` that asks which
+/// commit a ref names. A server that speaks only git's first protocol, over
+/// `ssh`, lists them to one that fetches a commit too.
+// spec(Sources): On Linux, `git` holds no more than 3 GiB of data in memory for a source, and neither does any program that it starts.
+// spec(Sources): A source that needs more, such as one that lists 100 million refs, fails with an error that says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_refs_a_source_lists_can_t_use_up_the_memory() {
+    let scratch = Scratch::new("repo-refs-too-many");
+    let remote = Remote::new(&scratch, "tools");
+    list_refs(&scratch, &remote, 600_000);
+    let limit = scratch.root.join("limit");
+    let ssh = scratch.root.join("bin/ssh");
+    fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\n\
+             ulimit -Hd > {}\n\
+             unset GIT_PROTOCOL\n\
+             for command; do :; done\n\
+             exec sh -c \"git ${{command#git-}}\"\n",
+            limit.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let first = format!("ssh://localhost{}", remote.bare.display());
+    let pinned = format!("{first}@{}", remote.head());
+    for (url, source, what) in [
+        (&remote.url, &remote.url, "ls-remote"),
+        (&first, &pinned, "fetch"),
+    ] {
+        let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+        let output = scratch.ap_granting(&dir, &["build"], &[], "");
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        let failed = format!(
+            "Agentfile:3: {url}: git {what} failed, because it ran out of memory, and may have at most 3 GiB: "
+        );
+        assert!(message.starts_with(&failed), "{message}");
+        assert!(source_lines(&dir).is_empty());
+    }
+    // What `git` starts has its limit.
+    assert_eq!(fs::read_to_string(&limit).unwrap(), "98304\n");
+}
+
+/// In December 2026, chromium/src listed 10.4 million refs, the most of the
+/// repositories that were counted. This one lists as many as 10.5 million.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_source_with_as_many_refs_as_the_largest_still_builds() {
+    let scratch = Scratch::new("repo-refs-many");
+    let remote = Remote::new(&scratch, "tools");
+    list_refs(&scratch, &remote, 328_125);
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let image = layer_image(&scratch, "notes", &format!("REPO {url}"));
+    check_clone(
+        &unpacked(&scratch, &image, "/home/agent/git/tools"),
+        &remote.work,
+        remote.head(),
+    );
+}
+
 // spec(Sources): It allows `git` only the `https` and `ssh` transports, and `git` checks nothing out and runs no hook.
 #[test]
 fn git_fetches_only_over_https_or_ssh_into_a_bare_repository_and_runs_no_hook() {

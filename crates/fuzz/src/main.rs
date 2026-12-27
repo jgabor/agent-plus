@@ -11891,22 +11891,34 @@ mod tests {
         }
     }
 
+    /// The stack that `nanocodec`'s decoder gets. On its AVX2 path, which it
+    /// takes on a CPU without its whole AVX-512 set, its debug build's 16x16
+    /// inverse transform takes more than the 2 MiB that a test's thread has by
+    /// default.
+    const NANOCODEC_STACK: usize = 16 * 1024 * 1024;
+
     #[test]
     fn av1_corpus_encodes_muxes_and_decodes_bit_identically_in_nanocodec() {
-        let target = TARGETS.iter().find(|t| t.name == "av1").unwrap();
-        let mut total_frames = 0usize;
-        for &entry in target.corpus {
-            total_frames += av1_input(entry);
-        }
-        assert!(
-            total_frames >= target.corpus.len(),
-            "expected every AV1 corpus entry to verify at least one frame"
-        );
-        // Also exercise generated mutations across arbitrary damage masks and pixels.
-        let mut random = Random::new(7);
-        for _ in 0..16 {
-            let input = generate(target, &mut random);
-            assert!(av1_input(&input) >= 1);
+        let check = || {
+            let target = TARGETS.iter().find(|t| t.name == "av1").unwrap();
+            let mut total_frames = 0usize;
+            for &entry in target.corpus {
+                total_frames += av1_input(entry);
+            }
+            assert!(
+                total_frames >= target.corpus.len(),
+                "expected every AV1 corpus entry to verify at least one frame"
+            );
+            // Also exercise generated mutations across arbitrary damage masks and pixels.
+            let mut random = Random::new(7);
+            for _ in 0..16 {
+                let input = generate(target, &mut random);
+                assert!(av1_input(&input) >= 1);
+            }
+        };
+        let thread = std::thread::Builder::new().stack_size(NANOCODEC_STACK);
+        if let Err(panic) = thread.spawn(check).unwrap().join() {
+            panic::resume_unwind(panic);
         }
     }
 

@@ -12,8 +12,8 @@
 use ap::terminal::Terminal;
 use guest::mcp::{Calls, Carried, Client, Offered, Tool};
 use guest::protocol::{
-    Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
-    PassThroughConfig, ProtocolError, Servers, ToCompositor, ToGuest, ToHost,
+    Call, Computer, ConfigKey, ConfigSetting, Driver, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
+    PassThroughConfig, ProtocolError, Servers, Start, ToCompositor, ToGuest, ToHost,
 };
 use guest::session::Drive;
 use std::cell::Cell;
@@ -4969,6 +4969,10 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
             && !mode.is_empty()
         {
             config.mode = Some(mode.to_owned());
+        } else if let Some(name) = token.strip_prefix("signed-out=")
+            && !name.is_empty()
+        {
+            config.signed_out_error = Some(name.to_owned());
         } else if let Some(rest) = token.strip_prefix("id:")
             && let Some((key, value)) = rest.split_once('=')
             && !key.is_empty()
@@ -4990,19 +4994,48 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
     config
 }
 
+/// Checks that `config`, which `header` gave, reaches the guest as it left the
+/// host, and that only a text with a NUL or one that is too long is refused.
+fn config_crosses(header: &str, config: &PassThroughConfig) {
+    let start = Start {
+        argv: vec![b"h".to_vec()],
+        env: Vec::new(),
+        directory: b"/w".to_vec(),
+        shares: Vec::new(),
+        files: Vec::new(),
+        absent_files: Vec::new(),
+        authority: Vec::new(),
+        transcripts: None,
+        session_files: None,
+        replay: None,
+        prompt: None,
+        terminal: None,
+    };
+    let sent = ToGuest::Session(start, Driver::PassThrough(config.clone()));
+    let mut wire = Vec::new();
+    match sent.write(&mut wire) {
+        Ok(()) => assert_eq!(ToGuest::read(&mut wire.as_slice()).unwrap(), Some(sent)),
+        Err(error) => assert!(
+            header.contains('\0') || header.len() > MAX_TEXT,
+            "{error:?} for {header:?}"
+        ),
+    }
+}
+
 /// Plays `input` through the pass-through driver a line at a time, and then
 /// ends the host's input, unless a line that is just `>!` ended it earlier.
-/// An optional first line starting with `@` configures [`PassThroughConfig`].
-/// A line that is just `~` ends the wait for the harness's servers. Any
-/// other line that starts with `>` is a message from the host, which
-/// sends none once its input ends, and any other line is the harness's
-/// output, which comes in two parts. Returns how many messages reached the
-/// host, and whether the session failed.
+/// An optional first line starting with `@` configures [`PassThroughConfig`],
+/// which [`config_crosses`] also sends over the wire. A line that is just `~`
+/// ends the wait for the harness's servers. Any other line that starts with
+/// `>` is a message from the host, which sends none once its input ends, and
+/// any other line is the harness's output, which comes in two parts. Returns
+/// how many messages reached the host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let mut lines = input.split('\n').peekable();
     let config = match lines.peek().and_then(|line| line.strip_prefix('@')) {
         Some(header) => {
             let config = pass_through_config(header);
+            config_crosses(header, &config);
             lines.next();
             config
         }
@@ -5255,7 +5288,7 @@ impl PassedThrough {
 /// the host's is Claude Code's. Returns how many messages reached the host,
 /// and whether Claude Code's input ended.
 fn claude_input(input: &str) -> (usize, bool) {
-    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Claude, "/work");
+    let (mut driver, sent) = guest::session::start(Driver::Claude, "/work");
     let mut drove = Drove::default();
     drove.check(input, sent);
     for line in input.split('\n') {
@@ -5488,7 +5521,7 @@ fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
 /// the harness's. Returns how many messages reached the host, and whether
 /// Codex's input ended.
 fn codex_input(input: &str) -> (usize, bool) {
-    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Codex, "/work");
+    let (mut driver, sent) = guest::session::start(Driver::Codex, "/work");
     let mut coded = Coded::default();
     coded.check(input, sent);
     for line in input.split('\n') {

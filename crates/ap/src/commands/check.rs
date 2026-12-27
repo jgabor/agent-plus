@@ -80,9 +80,10 @@ pub fn run(args: &Args) -> u8 {
 /// All of `finding`, in the order that the contract part prints by: its line,
 /// its message, and then an error before a warning.
 fn order(finding: &Finding) -> (usize, &str, bool) {
-    (
-        finding.line,
-        &finding.message,
-        finding.level == Level::Warning,
-    )
+    let Finding {
+        line,
+        level,
+        message,
+    } = finding;
+    (*line, message, *level == Level::Warning)
 }

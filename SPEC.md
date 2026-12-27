@@ -5583,6 +5583,11 @@ has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`,
 Google. It refuses one whose name is percent-encoded, or comes after a byte
 order mark, too.
 
+With `AUTH key`, the proxy also refuses a request to the key's host whose path
+is `/batch`, `/upload/batch`, or `/resumable/upload/batch`, because each request
+in a batch can bring a credential of its own. It refuses such a path that is
+percent-encoded, has a backslash in place of a slash, or has extra slashes, too.
+
 #### Guest environment under Antigravity
 
 | Variable | Set in |

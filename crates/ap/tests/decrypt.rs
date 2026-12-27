@@ -2921,6 +2921,58 @@ fn antigravity_s_key_host_refuses_a_credential_in_the_url() {
     assert_eq!(seen.len(), others.len(), "{seen:?}");
 }
 
+// spec(NETWORK under Antigravity): With `AUTH key`, the proxy also refuses a request to the key's host whose path is `/batch`, `/upload/batch`, or `/resumable/upload/batch`, because each request in a batch can bring a credential of its own.
+// spec(NETWORK under Antigravity): It refuses such a path that is percent-encoded, has a backslash in place of a slash, or has extra slashes, too.
+#[test]
+fn antigravity_s_key_host_refuses_a_batch() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let injection = key_under(agentfile::Harness::Antigravity, NAME);
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
+    let key = format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n");
+
+    // Other paths pass, as does a batch's name anywhere else.
+    let others = [
+        "/v1beta/batches",
+        "/v1beta/models/gemini:batchGenerateContent",
+        "/v1beta/files/batch",
+        "/upload/v1beta/files",
+        "/v1beta/models?pageToken=/batch",
+    ];
+    for target in others {
+        let answer = sent_to(&mut guest, target, &key);
+        assert!(answer.is_ok(), "{target}: {answer:?}");
+    }
+
+    let passed: Vec<_> = [
+        "/batch",
+        "/batch?alt=json",
+        "/batch#part",
+        "/batch/",
+        "/batch//",
+        "//batch",
+        "/\\batch",
+        "/batch\\",
+        "/%62atch",
+        "/%62%61%74%63%68",
+        "//%62atch\\?alt=json",
+        "/upload/batch",
+        "/upload/batch/?uploadType=multipart",
+        "/upload/b%61tch",
+        "/resumable/upload/batch",
+    ]
+    .into_iter()
+    .filter(|target| sent_to(&mut guest, target, &key).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    drop(guest);
+    let seen = settled(seen);
+    assert_eq!(seen.len(), others.len(), "{seen:?}");
+}
+
 // spec(NETWORK): The proxy also refuses a chunked request with trailers there, because they can hold a key of their own.
 #[test]
 fn a_key_s_host_refuses_a_chunked_request_with_trailers() {

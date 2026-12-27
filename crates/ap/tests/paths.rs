@@ -296,22 +296,16 @@ fn a_new_file_is_made_in_the_directory_that_was_checked() {
 #[test]
 fn a_new_file_needs_a_name_that_nothing_has() {
     let scratch = Scratch::new("new-file-name");
-    let kind = |path: PathBuf| NewFile::check(&path).err().map(|error| error.kind());
     fs::create_dir(scratch.root.join("dir")).unwrap();
-    assert_eq!(kind(scratch.root.join("dir/new")), None);
-    assert_eq!(
-        kind(scratch.root.join("dir")),
-        Some(ErrorKind::AlreadyExists)
-    );
-    assert_eq!(
-        kind(scratch.root.join("none/new")),
-        Some(ErrorKind::NotFound)
-    );
-    // A path that ends in a slash names a directory.
-    assert_eq!(
-        kind(scratch.root.join("new/")),
-        Some(ErrorKind::IsADirectory)
-    );
-    assert_eq!(kind(PathBuf::from("/")), Some(ErrorKind::AlreadyExists));
+    NewFile::check(&scratch.root.join("dir/new")).unwrap();
+    // It fails as making a file by the whole path does, which systems
+    // differ on for a slash at the end.
+    let whole = |path: &Path| fs::File::options().write(true).create_new(true).open(path);
+    for name in ["dir", "none/new", "new/", "/"] {
+        let path = scratch.root.join(name);
+        let expected = whole(&path).unwrap_err().kind();
+        let refused = NewFile::check(&path).err().map(|error| error.kind());
+        assert_eq!(refused, Some(expected), "{name}");
+    }
     assert!(!scratch.root.join("new").exists());
 }

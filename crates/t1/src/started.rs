@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
 use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,9 +12,9 @@ use std::time::{Duration, Instant};
 /// `SIGTERM` on, and exits soon after.
 const GRACE: Duration = Duration::from_secs(15);
 
-/// How long [`Stop::new`] waits: a guard against a hang, far past the
-/// slowest stop seen.
-const STOPS_WITHIN: Duration = Duration::from_secs(180);
+/// How long [`wait_until`] waits: a guard against a hang, far past the
+/// slowest wait seen.
+const HANGS_AFTER: Duration = Duration::from_secs(180);
 
 /// A process a test started, stopped and reaped when it's dropped.
 ///
@@ -62,18 +61,7 @@ impl Stop {
     pub fn new(pid: u32) -> Stop {
         send(pid, libc::SIGSTOP).unwrap();
         let stop = Stop(pid);
-        let deadline = Instant::now() + STOPS_WITHIN;
-        while !stopped(pid) {
-            assert!(
-                Instant::now() < deadline,
-                "process {pid} didn't stop or end"
-            );
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_stopped_or_ended(pid);
         stop
     }
 }
@@ -95,49 +83,115 @@ fn send(pid: u32, signal: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// Waits until every thread of process `pid` has stopped or ended.
+pub fn wait_stopped_or_ended(pid: u32) {
+    wait_until(
+        || stopped(pid),
+        &format!("process {pid} didn't stop or end"),
+    );
+}
+
+/// Waits until `met` holds, or fails with `failure`.
+pub fn wait_until(met: impl Fn() -> bool, failure: &str) {
+    let deadline = Instant::now() + HANGS_AFTER;
+    while !met() {
+        assert!(Instant::now() < deadline, "{failure}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Whether every thread of process `pid` is stopped, as `SIGSTOP` or Ctrl-Z
 /// stops it. One that has ended, or that waits to be reaped, has stopped too.
 pub fn stopped(pid: u32) -> bool {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten();
-    (tasks.flatten()).all(|task| matches!(state(&task.path()), None | Some('T' | 'Z')))
+    let tasks = format!("/proc/{pid}/task");
+    ids(&tasks).all(|id| matches!(state(&format!("{tasks}/{id}")), None | Some('T' | 'Z')))
 }
 
 /// Whether process `pid` is still there, and every thread of it stopped, as
 /// [`stopped`] says. Unlike there, one that has ended hasn't stopped.
 pub fn still_stopped(pid: u32) -> bool {
-    state(Path::new(&format!("/proc/{pid}"))) == Some('T') && stopped(pid)
+    state(&format!("/proc/{pid}")) == Some('T') && stopped(pid)
 }
 
 /// The state of the process or thread whose directory in `/proc` is `dir`,
 /// as `ps` shows it, such as `T` for stopped, or `None` once it has gone.
-fn state(dir: &Path) -> Option<char> {
-    let stat = fs::read_to_string(dir.join("stat")).ok()?;
-    let (_, after) = stat.rsplit_once(") ")?;
-    after.chars().next()
+fn state(dir: &str) -> Option<char> {
+    stat(dir, 0)?.chars().next()
 }
 
-/// The processes that process `pid` started, from each of its threads, and
-/// that are still unreaped.
+/// Field `index` of the `stat` file in `dir`, after its command, where 0 is
+/// the state and 1 the parent process, or `None` once it has gone.
+fn stat(dir: &str, index: usize) -> Option<String> {
+    let stat = fs::read_to_string(format!("{dir}/stat")).ok()?;
+    let (_, after) = stat.rsplit_once(") ")?;
+    Some(after.split(' ').nth(index)?.to_owned())
+}
+
+/// The processes or threads that the directory `dir` in `/proc` lists, read
+/// as the caller takes them, or none once it has gone.
+fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+}
+
+/// The processes that process `pid` started, and that are still unreaped.
+///
+/// Each process names its parent, whichever of the parent's threads started
+/// it. The threads list their children too, but once a thread ends, its
+/// children move to another, which a walk may have read already.
 pub fn children(pid: u32) -> Vec<u32> {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten();
-    (tasks.flatten())
-        .flat_map(|task| {
-            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
-            let children = children
-                .split_whitespace()
-                .map(|child| child.parse().unwrap());
-            children.collect::<Vec<u32>>()
-        })
+    children_among(ids("/proc"), pid)
+}
+
+/// The children of process `pid` among `processes`.
+fn children_among(processes: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
+    let parent = |process: &u32| stat(&format!("/proc/{process}"), 1)?.parse().ok();
+    processes
+        .filter(|process| parent(process) == Some(pid))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux gives a child to another thread of its process once the thread
+    /// that started it has ended, which here is after the walk has read one
+    /// entry, and before it reads the next.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_whose_starting_thread_ends_during_the_walk_is_found() {
+        use std::path::Path;
+        use std::process;
+        use std::sync::mpsc;
+
+        let (tell, told) = mpsc::channel();
+        let (end, ends) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            let sleeper = Started(Command::new("sleep").arg("600").spawn().unwrap());
+            let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self").unwrap());
+            tell.send((sleeper, thread)).unwrap();
+            let _ = ends.recv();
+        });
+        let (sleeper, thread) = told.recv().unwrap();
+
+        let mut end = Some(end);
+        let walk = ids("/proc").enumerate().map(|(read, id)| {
+            if read == 1 {
+                drop(end.take());
+                wait_until(|| !thread.exists(), "the starting thread didn't end");
+            }
+            id
+        });
+        let found = children_among(walk, process::id());
+
+        assert!(!thread.exists(), "the walk ended before the thread did");
+        assert!(found.contains(&sleeper.0.id()), "{found:?}");
+    }
 
     /// A process a test stopped, as `SIGSTOP` or Ctrl-Z would, stops as
     /// soon as its guard drops, not only after [`GRACE`].

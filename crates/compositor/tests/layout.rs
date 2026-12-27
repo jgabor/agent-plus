@@ -383,6 +383,15 @@ fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
             assert_eq!(pressed, expected, "shift+{named} in {name}");
         }
     }
+}
+
+// spec(OS): After `shift`, a key that gives a keysym with Shift held wins over one that gives it without, so `ctrl+shift+less` gives `<` in the US layout, but AltGr is never held just for that.
+#[test]
+fn ctrl_shift_less_gives_less_and_a_key_without_shift_keeps_its_place() {
+    let us = keymap("us", "", "");
+    let ours = Layout::from_keymap(&us.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), 0).unwrap();
+    let events = ours.key_events("ctrl+shift+less").unwrap();
+    assert_eq!(last_pressed(&us, 0, &events), Keysym::less);
     // `less` is alone on key 86 in `us`, and `slash` in `ru`. `ergol_iso` has
     // `BackSpace` on a character key too. In `fr`, only AltGr and Shift give
     // `ampersand` on a key besides its own, which gives `1` with Shift.
@@ -400,10 +409,6 @@ fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
         let pressed = codes(&ours.unwrap(), keys);
         assert_eq!(pressed, expected, "{keys} in {layout}({variant})");
     }
-    let us = keymap("us", "", "");
-    let ours = Layout::from_keymap(&us.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), 0).unwrap();
-    let events = ours.key_events("ctrl+shift+less").unwrap();
-    assert_eq!(last_pressed(&us, 0, &events), Keysym::less);
 }
 
 // The keymap is the guest's, so what it gives doesn't change with the

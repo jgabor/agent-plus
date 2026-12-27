@@ -1,0 +1,41 @@
+issue = 3673
+pr = 3753
+commit = "1cb2d02e28691d92c2ff18512765c2bbe3fd221a"
+base = "6c1001a4d213e3164f9c9ee8550ae4f7d3558e8c"
+batch = { top = "6f2a83a6234c8c70c31891a0fade488ebf24ffca", prs = [3753, 3758] }
+date = "2026-12-27"
+host = "linux-x86_64"
+spec = { proven = 2217, promises = 2273, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "netstack", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 23, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 14406672
+boot_ms = 120.25
+desktop_idle_mib = 0.12
+idle_mib = 60.99
+kernel_bytes = 15655304
+noop_build_ms = 1.61
+os_bytes = 183574528
+run_ms = 149.06
+spec_general = 1789
+spec_general_unproven = 55
+spec_promises = 2273
+spec_unproven = 56
+version_ms = 0.32
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 25.2
+lint = 201.5
+tests = 346.6
+journey = 223.0
+bench = 30.5
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 21.6, 6 = 0.1, 7 = 0.5, 8 = 16.4, 9 = 0.8, 10 = 5.0, 11 = 2.2, 14 = 18.1, 15 = 3.3, 16 = 7.3, 17 = 14.5, 18 = 2.7, 19 = 8.4, 20 = 8.3, 22 = 35.0, 24 = 0.2, 25 = 3.9, 26 = 6.5, 27 = 27.2, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/floor_guest_host.rs", seconds = 58.5 }, { package = "t1", name = "tests/acp.rs", seconds = 36.7, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 36.7 }, sum = 60.7 }, { package = "ap", name = "tests/apply.rs", seconds = 33.1, tests = 115, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 33.1 }, sum = 215.2 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 32.5, tests = 9, longest = { name = "floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped", seconds = 32.5 }, sum = 144.7 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 48, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 38.8 }, { package = "t1", name = "tests/run.rs", seconds = 29.2, tests = 110, longest = { name = "a_run_gives_the_guest_a_placeholder_for_a_hidden_secret_and_the_value_for_a_visible_one", seconds = 13.6 }, sum = 426.6 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 28.4, tests = 15, longest = { name = "a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server", seconds = 28.4 }, sum = 307.6 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 27.4, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 27.4 }, sum = 27.4 }, { package = "t1", name = "tests/call.rs", seconds = 27.0, tests = 5, longest = { name = "a_chain_reaches_as_far_as_each_policy_allows_and_no_further", seconds = 27.0 }, sum = 113.0 }, { package = "ap", name = "unittests src/lib.rs", seconds = 24.3, tests = 278, longest = { name = "pending::kept::tests::a_move_into_the_home_goes_on_when_another_program_s_write_was_lost", seconds = 24.2 }, sum = 70.1 }]
+
+[downloads]
+layers = 1
+files = 8

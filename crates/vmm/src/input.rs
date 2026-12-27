@@ -424,12 +424,15 @@ fn key(code: u16, value: i32) -> Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     keys: BTreeMap<u32, Vec<u16>>,
+    /// For each keysym that `keys` gives alone, and that another key is the
+    /// first to give with Shift held: the codes of Shift's key and that one.
+    shifted: BTreeMap<u32, Vec<u16>>,
 }
 
 impl Default for Layout {
     /// The guest's default layout, US English. Each character of [`ROWS`] has
     /// its key there, because [`US`] also gives `<`, `(`, and `)` alone to keys
-    /// that a US keyboard lacks, and the first of those gives `>` with Shift.
+    /// that a US keyboard lacks.
     fn default() -> Self {
         static DEFAULT: LazyLock<Layout> = LazyLock::new(|| {
             let mut layout = Layout::from_keymap(US, 0).expect("the US keymap has keys");
@@ -574,6 +577,7 @@ impl Layout {
         }
         keys.sort_by_key(|(code, ..)| *code);
         let mut layout: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
+        let mut shifted = BTreeMap::new();
         for held in HELD {
             let holding: Option<Vec<u16>> = (held.iter())
                 .map(|modifier| {
@@ -604,10 +608,17 @@ impl Layout {
                 if let Some(Some(keysym)) = levels.get(at) {
                     let codes = || holding.iter().copied().chain([*code]).collect();
                     layout.entry(*keysym).or_insert_with(codes);
+                    if *held == ["Shift"] {
+                        shifted.entry(*keysym).or_insert_with(codes);
+                    }
                 }
             }
         }
-        (!layout.is_empty()).then_some(Self { keys: layout })
+        shifted.retain(|keysym, codes: &mut Vec<u16>| layout[keysym].last() != codes.last());
+        (!layout.is_empty()).then_some(Self {
+            keys: layout,
+            shifted,
+        })
     }
 
     /// The keys that give `keysym`, in order: those to hold, and then the
@@ -623,18 +634,26 @@ impl Layout {
     /// `Shift_L`, or `Super_L` alone in this layout, or else `Control_R`,
     /// `Alt_R`, `Shift_R`, or `Super_R`. Any other is the XKB name of a
     /// keysym that a key gives in this layout, which presses the keys it is
-    /// held with first. A key that two names press is pressed once. Fails
-    /// with the reason, and no events, for a name with no key.
+    /// held with first. Once Shift's key is held, and AltGr's isn't, a key
+    /// that gives the keysym with only Shift wins over one that gives it
+    /// alone. A key that two names press is pressed once. Fails with the
+    /// reason, and no events, for a name with no key.
     pub fn key_events(&self, keys: &str) -> Result<Vec<Event>, String> {
         let alone = |keysym| match self.keys(keysym)? {
             alone @ [_] => Some(alone),
             _ => None,
         };
         let mut codes: Vec<u16> = Vec::new();
+        let given = |keysym, codes: &[u16]| {
+            let alt_gr = alone(ISO_LEVEL3_SHIFT).is_some_and(|key| codes.contains(&key[0]));
+            let shifted = self.shifted.get(&keysym).map(Vec::as_slice);
+            let shifted = shifted.filter(|keys| codes.contains(&keys[0]) && !alt_gr);
+            shifted.or_else(|| self.keys(keysym))
+        };
         for name in keys.split('+') {
             let pressed = match MODIFIERS.iter().find(|(known, _)| *known == name) {
                 Some((_, sides)) => sides.iter().find_map(|side| alone(keysym(side)?)),
-                None => keysym(name).and_then(|keysym| self.keys(keysym)),
+                None => keysym(name).and_then(|keysym| given(keysym, &codes)),
             };
             let pressed = pressed.ok_or_else(|| format!("no key is named {name:?}"))?;
             for code in pressed {
@@ -1374,6 +1393,7 @@ xkb_symbols "test" {
         // or missing, isn't there.
         let expected = Layout {
             keys: BTreeMap::from(expected),
+            shifted: BTreeMap::from([(u32::from('!'), vec![SHIFT, 2])]),
         };
         assert_eq!(Layout::from_keymap(KEYMAP, 0), Some(expected));
     }
@@ -1397,7 +1417,11 @@ xkb_symbols "test" {
             (u32::from('X'), vec![KEY_LEFTSHIFT, 16]),
             (u32::from('y'), vec![21]),
         ]);
-        assert_eq!(Layout::from_keymap(KEYMAP, 1), Some(Layout { keys }));
+        let shifted = first.shifted.clone();
+        assert_eq!(
+            Layout::from_keymap(KEYMAP, 1),
+            Some(Layout { keys, shifted })
+        );
         // Past the keymap's last group, the index wraps around to its first.
         assert_eq!(Layout::from_keymap(KEYMAP, 2), Some(first));
     }
@@ -1422,6 +1446,19 @@ xkb_symbols "test" {
             [
                 pressed(KEY_LEFTSHIFT),
                 pressed(21),
+                released(21),
+                released(KEY_LEFTSHIFT),
+            ]
+        );
+        // Shift is held for the names after Z too, and the first key that
+        // gives `!` with it held isn't the one that gives it alone.
+        assert_eq!(
+            layout.key_events("Z+exclam").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(21),
+                pressed(2),
+                released(2),
                 released(21),
                 released(KEY_LEFTSHIFT),
             ]
@@ -1477,6 +1514,29 @@ xkb_symbols "test" {
         let neither = Layout::from_keymap(&keymap, 0).unwrap();
         assert_eq!(neither.keys(u32::from('@')), Some(&[84, 16][..]));
         assert_eq!(neither.keys(u32::from('Q')), None);
+    }
+
+    #[test]
+    fn a_key_wins_with_shift_held_only_without_alt_gr() {
+        let pressed = |layout: &Layout, keys: &str| -> Vec<u16> {
+            let events = layout.key_events(keys).unwrap();
+            let pressed = events.iter().filter(|event| event.value == 1);
+            pressed.map(|event| event.code).collect()
+        };
+        // Key 2 gives `!` with Shift, and another keysym with AltGr held too.
+        let layout = Layout::from_keymap(KEYMAP, 0).unwrap();
+        assert_eq!(pressed(&layout, "shift+exclam"), [KEY_LEFTSHIFT, 2]);
+        for (keys, expected) in [
+            ("Q+exclam", &[KEY_LEFTSHIFT, 84, 16, 192][..]),
+            ("shift+ISO_Level3_Shift+exclam", &[KEY_LEFTSHIFT, 84, 192]),
+            ("ISO_Level3_Shift+exclam", &[84, 192]),
+        ] {
+            assert_eq!(pressed(&layout, keys), expected, "{keys}");
+        }
+        // Here key 71 gives `1` with Shift and AltGr, and key 2 gives it alone.
+        let keymap = KEYMAP.replace("0x7e, 0x60 ]", "0x7e, 0x31 ]");
+        let layout = Layout::from_keymap(&keymap, 0).unwrap();
+        assert_eq!(pressed(&layout, "shift+0x31"), [KEY_LEFTSHIFT, 2]);
     }
 
     #[test]

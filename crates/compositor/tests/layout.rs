@@ -315,8 +315,7 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
     for (layout, variant, options) in LAYOUTS {
         let name = format!("{layout}({variant}) {options}");
         let keymap = keymap(layout, variant, options);
-        let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-        let ours = Layout::from_keymap(&text, 0).unwrap();
+        let ours = ours(&keymap);
         for (modifier, held, sides) in MODIFIERS {
             let pressed = ours.key_events(modifier);
             let Some(side) = sides
@@ -341,6 +340,80 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
             let holds = state.mod_name_is_active(held, xkb::STATE_MODS_EFFECTIVE);
             assert!(holds, "{modifier} in {name} holds {held}");
         }
+    }
+}
+
+/// The first layout of `keymap`, read from the text libxkbcommon writes.
+fn ours(keymap: &xkb::Keymap) -> Layout {
+    Layout::from_keymap(&keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), 0).unwrap()
+}
+
+/// The codes of the keys that `layout` presses for `keys`, in order.
+fn codes(layout: &Layout, keys: &str) -> Vec<u16> {
+    let events = layout.key_events(keys).unwrap();
+    let pressed = events.iter().filter(|event| event.value == 1);
+    pressed.map(|event| event.code).collect()
+}
+
+// spec(OS): Once the key for `shift` is held, and AltGr's isn't, a key that gives a keysym with only Shift wins over one that gives it alone, so `ctrl+shift+less` gives `<` in the US layout.
+#[test]
+fn a_key_after_shift_gives_its_keysym_with_shift_held_where_one_does() {
+    for (layout, variant, options) in LAYOUTS {
+        let name = format!("{layout}({variant}) {options}");
+        let keymap = keymap(layout, variant, options);
+        let ours = ours(&keymap);
+        let shift = codes(&ours, "shift");
+        for keysym in given(&keymap, 0).into_iter().map(Keysym::new) {
+            let named = xkb::keysym_get_name(keysym);
+            let mut own = codes(&ours, &named);
+            let mut state = state(&keymap, 0);
+            for code in &shift {
+                state.update_key(keycode(*code), KeyDirection::Down);
+            }
+            let gives = (KEYS.filter(|code| !shift.contains(code)))
+                .find(|code| state.key_get_one_sym(keycode(*code)) == keysym);
+            // A keysym that no key gives with only Shift, or that takes
+            // AltGr, has its own keys all the same.
+            if let ([_], Some(code)) = (own.as_slice(), gives) {
+                own = vec![code];
+            }
+            own.retain(|code| !shift.contains(code));
+            let expected = [shift.clone(), own].concat();
+            let pressed = codes(&ours, &format!("shift+{named}"));
+            assert_eq!(pressed, expected, "shift+{named} in {name}");
+        }
+    }
+}
+
+// spec(OS): Once the key for `shift` is held, and AltGr's isn't, a key that gives a keysym with only Shift wins over one that gives it alone, so `ctrl+shift+less` gives `<` in the US layout.
+#[test]
+fn ctrl_shift_less_gives_less_and_a_key_without_shift_keeps_its_place() {
+    let us = keymap("us", "", "");
+    let events = ours(&us).key_events("ctrl+shift+less").unwrap();
+    assert_eq!(last_pressed(&us, 0, &events), Keysym::less);
+    // `less` is alone on key 86 in `us`, and `slash` in `ru`. `ergol_iso` has
+    // `BackSpace` on a character key too. In `fr`, only AltGr and Shift give
+    // `ampersand` on a key besides its own, which gives `1` with Shift. In
+    // `de`, key 9 gives `parenleft` with Shift, but not with AltGr held too.
+    for (layout, variant, keys, expected) in [
+        ("us", "", "ctrl+shift+less", &[29, KEY_LEFTSHIFT, 51][..]),
+        ("us", "", "ctrl+less+shift", &[29, 86, KEY_LEFTSHIFT]),
+        ("us", "", "A+less", &[KEY_LEFTSHIFT, 30, 51]),
+        ("de", "", "shift+parenleft", &[KEY_LEFTSHIFT, 9]),
+        (
+            "de",
+            "",
+            "shift+ISO_Level3_Shift+parenleft",
+            &[KEY_LEFTSHIFT, 84, 179],
+        ),
+        ("ru", "", "ctrl+slash", &[29, 86]),
+        ("ru", "", "ctrl+shift+slash", &[29, KEY_LEFTSHIFT, 43]),
+        ("fr", "ergol_iso", "ctrl+BackSpace", &[29, 14]),
+        ("fr", "ergol_iso", "shift+BackSpace", &[KEY_LEFTSHIFT, 14]),
+        ("fr", "", "ctrl+shift+ampersand", &[29, KEY_LEFTSHIFT, 2]),
+    ] {
+        let pressed = codes(&ours(&keymap(layout, variant, "")), keys);
+        assert_eq!(pressed, expected, "{keys} in {layout}({variant})");
     }
 }
 

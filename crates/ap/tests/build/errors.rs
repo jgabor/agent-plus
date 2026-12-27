@@ -1,0 +1,456 @@
+use std::os::unix::net::UnixListener;
+
+use super::hooks::plugin_hooks;
+use super::mcp::mcp_source;
+use super::plugins::claude_plugin;
+use super::*;
+
+/// Binds a Unix socket at `path`, however long the checkout's path is.
+///
+/// A socket address holds about 104 bytes, fewer than a deep checkout's
+/// target directory needs, so this binds through a short link in `/tmp` to the
+/// socket's directory, and removes the link afterwards.
+fn bind(path: &Path) -> UnixListener {
+    let link = PathBuf::from(format!("/tmp/ap-build-{}", std::process::id()));
+    let _ = fs::remove_file(&link);
+    symlink(path.parent().unwrap(), &link).unwrap();
+    let socket = UnixListener::bind(link.join(path.file_name().unwrap()));
+    fs::remove_file(&link).unwrap();
+    socket.unwrap()
+}
+
+// spec(Text values): A missing file is an error, never silently treated as text.
+// spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.
+#[test]
+fn a_missing_text_file_is_an_error() {
+    let scratch = Scratch::new("text-missing");
+    for (name, line) in [
+        ("system", "SYSTEM ./missing.md"),
+        ("prompt", "PROMPT ./missing.md"),
+        ("command", "PROMPT /review"),
+    ] {
+        let dir = scratch.project(name, &format!("AGENT claude\nOS minimal\n{line}\n"));
+        let output = scratch.ap(&dir, &["build", "-t", "notes"]);
+        assert_eq!(output.status.code(), Some(1), "{line}");
+        let message = stderr(&output);
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        let file = line.rsplit(['/', ' ']).next().unwrap();
+        assert!(message.contains(file), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+    // Quoted, it is a slash command.
+    let dir = scratch.project("quoted", "AGENT claude\nOS minimal\nPROMPT \"/review\"\n");
+    scratch.build(&dir, &[]);
+    assert_eq!(
+        configured(&scratch, "quoted", "/etc/ap/prompt").as_deref(),
+        Some("/review")
+    );
+}
+
+// spec(SHARE): A missing `<src>` is an error, at build time and at run time.
+#[test]
+fn a_missing_share_source_is_an_error() {
+    let scratch = Scratch::new("share-missing");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSHARE ./here\nSHARE ./gone\n",
+    );
+    fs::create_dir(dir.join("here")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("gone"), "{message}");
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+#[test]
+fn a_missing_add_source_is_an_error() {
+    let scratch = Scratch::new("add-missing");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nADD ./gone\n");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("gone"), "{message}");
+}
+
+#[test]
+fn instructions_that_are_not_built_yet_fail() {
+    let scratch = Scratch::new("not-yet");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\n\
+         SEAL GITHUB_TOKEN @api.github.com\n\
+         NETWORK +\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message, "Agentfile:3: `SEAL` is not built yet\n");
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+// spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+#[test]
+fn build_reports_every_error() {
+    let scratch = Scratch::new("every-error");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nNOPE x\nMODEL opus\nMODEL sonnet\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
+    assert!(lines[1].starts_with("Agentfile:5: "), "{message}");
+
+    // Errors that need the host are reported together, in line order.
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nSHARE ./gone\nSYSTEM ./missing.md\nADD ./absent\nREPO ./local\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 4, "{message}");
+    for (line, number) in lines.iter().zip(3..) {
+        assert!(
+            line.starts_with(&format!("Agentfile:{number}: ")),
+            "{message}"
+        );
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+#[test]
+fn a_destination_error_does_not_hide_other_errors() {
+    let scratch = Scratch::new("destination-and-more");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nADD ./data /etc/data\nREPO jgabor/tools/part\nSYSTEM ./missing.md\n",
+    );
+    fs::write(dir.join("data"), "one").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "{message}");
+    for (line, number) in lines.iter().zip(3..) {
+        assert!(
+            line.starts_with(&format!("Agentfile:{number}: ")),
+            "{message}"
+        );
+    }
+}
+
+// spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+// spec(Overview): An error that depends on what another line says waits while that line can't be read.
+#[test]
+fn no_error_in_the_agentfile_hides_another() {
+    let scratch = Scratch::new("every-error-together");
+    // Each Agentfile, with the lines of its errors.
+    for (agentfile, lines) in [
+        // A line that can't be read, a reserved destination, and a name used
+        // twice.
+        (
+            "AGENT claude\nOS minimal\nNOPE x\nADD ./data /etc/data\nREPO a/tools\nREPO b/tools\n",
+            &[3, 4, 6][..],
+        ),
+        // A destination, and the name of `ap`'s own MCP server.
+        (
+            "AGENT claude\nOS minimal\nADD ./data /etc/data\nMCP ap https://example.com/mcp\n",
+            &[3, 4],
+        ),
+        // Lines that can't be read, with each check of a destination or a
+        // source.
+        (
+            "AGENT claude\nOS huge\nADD\nADD ../data\nSHARE ./data ~/a\nADD ./data ~/a/b\n\
+             REPO a/tools/part\nMCP ap https://example.com/mcp\n\
+             MCP docs https://example.com/mcp\nMCP docs https://example.com/mcp\n",
+            &[2, 3, 4, 6, 7, 8, 10],
+        ),
+        // A name used twice, and a source that names a subdirectory.
+        (
+            "AGENT claude\nOS minimal\nREPO a/tools\nREPO b/tools\nREPO c/other/part\n",
+            &[4, 5],
+        ),
+        // `EFFORT` against `MODEL`, whatever the other settings are.
+        (
+            "AGENT antigravity\nOS huge\nMODEL gemini-3.8-flash-low\nEFFORT high\n",
+            &[2, 4],
+        ),
+        (
+            "AGENT opencode\nOS minimal\nNOPE x\nMODEL opus\nPERSIST home\n",
+            &[3, 4, 5],
+        ),
+        // A rule for a harness host is an error whatever the other rules say.
+        (
+            "AGENT claude\nNETWORK \"+github.com\nNETWORK +https://api.anthropic.com/v1\n",
+            &[2, 3],
+        ),
+        // The first line has the error of a missing `AGENT` and its own.
+        ("ADD ./data /etc/data\nOS minimal\n", &[1, 1]),
+        ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
+        // No line gets an error only because another can't be read.
+        ("AGENT codex 0.50.0\nAUTH token\n", &[1]),
+        ("AGENT opencode\nMODEL acme/x high\nAUTH key\n", &[2]),
+        ("AGENT \"claude\nAGENT opencode\nPERSIST home\n", &[1, 2]),
+        (
+            "AGENT claude\nNETWORK \"+*.com\nNETWORK +anthropic.com\nNETWORK -console.anthropic.com\n",
+            &[2],
+        ),
+        (
+            "AGENT opencode\nOS minimal\nMODEL \"a/b\nEFFORT high\nAUTH \"login\nPERSIST home\n",
+            &[3, 5],
+        ),
+        (
+            "AGENT claude\nNETWORK \"+api.example.com\nSECRET TOKEN @api.example.com\n",
+            &[2],
+        ),
+    ] {
+        let dir = scratch.project("notes", agentfile);
+        fs::write(dir.join("data"), "one").unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{agentfile}");
+        let message = stderr(&output);
+        let found: Vec<usize> = (message.lines())
+            .map(|line| {
+                let rest = line.strip_prefix("Agentfile:").expect(&message);
+                rest.split(':').next().unwrap().parse().unwrap()
+            })
+            .collect();
+        assert_eq!(found, lines, "{agentfile}{message}");
+    }
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+#[test]
+fn a_layer_that_can_not_be_made_writes_nothing() {
+    let scratch = Scratch::new("bad-image");
+    let long = "x".repeat(256);
+    let dir = scratch.project(
+        "notes",
+        &format!("AGENT claude\nOS minimal\nADD ./a\nADD ./b /work/{long}\n"),
+    );
+    fs::write(dir.join("a"), "one").unwrap();
+    fs::write(dir.join("b"), "two").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+#[test]
+fn errors_name_the_agentfile_by_its_path() {
+    let scratch = Scratch::new("error-path");
+    scratch.project("notes", "AGENT claude\nOS minimal\nNOPE x\n");
+    let output = scratch.ap(&scratch.root, &["build", "notes"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("notes/Agentfile:3: "),
+        "{}",
+        stderr(&output)
+    );
+}
+
+// spec(Build): `ap build --strict` turns warnings into errors.
+#[test]
+fn strict_turns_a_warning_into_an_error() {
+    let scratch = Scratch::new("strict");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nADD ./data\n");
+    fs::create_dir(dir.join("data")).unwrap();
+    let _socket = bind(&dir.join("data/socket"));
+
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(!message.contains("warning"), "{message}");
+    assert!(message.contains("socket"), "{message}");
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: warning: "), "{message}");
+    assert!(message.contains("socket"), "{message}");
+    scratch.agent("notes");
+}
+
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[test]
+fn what_a_source_names_prints_escaped_in_build_messages() {
+    // Each source names a text that would drive your terminal, or show a
+    // line of its own above the approval prompt, if it were printed as it
+    // is.
+    let command = printed_raw(
+        "escape-command",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
+        "\x1b[8m\nhi\u{202e}",
+        |dir| {
+            claude_plugin(&dir.join("tools"), Some("tools"));
+            let manifest = concat!(
+                r#"{"name": "tools", "commands": "#,
+                r#"{"\u001b[8m\nhi\u202e": {"content": "Say hi."}}}"#,
+            );
+            fs::write(dir.join("tools/.claude-plugin/plugin.json"), manifest).unwrap();
+        },
+    );
+    let hook = printed_raw(
+        "escape-hook",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
+        "x\x1b[8m",
+        |dir| {
+            claude_plugin(&dir.join("tools"), Some("tools"));
+            plugin_hooks(&dir.join("tools"), &["x\\u001b[8m"]);
+        },
+    );
+    let server = printed_raw(
+        "escape-server",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
+        "x\x1b[8m",
+        |dir| {
+            let servers = concat!(
+                r#"{"mcpServers": {"x\u001b[8m": "#,
+                r#"{"type": "sse", "url": "https://events.example.com/sse"}}}"#,
+            );
+            mcp_source(&dir.join("servers"), ".mcp.json", servers);
+        },
+    );
+    let skill = printed_raw(
+        "escape-skill",
+        "AGENT claude\nOS minimal\nSKILL ./review\n",
+        "\x1b]52;c;aGk=\x07",
+        |dir| {
+            fs::create_dir_all(dir.join("review")).unwrap();
+            let front = "---\nname: \"\\e]52;c;aGk=\\a\"\ndescription: Reviews.\n---\n\nReview.\n";
+            fs::write(dir.join("review/SKILL.md"), front).unwrap();
+        },
+    );
+    let raw: Vec<String> = [command, hook, server, skill]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(raw.is_empty(), "{raw:#?}");
+}
+
+/// Builds `agentfile`, in a project where `source` writes what it names,
+/// with no terminal, so approval fails after the warnings print. Gives what
+/// `ap build` printed, if a message in it holds a control character or a
+/// bidirectional override, or doesn't show `named` as `print_argument`
+/// escapes it.
+fn printed_raw(name: &str, agentfile: &str, named: &str, source: fn(&Path)) -> Option<String> {
+    let scratch = Scratch::new(name);
+    let dir = scratch.project("notes", agentfile);
+    source(&dir);
+    let output = scratch.ap_command(&dir).arg("build").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{name}");
+    let message = stderr(&output);
+    // A newline ends a message, and every other one is inside it.
+    let hidden = |c: char| c != '\n' && (c.is_control() || agentfile::changes_direction(c));
+    let shown = agentfile::print_argument(named);
+    (message.contains(hidden) || !message.contains(&shown)).then(|| format!("{name}: {message:?}"))
+}
+
+// spec(Build): **Lint.** `ap build` prints no finding of [ap lint](#ap-lint)'s rules.
+#[test]
+fn build_prints_no_lint_findings() {
+    let scratch = Scratch::new("build-no-lint-findings");
+    let dir = scratch.project(
+        "noisy",
+        "AGENT antigravity:1.5.30\nOS minimal\nSYSTEM ./system.md\nSKILL ./skills\n",
+    );
+
+    // Build inputs that trigger every `ap lint` rule (`system-size`,
+    // `system-unread`, `skill-size`, `duplicate-text`, `rule-conflict`, and
+    // `trigger-overlap`) without triggering any `ap build` warning.
+    let repeated = (1..=20)
+        .map(|n| format!("word{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut system = format!("Always use spaces.\n\n{repeated}\n\n");
+    for n in 1..=205 {
+        system.push_str(&format!("Guideline {n}: {}.\n", "x".repeat(120)));
+    }
+    fs::write(dir.join("system.md"), system).unwrap();
+
+    fs::create_dir_all(dir.join("skills/report")).unwrap();
+    let mut report_skill = format!(
+        "---\n\
+         name: report\n\
+         description: Analyze repository logs and generate concise weekly status reports.\n\
+         ---\n\
+         Never use spaces.\n\n\
+         {repeated}\n\n"
+    );
+    for n in 1..=505 {
+        report_skill.push_str(&format!("Step {n}.\n"));
+    }
+    fs::write(dir.join("skills/report/SKILL.md"), report_skill).unwrap();
+
+    fs::create_dir_all(dir.join("skills/report-summary")).unwrap();
+    fs::write(
+        dir.join("skills/report-summary/SKILL.md"),
+        "---\n\
+         name: report-summary\n\
+         description: Analyze repository logs and generate concise monthly status reports.\n\
+         ---\n\
+         Keep summaries short.\n",
+    )
+    .unwrap();
+
+    let rules = [
+        "system-size",
+        "system-unread",
+        "skill-size",
+        "duplicate-text",
+        "rule-conflict",
+        "trigger-overlap",
+    ];
+
+    // Confirm `ap lint` reports every rule and `ap lint --strict` fails.
+    let lint = scratch.ap(&dir, &["lint"]);
+    assert_eq!(lint.status.code(), Some(0), "{}", stderr(&lint));
+    let lint_err = stderr(&lint);
+    for rule in rules {
+        assert!(
+            lint_err.contains(&format!("warning: {rule}:")),
+            "expected {rule} from `ap lint`: {lint_err}"
+        );
+    }
+    let strict_lint = scratch.ap(&dir, &["lint", "--strict"]);
+    assert_eq!(
+        strict_lint.status.code(),
+        Some(1),
+        "{}",
+        stderr(&strict_lint)
+    );
+
+    // Neither `ap build` nor `ap build --strict` prints any lint finding.
+    for args in [&["build"][..], &["build", "--strict"][..]] {
+        let out = scratch.ap(&dir, args);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let err = stderr(&out);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            err.is_empty(),
+            "`ap {}` printed warnings: {err}",
+            args.join(" ")
+        );
+        for rule in rules {
+            assert!(
+                !stdout.contains(rule),
+                "`ap {}` mentioned {rule} on stdout: {stdout}",
+                args.join(" ")
+            );
+        }
+    }
+}

@@ -316,10 +316,14 @@ fn first(held: &[u8]) -> Result<Option<State>, Refused> {
     let Some(start) = start else {
         return short();
     };
-    let line = &held[start..];
-    // A request line starts with a method, or with the whitespace that a
-    // lenient server skips. Anything else is text, or passes at once, as a
-    // binary protocol's first bytes do.
+    // A lenient server skips other whitespace before a request line too, so
+    // it says nothing about what follows it.
+    let skipped = (held[start..].iter())
+        .take_while(|&&byte| whitespace(byte) && byte != b'\n')
+        .count();
+    let line = &held[start + skipped..];
+    // A request line starts with a method. Anything else is text, or passes
+    // at once, as a binary protocol's first bytes do.
     let method = line.iter().take_while(|&&byte| token(byte)).count();
     match line.get(method) {
         Some(&byte) if whitespace(byte) => {}

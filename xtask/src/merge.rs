@@ -486,7 +486,7 @@ fn sequence(
         }
         return refuse("read that, and use a merge button if you accept it");
     }
-    squash(&gh, number, &recorded, &slot)?;
+    squash(&gh, command, number, &recorded, &slot)?;
     batch::merged(&root, number);
     println!("{command}: PR {number} merged at {recorded}");
     release(&gh, command, number, issue);
@@ -498,13 +498,16 @@ fn failing(failed: &[&str]) -> String {
     format!("Failed: {}", failed.join(", "))
 }
 
-/// Squash-merges PR `number` at `head`. `gh pr merge` can fail after GitHub
-/// has squashed the PR, as when deleting the branch fails, so a failure reads
-/// the PR's state before giving up.
-fn squash(gh: &Gh, number: u64, head: &str, slot: &Hold) -> Result<(), Problem> {
+/// Squash-merges PR `number` at `head`, for `command`. `gh pr merge` can fail
+/// after GitHub has squashed the PR, as when deleting the branch fails, so a
+/// failure reads the PR's state before giving up. If the PR merged, it only
+/// prints the error.
+pub fn squash(gh: &Gh, command: &str, number: u64, head: &str, slot: &Hold) -> Result<(), Problem> {
     if let Err(problem) = gh.merge_pr(number, head, slot) {
         match again(|| gh.armed(number)) {
-            Ok(now) if now.state == "MERGED" => {}
+            Ok(now) if now.state == "MERGED" => {
+                eprintln!("{command}: PR {number} merged, but {}", problem.0);
+            }
             Ok(_) => return Err(problem),
             Err(Problem(why)) => {
                 return Err(Problem(format!(
@@ -3265,7 +3268,7 @@ mod batch {
                 }
             }
             let number = scoring.number;
-            squash(self.gh, number, &recorded, self.slot)?;
+            squash(self.gh, Mode::Merge.command(), number, &recorded, self.slot)?;
             if let Some(joiner) = joiner {
                 shown.merged(joiner);
             }

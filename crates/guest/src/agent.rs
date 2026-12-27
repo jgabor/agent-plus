@@ -2722,7 +2722,7 @@ mod tests {
 
     // spec(Run under Antigravity): When a headless Antigravity run exits 0 before it has printed all that the model answered, as it can on a busy machine, `ap run` prints the rest, from the transcript that Antigravity keeps of the conversation.
     // spec(Run under Antigravity): Antigravity's warning that the run ended with no output can still be on standard error.
-    // spec(Run under Antigravity): When `ap` can't read that transcript, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` says on standard error that the answer may be cut short, even if it is whole.
+    // spec(Run under Antigravity): When `ap` can't read that transcript, or another that the run added to, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` prints nothing more, and says on standard error that the answer may be cut short, even if it is whole.
     #[test]
     fn what_a_harness_leaves_out_of_its_answer_comes_from_its_transcript_if_it_succeeds() {
         // The rest doesn't fit in one message.
@@ -2744,6 +2744,7 @@ mod tests {
             (0o600, "First.\n", 0, &whole),
             (0o600, "First.\n", 1, "First.\n"),
             (0o000, "First.\n", 0, "First.\n"),
+            (0o000, &whole, 0, &whole),
             (0o000, "First.\n", 1, "First.\n"),
         ] {
             let _ = fs::remove_dir_all(&root);

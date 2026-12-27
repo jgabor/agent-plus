@@ -201,6 +201,8 @@ mod tests {
 
     impl Drop for Brain {
         fn drop(&mut self) {
+            // A test can take the right to list it.
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -329,7 +331,7 @@ mod tests {
         assert_eq!(unprinted(&run, ""), "First I look.\n");
     }
 
-    // spec(Run under Antigravity): When `ap` can't read that transcript, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` says on standard error that the answer may be cut short, even if it is whole.
+    // spec(Run under Antigravity): When `ap` can't read that transcript, or another that the run added to, such as when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` prints nothing more, and says on standard error that the answer may be cut short, even if it is whole.
     #[test]
     fn a_transcript_that_cannot_be_read_says_so() {
         let brain = Brain::new("unread");
@@ -354,6 +356,5 @@ mod tests {
         deny(&brain.path("b"), 0o600);
         deny(&brain.0, 0o300);
         assert_eq!(run.unprinted(b""), Err(says));
-        deny(&brain.0, 0o700);
     }
 }

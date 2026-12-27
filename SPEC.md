@@ -5283,9 +5283,10 @@ model answered, as it can on a busy machine, `ap run` prints the rest, from
 the transcript that Antigravity keeps of the conversation. It prints nothing
 more when that transcript doesn't start with what was printed, or when
 another conversation in the guest got a prompt during the run, such as from
-an `agy -p` that the agent ran. When `ap` can't read that transcript, such as
-when a `-read` rule covers it (see [PERMISSIONS](#permissions)), `ap run` says
-on standard error that the answer may be cut short, even if it is whole.
+an `agy -p` that the agent ran. When `ap` can't read that transcript, or
+another that the run added to, such as when a `-read` rule covers it (see
+[PERMISSIONS](#permissions)), `ap run` prints nothing more, and says on
+standard error that the answer may be cut short, even if it is whole.
 Antigravity's warning that the run ended with no output can still be on
 standard error.
 

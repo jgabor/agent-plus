@@ -523,6 +523,97 @@ fn without_boat_the_command_runs_here() {
     common::assert_boat_calls(repo.calls(), &[]);
 }
 
+/// `sudo` is setuid root. It says that this flag is why it isn't root, before
+/// it asks for a password or runs anything, and `true` would change nothing.
+#[test]
+fn a_command_that_runs_here_cant_gain_privileges() {
+    common::each(&[&["run"][..], &["run", "--sandbox"]], |&run| {
+        let repo = Repo::new(&format!("no-root-{}", run.len()));
+        let output = repo
+            .xtask(&[run, &["sudo", "-n", "true"]].concat())
+            .env("PATH", without_boat(None))
+            .output()
+            .unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        let flag = "\"no new privileges\" flag is set";
+        assert!(said.contains(flag), "{said}");
+    });
+}
+
+/// After a fallback, `--sandbox` commands skip boat.dev for a while. This one
+/// has nowhere else to run, so it tries boat.dev again.
+#[test]
+fn a_sandbox_only_command_fails_with_a_message_in_place_of_running_here() {
+    let repo = Repo::new("sandbox-only");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let command = ["run", "--sandbox-only", "sh", "-c", "echo here"];
+    repo.answer("status", "1\n");
+    for _ in 0..2 {
+        let output = repo.xtask(&command).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert_eq!(stdout(&output), "", "{said}");
+        assert!(said.contains("signed in"), "{said}");
+        assert!(said.contains("`--sandbox-only` never runs"), "{said}");
+        assert!(!said.contains("runs here"), "{said}");
+    }
+    common::assert_boat_calls(repo.calls(), &["status --check", "status --check"]);
+
+    repo.answer("status", "0\n");
+    let output = repo.xtask(&command).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+
+    let records = sandbox_records(&repo);
+    let on: Vec<_> = (records.iter())
+        .map(|record| record.get("on").and_then(json::Json::as_str))
+        .collect();
+    assert_eq!(on, [Some("nowhere"), Some("nowhere"), Some("boat.dev")]);
+    let reason = records[0].get("reason").and_then(json::Json::as_str);
+    assert!(reason.unwrap().contains("signed in"), "{records:?}");
+    assert_record(&records[2], Some("bx_fork"), &command, &head, 0, false);
+}
+
+/// In the sandbox, `run` would keep the command from root, as it does here.
+#[test]
+fn a_sandbox_only_command_runs_there_without_xtask() {
+    let repo = Repo::new("sandbox-only-there");
+    let print = "echo \"$CARGO_INCREMENTAL $1 ${PWD##*/}\"";
+    let command = [
+        "run",
+        "--sandbox-only",
+        "sh",
+        "-c",
+        print,
+        "sh",
+        "two words",
+    ];
+    let output = repo.xtask(&command).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    fs::create_dir_all(repo.temp.join("home/agent-plus")).unwrap();
+    let there = repo
+        .command("sh")
+        .args(["-c", &exec_script(&repo, 3), "sh"])
+        .args(command)
+        .env_remove("CARGO_INCREMENTAL")
+        .output()
+        .unwrap();
+    let said = stderr(&there);
+    assert_eq!(stdout(&there), "0 two words agent-plus\n", "{said}");
+}
+
+#[test]
+fn a_sandbox_only_run_needs_a_command() {
+    let repo = Repo::new("sandbox-only-nothing");
+    let output = repo.xtask(&["run", "--sandbox-only"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains("needs a command"), "{said}");
+    common::assert_boat_calls(repo.calls(), &[]);
+}
+
 #[test]
 fn when_boat_isnt_signed_in_the_command_runs_here() {
     let repo = Repo::new("signed-out");

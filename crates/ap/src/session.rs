@@ -1768,6 +1768,30 @@ mod tests {
         }
     }
 
+    /// A [`Buffer`] on a disk that has room for `room` more bytes. As on a full
+    /// disk, a write that doesn't fit takes what does, and the next one fails.
+    #[derive(Clone, Default)]
+    struct Disk {
+        file: Buffer,
+        room: std::sync::Arc<Mutex<usize>>,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut room = lock(&self.room);
+            let taken = buf.len().min(*room);
+            if taken == 0 {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            *room -= taken;
+            self.file.write(&buf[..taken])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     impl Buffer {
         fn text(&self) -> String {
             String::from_utf8(lock(&self.0).clone()).unwrap()
@@ -1947,7 +1971,7 @@ mod tests {
     }
 
     /// A transcript in `buf` that holds at most `limit` bytes.
-    fn filed(buf: &Buffer, limit: u64) -> SessionTranscript<Buffer> {
+    fn filed<W: Write + Clone>(buf: &W, limit: u64) -> SessionTranscript<W> {
         SessionTranscript::with_limit_and_clock(
             "k3x9q2mf".to_owned(),
             "coder".to_owned(),
@@ -1963,6 +1987,63 @@ mod tests {
         format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"hi"}}]}}}}"#
         )
+    }
+
+    // spec(ap trace): Where a write to the transcript fails part way, as when the disk is full, what was written of that message stays on a line of its own, and each message after it is whole.
+    #[test]
+    fn a_write_that_fails_part_way_leaves_every_later_message_whole() {
+        let whole = |id| {
+            let buf = Buffer::default();
+            filed(&buf, MAX_TRANSCRIPT_BYTES).from_file(prompt_from_file(id).as_bytes());
+            buf.text()
+        };
+        let (first, second, third) = (whole(1), whole(2), whole(3));
+        let all = usize::MAX;
+        let cut = format!("{}\n", &second[..20]);
+        // How much room there is for the second message, then for each write
+        // before the disk has room again, and what is then between the first
+        // message and the third.
+        let cases: [(usize, &[usize], &str); 5] = [
+            // Part of the message.
+            (20, &[], &cut),
+            // All of it but its newline.
+            (second.len() - 1, &[], &second),
+            // None of it, which leaves no empty line.
+            (0, &[], ""),
+            // The disk stays full for a while.
+            (20, &[0, 0], &cut),
+            // There is room to end the line, and then none.
+            (20, &[1, 0], &cut),
+        ];
+        for (room, full, between) in cases {
+            let disk = Disk::default();
+            let mut t = filed(&disk, MAX_TRANSCRIPT_BYTES);
+            let mut keep = |room, id| {
+                *lock(&disk.room) = room;
+                t.from_file(prompt_from_file(id).as_bytes());
+            };
+            keep(all, 1);
+            keep(room, 2);
+            for room in full {
+                keep(*room, 2);
+            }
+            keep(all, 3);
+            assert_eq!(disk.file.text(), format!("{first}{between}{third}"));
+        }
+
+        // What was written of a message counts toward the limit, and so does
+        // the newline that ends it.
+        let disk = Disk::default();
+        let limit = first.len() + 20 + third.len();
+        let mut t = filed(&disk, limit as u64);
+        *lock(&disk.room) = 20;
+        t.from_file(prompt_from_file(2).as_bytes());
+        *lock(&disk.room) = all;
+        t.from_file(prompt_from_file(1).as_bytes());
+        assert!(!t.limit_reached());
+        t.from_file(prompt_from_file(3).as_bytes());
+        assert!(t.limit_reached());
+        assert_eq!(disk.file.text(), format!("{cut}{first}"));
     }
 
     // spec(ap trace): In any other run, a turn that its run's end cut short has no answer.

@@ -934,6 +934,33 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    // `syncfs` also fails when the disk lost what another program wrote to
+    // the same file system, which says nothing of the repository.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_move_into_the_home_goes_on_when_another_program_s_write_was_lost() {
+        let trace = std::env::temp_dir().join(format!("ap-kept-lost-{}", std::process::id()));
+        let output = Command::new("strace")
+            .args(["-f", "-qq", "-e", "trace=syncfs"])
+            .args(["-e", "inject=syncfs:error=EIO", "-o"])
+            .arg(&trace)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(
+                "pending::kept::tests::a_repository_is_whole_wherever_the_move_into_the_home_stops",
+            )
+            .output()
+            .expect("this test runs another under strace, which must be on PATH");
+        let traced = fs::read_to_string(&trace);
+        let _ = fs::remove_file(&trace);
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        let traced = traced.unwrap();
+        assert!(traced.contains("EIO"), "{traced}");
+    }
+
     // A destination can move above the last one, or beneath it, where the
     // agent's files are in the way of the new repository.
     // spec(REPO): A repository that the agent keeps hides a new one beneath it.

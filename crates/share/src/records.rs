@@ -2,6 +2,7 @@
 //! server writes and `ap` reads back. The `cow` module of the server says
 //! what each record means.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -262,7 +263,11 @@ fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
 pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
     let ino = fs::symlink_metadata(state.join("tree").join(OsStr::from_bytes(path)))?.ino();
     let (records, whole) = hold(state)?;
-    sync_filesystem(&records)?;
+    if sync_filesystem(&records).is_err() {
+        // It also fails when the disk lost what another program wrote, so
+        // the copies themselves say whether this may go on.
+        sync_copies(&state.join("tree"), lines)?;
+    }
     let mut group = b"MOVE".to_vec();
     quote(&mut group, path);
     group.extend(format!(" {ino} {}\n", lines.len()).bytes());
@@ -272,6 +277,26 @@ pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
     group.push(b'\n');
     records.write_all_at(&group, whole)?;
     records.sync_data()
+}
+
+/// Syncs each copy in the directory `tree` that `lines`, whole records, name,
+/// and the directory that names it. A `DELETE` names none.
+fn sync_copies(tree: &Path, lines: &[Vec<u8>]) -> io::Result<()> {
+    let mut copies = BTreeSet::new();
+    for line in lines {
+        let mut words = Words::new(line.strip_suffix(b"\n").unwrap_or(line));
+        if words.bare() != Some(b"DELETE")
+            && let Some(path) = words.quoted()
+        {
+            let copy = tree.join(OsStr::from_bytes(&path));
+            copies.extend(copy.parent().map(Path::to_owned));
+            copies.insert(copy);
+        }
+    }
+    for copy in copies {
+        File::open(copy)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Syncs all that the filesystem of `file` holds, which takes one call for

@@ -18,6 +18,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 
 const GETXATTR: u32 = 22;
@@ -771,6 +772,63 @@ fn records_added_while_no_server_serves_all_count_or_none_do() {
             assert_eq!(shown(&mut guest), contents(&after), "{end}");
             let repo = guest.walk("repo").unwrap();
             assert_eq!(getxattr(&mut guest, repo, OPAQUE, 1), (0, b"y".to_vec()));
+        }
+    }
+}
+
+/// The directory of the state that [`add_records_to_a_state`] adds to.
+const ADD_TO: &str = "STATE_TEST_ADD_TO";
+
+/// Not a check of its own: the next test runs it, under `strace`.
+#[test]
+#[ignore = "another test runs this one"]
+fn add_records_to_a_state() {
+    let dir = std::env::var_os(ADD_TO).expect(ADD_TO);
+    let lines = [
+        &b"DIR \"repo/new\" 755\n"[..],
+        b"FILE \"repo/new/c\" 644\n",
+        b"FILE \"repo/src/d\" 644\n",
+        b"DELETE \"repo/gone/e\"\n",
+    ];
+    share::records::add(Path::new(&dir), b"repo", &lines.map(<[u8]>::to_vec)).unwrap();
+}
+
+// `syncfs` also fails for what the disk lost of another program's writes to
+// the same file system. The sync of each copy, and of the directory that
+// names it, then says whether the records may count.
+#[test]
+fn records_are_added_only_once_the_disk_has_their_copies() {
+    let state = state("synced-copies");
+    let dir = fs::canonicalize(&*state).unwrap();
+    let repo = dir.join("tree/repo");
+    fs::create_dir_all(repo.join("new")).unwrap();
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("new/c"), "C").unwrap();
+    fs::write(repo.join("src/d"), "D").unwrap();
+    let before = "DIR \"repo\" 755\nDIR \"repo/src\" 755\n";
+    for (fails, added) in [("syncfs,fsync", false), ("syncfs", true)] {
+        fs::write(dir.join("records"), before).unwrap();
+        let trace = dir.join("trace");
+        let output = Command::new("strace")
+            .args(["-f", "-qq", "-y", "-e", "trace=syncfs,fsync", "-e"])
+            .arg(format!("inject={fails}:error=EIO"))
+            .arg("-o")
+            .arg(&trace)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "add_records_to_a_state"])
+            .env(ADD_TO, &dir)
+            .output()
+            .expect("this test runs itself under strace, which must be on PATH");
+        assert_eq!(output.status.success(), added, "{fails}: {output:?}");
+        let records = fs::read_to_string(dir.join("records")).unwrap();
+        assert_eq!(records != before, added, "{fails}: {records}");
+        let trace = fs::read_to_string(trace).unwrap();
+        for copy in ["", "/new", "/new/c", "/src", "/src/d"] {
+            let copy = format!("<{}{copy}>)", repo.display());
+            let synced = (trace.lines()).any(|line| {
+                line.contains("fsync(") && line.contains(&copy) && line.ends_with("= 0")
+            });
+            assert_eq!(synced, added, "{fails} {copy}: {trace}");
         }
     }
 }

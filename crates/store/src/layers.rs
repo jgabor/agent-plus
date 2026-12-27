@@ -583,3 +583,57 @@ impl Drop for Partial {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    const EIO: i32 = 5;
+    const EINVAL: i32 = 22;
+
+    /// `/proc/self/root` is `/`, which can be synced, below two directories
+    /// that can't be, as a home directory is below an autofs `/home`.
+    #[test]
+    fn a_directory_above_that_can_t_be_synced_is_skipped() {
+        for above in ["/proc/self", "/proc"] {
+            let error = File::open(above).unwrap().sync_all().unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(EINVAL), "{above}");
+        }
+        sync_up_from(Path::new("/proc/self/root")).unwrap();
+    }
+
+    #[test]
+    fn a_directory_that_can_t_be_synced_itself_is_an_error() {
+        let error = sync_up_from(Path::new("/proc")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(EINVAL));
+    }
+
+    #[test]
+    fn a_directory_above_that_fails_to_sync_is_an_error() {
+        let above = std::env::temp_dir().join(format!("ap-sync-{}", std::process::id()));
+        let dir = above.join("store");
+        fs::create_dir_all(&dir).unwrap();
+        let output = Command::new("strace")
+            .args(["-f", "-qq", "-e", "inject=fsync:error=EIO", "-P"])
+            .arg(&above)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "layers::tests::fail_to_sync_up"])
+            .args(["--ignored", "--test-threads", "1"])
+            .env("SYNC_TEST_DIR", &dir)
+            .output();
+        fs::remove_dir_all(&above).unwrap();
+        let output = output.expect("this test runs itself under strace, which must be on PATH");
+        let passed = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+        assert!(output.status.success() && passed, "{output:?}");
+    }
+
+    #[test]
+    #[ignore = "a helper that a sync test runs under strace"]
+    fn fail_to_sync_up() {
+        let dir = std::env::var_os("SYNC_TEST_DIR").expect("SYNC_TEST_DIR");
+        let error = sync_up_from(Path::new(&dir)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(EIO));
+    }
+}

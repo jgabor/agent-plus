@@ -502,6 +502,7 @@ fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
         let output = repo.output(
             standing_in(&repo)
                 .arg("refresh")
+                .env("CARGO_HOME", own_cargo_home(&repo))
                 .env("XTASK_PLACES", "1")
                 .env("XTASK_MERGE_TIMEOUT_SECONDS", LIMIT.as_secs().to_string()),
         );

@@ -11,13 +11,6 @@ fn external(program: &str) -> String {
         .to_string()
 }
 
-/// A cargo home for the merge in `repo` alone. Other tests share
-/// `common::cargo_home`, and their cargo can hold the package cache there
-/// while the proof's `cargo metadata` and `cargo tree` wait for it.
-fn own_cargo_home(repo: &Repo) -> std::path::PathBuf {
-    repo.temp.join("cargo-home")
-}
-
 /// Runs `command` with stdout and stderr going to files in `repo.temp`, so a
 /// test that waits before reading them never fills a pipe buffer.
 struct Running {

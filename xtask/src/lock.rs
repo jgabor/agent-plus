@@ -35,8 +35,8 @@ const PLACES_OVERRIDE: &str = "XTASK_PLACES";
 /// Kept by the merge slot's holder while it waits for a place, which every
 /// other run lets it have first.
 const AHEAD: &str = "ahead.lock";
-/// Kept by the nightly job while it waits for a place, which the queue lets it
-/// have first.
+/// Kept by the nightly job, or the refresh's gate of `main`, while it waits for
+/// a place, which the queue lets it have first.
 const NIGHTLY: &str = "nightly-place.lock";
 /// Kept shared by each merge from its wait for the merge slot to its end, and
 /// through its turn. Other runs leave the last place free while it is kept,
@@ -1182,8 +1182,8 @@ impl Drop for Unlocking {
 }
 
 /// Waiters queue for a place one at a time, behind the merge slot's holder and
-/// then the nightly job. Each of those waits apart from the queue, and keeps a
-/// file of its own while it does. `flock` wakes waiters in no set order, so a
+/// then a run of the `Nightly` rank. Each of those waits apart from the queue,
+/// and keeps the file of its rank while it does. `flock` wakes waiters in no set order, so a
 /// waiter that gets a place while one it is `behind` waits gives it up, and
 /// waits until that one has a place.
 /// While a merge reserves the last place, a waiter takes only the others, and

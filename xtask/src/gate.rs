@@ -1026,7 +1026,7 @@ fn inspect_package_changes(
             tokenized.push((file, tokenize(&source)));
         }
     }
-    let (_, test_files) = classify_files(&package.directory, &tokenized);
+    let test_files = classify_files(&package.directory, &tokenized).test_files;
     let spans_by_path: HashMap<PathBuf, LineSpans> = tokenized
         .into_iter()
         .map(|(file, tokens)| {
@@ -2006,18 +2006,23 @@ struct ExternalMods {
     cross: HashSet<PathBuf>,
     test: HashSet<PathBuf>,
     owns_dir: HashSet<PathBuf>,
+    /// The files that each file declares or includes, not only on Linux.
+    declares: HashMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
-/// Classifies a package's files into `(linux_files, test_files)` by iterating
-/// resolved `mod` and `include!` edges to a fixed point. Rebuilds
-/// `ExternalMods` each round so modules discovered to be Linux-only don't leave
-/// stale cross-platform edges behind, and uses exact normalized file paths so a
-/// cross-platform parent module doesn't shadow a nested
-/// `#[cfg(target_os = "linux")]` submodule.
-fn classify_files(
-    package_dir: &Path,
-    tokenized: &[(PathBuf, Vec<Token>)],
-) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+struct Classified {
+    linux_files: HashSet<PathBuf>,
+    test_files: HashSet<PathBuf>,
+    /// `ExternalMods::declares`, with normalized paths.
+    declares: HashMap<PathBuf, BTreeSet<PathBuf>>,
+}
+
+/// Classifies a package's files by iterating resolved `mod` and `include!`
+/// edges to a fixed point. Rebuilds `ExternalMods` each round so modules
+/// discovered to be Linux-only don't leave stale cross-platform edges behind,
+/// and uses exact normalized file paths so a cross-platform parent module
+/// doesn't shadow a nested `#[cfg(target_os = "linux")]` submodule.
+fn classify_files(package_dir: &Path, tokenized: &[(PathBuf, Vec<Token>)]) -> Classified {
     let package_dir = rust::normalize_path(package_dir);
     let tests_dir = package_dir.join("tests");
     let parsed_files: Vec<(&PathBuf, PathBuf, Rc<[rust::ModItem]>)> = tokenized
@@ -2048,7 +2053,7 @@ fn classify_files(
             owns_dir.insert(norm.clone());
         }
     }
-    loop {
+    let declares = loop {
         let before = (linux_norm.len(), test_norm.len(), owns_dir.len());
         let mut mods = ExternalMods::default();
         for (_, norm, items) in &parsed_files {
@@ -2062,6 +2067,10 @@ fn classify_files(
                 if edge.is_linux_only {
                     mods.linux.insert(edge.path.clone());
                 } else {
+                    mods.declares
+                        .entry(norm.clone())
+                        .or_default()
+                        .insert(edge.path.clone());
                     mods.cross.insert(edge.path.clone());
                 }
                 if edge.is_test_cfg {
@@ -2094,9 +2103,9 @@ fn classify_files(
             }
         }
         if (linux_norm.len(), test_norm.len(), owns_dir.len()) == before {
-            break;
+            break mods.declares;
         }
-    }
+    };
     let linux_files = parsed_files
         .iter()
         .filter(|(_, norm, _)| linux_norm.contains(norm))
@@ -2107,7 +2116,11 @@ fn classify_files(
         .filter(|(_, norm, _)| test_norm.contains(norm))
         .map(|(file, _, _)| (*file).clone())
         .collect();
-    (linux_files, test_files)
+    Classified {
+        linux_files,
+        test_files,
+        declares,
+    }
 }
 
 /// Extracts ungated `#[test]` functions and test helpers from `tokens`.
@@ -2313,7 +2326,7 @@ fn uses_stand_in_proof(tokens: &[Token]) -> bool {
 }
 
 fn propagate_helpers(
-    helpers: &[Helper],
+    helpers: &[&Helper],
     check_merge: bool,
     shared: &BTreeMap<String, HelperTraits>,
 ) -> BTreeMap<String, HelperTraits> {
@@ -2360,12 +2373,50 @@ fn propagate_helpers(
     map
 }
 
-fn declares_mod(tokens: &[Token], name: &str) -> bool {
-    tokens.windows(3).any(|window| {
-        window[0].is_keyword("mod")
-            && window[1].ident_name() == Some(name)
-            && window[2].is_punct(';')
-    })
+/// The helpers that a test in each file under `tests/` can call, which are
+/// those of every file in its test target, since its modules import from each
+/// other. Two helpers with one name count as one that does what either does,
+/// so none of them says that it stands in for a proof, which would excuse a
+/// test that calls the other.
+fn target_helpers(
+    tests_dir: &Path,
+    parsed: &BTreeMap<&Path, ParsedFile>,
+    declares: &HashMap<PathBuf, BTreeSet<PathBuf>>,
+) -> HashMap<PathBuf, BTreeMap<String, HelperTraits>> {
+    let in_target = |file: &Path| file.starts_with(tests_dir) && parsed.contains_key(file);
+    let declared: HashSet<&PathBuf> = declares.values().flatten().collect();
+    let mut by_file: HashMap<PathBuf, BTreeMap<String, HelperTraits>> = HashMap::new();
+    for root in parsed.keys().map(|file| file.to_path_buf()) {
+        if !in_target(&root) || declared.contains(&root) {
+            continue;
+        }
+        let mut files = BTreeSet::from([root.clone()]);
+        let mut unread = vec![root];
+        while let Some(file) = unread.pop() {
+            for module in declares.get(&file).into_iter().flatten() {
+                if in_target(module) && files.insert(module.clone()) {
+                    unread.push(module.clone());
+                }
+            }
+        }
+        let helpers: Vec<&Helper> = files
+            .iter()
+            .flat_map(|file| &parsed[file.as_path()].helpers)
+            .collect();
+        let target = propagate_helpers(&helpers, false, &BTreeMap::new());
+        for file in files {
+            let known = by_file.entry(file).or_default();
+            for (name, traits) in &target {
+                known
+                    .entry(name.clone())
+                    .and_modify(|known| {
+                        known.merge(traits);
+                    })
+                    .or_insert_with(|| traits.clone());
+            }
+        }
+    }
+    by_file
 }
 
 fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>, Problem> {
@@ -2379,46 +2430,35 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     }
 
     // Pass 1: identify Linux-only files/modules and external `#[cfg(test)]` modules.
-    let (linux_files, test_files) = classify_files(&package.directory, &tokenized);
-    let tests_dir = package.directory.join("tests");
-
-    // Collect shared helpers from `<package>/tests/common/`.
-    let common_dir = package.directory.join("tests/common");
-    let mut common_helpers = Vec::new();
+    let classified = classify_files(&package.directory, &tokenized);
+    let mut parsed = BTreeMap::new();
     for (file, tokens) in &tokenized {
-        if !file.starts_with(&common_dir) || linux_files.contains(file) {
+        if classified.linux_files.contains(file) {
             continue;
         }
-        let mut parsed = ParsedFile::default();
-        parse_test_items(tokens, true, &mut parsed);
-        common_helpers.extend(parsed.helpers);
+        let mut items = ParsedFile::default();
+        parse_test_items(tokens, classified.test_files.contains(file), &mut items);
+        parsed.insert(file.as_path(), items);
     }
-    let common_traits = propagate_helpers(&common_helpers, false, &BTreeMap::new());
+    let shared = target_helpers(
+        &package.directory.join("tests"),
+        &parsed,
+        &classified.declares,
+    );
 
     // Pass 2: check every ungated `#[test]` in non-Linux-only files.
     let merge_dir = package.directory.join("tests/merge");
     let merge_shared = merge_dir.join("shared.rs");
+    let none = BTreeMap::new();
     let mut findings = Vec::new();
-    for (file, tokens) in &tokenized {
-        if linux_files.contains(file) {
-            continue;
-        }
-        let in_tests_dir = file.starts_with(&tests_dir);
-        let is_test_file = test_files.contains(file);
-        let check_merge =
-            package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
-        let mut parsed = ParsedFile::default();
-        parse_test_items(tokens, is_test_file, &mut parsed);
+    for (file, parsed) in &parsed {
         if parsed.tests.is_empty() {
             continue;
         }
-        let empty = BTreeMap::new();
-        let shared = if in_tests_dir && declares_mod(tokens, "common") {
-            &common_traits
-        } else {
-            &empty
-        };
-        let helpers = propagate_helpers(&parsed.helpers, check_merge, shared);
+        let check_merge =
+            package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
+        let own: Vec<&Helper> = parsed.helpers.iter().collect();
+        let helpers = propagate_helpers(&own, check_merge, shared.get(*file).unwrap_or(&none));
         let shown = file
             .strip_prefix(root)
             .unwrap_or(file)
@@ -2766,7 +2806,8 @@ CODE5 in a fence, [no](x4.md).
         let tokens = tokenize(&source);
         let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
-        let helpers = propagate_helpers(&parsed.helpers, false, &BTreeMap::new());
+        let own: Vec<&Helper> = parsed.helpers.iter().collect();
+        let helpers = propagate_helpers(&own, false, &BTreeMap::new());
         assert!(!helpers.contains_key("_"));
         assert!(helpers.get("read_locks").is_some_and(|h| h.proc));
         assert!(references_helper(
@@ -2852,7 +2893,11 @@ CODE5 in a fence, [no](x4.md).
             ),
             (PathBuf::from("/pkg/tests/common/mod.rs"), tokenize("")),
         ];
-        let (linux_files, test_files) = classify_files(pkg, &tokenized);
+        let Classified {
+            linux_files,
+            test_files,
+            ..
+        } = classify_files(pkg, &tokenized);
         assert!(linux_files.contains(Path::new("/pkg/src/a.rs")));
         assert!(linux_files.contains(Path::new("/pkg/src/a/b.rs")));
         assert!(!linux_files.contains(Path::new("/pkg/src/backend/mod.rs")));
@@ -2936,7 +2981,11 @@ CODE5 in a fence, [no](x4.md).
             ),
             (PathBuf::from("/pkg/src/raw/fake_mod.rs"), tokenize("")),
         ];
-        let (linux_files, test_files) = classify_files(pkg, &tokenized);
+        let Classified {
+            linux_files,
+            test_files,
+            ..
+        } = classify_files(pkg, &tokenized);
         assert!(linux_files.contains(Path::new("/pkg/src/custom_dir/leaf.rs")));
         assert!(!linux_files.contains(Path::new("/pkg/src/leaf.rs")));
         assert!(linux_files.contains(Path::new("/pkg/extra/linked.rs")));
@@ -2950,8 +2999,6 @@ CODE5 in a fence, [no](x4.md).
         assert!(linux_files.contains(Path::new("/pkg/src/inc_child.rs")));
         assert!(test_files.contains(Path::new("/pkg/src/test_inc.rs")));
         assert!(!linux_files.contains(Path::new("/pkg/src/raw/fake_mod.rs")));
-        assert!(!declares_mod(&tokenize("r#mod common;"), "common"));
-        assert!(declares_mod(&tokenize("mod r#common;"), "common"));
     }
 
     #[test]

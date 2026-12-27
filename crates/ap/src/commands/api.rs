@@ -226,8 +226,8 @@ fn take_signals(serving: &Mutex<Serving>, listener: &UnixListener) {
         let _ = stream.shutdown(Shutdown::Both);
     }
     drop(held);
-    // Linux then fails an accept that waits, and each later one. This needs
-    // no descriptor, which a connection would, and none may be free.
+    // Linux then fails an accept that waits. This needs no descriptor, which
+    // a connection would, and none may be free.
     // SAFETY: this takes no pointer, and the socket is open.
     unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
 }

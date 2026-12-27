@@ -600,7 +600,7 @@ impl Unfinished {
 
     /// What begins the sequence on another terminal, so that the rest of it
     /// ends it there. Nothing shows for the rest of a string that was too
-    /// long, because no terminal has an OSC 9999, or a DCS that ends in `z`.
+    /// long, because no terminal has an OSC 9999, or a DCS that is only `z`.
     fn begun(&self) -> &str {
         match self.reading {
             Reading::Text => "",

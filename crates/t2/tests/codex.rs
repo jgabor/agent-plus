@@ -1745,7 +1745,7 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
 // `codex` that answers isn't the one that ran the thread. Bytes 18 and 19 of a
 // SQLite database are 2 when it has a write-ahead log, whose index each
 // process maps to share it.
-// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
+// spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 // spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
 #[test]

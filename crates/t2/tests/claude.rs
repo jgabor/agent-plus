@@ -1690,7 +1690,7 @@ fn signed_shell(scratch: &Scratch, name: &str, proxy: SocketAddr, script: &str) 
 
 // Claude Code replaces a file by rename. `settings.json` and `CLAUDE.md` are
 // the image's, mounted over the share, so the kernel refuses that rename.
-// spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
+// spec(PERSIST): While a run lasts, the store also holds files that it doesn't keep: with `PERSIST home` and no `AUTH login`, the harness's login files, and with `AUTH login` and no `PERSIST home`, the rest of what the harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 #[cfg(target_os = "linux")]

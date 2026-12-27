@@ -34,7 +34,7 @@ fn share(line: usize, source: &str, destination: Option<&str>, mode: ShareMode) 
     }
 }
 
-// spec(SHARE): `SHARE` is a run instruction.
+// spec(Overview): | Run | [`AUTH`](#auth), [`WORKDIR`](#workdir) | [`ENV`](#env), [`SECRET`](#secret), [`SHARE`](#share), [`PERSIST`](#persist), [`PERMISSIONS`](#permissions), [`PORT`](#port), [`NETWORK`](#network), [`POLICY`](#policy) |
 #[test]
 fn share_is_a_run_instruction() {
     let definition = INSTRUCTIONS.iter().find(|d| d.name == "SHARE").unwrap();

@@ -1468,7 +1468,8 @@ fn a_split_target_follows_linux_only_helpers_from_each_of_its_files() {
         format!("pub fn {name}() {{\n    let _ = \"{proc_path}\";\n}}\n")
     };
     let test = |name: &str, call: &str| format!("#[test]\nfn {name}() {{\n    {call}();\n}}\n");
-    let main = "#[path = \"../common/mod.rs\"]\nmod common;\nmod other;\nmod topic;\n";
+    // Once each caller is gated, a helper has none on macOS.
+    let main = "#![allow(dead_code)]\n#[path = \"../common/mod.rs\"]\nmod common;\nmod other;\nmod topic;\n";
     let own = "fn shadowed() {}\n";
     let common = [helper("in_common"), helper("shadowed")].concat();
     let other = [

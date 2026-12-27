@@ -203,7 +203,7 @@ fn stderr(output: &Output) -> String {
 const AGENTFILE: &str = "AGENT claude\nOS minimal\nADD ./data\nAUTH login\nNETWORK -\nPOLICY -\n";
 const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
 
-// spec(ap reset): On success, `ap reset <agent>` prints nothing and exits 0.
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
 // spec(PERSIST): `ap reset <agent>` deletes it.
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 // spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
@@ -359,6 +359,7 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
 // spec(SHARE): `ap rm --force` and `ap reset --force` take turns with them too, so they never delete changes that an `ap apply` is landing.
 // spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]
@@ -398,6 +399,7 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
 
     let reset = reset.output();
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
+    assert_eq!(stdout(&reset), "");
     assert_eq!(
         stderr(&reset),
         "ap: waiting for another `ap` command to finish with the pending changes\n"
@@ -407,6 +409,7 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     assert!(!runs.list_pending().unwrap().contains(&run));
 }
 
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
 // spec(SHARE): `ap rm` and `ap reset` without `--force` take turns with them too, so they never delete what a running `ap apply` still uses, and say so on standard error when they wait.
 #[cfg(target_os = "linux")]
 #[test]
@@ -435,6 +438,7 @@ fn reset_waits_for_an_apply_that_has_landed_the_changes() {
     assert_eq!(fs::read_to_string(made).unwrap(), "the agent's\n");
     let reset = reset.output();
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
+    assert_eq!(stdout(&reset), "");
     assert_eq!(
         stderr(&reset),
         "ap: waiting for another `ap` command to finish with the pending changes\n"

@@ -338,3 +338,48 @@ fn a_session_file_that_claude_code_moves_away_is_left_out() {
     assert_eq!(received.iter().collect::<Vec<_>>(), [ToHost::LeftOut]);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+// The lines have the shape that Claude Code 2.1.323 gives them.
+// spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_that_claude_code_forks_is_in_the_transcript_once() {
+    use guest::protocol::ToHost;
+    let turn = |number: u8, year: u16| {
+        format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"Turn {number}."}},"uuid":"{number}0000000-0000-4000-8000-000000000000","timestamp":"{year}-12-26T18:02:47.870Z"}}
+{{"type":"assistant","requestRef":"r{number}","message":{{"model":"m","content":[{{"type":"text","text":"Answer {number}."}}],"stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":{number}}}}},"uuid":"{number}0000000-0000-4000-8000-000000000001","timestamp":"{year}-12-26T18:02:48.003Z"}}
+"#
+        )
+    };
+    let cost = "{\"type\":\"cost-state\",\"totalCostUSD\":0.05}\n";
+    let (dir, running, received) = followed("claude-forked", SessionFormat::Claude);
+    let watched = dir.join("watched");
+
+    // A turn from before the run is only in the copies. The run adds the
+    // second to one session, and the third to a fork of that one.
+    let fork = "7aa3545f-22b1-4eb8-b859-0b591c8bbfab.jsonl";
+    let copied = turn(1, 2020) + &turn(2, 9999);
+    fs::write(watched.join(FILE), format!("{copied}{cost}")).unwrap();
+    let mut lines = Vec::new();
+    let mut take = |message| match message {
+        ToHost::Acp(line) => lines.push(line),
+        other => panic!("unexpected {other:?}"),
+    };
+    // The prompt, the text, the answer, and the cost.
+    (0..4).for_each(|_| take(received.recv().unwrap()));
+    let third = turn(3, 9999);
+    fs::write(watched.join(fork), format!("{copied}{third}{cost}")).unwrap();
+    drop(running);
+    received.iter().for_each(&mut take);
+
+    assert_valid_acp_messages(&lines);
+    let got = answers(&lines);
+    let output = |(_, meta): &(_, acp::TranscriptMeta)| meta.usage?.output_tokens;
+    assert_eq!(
+        got.iter().map(output).collect::<Vec<_>>(),
+        [Some(2), Some(3)]
+    );
+    assert_eq!(lines.len(), 8);
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -1521,6 +1521,8 @@ fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
     }
 }
 
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+// spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_headless_and_resumed_runs_have_transcripts() {
@@ -1653,6 +1655,31 @@ fn claude_code_headless_and_resumed_runs_have_transcripts() {
         "unexpected ap trace run2:\n{rendered2}"
     );
     assert!(rendered2.ends_with(" USD\n"), "{rendered2}");
+
+    // 3. `--fork-session` copies the session into a new one, which adds a turn.
+    let mut command = reaching(scratch.run("claude"), &upstream);
+    command.env("ANTHROPIC_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(command);
+    let run3 = listed(&scratch, &mut run);
+    let fork = "session=$(basename ~/.claude/projects/*/*.jsonl .jsonl) && \
+                claude -p --resume \"$session\" --fork-session 'thinking: go on'";
+    let forked = scratch.ap(&["exec", &run3, "sh", "-c", fork]);
+    assert_eq!(forked.status.code(), Some(0), "{forked:?}");
+    assert_eq!(forked.stdout, b"done\n", "{forked:?}");
+    let stopped = scratch.ap(&["stop", &run3]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+
+    let turn3 = TracedTurn::read(&scratch, &run3);
+    let json3 = &turn3.json;
+    let asked = "thinking: go on";
+    assert_eq!(turn3.prompt, [Content::Text(asked.to_owned())]);
+    let thought = SessionUpdate::AgentThought(Content::Text("go on".to_owned()));
+    let [thinks, said, SessionUpdate::UsageUpdate(_)] = &turn3.updates[..] else {
+        panic!("unexpected updates in run3:\n{json3}");
+    };
+    assert_eq!((thinks, said), (&thought, &done), "{json3}");
+    assert_eq!(turn3.answer, turn1.answer);
+    assert_eq!(turn3.meta.usage, turn2.meta.usage, "{json3}");
 }
 
 /// Builds the agent `signed`, a Claude Code with `AUTH login` and the

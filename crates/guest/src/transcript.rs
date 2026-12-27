@@ -25,6 +25,7 @@
 //! of it, and reads each message again.
 
 use crate::agent::{ID, open_unfollowed};
+use crate::claude_trace::Copies;
 use crate::linux::{Changes, MADE, WRITTEN, WRITTEN_ONCE, Watch, program_has_ended};
 use crate::protocol::{MAX_ACP, SessionFormat, ToHost};
 use crate::session::{Out, call_update, reported};
@@ -40,6 +41,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, lchown};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::{fs, mem, thread};
 
 /// How the name ends of a file that holds ACP messages, one to a line.
@@ -82,14 +84,14 @@ pub trait Reader: Send {
 }
 
 /// The reader of the file named `name` under `format`, or `None` for a file
-/// whose lines are messages already.
-fn reader(name: &OsStr, format: SessionFormat) -> Option<Box<dyn Reader>> {
+/// whose lines are messages already. `copies` is the run's.
+fn reader(name: &OsStr, format: SessionFormat, copies: &Copies) -> Option<Box<dyn Reader>> {
     if name.as_bytes().ends_with(PASSED.as_bytes()) {
         return None;
     }
     match format {
         SessionFormat::PassThrough => None,
-        SessionFormat::Claude => Some(Box::new(claude_trace::Reader::default())),
+        SessionFormat::Claude => Some(Box::new(claude_trace::Reader::new(copies.clone()))),
         SessionFormat::Codex => Some(Box::new(codex_trace::Reader::default())),
     }
 }
@@ -174,6 +176,8 @@ pub struct Follower {
     starts: Option<Starts>,
     /// Next turn ID shared across all followed files so turns never collide.
     next_id: i64,
+    /// What Claude Code's readers share, so that no turn is given twice.
+    copies: Copies,
     /// How much more can be read.
     left: u64,
 }
@@ -272,10 +276,11 @@ impl Follower {
             files: BTreeMap::new(),
             starts,
             next_id: 0,
+            copies: Copies::since(SystemTime::now()),
             left: MOST_READ,
         };
         for (path, length) in follower.look(PathBuf::new())? {
-            let file = Followed::new(length, reader(name_of(&path), format));
+            let file = Followed::new(length, reader(name_of(&path), format, &follower.copies));
             follower.files.insert(path, file);
         }
         Ok(follower)
@@ -487,7 +492,10 @@ impl Follower {
         paths: BTreeSet<PathBuf>,
         taker: &mut Taker<F>,
     ) -> Result<(), Gone> {
-        for path in paths {
+        // A new file can hold copies of what a known one has yet to give.
+        let (known, new): (Vec<_>, Vec<_>) =
+            (paths.into_iter()).partition(|path| self.files.contains_key(path));
+        for path in known.into_iter().chain(new) {
             if let Some(starts) = &mut self.starts
                 && let Some(id) = codex_trace::session_id(name_of(&path))
                 && let Some(found) = starts.found.get_mut(id)
@@ -497,7 +505,7 @@ impl Follower {
             let opened = self.open(&path);
             let file = self.files.entry(path).or_insert_with_key(|path| {
                 self.left = self.left.saturating_sub(PART as u64);
-                Followed::new(0, reader(name_of(path), self.format))
+                Followed::new(0, reader(name_of(path), self.format, &self.copies))
             });
             match opened {
                 Ok(opened) => file.read(opened, &mut self.left, &mut self.next_id, taker)?,
@@ -924,6 +932,25 @@ mod tests {
             look(&mut follower, true);
             assert_eq!(got, [acp(PROMPT), acp(ANSWER)], "{each}");
         }
+    }
+
+    #[test]
+    fn a_session_is_read_before_a_new_one_that_holds_copies_of_it() {
+        const ASKED: &str = r#"{"type":"user","message":{"role":"user","content":"Go."},"uuid":"a0000000-0000-4000-8000-000000000001"}"#;
+        const DONE: &str = r#"{"type":"assistant","message":{"model":"m","content":[{"type":"text","text":"Gone."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a0000000-0000-4000-8000-000000000002"}"#;
+        let sessions = Sessions::new("forked");
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
+        let forked = "ffffffff-0000-4000-8000-000000000000.jsonl";
+        sessions.add(forked, format!("{ASKED}\n"));
+        assert_eq!(sent(&mut follower).len(), 1);
+        // The guest looks again once the fork is there too, whose name comes
+        // first.
+        sessions.add(forked, format!("{DONE}\n"));
+        let fork = "00000000-0000-4000-8000-000000000000.jsonl";
+        sessions.add(fork, format!("{ASKED}\n{DONE}\n"));
+        let got = sent(&mut follower);
+        assert!(matches!(&got[..], [ToHost::Acp(_)]), "{got:?}");
+        assert!(follower.files[Path::new(fork)].written);
     }
 
     #[test]

@@ -19,14 +19,18 @@
 //! answer.
 
 use crate::claude::{Blocks, input_tokens};
+use crate::replay::parse_rfc3339_utc;
 use crate::session::string;
 use crate::transcript::{Event, answered, asked, updated};
 use acp::{
     Content, Cost, Error, Id, MAX_MESSAGE, SessionUpdate, StopReason, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The longest name of a [`session_directory`] that Claude Code keeps whole.
 pub const SESSION_DIRECTORY: usize = 200;
@@ -135,10 +139,60 @@ const IGNORED_TYPES: &[&str] = &[
     "worktree-state",
 ];
 
+/// The most entries whose `uuid` is kept, so that no number of them fills the
+/// guest's memory. They take 9 MiB, and 13 MiB while the set last grows.
+const MOST_KEPT: usize = 1 << 18;
+
+/// What tells an entry that Claude Code copied from another session from one
+/// that the run added. The readers of a run's files share it.
+///
+/// `/branch` names where each entry came from. `--fork-session` doesn't, but
+/// either keeps the entry's `uuid` and `timestamp`.
+#[derive(Clone, Default)]
+pub struct Copies {
+    /// When the run started, in seconds and nanoseconds since 1970.
+    start: (i64, u32),
+    /// The `uuid` of each entry that the run's files had so far, up to
+    /// [`MOST_KEPT`].
+    had: Arc<Mutex<HashSet<u128>>>,
+}
+
+impl Copies {
+    /// An entry from before `start`, when the run started, is a copy. Claude
+    /// Code writes a time to the millisecond, rounded down, and so is `start`.
+    pub fn since(start: SystemTime) -> Copies {
+        let since = start.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Copies {
+            start: (
+                since.as_secs().cast_signed(),
+                since.subsec_millis() * 1_000_000,
+            ),
+            had: Arc::default(),
+        }
+    }
+
+    /// Whether `entry` is a copy. It notes the `uuid`, so that the same entry
+    /// is a copy when it comes again.
+    fn is_copy(&self, entry: &Value) -> bool {
+        let written = string(entry, "timestamp").and_then(parse_rfc3339_utc);
+        let uuid = string(entry, "uuid")
+            .filter(|uuid| is_uuid(uuid.as_bytes()))
+            .and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok());
+        let mut had = self.had.lock().unwrap_or_else(PoisonError::into_inner);
+        entry.get("forkedFrom").is_some()
+            || written.is_some_and(|written| written < self.start)
+            || uuid.is_some_and(|uuid| match had.len() < MOST_KEPT {
+                true => !had.insert(uuid),
+                false => had.contains(&uuid),
+            })
+    }
+}
+
 /// Stateful line-by-line translator for one Claude Code `<session-id>.jsonl`
 /// file.
 #[derive(Default)]
 pub struct Reader {
+    copies: Copies,
     blocks: Blocks,
     turn: Option<Turn>,
     context_used: u64,
@@ -152,6 +206,16 @@ struct Turn {
     model: Option<String>,
     pending_stop: Option<StopReason>,
     api_error: Option<Error>,
+}
+
+impl Reader {
+    /// The reader of a file of the run whose copied entries `copies` tells.
+    pub fn new(copies: Copies) -> Reader {
+        Reader {
+            copies,
+            ..Reader::default()
+        }
+    }
 }
 
 impl Turn {
@@ -174,9 +238,7 @@ impl crate::transcript::Reader for Reader {
         let Some(kind) = string(&entry, "type") else {
             return vec![Event::LeftOut];
         };
-        // `/branch` copies the conversation so far into the file of a new
-        // session, and names where each entry came from.
-        if is_true(&entry, "isSidechain") || entry.get("forkedFrom").is_some() {
+        if is_true(&entry, "isSidechain") || self.copies.is_copy(&entry) {
             return Vec::new();
         }
         match kind {
@@ -558,6 +620,23 @@ fn record_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_number_of_entries_fills_the_guest_s_memory() {
+        let copies = Copies {
+            had: Arc::new(Mutex::new((1..MOST_KEPT as u128).collect())),
+            ..Copies::default()
+        };
+        let entry = |number: usize| {
+            let line = format!(r#"{{"uuid":"a0000000-0000-4000-8000-{number:012}"}}"#);
+            json::object(line.as_bytes(), MAX_MESSAGE).unwrap()
+        };
+        // The first is the last that is kept.
+        assert!(!copies.is_copy(&entry(1)));
+        assert!(!copies.is_copy(&entry(2)));
+        assert!(copies.is_copy(&entry(1)));
+        assert_eq!(copies.had.lock().unwrap().len(), MOST_KEPT);
+    }
 
     // The expected names are what Claude Code 2.1.323's own function gives in
     // Node.js.

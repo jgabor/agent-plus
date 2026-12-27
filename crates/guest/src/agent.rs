@@ -1747,11 +1747,12 @@ fn prepare_replay(mut config: Replay, context: Arc<Context>) -> Option<ReplayRun
     let dir = Path::new(OsStr::from_bytes(&context.directory));
     let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let cwd = resolved.to_string_lossy().into_owned();
+    let limit = replay::limit(&context.env);
     let started = Instant::now();
     let stop = || context.relays.was_stopped();
     if !config.find_resumed.is_empty() {
         let command = replay_command(&config.find_resumed, &config, &context);
-        config.resumed_session = replay::find_session(command, replay::TIMEOUT, stop);
+        config.resumed_session = replay::find_session(command, limit, stop);
     }
     let snapshot = if config.has_prior_sessions || config.resume || config.resumed_session.is_some()
     {
@@ -1759,7 +1760,7 @@ fn prepare_replay(mut config: Replay, context: Arc<Context>) -> Option<ReplayRun
         replay::snapshot_with_stop(
             replay_command(&config.argv, &config, &context),
             &options,
-            replay::TIMEOUT.saturating_sub(started.elapsed()),
+            limit.saturating_sub(started.elapsed()),
             stop,
         )
     } else {
@@ -1800,7 +1801,7 @@ fn emit_replay(
         ),
         &options,
         snapshot,
-        replay::TIMEOUT,
+        replay::limit(&replay_run.context.env),
         || relays.is_some_and(Relays::was_stopped),
         |message| match ToHost::Acp(message).write(channel) {
             Ok(()) => true,

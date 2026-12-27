@@ -103,8 +103,10 @@ const MAX_PRINTED: usize = 16 << 20;
 /// The most bytes of data that a `git`, or a program that it starts, holds in
 /// memory, 3 GiB. `git` keeps each ref that a remote lists, even one that
 /// `ap` didn't ask for. In December 2026, chromium/src listed 10.4 million,
-/// and `git ls-remote` peaked at 2.2 GiB for them. It also covers an object
-/// of [`MAX_OBJECT`], its base, and its delta.
+/// and `git ls-remote` peaked at 2.2 GiB for them. A `git fetch` of a commit
+/// lists no refs, unless the server speaks only git's first protocol, and
+/// then each takes twice as much. The limit also covers an object of
+/// [`MAX_OBJECT`], its base, and its delta.
 const MAX_DATA: u64 = 3 << 30;
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,

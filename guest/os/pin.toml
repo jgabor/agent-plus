@@ -16,8 +16,8 @@ version = "13-ap.6"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.6/standard.erofs"
 sha256 = "9a1629d6db13fb05d467fa62e894ccd33857bab9d087c1b05e6ba11608215ca7"
 
-# `crates/vmm/src/us.xkb` is the US keymap of this layer's `xkb-data`, so write
-# it again when that changes.
+# `crates/vmm/src/us.xkb` is the US keymap of the `xkb-data` that this layer
+# and its arm64 one hold, so write it again when that changes.
 [desktop]
 version = "13-ap.8"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.8/desktop.erofs"

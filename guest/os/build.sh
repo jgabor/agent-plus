@@ -3,7 +3,7 @@
 # desktop tier, Debian's and the compositor's, from Debian 13 at one
 # snapshot.debian.org timestamp, and prints the SHA-256 of each image. Its
 # first argument is the guest's architecture, `x86_64` or `arm64`, and x86_64
-# without one. arm64 has only the minimal layer so far. Run it through `cargo
+# without one. arm64 has no compositor's layer yet. Run it through `cargo
 # xtask run`, on a host of that architecture, because it runs the guest's own
 # programs.
 #
@@ -116,18 +116,14 @@ if [ "$only" = compositor ]; then
 fi
 
 root minimal
-image minimal "" the_minimal_layer_holds_programs_of_its_architecture
+image minimal "" the_os_layer_holds_programs_of_its_architecture
 packages minimal > "$out/packages.txt"
-if [ "$arch" = arm64 ]; then
-  sha256sum "$out/minimal.erofs"
-  exit
-fi
 
 # The standard layer holds what differs from minimal. Everything in the home
 # of `agent` is its own, as in the layers that `ap build` writes.
 root standard
 image standard minimal \
-  "the_standard_layer_holds_each_toolchain the_standard_layer_gives_agent_its_home" \
+  "the_os_layer_holds_programs_of_its_architecture the_standard_layer_holds_each_toolchain the_standard_layer_gives_agent_its_home" \
   --owner home/agent=1000:1000
 packages standard | grep -vxFf "$out/packages.txt" \
   > "$out/standard-packages.txt"
@@ -135,12 +131,14 @@ packages standard | grep -vxFf "$out/packages.txt" \
 # The desktop tier's Debian layer holds what differs from standard.
 root desktop
 image desktop "minimal standard" \
-  the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts \
+  "the_os_layer_holds_programs_of_its_architecture the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts" \
   --owner home/agent=1000:1000
 packages desktop | grep -vxFf "$out/packages.txt" |
   grep -vxFf "$out/standard-packages.txt" > "$out/desktop-packages.txt"
 
-compositor
-
-sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs" \
-  "$out/compositor.erofs"
+set -- "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs"
+if [ "$arch" = x86_64 ]; then
+  compositor
+  set -- "$@" "$out/compositor.erofs"
+fi
+sha256sum "$@"

@@ -37,9 +37,11 @@
 //!
 //! A Wayland window's subsurfaces and popups are part of it. The compositor
 //! draws them with it, and tells them when to draw their next frame, as it
-//! tells the window. A popup goes where its positioner puts it, even off the
-//! screen. One that asks for a grab, as a menu does, raises its window, and
-//! has the keyboard until it closes, through Smithay's grabs. The compositor
+//! tells the window. A popup goes where its positioner puts it. One that
+//! wouldn't fit on the screen there flips, slides, or shrinks, as far as
+//! its positioner allows, when it opens and when its app repositions it.
+//! One that asks for a grab, as a menu does, raises its window, and has the
+//! keyboard until it closes, through Smithay's grabs. The compositor
 //! dismisses it once a click is outside its window, or another window gets
 //! the keyboard.
 //!
@@ -111,6 +113,7 @@ use smithay::desktop::space::RenderZindex;
 use smithay::desktop::{
     PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
     Space, Window, WindowSurface, WindowSurfaceType, find_popup_root_surface,
+    get_popup_toplevel_coords,
 };
 use smithay::input::keyboard::{
     FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, Layout, ModifiersState,
@@ -1683,6 +1686,28 @@ impl State {
         }
     }
 
+    /// Puts `popup` where `positioner` asks, adjusted as it allows so that
+    /// the popup fits on the screen. A popup with no window shows nowhere, so
+    /// it isn't adjusted.
+    fn position(&self, popup: &PopupSurface, positioner: PositionerState) {
+        let window = self.window_with(popup.wl_surface());
+        let at = window.and_then(|window| self.space.element_location(&window));
+        let geometry = match at {
+            // A positioner counts from the popup's parent, which can be
+            // another popup.
+            Some(at) => {
+                let parent = at + get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+                let screen = Rectangle::new(Point::default() - parent, SIZE.into());
+                positioner.get_unconstrained_geometry(screen)
+            }
+            None => positioner.get_geometry(),
+        };
+        popup.with_pending_state(|state| {
+            state.geometry = geometry;
+            state.positioner = positioner;
+        });
+    }
+
     /// Answers on `reply` with the ID of the first window that a process in
     /// the process group `group` opens: the one with the lowest ID that is
     /// open now, or else the next that opens within [`LAUNCH_WAIT`].
@@ -2753,6 +2778,8 @@ impl CompositorHandler for State {
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
             && !popup.is_initial_configure_sent()
         {
+            let positioner = popup.with_pending_state(|state| state.positioner);
+            self.position(&popup, positioner);
             // A popup's first configure is never refused.
             let _ = popup.send_configure();
         }
@@ -2834,8 +2861,7 @@ impl XdgShellHandler for State {
         }
     }
 
-    /// A popup goes where its positioner puts it, as Smithay has it, which
-    /// it learns when it first commits.
+    /// A popup learns its place when it first commits.
     fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
         // An error means that the popup's parent has gone, and the popup
         // shows nowhere.
@@ -2879,10 +2905,7 @@ impl XdgShellHandler for State {
     }
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
-        popup.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
-            state.positioner = positioner;
-        });
+        self.position(&popup, positioner);
         popup.send_repositioned(token);
     }
 

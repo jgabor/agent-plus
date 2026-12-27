@@ -41,7 +41,9 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noo
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{self, ZwpTextInputV3};
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
-use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
+use wayland_protocols::xdg::shell::client::xdg_positioner::{
+    Anchor, ConstraintAdjustment, Gravity, XdgPositioner,
+};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -239,18 +241,24 @@ impl Opened {
     }
 
     /// Makes a popup of `parent`, `width` by `height` at `x` and `y` of it,
-    /// which has no buffer yet, and asks for a grab when `grabs`. Returns
-    /// once the compositor has handled its first commit.
+    /// as [`Opened::positioned`] does.
     fn popup(
         &mut self,
         parent: &XdgSurface,
         (x, y, width, height): (i32, i32, i32, i32),
         grabs: bool,
     ) -> Popup {
+        let placed = positioner(self, x, y, width, height);
+        self.positioned(parent, &placed, grabs)
+    }
+
+    /// Makes a popup of `parent` where `placed` puts it, which has no buffer
+    /// yet, and asks for a grab when `grabs`. Returns once the compositor
+    /// has handled its first commit.
+    fn positioned(&mut self, parent: &XdgSurface, placed: &XdgPositioner, grabs: bool) -> Popup {
         let surface = self.wl_compositor.create_surface(&self.handle, ());
         let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
-        let placed = positioner(self, x, y, width, height);
-        let popup = xdg_surface.get_popup(Some(parent), &placed, &self.handle, ());
+        let popup = xdg_surface.get_popup(Some(parent), placed, &self.handle, ());
         if grabs {
             popup.grab(&self.seat, self.client.pressed);
         }
@@ -896,6 +904,59 @@ fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() 
     window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(window.client.repositioned.take(), Some(7));
     assert_eq!(window.client.popup.take(), Some((5, 15, 50, 40)));
+    compositor.stop();
+}
+
+// spec(OS): A Wayland app's popup that wouldn't fit on the screen there flips, slides, or shrinks to fit, as far as its app allows.
+#[test]
+fn a_popup_that_would_not_fit_on_the_screen_goes_as_its_positioner_asks() {
+    let compositor = Compositor::start("compositor-constrained");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&directory.join("window"), 100, 80, 0);
+    // The window is in the screen's bottom right corner.
+    let corner = ask(&compositor, moved(1, 1180, 720, None));
+    assert_eq!(corner, Ok(Carried::Settled));
+    assert_eq!(listed(&compositor), [(1, 1180, 720, 100, 80, true)]);
+
+    // A menu under a button at 10 and 20 of the window, 30 by 10, would
+    // reach 10 past the screen's bottom edge, and flips over the button.
+    let under = |window: &Opened, adjustment| {
+        let placed = positioner(window, 10, 20, 50, 60);
+        placed.set_anchor_rect(10, 20, 30, 10);
+        placed.set_anchor(Anchor::BottomLeft);
+        placed.set_constraint_adjustment(adjustment);
+        placed
+    };
+    let placed = under(&window, ConstraintAdjustment::FlipY);
+    let menu = window.positioned(&window.xdg_surface.clone(), &placed, false);
+    assert_eq!(window.client.popup.take(), Some((10, -40, 50, 60)));
+    let buffer = window.buffer(&directory.join("menu"), 50, 60, 0);
+    window.show_popup(&menu, &buffer);
+
+    // A submenu at the menu's right would reach 10 past the screen's right
+    // edge, and flips to the menu's left.
+    let placed = positioner(&window, 0, 0, 50, 40);
+    placed.set_anchor_rect(0, 0, 50, 10);
+    placed.set_anchor(Anchor::TopRight);
+    placed.set_constraint_adjustment(ConstraintAdjustment::FlipX);
+    let submenu = window.positioned(&menu.xdg_surface, &placed, false);
+    assert_eq!(window.client.popup.take(), Some((-50, 0, 50, 40)));
+    window.close_popup(&submenu);
+
+    // A reposition goes as its own positioner asks. One that allows nothing
+    // stays past the edge.
+    for (adjustment, expected) in [
+        (ConstraintAdjustment::FlipY, (10, -40, 50, 60)),
+        (ConstraintAdjustment::SlideY, (10, 20, 50, 60)),
+        (ConstraintAdjustment::ResizeY, (10, 30, 50, 50)),
+        (ConstraintAdjustment::empty(), (10, 30, 50, 60)),
+    ] {
+        (menu.popup).reposition(&under(&window, adjustment), 7);
+        window.queue.roundtrip(&mut window.client).unwrap();
+        assert_eq!(window.client.repositioned.take(), Some(7));
+        assert_eq!(window.client.popup.take(), Some(expected), "{adjustment:?}");
+    }
     compositor.stop();
 }
 

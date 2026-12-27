@@ -1880,9 +1880,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// reads it once it has all come, reports it with an id of its own,
     /// and sends the answer that [`Input::answer_call`] gives that id, then
     /// closes the connection. A malformed request is refused. One that ends
-    /// before its answer is sent, or that comes before the init's request
-    /// is sent or after the machine is finished, is reset, and an answer
-    /// that comes after that is dropped. Each goes on beside the others.
+    /// before its answer is sent is reported again, as given up on, and
+    /// reset, and its answer is dropped. One that comes before the init's
+    /// request is sent, or after the machine is finished, is reset. Each
+    /// goes on beside the others.
     fn serve_calls(&mut self) {
         // Only a run takes calls, and an answer comes only once its call
         // was reported, so one for no connection here has nowhere to go.
@@ -1911,13 +1912,13 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 }
             }
             if let Calling::Asked(id) = calling {
-                match answers.remove(&id) {
-                    Some(frames) => calling = Calling::Answering(frames, 0),
-                    None if self.vsock.guest_finished(connection) => {
-                        self.vsock.reset(connection);
-                        continue;
-                    }
-                    None => {}
+                if self.vsock.guest_finished(connection) {
+                    self.report(Report::Call(id, &None));
+                    self.vsock.reset(connection);
+                    continue;
+                }
+                if let Some(frames) = answers.remove(&id) {
+                    calling = Calling::Answering(frames, 0);
                 }
             }
             if let Calling::Answering(frames, sent) = &mut calling {

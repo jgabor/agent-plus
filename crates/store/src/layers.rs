@@ -590,6 +590,7 @@ impl Drop for Partial {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     use super::*;
@@ -615,22 +616,42 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_above_that_fails_to_sync_is_an_error() {
+    fn a_directory_above_that_can_t_be_read_is_skipped() {
+        let above = std::env::temp_dir().join(format!("ap-unread-{}", std::process::id()));
+        let dir = above.join("store");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&above, fs::Permissions::from_mode(0o311)).unwrap();
+        let opened = File::open(&above);
+        let synced = sync_up_from(&dir);
+        fs::set_permissions(&above, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&above).unwrap();
+        // Root can read it, and would prove nothing here.
+        let error = opened.expect_err("this test can't run as root");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        synced.unwrap();
+    }
+
+    #[test]
+    fn a_directory_above_that_fails_to_open_or_sync_is_an_error() {
         let above = std::env::temp_dir().join(format!("ap-sync-{}", std::process::id()));
         let dir = above.join("store");
         fs::create_dir_all(&dir).unwrap();
-        let output = Command::new("strace")
-            .args(["-f", "-qq", "-e", "inject=fsync:error=EIO", "-P"])
-            .arg(&above)
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "layers::tests::fail_to_sync_up"])
-            .args(["--ignored", "--test-threads", "1"])
-            .env("SYNC_TEST_DIR", &dir)
-            .output();
+        let outputs = ["openat", "fsync"].map(|call| {
+            Command::new("strace")
+                .args(["-f", "-qq", "-e", &format!("inject={call}:error=EIO"), "-P"])
+                .arg(&above)
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "layers::tests::fail_to_sync_up"])
+                .args(["--ignored", "--test-threads", "1"])
+                .env("SYNC_TEST_DIR", &dir)
+                .output()
+        });
         fs::remove_dir_all(&above).unwrap();
-        let output = output.expect("this test runs itself under strace, which must be on PATH");
-        let passed = String::from_utf8_lossy(&output.stdout).contains("1 passed");
-        assert!(output.status.success() && passed, "{output:?}");
+        for output in outputs {
+            let output = output.expect("this test runs itself under strace, which must be on PATH");
+            let passed = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+            assert!(output.status.success() && passed, "{output:?}");
+        }
     }
 
     #[test]

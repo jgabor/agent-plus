@@ -39,6 +39,10 @@ const TOOLS: [&str; 11] = [
     "uname",
 ];
 const OLD: &str = "#!/bin/sh\necho old\n";
+/// A `sysctl` on a Mac with Apple Silicon, which says so under Rosetta too.
+const APPLE_SILICON: &str = "[ \"$*\" = '-n hw.optional.arm64' ] && echo 1";
+/// One on a Mac with an Intel processor, which doesn't know the name.
+const INTEL: &str = "echo \"sysctl: unknown oid '$2'\" >&2; exit 1";
 /// What the script says to add to the shell's startup file.
 const ADD: &str = "export PATH=\"$HOME/.local/bin:$PATH\"\n";
 
@@ -262,6 +266,39 @@ fn it_replaces_an_older_ap_that_path_already_finds() {
 }
 
 #[test]
+fn a_shell_under_rosetta_installs_the_archive_for_apple_silicon() {
+    let (archive, script) = &*RELEASE;
+    let user = User::new("rosetta");
+    // `dist` builds no archive for a Mac yet, so this one is Linux's, renamed.
+    let mac = "ap-0.2.0-aarch64-apple-darwin";
+    fs::write(user.0.join("linux.tar.gz"), archive).unwrap();
+    let renames = format!(
+        "tar -xzf linux.tar.gz; mv {NAME} {mac}; tar -czf mac.tar.gz {mac}; sha256sum mac.tar.gz"
+    );
+    let renamed = Command::new("sh")
+        .args(["-ec", &renames])
+        .current_dir(&user.0)
+        .output()
+        .unwrap();
+    assert!(renamed.status.success(), "{}", stderr(&renamed));
+    let said = stdout(&renamed);
+    let digest = said.split(' ').next().unwrap();
+    let script = script.replace("\nmacos=\n", &format!("\nmacos={digest}\n"));
+    let archive = fs::read(user.0.join("mac.tar.gz")).unwrap();
+    let server = Server::sending(&archive, archive.len());
+
+    user.fake("uname", "echo Darwin x86_64");
+    user.fake("sw_vers", "echo 15.1");
+    user.fake("sysctl", APPLE_SILICON);
+    let output = user.pipes(&script, &server, &[]);
+    user.assert_installed(&output);
+    assert_eq!(
+        server.asked(),
+        [format!("/download/v0.2.0-rc.1/{mac}.tar.gz")]
+    );
+}
+
+#[test]
 fn a_bad_download_leaves_the_ap_you_had() {
     let (archive, script) = &*RELEASE;
     let half = &archive[..archive.len() / 2];
@@ -330,25 +367,35 @@ fn a_host_with_no_archive_is_refused_with_the_hosts_that_have_one() {
     let server = Server::new(Vec::new());
     let hosts = "`ap` runs on Linux x86_64, and on macOS 15 or newer on Apple Silicon";
     let user = User::with_ap("hosts");
-    for (host, macos, why) in [
-        ("Linux aarch64", "", hosts),
-        ("FreeBSD amd64", "", hosts),
-        ("Darwin x86_64", "15.1", hosts),
-        ("Darwin arm64", "14.7.2", hosts),
+    for (host, macos, sysctl, why) in [
+        ("Linux aarch64", "", INTEL, hosts),
+        ("FreeBSD amd64", "", INTEL, hosts),
+        ("Darwin x86_64", "15.1", INTEL, hosts),
+        // A shell under Rosetta.
+        (
+            "Darwin x86_64",
+            "14.7.2",
+            APPLE_SILICON,
+            "and this is Darwin arm64 14.7.2",
+        ),
+        ("Darwin arm64", "14.7.2", APPLE_SILICON, hosts),
         // `dist` builds no archive for this one yet.
         (
             "Darwin arm64",
             "15.1",
+            APPLE_SILICON,
             "no archive for aarch64-apple-darwin",
         ),
         (
             "Darwin arm64",
             "26.0",
+            APPLE_SILICON,
             "no archive for aarch64-apple-darwin",
         ),
     ] {
         user.fake("uname", &format!("echo {host}"));
         user.fake("sw_vers", &format!("echo {macos}"));
+        user.fake("sysctl", sysctl);
         let output = user.pipes(script, &server, &[]);
         user.assert_refused(&output, why);
     }

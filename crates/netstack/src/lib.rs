@@ -204,7 +204,7 @@ impl Stack {
                 }
                 // With no socket to take it, smoltcp answers a SYN with a
                 // reset.
-                (Verdict::Refuse, Flow::Tcp { .. }) => {}
+                (Verdict::Refuse, Flow::Tcp { .. }) => self.link.refused = Some(flow),
                 // smoltcp would answer it with a port unreachable message.
                 (Verdict::Refuse | Verdict::Hold, Flow::Udp { .. }) => return,
             },
@@ -220,8 +220,9 @@ impl Stack {
             return;
         };
         let (_, frame) = self.held.remove(at);
-        if let (true, Flow::Tcp { destination, .. }) = (take, flow) {
-            self.listen(destination);
+        match flow {
+            Flow::Tcp { destination, .. } if take => self.listen(destination),
+            _ => self.link.refused = Some(flow),
         }
         self.link.rx.push_back(frame);
         self.poll(now);
@@ -233,6 +234,14 @@ impl Stack {
         let (iface, link, config) = (&mut self.iface, &mut self.link, &self.config);
         link.asked.retain(|_, last| at < *last + ASK_AGAIN);
         iface.poll(at, link, &mut self.sockets);
+        // smoltcp made no frame of the reset, which waits in no socket.
+        if let Some(Flow::Tcp {
+            source,
+            destination,
+        }) = link.refused.take()
+        {
+            link.ask(config, at, destination, source);
+        }
         // smoltcp doesn't say which connection waits, so this asks for the
         // address of each. If the stack has asked for none lately, then one
         // waits only because its address is off the stack's subnets.
@@ -876,6 +885,9 @@ struct Link {
     /// it asked for some address too lately to ask for this one, or this one
     /// is off the stack's subnets.
     waits: bool,
+    /// The connection whose SYN the caller refused, until smoltcp makes a
+    /// frame to answer it: a reset, or a request for the guest's address.
+    refused: Option<Flow>,
 }
 
 impl Link {
@@ -903,7 +915,8 @@ struct RxToken(Vec<u8>);
 struct TxToken<'a> {
     link: &'a mut Link,
     at: SmolInstant,
-    /// Whether it is for a socket's packet, which waits if no frame comes.
+    /// Whether it is for a socket's packet, which waits if no frame comes,
+    /// and not for the answer to a frame.
     waits: bool,
 }
 
@@ -915,7 +928,9 @@ impl phy::RxToken for RxToken {
 
 impl phy::TxToken for TxToken<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(mut self, len: usize, f: F) -> R {
-        self.waits = false;
+        if !std::mem::take(&mut self.waits) {
+            self.link.refused = None;
+        }
         let mut frame = vec![0; len];
         let result = f(&mut frame);
         // smoltcp doesn't know what [`Link::ask`] asked for, so this drops a

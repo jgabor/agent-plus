@@ -1789,6 +1789,12 @@ fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
             let flags: Vec<_> = sent.iter().map(|frame| tcp_flags(frame)).collect();
             flags == [Some((false, true, true))]
         };
+        // The silent address takes smoltcp's turn, which a guest that the
+        // stack knows doesn't need.
+        let from_silent = readdressed(&syn, Some(silent), None);
+        let sent = refused(&mut stack, &from_silent, start, held);
+        assert_eq!(sent.len(), 1, "{case}: {sent:x?}");
+        assert_eq!(asks_for(&sent[0]), Some(silent), "{case}");
         let sent = refused(&mut stack, &syn, start, held);
         assert!(is_reset(&sent), "{case}: {sent:x?}");
 
@@ -1800,8 +1806,7 @@ fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
             other[28..32].copy_from_slice(&[10, 0, 2, host]);
             stack.receive(&other, later, allow);
         }
-        // The silent address takes smoltcp's turn.
-        let from_silent = readdressed(&syn, Some(silent), None);
+        // The silent address takes the next turn too.
         let sent = refused(&mut stack, &from_silent, later, held);
         assert_eq!(sent.len(), 1, "{case}: {sent:x?}");
         assert_eq!(asks_for(&sent[0]), Some(silent), "{case}");

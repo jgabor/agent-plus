@@ -695,47 +695,64 @@ fn your_changed_directory_stays_whatever_becomes_of_the_agent_s_entry() {
     assert!(scratch.names("d").is_empty());
 }
 
-/// From #3080: you made a directory in each one the agent replaced or
-/// removed, straight in it or deeper, and one where the agent made a file
-/// and removed it again. Each stays, each time `ap apply` runs, with the
-/// directories above it, so the agent's files can't take their place. A
-/// directory you left as it was goes from beside them.
+/// From #3080: the agent replaced one of your directories, removed another,
+/// and made a file and removed it again. You made a directory in the first,
+/// one deep in the second, and one where the file was. Each stays, each
+/// time `ap apply` runs, and one you left as it was goes from beside them.
 // spec(SHARE): Where the agent removed or replaced your directory, `ap apply` leaves each directory at or beneath that path that you changed or added since, even an empty one, whatever it does with the agent's change there.
-// spec(SHARE): A directory in it that you changed or added counts as a file there does.
 #[test]
 fn a_directory_you_added_where_the_agent_replaced_yours_stays() {
     let scratch = Scratch::new("added-directory");
     let share = &scratch.share;
-    for path in ["d/old", "e/sub", "f/sub"] {
+    for path in ["d/old", "f/sub"] {
         fs::create_dir_all(share.join(path)).unwrap();
     }
     let (run, pending) = scratch.run("notes", 1);
     // The agent empties each directory before it replaces or removes it.
     delete(share, &pending, "d/old");
     change(share, &pending, "d", 0o644, b"the agent's\n");
-    delete(share, &pending, "e/sub");
-    change(share, &pending, "e", 0o644, b"the agent's\n");
     delete(share, &pending, "f/sub");
     delete(share, &pending, "f");
     delete(share, &pending, "made");
-    for path in ["d/new", "e/sub/new", "f/sub/new", "made"] {
+    for path in ["d/new", "f/sub/new", "made"] {
         fs::create_dir(share.join(path)).unwrap();
     }
+
     let why = "it changed on your side after the agent first changed it";
-    let skipped = format!("skipped d: {why}\nskipped e: {why}\n");
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(stdout(&output), format!("skipped d: {why}\n"));
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(scratch.names(""), ["d", "f", "made"]);
+        assert_eq!(scratch.names("d"), ["new"]);
+        assert_eq!(scratch.names("f/sub"), ["new"]);
+    }
+}
 
+/// The agent replaced your directory, and you made one deep in it, which
+/// doesn't move the times of the one the agent replaced. That one changed
+/// on your side all the same, so the agent's file is skipped, as `ap diff`
+/// says, and stays pending.
+// spec(SHARE): A directory in it that you changed or added counts as a file there does.
+#[test]
+fn a_directory_you_added_deep_in_one_the_agent_replaced_is_a_change_on_your_side() {
+    let scratch = Scratch::new("added-deep");
+    let share = &scratch.share;
+    fs::create_dir_all(share.join("d/sub")).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    delete(share, &pending, "d/sub");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    fs::create_dir(share.join("d/sub/new")).unwrap();
+
+    let skipped = "skipped d: it changed on your side after the agent first changed it\n";
     let diff = scratch.ap(&["diff", &run]);
-
     assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
     assert_eq!(stdout(&diff), skipped);
     for _ in 0..2 {
         let output = scratch.ap(&["apply", &run]);
         assert_eq!(stdout(&output), skipped);
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert_eq!(scratch.names(""), ["d", "e", "f", "made"]);
-        assert_eq!(scratch.names("d"), ["new"]);
-        assert_eq!(scratch.names("e/sub"), ["new"]);
-        assert_eq!(scratch.names("f/sub"), ["new"]);
+        assert_eq!(scratch.names("d/sub"), ["new"]);
     }
 }
 

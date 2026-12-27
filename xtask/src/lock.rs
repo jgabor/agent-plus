@@ -72,10 +72,10 @@ enum Rank {
     /// Behind everyone who came before it. It gives its place up to a merge.
     Queued,
     /// Ahead of the queue. The nightly job has one limit for the whole night,
-    /// so it can't wait behind the queue, and keeps the place it gets.
+    /// so it can't wait behind the queue, and keeps the place it gets. The
+    /// refresh's gate of `main` has this rank too.
     Nightly,
-    /// Ahead of all. The holder of a slot that merges wait for keeps its place
-    /// too.
+    /// Ahead of all. The merge slot's holder keeps its place too.
     Slot,
 }
 
@@ -542,21 +542,31 @@ pub fn nightly(root: &Path, seconds: u64) -> Result<Option<Hold>, Problem> {
         .transpose()
 }
 
+/// `testing` for the refresh's gate of `main`, which waits for its place ahead
+/// of the queue, because the refresh merges nothing until that gate ends.
+pub fn proving_main(root: &Path) -> Result<Hold, Problem> {
+    wait_for_place(root, Rank::Nightly)?.share()
+}
+
 /// One of the places, which a caller then shares with `Hold::share`. A merge
 /// waits for its place apart from the rest, so that the wait doesn't count
 /// against its timeout. The holder of the merge slot, which it passes as
 /// `slot`, gets its place ahead of every run that waits for one, and keeps
 /// it to the end, because every merge waits for a proof under the slot. It
 /// tries the last place first, which every merge reserves from its wait for
-/// the slot, so it rarely waits. The refresh passes its own slot for its gate
-/// of `main`, because it merges nothing until that gate ends.
+/// the slot, so it rarely waits.
 ///
 /// The place comes with the target directory, held alone and taken first, so
 /// a run never holds a place while it waits for the directory. A nested run
 /// that inherits its parent's place inherits the directory too, and the
 /// record has only the parent's take.
 pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
-    place_of(root, slot.map_or(Rank::Queued, |_| Rank::Slot), None)?
+    wait_for_place(root, slot.map_or(Rank::Queued, |_| Rank::Slot))
+}
+
+/// `place_of`, however long the wait takes.
+fn wait_for_place(root: &Path, rank: Rank) -> Result<Hold, Problem> {
+    place_of(root, rank, None)?
         .ok_or_else(|| Problem("couldn't take a place: the wait ended".to_string()))
 }
 

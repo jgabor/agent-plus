@@ -813,9 +813,9 @@ night. It leaves the last place to a merge that reserves it, as other runs do.
 Between its checks, it lets go of the activity lock while a bench waits for
 it.
 
-The refresh's gate of `main` takes its place as a proof under the slot does, and
-can take the last place while a merge reserves it, because the refresh merges
-nothing until that gate ends. It keeps the place to the end.
+The refresh's gate of `main` waits for its place as the nightly job does,
+because the refresh merges nothing until that gate ends. It keeps the place to
+the end.
 
 **A build outside `xtask`.** In a worker's worktree on Linux, Cargo refuses to
 compile, lint, or run what it built unless `cargo xtask` started it, and names

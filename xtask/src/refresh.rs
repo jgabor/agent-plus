@@ -25,7 +25,7 @@ pub fn run() -> Result<Verdict, Problem> {
             "`refresh` works on a repository, so run it at the top of a git checkout".to_string(),
         ));
     }
-    let Some(running) = lock::refresh_slot(&root)? else {
+    let Some(_running) = lock::refresh_slot(&root)? else {
         println!("refresh: another refresh runs, so this one proves nothing");
         return Ok(Verdict::Pass);
     };
@@ -33,7 +33,6 @@ pub fn run() -> Result<Verdict, Problem> {
     let mut waiting = list(&gh)?;
     let mut refresh = Refresh {
         root: &root,
-        running: &running,
         gh: &gh,
         verdict: Verdict::Pass,
         rows: Vec::new(),
@@ -151,8 +150,6 @@ fn in_turns(waiting: Vec<Waiting>, handed_first: bool) -> Vec<Waiting> {
 /// One run of the refresh.
 struct Refresh<'a> {
     root: &'a Path,
-    /// Held for the whole run.
-    running: &'a Hold,
     gh: &'a Gh,
     verdict: Verdict,
     rows: Vec<Row>,
@@ -731,8 +728,7 @@ impl Refresh<'_> {
         {
             return *passed;
         }
-        let failed =
-            prove_main(self.root, &main, self.running).unwrap_or_else(|Problem(why)| Some(why));
+        let failed = prove_main(self.root, &main).unwrap_or_else(|Problem(why)| Some(why));
         let passed = failed.is_none();
         failed.into_iter().for_each(unproven);
         self.main_proof = Some((main, passed));
@@ -1050,10 +1046,10 @@ fn current_head(root: &Path, gh: &Gh, pr: &OpenPr) -> Option<String> {
 /// one that hangs would otherwise hold the refresh, and every refresh after it,
 /// for good. The timeout starts once the gate has its place and the activity
 /// lock, because other work holds them.
-fn prove_main(root: &Path, main: &str, running: &Hold) -> Result<Option<String>, Problem> {
+fn prove_main(root: &Path, main: &str) -> Result<Option<String>, Problem> {
     println!("refresh: proving `main`, to tell a fault of this machine from the PR's");
     let tree = merge::Tree::of_main(root, main)?;
-    let hold = lock::place(&tree.path, Some(running))?.share()?;
+    let hold = lock::proving_main(&tree.path)?;
     let _giving_way = hold.give_way()?;
     let seconds = merge::timeout_seconds();
     Ok(match gate_within(&tree.path, seconds, Some(&hold))? {

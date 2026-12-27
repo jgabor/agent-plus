@@ -524,8 +524,8 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
                 if let Some(start) = starts.next() {
                     starts.go_on(&start);
                 }
-                let paused = || stopped(start.pid) || !in_job(start.pid, &run);
-                run.exited() || stopped(run.id()) && paused()
+                run.exited()
+                    || stopped(run.id()) && (stopped(start.pid) || !in_job(start.pid, &run))
             });
             if run.exited() {
                 return true;

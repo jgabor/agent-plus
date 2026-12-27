@@ -472,6 +472,45 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     assert!(!calls.contains("pr comment"), "{calls}");
 }
 
+/// The gate of `main` waits for a place off its limit, as a PR's proof does.
+/// The test holds the one place until the refresh has waited for it longer than
+/// the limit, so a limit that counts the wait has run out. The gate of the
+/// fixture then has the whole limit, which is far more than it takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
+    const LIMIT: Duration = Duration::from_secs(30);
+    let repo = Repo::armed_behind("refresh-main-place");
+    // `prepare` refuses the PR before it needs a place.
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    let place = repo.hold("place-0.lock");
+    let child = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("refresh")
+        .env("XTASK_PLACES", "1")
+        .env("XTASK_MERGE_TIMEOUT_SECONDS", LIMIT.as_secs().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    common::wait_for_a_waiter(&repo.root.join(".git/xtask/place-0.lock"));
+    // The limit is what the test is about, so it waits for it to pass.
+    #[expect(clippy::disallowed_methods, reason = "the wait outlasts the limit")]
+    thread::sleep(LIMIT + Duration::from_secs(1));
+    place.unlock().unwrap();
+    let freed = Instant::now();
+    let output = repo.ended(child);
+    eprintln!("MEASURED {:?}", freed.elapsed());
+    let said = stderr(&output);
+    assert!(!said.contains("can't be proven on this machine"), "{said}");
+    // `main` passes, so the failure is the PR's.
+    let calls = repo.calls();
+    assert!(calls.contains(&unlabeled(9)), "{calls}{said}");
+}
+
 /// A token that can't write issues can still unlabel the PR, and the comment
 /// says only what was done, once for each failed head.
 #[test]

@@ -2353,6 +2353,16 @@ fn the_sandbox_check_fails_and_says_why_when_boat_isnt_signed_in() {
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
 }
 
+/// Makes the latest nightly report say that only the `sandbox` check failed.
+#[cfg(target_os = "linux")]
+fn fail_sandbox_last_night(repo: &Repo) {
+    let head = repo.short("HEAD");
+    repo.set_report_comments(&[(
+        "o",
+        &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
+    )]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn nightly_files_an_action_needed_issue_after_two_failing_sandbox_nights() {
@@ -2428,15 +2438,11 @@ fn nightly_does_not_file_a_sandbox_action_on_one_failure_or_when_one_is_open() {
     // nothing a second time.
     let repo = sandbox_repo("sandbox-action-open");
     repo.set_boat("boat-status", "1\n");
-    let head = repo.short("HEAD");
     repo.set_issues(
         "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true},\
          {\"number\":88,\"title\":\"Sign boat in again or turn sandbox checks off, on the Linux machine\",\"labels\":[{\"name\":\"action-needed\"}],\"isPinned\":false}]",
     );
-    repo.set_report_comments(&[(
-        "o",
-        &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
-    )]);
+    fail_sandbox_last_night(&repo);
     let output = repo.xtask(&["nightly"]);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -2454,12 +2460,8 @@ fn nightly_files_no_sandbox_action_after_two_failing_nights_while_boat_is_signed
     // `sandbox` check fails for a reason that signing in doesn't fix.
     let repo = sandbox_repo("sandbox-signed-in-two-nights");
     repo.set_boat("exec-3", &gate_there(1));
-    let head = repo.short("HEAD");
     repo.set_issues(REPORT_ISSUE);
-    repo.set_report_comments(&[(
-        "o",
-        &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
-    )]);
+    fail_sandbox_last_night(&repo);
     let output = repo.xtask(&["nightly"]);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -2473,6 +2475,33 @@ fn nightly_files_no_sandbox_action_after_two_failing_nights_while_boat_is_signed
     );
     let calls = repo.boat_calls();
     assert_eq!(calls.last().unwrap(), "1 status --check", "{calls:#?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nightly_files_no_sandbox_action_when_it_cant_tell_whether_boat_is_signed_in() {
+    // Every `boat status --check` hangs until its time limit. The status it
+    // would end with says signed out, which must not count.
+    let repo = sandbox_repo("sandbox-cant-tell");
+    repo.set_boat("boat-status", "1\n");
+    common::fifo(&repo.bin.join("hold-status"));
+    repo.set_issues(REPORT_ISSUE);
+    fail_sandbox_last_night(&repo);
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+        .output()
+        .unwrap();
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    assert!(comment.contains("**Failed: sandbox.** "), "{comment}");
+    assert!(!repo.bin.join("created-title").exists(), "{out}");
+    let why = "nightly: the failing sandbox files no issue, because \
+               `boat status --check` timed out after 1 seconds";
+    assert!(out.contains(why), "{out}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub mod hpack;
 mod inject;
 
 pub use check::{NameCheck, Refused};
-pub use inject::{LONGEST, Swap, has_parameter, inject};
+pub use inject::{LONGEST, Swap, has_parameter, has_path, inject};
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

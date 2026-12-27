@@ -1127,6 +1127,15 @@ pub fn parameters(harness: Harness) -> &'static [&'static str] {
     }
 }
 
+/// The paths where a key's host reads a credential from a request's body, in
+/// a run of `harness`, so the proxy refuses a request to one.
+pub fn paths(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Antigravity => antigravity::PATHS,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => &[],
+    }
+}
+
 /// How `AUTH key` or `AUTH token` signs a harness in, from SPEC.md's AUTH
 /// section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

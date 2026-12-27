@@ -4090,8 +4090,10 @@ up on a call by sending `notifications/cancelled` with the call's ID, and with
 the `Mcp-Session-Id` header that the server's answer to `initialize` gave it.
 A call that this stops is answered with an error. Once a client has given up
 on a call, the server carries out no later step of its `batch`. It no longer
-waits for a called agent's turn either. A computer-use tool that has begun
-finishes.
+waits for a called agent's turn either. When a client gives up on
+`start_agent`, the run that the call started stops, because its caller never
+got its name. When it gives up on `message_agent` or `wait_agent`, the turn
+goes on. A computer-use tool that has begun finishes.
 
 | Tool | Arguments | What it does |
 |---|---|---|

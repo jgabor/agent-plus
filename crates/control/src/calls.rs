@@ -719,7 +719,7 @@ fn keep_last(text: &mut String, part: &str) {
 pub fn serve<H: Host>(
     host: &H,
     first: First,
-    calls: Receiver<(u32, Call)>,
+    calls: Receiver<(u32, Option<Call>)>,
     answer: impl Fn(u32, &[u8]) + Sync,
     ask: impl Fn(Question) + Sync,
 ) {
@@ -753,8 +753,11 @@ impl<H: Host, A: Fn(u32, &[u8]) + Sync, Q: Fn(Question) + Sync> Driver<'_, H, A,
         scope: &'scope Scope<'scope, '_>,
         from: Caller,
         id: u32,
-        call: Call,
+        call: Option<Call>,
     ) {
+        let Some(call) = call else {
+            return;
+        };
         // Only these read your store, and not under the lock.
         let agents = match call {
             Call::List | Call::Start { .. } => self

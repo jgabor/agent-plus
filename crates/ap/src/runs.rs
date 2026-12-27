@@ -348,9 +348,9 @@ pub enum FromRun {
     /// what it is or can't read it.
     LeftOut,
     /// A program in the guest calls an agent, as the call with this id,
-    /// whose answer [`send_answer`] sends. The guest chose every byte of
-    /// the call.
-    Call(u32, Call),
+    /// whose answer [`send_answer`] sends, or with `None`, gave up on that
+    /// call. The guest chose every byte of the call.
+    Call(u32, Option<Call>),
     /// The model that a session's harness reported as the session started.
     /// The guest chose every byte.
     Model(Vec<u8>),
@@ -790,12 +790,15 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
     stream.write_all(&frame)
 }
 
-/// A [`CALL`] frame of the call with this id.
-fn push_call_frame(message: &mut Vec<u8>, id: u32, call: &Call) -> io::Result<()> {
+/// A [`CALL`] frame of the call with this id, which holds only the id once
+/// the guest gave up on the call.
+fn push_call_frame(message: &mut Vec<u8>, id: u32, call: &Option<Call>) -> io::Result<()> {
     let mut body = id.to_le_bytes().to_vec();
-    ToHost::Call(call.clone())
-        .write(&mut body)
-        .map_err(|_| bad_message())?;
+    if let Some(call) = call {
+        ToHost::Call(call.clone())
+            .write(&mut body)
+            .map_err(|_| bad_message())?;
+    }
     push_frame(message, CALL, &body);
     Ok(())
 }
@@ -830,10 +833,10 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (MODEL, _) => FromRun::Model(body),
         (CALL, [a, b, c, d, call @ ..]) => {
             let mut rest = call;
+            let id = u32::from_le_bytes([*a, *b, *c, *d]);
             match ToHost::read(&mut rest) {
-                Ok(Some(ToHost::Call(read))) if rest.is_empty() => {
-                    FromRun::Call(u32::from_le_bytes([*a, *b, *c, *d]), read)
-                }
+                Ok(None) => FromRun::Call(id, None),
+                Ok(Some(ToHost::Call(read))) if rest.is_empty() => FromRun::Call(id, Some(read)),
                 _ => return Err(bad_message()),
             }
         }
@@ -3273,6 +3276,10 @@ mod tests {
         push_frame(&mut stream, OPEN, b"-x\x1b");
         push_frame(&mut stream, MODEL, b"claude-opus-5-5");
         push_frame(&mut stream, LEFT_OUT, b"");
+        let calls = [Some(Call::List), None].map(|call| FromRun::Call(7, call));
+        for call in &calls {
+            send_to_exec(&mut stream, call).unwrap();
+        }
         push_frame(&mut stream, EXITED, &[3]);
         let mut reader = stream.as_slice();
         let mut read = || read_from_run(&mut reader).unwrap();
@@ -3288,6 +3295,7 @@ mod tests {
         assert_eq!(read(), Some(FromRun::Open(b"-x\x1b".to_vec())));
         assert_eq!(read(), Some(FromRun::Model(b"claude-opus-5-5".to_vec())));
         assert_eq!(read(), Some(FromRun::LeftOut));
+        assert_eq!(calls.map(Some), [read(), read()]);
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
     }

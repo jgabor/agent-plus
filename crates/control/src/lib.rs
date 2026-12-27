@@ -123,9 +123,10 @@ pub enum Received {
     /// The bytes of one ACP message, from the run's guest, or from `ap`.
     Acp(Vec<u8>),
     /// A call to another agent that the run's guest made, with the ID that
-    /// its answer goes back with. Only a run that another agent called
-    /// passes one on, for its chain's first run to answer.
-    Call(u32, Call),
+    /// its answer goes back with, or with `None`, that the guest gave up on
+    /// that call. Only a run that another agent called passes one on, for
+    /// its chain's first run to answer.
+    Call(u32, Option<Call>),
 }
 
 /// The run that a `session/new` asks for, or that an agent calls.

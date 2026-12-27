@@ -52,7 +52,7 @@ fn first(allowed: &[&str]) -> First {
 /// calls, and the questions of the runs it called, which the test answers
 /// for whoever started the first run.
 struct Chain {
-    calls: Option<Sender<(u32, Call)>>,
+    calls: Option<Sender<(u32, Option<Call>)>>,
     answers: Receiver<(u32, Vec<u8>)>,
     answered: BTreeMap<u32, Vec<u8>>,
     questions: Receiver<Question>,
@@ -85,7 +85,12 @@ impl Chain {
 
     /// The first run's guest makes `call`, whose answer has this ID.
     fn call(&self, id: u32, call: Call) {
-        self.calls.as_ref().unwrap().send((id, call)).unwrap();
+        self.calls.as_ref().unwrap().send((id, Some(call))).unwrap();
+    }
+
+    /// The first run's guest gives up on its call with this ID.
+    fn give_up(&self, id: u32) {
+        self.calls.as_ref().unwrap().send((id, None)).unwrap();
     }
 
     /// The answer to the first run's call with this ID, once it has one.
@@ -510,6 +515,77 @@ fn a_called_run_stops_when_the_run_that_started_it_ends_and_so_on_down_the_chain
     assert!(other.stopped());
     // The chain has ended, so nothing can answer `deep2`'s call now.
     assert!(!deep.answered(1));
+}
+
+// spec(Agents calling agents): When a client gives up on `start_agent`, the run that the call started stops, because its caller never got its name.
+#[test]
+fn a_run_stops_once_its_caller_gives_up_on_the_call_that_started_it() {
+    let fake = store(&[
+        ("boss", &[]),
+        ("helper", &["deep"]),
+        ("deep", &[]),
+        (fake::SLOW, &[]),
+    ]);
+    let mut chain = Chain::serve(&fake, &["helper", fake::SLOW]);
+    // While the run's first turn goes on.
+    chain.call(1, start("helper", "go"));
+    let (_, helper) = fake.run(0);
+    prompted(&helper, 0);
+    chain.give_up(1);
+    helper.wait_stopped();
+
+    // While the run starts, so that it never gets its prompt.
+    chain.call(2, start(fake::SLOW, "go"));
+    fake.wait_asked_for_slow();
+    chain.give_up(2);
+    // The chain takes calls in order, so it knows by now.
+    chain.call(3, Call::List);
+    chain.answer(3);
+    fake.let_slow_start();
+    let (_, slow) = fake.run(1);
+    slow.wait_stopped();
+    assert_eq!(slow.sent_count(), 0);
+
+    // As its first turn ends, so that the answer reaches no one.
+    let late = started(&mut chain, &fake, 4, "helper", 2);
+    chain.give_up(4);
+    late.wait_stopped();
+
+    // A called run's own call has an ID that another run's call has too, and
+    // stops only the run that it started.
+    let helper = started(&mut chain, &fake, 5, "helper", 3);
+    helper.call(5, start("deep", "go"));
+    let (_, deep) = fake.run(4);
+    prompted(&deep, 0);
+    helper.give_up(5);
+    deep.wait_stopped();
+    assert!(!helper.stopped());
+    chain.end();
+}
+
+// spec(Agents calling agents): When it gives up on `message_agent` or `wait_agent`, the turn goes on.
+#[test]
+fn a_turn_goes_on_after_its_caller_gives_up_on_a_message_or_a_wait() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    let helper = started(&mut chain, &fake, 1, "helper", 0);
+    chain.call(2, message(helper.name(), "more"));
+    let (prompt, _) = prompted(&helper, 1);
+    chain.give_up(2);
+    // At most 64 calls wait on the run at once, and these no longer do.
+    for id in 3..=67 {
+        chain.call(id, wait(helper.name()));
+        chain.give_up(id);
+    }
+    chain.call(68, wait(helper.name()));
+    chain.call(69, message(helper.name(), "again"));
+    let why = format!("the turn of run {} goes on", helper.name());
+    assert_eq!(chain.answer(69), refused(&why));
+    end_turn(&helper, prompt, "end_turn");
+    assert_eq!(chain.answer(68), turn(helper.name(), "end_turn", ""));
+    assert!((2..=67).all(|id| !chain.answered(id)));
+    assert!(!helper.stopped());
+    chain.end();
 }
 
 // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.

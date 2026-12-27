@@ -638,8 +638,8 @@ impl Layout {
     /// held with first. Once Shift's key is held, a key that gives the
     /// keysym with Shift wins over one that gives it without, if both need
     /// AltGr, or neither does and it isn't held. A key that two names press
-    /// is pressed once. Fails with the reason, and no
-    /// events, for a name with no key.
+    /// is pressed once. Fails with the reason, and no events, for a name
+    /// with no key.
     pub fn key_events(&self, keys: &str) -> Result<Vec<Event>, String> {
         let alone = |keysym| match self.keys(keysym)? {
             alone @ [_] => Some(alone),

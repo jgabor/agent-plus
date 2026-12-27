@@ -1341,15 +1341,15 @@ fn check_warns_on_unregistered_and_unoffered_mcp_tools_like_build() {
     );
 }
 
-/// A local OpenCode plugin whose skills give 7,500 build warnings and 99,999
+/// A local OpenCode plugin whose skills give 30,000 build warnings and 200,000
 /// lint findings, all on one line of the Agentfile. The CPU limit is far above
-/// what `ap check` takes, and below what comparing each warning with each lint
-/// finding takes.
+/// what `ap check` takes, and far below what comparing each warning with each
+/// lint finding takes.
 // spec(ap check): It prints each finding once, in the first part that finds it.
 #[test]
 fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound() {
-    const SKILLS: usize = 500;
-    const PARAGRAPHS: usize = 200;
+    const SKILLS: usize = 2000;
+    const PARAGRAPHS: usize = 100;
     let ignored = [
         "agent",
         "allowed-tools",
@@ -1376,7 +1376,7 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     let body = format!("{}\n\n", ["a"; 20].join(" ")).repeat(PARAGRAPHS);
     let mut warnings = Vec::new();
     for index in 0..SKILLS {
-        let name = format!("s{index:03}");
+        let name = format!("s{index:04}");
         let text = format!("---\nname: {name}\ndescription: Does {name}.\n{fields}---\n{body}");
         scratch.write(&[(&format!("ops/skills/{name}/SKILL.md"), &text)]);
         warnings.extend(ignored.iter().map(|key| {
@@ -1388,12 +1388,16 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     warnings.sort_unstable();
 
     let mut command = scratch.command(&scratch.agent(), &["check"]);
-    common::repo::limit_cpu(&mut command, 20);
+    common::repo::limit_cpu(&mut command, 10);
     let found = printed(&command.output().unwrap(), 0);
     fs::remove_dir_all(&scratch.root).unwrap();
-    let (lint, contract) = found.split_at(SKILLS * PARAGRAPHS - 1);
-    let other =
-        (lint.iter()).find(|line| !line.starts_with("Agentfile:2: warning: duplicate-text: line "));
-    assert_eq!(other, None);
+    // Each paragraph but the first repeats it, and `trigger-overlap` says once
+    // that it doesn't compare every skill.
+    let (lint, contract) = found.split_at(SKILLS * PARAGRAPHS);
+    let repeats = (lint.iter())
+        .filter(|line| line.starts_with("Agentfile:2: warning: duplicate-text: line "))
+        .count();
+    assert_eq!(repeats, SKILLS * PARAGRAPHS - 1);
+    assert!(lint[repeats].starts_with("Agentfile:2: warning: trigger-overlap: compares only "));
     assert_eq!(contract, warnings);
 }

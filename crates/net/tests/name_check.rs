@@ -360,6 +360,10 @@ fn a_binary_protocol_that_starts_like_a_request_line_passes_at_once() {
             passes(&[length, second, 0x00, 0x00, 0x01, 0x02, 0x03]);
         }
     }
+    // Whitespace before a word that starts with a digit, and a line of only
+    // whitespace.
+    passes(b" 0 \x02\x01\x01\x60");
+    passes(b" \r\n");
 }
 
 #[test]

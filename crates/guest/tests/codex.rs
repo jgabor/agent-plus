@@ -14,7 +14,7 @@ use acp::{
 use driven::{answers, path, text, updates};
 use guest::codex::SHOWN;
 use guest::protocol::Driver;
-use guest::session::{self, Out};
+use guest::session::{self, Drive, Out};
 
 fn golden(name: &str) -> Vec<Message> {
     driven::golden("codex", name)
@@ -396,30 +396,47 @@ fn each_answer_to_a_question_reaches_codex() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
-// spec(Messages): A longer question is answered as no, and a longer update is dropped.
-#[test]
-fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
+/// A session in the middle of a turn, for messages too long for a golden
+/// file.
+fn in_a_turn() -> Box<dyn Drive> {
     let (mut driver, _) = session::start(Driver::Codex, "/work");
     driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
     driver.harness_output(b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"thr_1\"}}}\n");
     driver.host_message(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go"}]}}"#);
     driver.harness_output(b"{\"id\":2,\"result\":{\"turn\":{\"id\":\"turn_1\"}}}\n");
-    // A `diff` holds its context in both its old and its new text, so a patch
-    // that fits in a message as Codex writes it can be too long as ACP.
-    let mut patch = |id: usize, context: usize| {
-        let context = "x".repeat(context);
-        let started = format!(
-            r#"{{"method":"item/started","params":{{"threadId":"thr_1","turnId":"turn_1","item":{{"type":"fileChange","id":"call_{id}","changes":[{{"path":"/work/notes.md","kind":{{"type":"update","move_path":null}},"diff":"@@ -1,2 +1,2 @@\n {context}\n-old\n+new\n"}}],"status":"inProgress"}}}}}}"#
-        );
-        assert!(started.len() < acp::MAX_MESSAGE);
-        driver.harness_output(format!("{started}\n").as_bytes());
+    driver
+}
+
+/// Codex's `item/<event>` line for a patch of `path`, with `context` bytes of
+/// context. A `diff` holds its context in both its old and its new text, so a
+/// patch that fits in a message as Codex writes it can be too long as ACP.
+fn patch(event: &str, id: &str, path: &str, context: usize) -> Vec<u8> {
+    let context = "x".repeat(context);
+    let status = match event {
+        "started" => "inProgress",
+        other => other,
+    };
+    let line = format!(
+        r#"{{"method":"item/{event}","params":{{"threadId":"thr_1","turnId":"turn_1","item":{{"type":"fileChange","id":"{id}","changes":[{{"path":"{path}","kind":{{"type":"update","move_path":null}},"diff":"@@ -1,2 +1,2 @@\n {context}\n-old\n+new\n"}}],"status":"{status}"}}}}}}"#
+    );
+    assert!(line.len() < acp::MAX_MESSAGE);
+    format!("{line}\n").into_bytes()
+}
+
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+#[test]
+fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
+    let mut driver = in_a_turn();
+    let mut ask = |id: usize, context: usize| {
+        let call = format!("call_{id}");
+        driver.harness_output(&patch("started", &call, "/work/notes.md", context));
         let asked = format!(
-            r#"{{"method":"item/fileChange/requestApproval","id":{id},"params":{{"threadId":"thr_1","turnId":"turn_1","itemId":"call_{id}","reason":null,"grantRoot":"/srv"}}}}"#
+            r#"{{"method":"item/fileChange/requestApproval","id":{id},"params":{{"threadId":"thr_1","turnId":"turn_1","itemId":"{call}","reason":null,"grantRoot":"/srv"}}}}"#
         );
         driver.harness_output(format!("{asked}\n").as_bytes())
     };
     // One that fits is asked with its diff.
-    let sent = patch(7, acp::MAX_MESSAGE / 4);
+    let sent = ask(7, acp::MAX_MESSAGE / 4);
     let [Out::Host(asked)] = &sent[..] else {
         panic!("{} outputs", sent.len());
     };
@@ -432,7 +449,7 @@ fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
     };
     assert_eq!(asked.tool_call.content.unwrap().len(), 1);
     // One that doesn't fit is declined, and not asked without its diff.
-    let sent = patch(8, acp::MAX_MESSAGE / 4 * 3);
+    let sent = ask(8, acp::MAX_MESSAGE / 4 * 3);
     let declined = "{\"id\":8,\"result\":{\"decision\":\"decline\"}}\n";
     let sent: Vec<String> = (sent.into_iter())
         .map(|out| match out {
@@ -442,6 +459,64 @@ fn a_patch_whose_question_is_too_long_as_acp_is_declined() {
         })
         .collect();
     assert_eq!(sent, [declined]);
+}
+
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+// spec(Messages): Where a harness's update about a tool call is too long once its adapter has translated it, `ap` sends one with no content and no input in its place, if that fits.
+#[test]
+fn a_tool_call_too_long_as_acp_starts_and_ends_with_no_content_and_no_input() {
+    let mut driver = in_a_turn();
+    // Each update that a line of Codex's sends: whether it starts the call,
+    // how many pieces of content it holds, and whether it holds an input.
+    let mut seen = |line: &[u8]| -> Vec<(bool, usize, bool)> {
+        let sent = driver
+            .harness_output(line)
+            .into_iter()
+            .map(|out| match out {
+                Out::Host(message) => acp::read(&message).unwrap(),
+                other => panic!("{other:?}"),
+            });
+        let sent: Vec<Message> = sent.collect();
+        (updates(&sent).into_iter())
+            .map(|update| match update {
+                SessionUpdate::ToolCall(call) => {
+                    (true, call.content.len(), call.raw_input.is_some())
+                }
+                SessionUpdate::ToolCallUpdate(call) => {
+                    assert_eq!(call.status, Some(ToolStatus::Completed));
+                    (false, call.content.unwrap().len(), call.raw_input.is_some())
+                }
+                _ => panic!("not a tool call"),
+            })
+            .collect()
+    };
+    let (fits, long) = (acp::MAX_MESSAGE / 4, acp::MAX_MESSAGE / 4 * 3);
+    // A patch holds its diff while that fits, and goes without it after that.
+    let path = "/work/notes.md";
+    for (id, context, held) in [("call_1", fits, 1), ("call_2", long, 0)] {
+        assert_eq!(
+            seen(&patch("started", id, path, context)),
+            [(true, held, false)]
+        );
+        let ended = seen(&patch("completed", id, path, context));
+        assert_eq!(ended, [(false, held, false)]);
+    }
+    // A search's query is both the call's title and its input.
+    for (id, length, held) in [("call_3", fits, true), ("call_4", long, false)] {
+        for (event, letter, starts) in [("started", "x", true), ("completed", "y", false)] {
+            let query = letter.repeat(length);
+            let line = format!(
+                r#"{{"method":"item/{event}","params":{{"threadId":"thr_1","turnId":"turn_1","item":{{"type":"webSearch","id":"{id}","query":"{query}","action":null}}}}}}"#
+            );
+            assert!(line.len() < acp::MAX_MESSAGE);
+            let sent = seen(format!("{line}\n").as_bytes());
+            assert_eq!(sent, [(starts, 0, held)]);
+        }
+    }
+    // A path is in the call's title and its location, so one this long leaves
+    // no start that fits.
+    let path = format!("/work/{}", "p".repeat(long));
+    assert_eq!(seen(&patch("started", "call_5", &path, 0)), []);
 }
 
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |

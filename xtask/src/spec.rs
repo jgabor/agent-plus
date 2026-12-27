@@ -487,13 +487,17 @@ fn specified_by(entry: &str) -> Vec<String> {
     found
 }
 
+/// The character and length of the fence that `line` opens, if it opens one. A
+/// backtick fence's info string can't hold a backtick, so a line that starts
+/// with inline triple-backtick code opens none.
 fn opens_fence(line: &str) -> Option<(u8, usize)> {
     let byte = *line.as_bytes().first()?;
     if byte != b'`' && byte != b'~' {
         return None;
     }
     let length = line.bytes().take_while(|b| *b == byte).count();
-    (length >= 3).then_some((byte, length))
+    let opens = length >= 3 && (byte == b'~' || !line[length..].contains('`'));
+    opens.then_some((byte, length))
 }
 
 fn closes_fence(line: &str, (byte, length): (u8, usize)) -> bool {

@@ -496,6 +496,11 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
     let scratch = Scratch::new("suspended-in-a-start");
     let dir = scratch.project("notes", SIMPLE, "notes");
     scratch.build(&dir, SIMPLE_GRANTS);
+    // The stand-in for the OS image isn't a layer that a run can uncompress,
+    // so it has an uncompressed copy.
+    let plain = scratch.store().join("plain-layers");
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join(&scratch.digests("notes")[0]), "").unwrap();
     let (starts, mut run) = Starts::of(|| scratch.spawn(&["run", "notes", "-p", "hi"]));
 
     let mut held = Vec::new();

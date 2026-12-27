@@ -2103,6 +2103,13 @@ const TARGETS: [Target; 54] = [
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
                 "h\0/w\0\0\0\0",
             ),
+            // That session again, with a driver that takes an error named
+            // `CatalogNotReady` to mean signed out.
+            concat!(
+                "\x3e\0\0\0$\x01\0\0\0CatalogNotReady\0\0\0\0\0\0",
+                "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+                "h\0/w\0\0\0\0",
+            ),
             // Frames one byte too long: for an ACP message, and for any
             // other.
             "\x02\0\x40\0#",
@@ -2207,6 +2214,16 @@ const TARGETS: [Target; 54] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#,
             ),
+            // The same for a refusal with the name that the configuration says
+            // means signed out, whatever its code.
+            concat!(
+                "@signed-out=CatalogNotReady\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no","data":{"errorName":"CatalogNotReady"}}}"#,
+            ),
             // A prompt that waits for the session and then for the harness's
             // servers, which drops the update the harness sends meanwhile.
             concat!(
@@ -2226,6 +2243,7 @@ const TARGETS: [Target; 54] = [
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
             "@servers\n",
+            "@signed-out=CatalogNotReady\n",
             "~",
             ">",
             ">!",
@@ -2244,6 +2262,7 @@ const TARGETS: [Target; 54] = [
             "\"id\":\"q\",",
             "\"result\":",
             "\"error\":{\"code\":-32603,\"message\":\"no\"}",
+            "\"error\":{\"code\":-32603,\"message\":\"no\",\"data\":{\"errorName\":\"CatalogNotReady\"}}",
             "\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}",
             "{\"protocolVersion\":1}",
             "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API key\"}]}",
@@ -10824,7 +10843,14 @@ mod tests {
             .collect();
         assert_eq!(
             read,
-            [(0, 0, 0), (2, 1, 0), (0, 0, 2), (0, 0, 2), (0, 0, 0)]
+            [
+                (0, 0, 0),
+                (2, 1, 0),
+                (0, 1, 0),
+                (0, 0, 2),
+                (0, 0, 2),
+                (0, 0, 0),
+            ]
         );
     }
 
@@ -10856,6 +10882,7 @@ mod tests {
                 (1, false),
                 (0, true),
                 (1, false),
+                (1, true),
                 (1, true),
                 (1, false),
             ]

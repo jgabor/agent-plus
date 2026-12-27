@@ -18,7 +18,9 @@
 //! downloads no pack from a URI that the remote names. Either way `git` may
 //! use only the `https` and `ssh` transports, asks no other remote for an
 //! object, checks every object it receives, checks nothing out, runs no
-//! hook, and holds no object larger than [`MAX_OBJECT`] in memory.
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory. Of what
+//! `git` writes, `ap` holds the last [`MAX_SAID`] of its messages, and at
+//! most [`MAX_PRINTED`] of the rest.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -61,10 +63,11 @@ use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 use agentfile::printable;
 use git::{Id, Kind, Repository, Target};
@@ -87,6 +90,14 @@ const MAX_OBJECT: usize = 512 << 20;
 /// [`Repository::with_total`] counts them. In December 2026, the history of
 /// python/cpython took 437 GiB, with 980,800 objects.
 const MAX_READ: u64 = 1 << 40;
+
+/// The most bytes of a `git`'s messages that [`run`] keeps, which are its
+/// last. `git` passes on any text that the remote sends for you to read.
+const MAX_SAID: usize = 64 << 10;
+
+/// The most bytes that [`run`] reads of what a `git` prints, 16 MiB. `git
+/// ls-remote` prints each ref of the remote's that ends in the one asked for.
+const MAX_PRINTED: usize = 16 << 20;
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
@@ -168,6 +179,9 @@ const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 /// doesn't count, as for [`ASKED`].
 const REDIRECTED: &str = "The requested URL returned error: 3";
 
+/// How macOS's `sandbox-exec` says that there is no `git`.
+const NO_GIT: &str = "sandbox-exec: execvp() of 'git' failed: No such file";
+
 /// The program that runs in place of `git http-fetch`.
 const NO_HTTP_FETCH: &str = "#!/bin/sh
 echo 'the source left out objects, and named a URI to download them from' >&2
@@ -204,8 +218,8 @@ pub fn resolve(
     // its own pattern matches.
     let peeled = format!("{reference}^{{}}");
     command.args(["ls-remote", "--symref", "--", url, reference, &peeled]);
-    let output = run(command, "ls-remote")?;
-    let listed = String::from_utf8_lossy(&output.stdout);
+    let printed = run(command, "ls-remote")?;
+    let listed = String::from_utf8_lossy(&printed);
     let mut symbolic = None;
     let mut refs = BTreeMap::new();
     for line in listed.lines() {
@@ -557,7 +571,7 @@ impl Work {
         let line = |args: &[&str], what: &str| {
             let mut command = self.git(credentials);
             command.args(args);
-            let mut line = run(command, what)?.stdout;
+            let mut line = run(command, what)?;
             line.truncate(line.trim_ascii_end().len());
             Ok::<_, io::Error>(OsString::from_vec(line))
         };
@@ -602,26 +616,50 @@ impl Drop for Work {
     }
 }
 
-/// What `git <what>` printed, once it succeeded.
-fn run(mut command: Command, what: &str) -> io::Result<Output> {
+/// What `git <what>` printed, once it succeeded. More than [`MAX_PRINTED`]
+/// is an error, and an error holds the last [`MAX_SAID`] of its messages.
+fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
     let none = || {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
             "`ap build` needs `git` on your host to fetch a remote source, and there is none",
         ))
     };
-    let output = match command.output() {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut git = match command.spawn() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return none(),
-        output => output?,
+        git => git?,
     };
-    if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        // [`without_stored_logins`] starts what says this on macOS.
-        if said.starts_with("sandbox-exec: execvp() of 'git' failed: No such file") {
+    let (Some(stdout), Some(stderr)) = (git.stdout.take(), git.stderr.take()) else {
+        return Err(io::Error::other("git has no output to read"));
+    };
+    let mut printed = Vec::new();
+    let (read, said) = thread::scope(|scope| {
+        let said = scope.spawn(|| last(stderr, MAX_SAID));
+        // This closes the pipe, so a `git` with more to print ends.
+        let read = stdout
+            .take(MAX_PRINTED as u64 + 1)
+            .read_to_end(&mut printed);
+        (read, said.join())
+    });
+    let status = git.wait()?;
+    read?;
+    let (said, cut) = said.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    if printed.len() > MAX_PRINTED {
+        return Err(io::Error::other(format!(
+            "git {what} printed more than {} MiB, the most that `ap` reads",
+            MAX_PRINTED >> 20
+        )));
+    }
+    if !status.success() {
+        let said = String::from_utf8_lossy(&said);
+        // [`without_stored_logins`] starts what says this on macOS, and it
+        // says nothing else. The start of a cut line may be the remote's.
+        if !cut && said.starts_with(NO_GIT) {
             return none();
         }
         let own = || {
-            (said.lines())
+            (said.lines().skip(usize::from(cut)))
                 .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
         };
         let because = match own().any(|line| line.contains(REDIRECTED)) {
@@ -637,7 +675,20 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
         }
         return Err(io::Error::other(message));
     }
-    Ok(output)
+    Ok(printed)
+}
+
+/// The last `max` bytes that `from` gives until it ends, and whether it gave
+/// more. It holds little more than that at once.
+fn last(mut from: impl Read, max: usize) -> io::Result<(Vec<u8>, bool)> {
+    let (mut kept, mut cut) = (Vec::new(), false);
+    while from.by_ref().take(8 << 10).read_to_end(&mut kept)? > 0 {
+        if kept.len() > max {
+            kept.drain(..kept.len() - max);
+            cut = true;
+        }
+    }
+    Ok((kept, cut))
 }
 
 /// The SHA-256 of `fields`, each after its length, so that none can run
@@ -2156,6 +2207,109 @@ mod tests {
             .unwrap();
         assert!(status.success());
         dir
+    }
+
+    /// What [`run`] makes of a `git` that runs the shell script `script`.
+    fn run_fake(script: &str) -> io::Result<()> {
+        let mut fake = Command::new("sh");
+        fake.args(["-c", script]).stdin(Stdio::null());
+        run(fake, "ls-remote").map(drop)
+    }
+
+    /// What [`run`] says of a `git ls-remote` that prints more than it reads.
+    const PRINTED_TOO_MUCH: &str =
+        "git ls-remote printed more than 16 MiB, the most that `ap` reads";
+
+    /// A `git` that prints 768 MiB, of messages or of refs, runs while `ap`
+    /// has 512 MiB of address space.
+    // spec(Sources): `ap` keeps only the last 64 KiB of the messages that `git` writes, which can hold text that the source sends, and an error shows no more of them than that.
+    // spec(Sources): When `git` lists more than 16 MiB of refs for a source, the build fails with an error that says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_git_prints_can_t_use_up_the_memory() {
+        const INSIDE: &str = "AP_SOURCE_LIMITED";
+        if std::env::var_os(INSIDE).is_none() {
+            let output = Command::new("sh")
+                .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("source::tests::what_git_prints_can_t_use_up_the_memory")
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            let said = [output.stdout, output.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(output.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
+        let much = "yes 'remote: noise' | head -c 805306368";
+        run_fake(&format!("{much} >&2")).unwrap();
+        let failed = run_fake(&format!("{much} >&2; echo 'fatal: the end' >&2; exit 128"));
+        let message = failed.unwrap_err().to_string();
+        assert!(
+            message.ends_with("fatal: the end"),
+            "{} bytes",
+            message.len()
+        );
+        let message = run_fake(much).unwrap_err().to_string();
+        assert_eq!(message, PRINTED_TOO_MUCH);
+    }
+
+    // spec(Sources): When `git` lists more than 16 MiB of refs for a source, the build fails with an error that says so.
+    #[test]
+    fn git_may_print_16_mib_and_no_more() {
+        run_fake("head -c 16777216 /dev/zero").unwrap();
+        let message = run_fake("head -c 16777217 /dev/zero").unwrap_err();
+        assert_eq!(message.to_string(), PRINTED_TOO_MUCH);
+    }
+
+    /// After 100 KB from the remote, `ap` still shows what `git` said last,
+    /// and still tells a remote that asked for credentials, or redirected,
+    /// from one that only says so itself, on a line that starts before what
+    /// `ap` keeps.
+    // spec(Sources): `ap` keeps only the last 64 KiB of the messages that `git` writes, which can hold text that the source sends, and an error shows no more of them than that.
+    #[test]
+    fn what_git_says_after_a_long_message_still_counts() {
+        const ASKS: &str = "could not read Username: terminal prompts disabled";
+        const REDIRECTS: &str = "The requested URL returned error: 302";
+        let lines = "yes 'remote: noise' | head -c 100000; echo";
+        let line = "printf 'remote: '; head -c 100000 /dev/zero | tr '\\0' x";
+        for (long, last, asks, redirects) in [
+            (lines, ASKS, true, false),
+            (lines, REDIRECTS, false, true),
+            (line, ASKS, false, false),
+            (line, REDIRECTS, false, false),
+        ] {
+            let error = run_fake(&format!("{{ {long}; echo '{last}'; }} >&2; exit 128"));
+            let error = error.unwrap_err();
+            let message = error.to_string();
+            assert!(message.ends_with(last), "{message}");
+            assert_eq!(needs_credentials(&error), asks, "{message}");
+            let because = message.contains("failed, because the source redirected: ");
+            assert_eq!(because, redirects, "{message}");
+            // `printable` escapes each newline. The last one goes.
+            let shown = message.split_once(": ").unwrap().1.replace("\\u{a}", "\n");
+            assert_eq!(shown.len(), MAX_SAID - 1, "{message}");
+        }
+    }
+
+    /// The first line that `ap` keeps counts when it is whole, and not when
+    /// the remote sent its start.
+    #[test]
+    fn the_first_line_that_ap_keeps_counts_only_when_it_is_whole() {
+        let fail = |before: &str, first: &str| {
+            let rest = MAX_SAID - first.len();
+            let script = format!(
+                "{{ printf %s \"{before}{first}\"; head -c {rest} /dev/zero; }} >&2; exit 128"
+            );
+            run_fake(&script).unwrap_err()
+        };
+        let asks = ASKED[0];
+        assert!(needs_credentials(&fail("", asks)));
+        assert!(!needs_credentials(&fail("remote: ", asks)));
+        assert_eq!(fail("", NO_GIT).kind(), io::ErrorKind::NotFound);
+        assert_eq!(fail("remote: ", NO_GIT).kind(), io::ErrorKind::Other);
     }
 
     fn blob_of(data: Vec<u8>) -> Object {

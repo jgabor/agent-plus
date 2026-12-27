@@ -487,13 +487,17 @@ fn specified_by(entry: &str) -> Vec<String> {
     found
 }
 
+/// The character and length of the fence that `line` opens, if it opens one. A
+/// backtick fence's info string can't hold a backtick, so a line that starts
+/// with inline triple-backtick code opens none.
 fn opens_fence(line: &str) -> Option<(u8, usize)> {
     let byte = *line.as_bytes().first()?;
     if byte != b'`' && byte != b'~' {
         return None;
     }
     let length = line.bytes().take_while(|b| *b == byte).count();
-    (length >= 3).then_some((byte, length))
+    let opens = length >= 3 && (byte == b'~' || !line[length..].contains('`'));
+    opens.then_some((byte, length))
 }
 
 fn closes_fence(line: &str, (byte, length): (u8, usize)) -> bool {
@@ -678,6 +682,20 @@ mod tests {
     fn headings_leave_out_fenced_lines() {
         let found = headings("# A\n\n```\n# B\n```\n\n## C\n");
         assert_eq!(found, HashSet::from(["A".to_string(), "C".to_string()]));
+    }
+
+    /// A backtick fence's info string can't hold a backtick, so the line opens
+    /// no fence, and the block after it still does.
+    #[test]
+    fn inline_triple_backtick_code_opens_no_fence() {
+        let found = headings("# A\n\n```ap``` runs.\n\n## B\n\n```sh\n# C\n```\n\n## D\n");
+        assert_eq!(found, HashSet::from(["A", "B", "D"].map(String::from)));
+    }
+
+    #[test]
+    fn the_info_string_of_a_tilde_fence_can_hold_a_backtick() {
+        let found = headings("# A\n\n~~~ `sh`\n# B\n~~~\n\n## C\n");
+        assert_eq!(found, HashSet::from(["A", "C"].map(String::from)));
     }
 
     fn texts(spec: &str) -> Vec<String> {

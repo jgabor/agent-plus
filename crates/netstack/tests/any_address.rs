@@ -1827,6 +1827,35 @@ fn a_silent_address_keeps_no_refused_connection_from_its_reset() {
 }
 
 #[test]
+fn an_open_connection_s_data_keeps_no_refused_one_from_its_reset() {
+    let to: SocketAddr = "1.1.1.1:443".parse().unwrap();
+    let mut stack = stack();
+    let start = Instant::now();
+    let mut guest = Guest::new();
+    guest.connect(to, 49152);
+    exchange_by(
+        &mut guest,
+        &mut stack,
+        start,
+        || start,
+        allow,
+        |frame| frame,
+    );
+    let open = stack.accept().expect("the stack accepted the connection");
+    let [silent, other] = ["10.0.2.99", "10.0.2.98"].map(ip);
+    let [from_silent, from_other] =
+        [silent, other].map(|source| readdressed(&syn_frame(to), Some(source), None));
+    stack.receive(&from_silent, start, |_| false);
+    assert_eq!(asks_of(&mut stack), [silent]);
+    // The data goes out in the poll that refuses the other connection.
+    assert_eq!(stack.send(open.id, b"data"), 4);
+    stack.receive(&from_other, start, |_| false);
+    let sent = transmitted(&mut stack);
+    assert!(sent.iter().any(|frame| frame.ends_with(b"data")));
+    assert!(sent.iter().any(|frame| asks_for(frame) == Some(other)));
+}
+
+#[test]
 fn a_connection_from_off_the_link_has_the_stack_ask_for_no_address() {
     for (to, off) in [
         ("1.1.1.1:443", "172.17.0.2"),

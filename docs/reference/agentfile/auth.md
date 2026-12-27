@@ -110,10 +110,9 @@ AUTH key
   [`NETWORK -`](network.md#harness-hosts), with any `AUTH` line or none.
 - For any other provider, write a `SECRET` line for its key, bound to its
   host, and a `NETWORK` rule for that host, in place of `AUTH key`.
-- `AUTH key` doesn't work for a Gemini model of the `opencode` and
-  `opencode-go` providers. OpenCode sends the key for a model in Google's
-  format only in `x-goog-api-key`, where the proxy puts no key in for
-  OpenCode, so the proxy refuses the request.
+- `AUTH key` works for a Gemini model of the `opencode` and `opencode-go`
+  providers too. OpenCode sends the key for a model in Google's format only
+  in `x-goog-api-key`, where the proxy puts it in.
 
 ### AUTH token
 

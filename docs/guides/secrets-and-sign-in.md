@@ -162,9 +162,9 @@ POLICY -
   characters, new on each run.
 - The proxy swaps in the real value only on TLS connections to the
   secret's bound hosts, and only in the `Authorization` and `x-api-key`
-  headers, and for Antigravity, `x-goog-api-key`, never in a query string
-  or a body. On every other connection, the placeholder passes through as
-  it is.
+  headers, and for Antigravity and OpenCode, `x-goog-api-key`, never in a
+  query string or a body. On every other connection, the placeholder passes
+  through as it is.
 - `GITHUB_TOKEN` is bound to `github.com` and `api.github.com` by default,
   and `ap` sets up git in the guest to use it, so `git push` works over
   HTTPS.

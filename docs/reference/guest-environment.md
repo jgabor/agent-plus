@@ -139,8 +139,8 @@ The harness finds these in its environment:
 
 A placeholder is 32 random hexadecimal characters, new on each run. When
 the agent sends it in an `Authorization` or `x-api-key` header, or for
-Antigravity, an `x-goog-api-key` header, over TLS, to one of the secret's
-[bound hosts](glossary.md#bound-host), the
+Antigravity and OpenCode, an `x-goog-api-key` header, over TLS, to one of
+the secret's [bound hosts](glossary.md#bound-host), the
 [egress proxy](glossary.md#egress-proxy) swaps in the real value.
 Anywhere else, the placeholder stays as it is. With `AUTH key`, the
 harness's API key, or for OpenCode, its provider's, is a placeholder in the

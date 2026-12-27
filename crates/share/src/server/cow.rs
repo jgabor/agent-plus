@@ -71,7 +71,9 @@
 //! which it reads live. The `objects` of each git directory in it, such as
 //! a submodule's, is left out and read live too. The copy holds each entry
 //! as itself, with your mode, and each directory and regular file with your
-//! times. The agent's changes there are recorded as anywhere else.
+//! times. The agent's changes there are recorded as anywhere else. The first
+//! sync of the records syncs `head`, and `HEAD` and the refs in the copy,
+//! which `ap apply` reads back.
 //!
 //! A file share shows one file of yours in the root, by its name. Nothing
 //! else beside it is served, a `.git` directory included, and the file can't
@@ -338,17 +340,43 @@ impl Store {
     }
 
     /// Syncs `records`, unless nothing was recorded since it last was. The
-    /// first time, it then syncs the pending directory too, which holds the
-    /// names `records` and `tree`. The records go first, because those on
-    /// disk may lack a removal that an earlier server made.
+    /// first time, it then syncs the capture of your `.git`, and the pending
+    /// directory, which holds the names of them all. The records go first,
+    /// because those on disk may lack a removal.
     fn sync_records(&self) -> Result<(), i32> {
         let recorded = self.recorded.get();
         if self.synced.get() != recorded {
             sync(self.records.as_fd(), true)?;
             if self.synced.get() == 0 {
+                self.sync_capture()?;
                 sync(self.pending.as_fd(), false)?;
             }
             self.synced.set(recorded);
+        }
+        Ok(())
+    }
+
+    /// Syncs what a branch import reads of the capture of your `.git`, if
+    /// there is one: `head`, and `HEAD` and the refs in the copy. The rest of
+    /// the copy, such as the index and the logs, is only for the guest, so it
+    /// isn't worth the time that each file takes.
+    fn sync_capture(&self) -> Result<(), i32> {
+        let mut left = vec![HEAD.to_bytes().to_vec(), GIT.to_bytes().to_vec()];
+        while let Some(path) = left.pop() {
+            let dir = match sync_beneath(self.pending.as_fd(), &path) {
+                Ok(Some(dir)) => dir,
+                // What has a mode that you can't read, an import can't
+                // either.
+                Ok(None) | Err(libc::EACCES) => continue,
+                Err(error) => return Err(error),
+            };
+            for (name, _, _) in names(dir.as_fd())? {
+                let inner = join(&path, &name);
+                let in_git = inner.strip_prefix(b"git/").unwrap_or_default();
+                if in_git == b"HEAD" || keeps_refs(in_git) {
+                    left.push(inner);
+                }
+            }
         }
         Ok(())
     }
@@ -975,6 +1003,23 @@ fn step() {
 fn sync(fd: BorrowedFd, data_only: bool) -> Result<(), i32> {
     SYNCING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook(fd)));
     sys::fsync(fd, data_only).map_err(errno)
+}
+
+/// Syncs the directory or the regular file at `path` in `within`, if there is
+/// one, and all of it, but not what is beneath a directory. Returns it if it
+/// is a directory.
+fn sync_beneath(within: BorrowedFd, path: &[u8]) -> Result<Option<OwnedFd>, i32> {
+    let found = match sys::open_beneath(within, &c(path), READ_FLAGS).map_err(errno) {
+        Ok(found) => found,
+        Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mode = sys::fstat(found.as_fd()).map_err(errno)?.st_mode;
+    let is_dir = is(mode, libc::S_IFDIR);
+    if is_dir || is(mode, libc::S_IFREG) {
+        sync(found.as_fd(), false)?;
+    }
+    Ok(is_dir.then_some(found))
 }
 
 /// How many times a capture copies a `.git` that changes while it copies.
@@ -3155,20 +3200,10 @@ impl Cow {
     /// Syncs the directory or the copy at `path` in the tree, if the tree
     /// has one, and all of it, so that every name in a directory is synced.
     fn sync_upper(&mut self, path: &[u8]) -> Result<(), i32> {
-        let tree = self.shared().tree.as_fd();
-        match sys::open_beneath(tree, &c(path), READ_FLAGS).map_err(errno) {
-            Ok(found) => {
-                let mode = sys::fstat(found.as_fd()).map_err(errno)?.st_mode;
-                if is(mode, libc::S_IFDIR) || is(mode, libc::S_IFREG) {
-                    sync(found.as_fd(), false)?;
-                }
-            }
-            // The agent made nothing there, or removed it, or your host put
-            // something else in its place. In a share of kept state, another
-            // run may have done either.
-            Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO) => {}
-            Err(error) => return Err(error),
-        }
+        // If it has none, the agent made nothing there, or removed it, or
+        // your host put something else in its place. In a share of kept
+        // state, another run may have done either.
+        sync_beneath(self.shared().tree.as_fd(), path)?;
         self.unsynced.remove(path);
         Ok(())
     }

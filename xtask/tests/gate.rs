@@ -449,8 +449,8 @@ const SEES: &str = include_str!("fixtures/gate/sees.rs");
 /// Runs the gate, which exits with `code`, for a caller with a home and XDG
 /// directories of its own. The test that wrote its environment last had a
 /// home in the target directory, and the caller's homes for cargo and rustup,
-/// which find their toolchain there.
-fn assert_gate_gives_a_scratch_home(root: &Path, code: i32) {
+/// which find their toolchain there. Gives the gate's stdout.
+fn assert_gate_gives_a_scratch_home(root: &Path, code: i32) -> String {
     let rustup = common::rustup_home();
     let mut env = common::caller(&root.join("caller"));
     env.push(("RUSTUP_HOME", rustup.display().to_string()));
@@ -460,6 +460,7 @@ fn assert_gate_gives_a_scratch_home(root: &Path, code: i32) {
     let target = root.join("target");
     let seen = fs::read_to_string(target.join("environment")).unwrap();
     common::assert_scratch_home(&seen, &target, &common::cargo_home(), &rustup);
+    stdout(&output)
 }
 
 #[test]
@@ -473,7 +474,9 @@ fn the_tests_run_with_a_scratch_home() {
 #[test]
 fn the_pin_check_runs_with_a_scratch_home() {
     let root = pin_workspace("pin-scratch-home", "old\n", "new\n");
-    assert_gate_gives_a_scratch_home(&root, 1);
+    let out = assert_gate_gives_a_scratch_home(&root, 1);
+    assert!(out.contains("fail pins\n"), "{out:?}");
+    assert!(!out.contains(" tests\n"), "{out:?}");
 }
 
 /// Tests that take about 0, 4, and 7 seconds. In name order, `c` starts as

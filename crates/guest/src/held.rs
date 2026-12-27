@@ -17,14 +17,16 @@
 //! The wait is over once a conversation's transcript has a turn, which is
 //! before Antigravity asks the model anything, so nothing here meets a
 //! command or a tool call of the agent's. Until then, Antigravity's only
-//! children are its MCP servers, and each is known by how it was started.
+//! children are its MCP servers. Each is known by how it was started, or, when
+//! a script has replaced itself with another program too soon for that, as one
+//! of the servers that no other process is.
 
 use crate::agent::listed_servers;
 use crate::antigravity::Transcripts;
 use crate::linux::{self, readable_within};
 use crate::protocol::Servers;
 use extensions::json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::PipeReader;
@@ -56,19 +58,17 @@ pub struct Held {
 
 impl Held {
     /// Ends the wait of the harness with the process id `harness` once
-    /// `within` has passed, and returns once the wait is over, or once `ended`
-    /// closes, which tells that the harness has ended.
+    /// `within` has passed, and returns once the wait is over, or every server
+    /// has started, or `ended` closes, which tells that the harness has ended.
     pub fn end_after(&self, within: Duration, harness: u32, ended: PipeReader) {
         let until = Instant::now() + within;
         let listed = listed_servers(&self.servers, &self.directories);
-        if listed.is_empty() {
-            return;
-        }
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();
-        // The servers that each process can be, by its id.
+        // The servers that each process was started as, by its id. None when
+        // its command line is no server's.
         let mut processes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
-        let mut addresses: BTreeMap<&str, Vec<SocketAddr>> = BTreeMap::new();
-        while !self.transcripts.have_a_turn() {
+        let mut addresses: BTreeMap<String, Vec<SocketAddr>> = BTreeMap::new();
+        while !listed.iter().all(|(name, _)| started(name)) && !self.transcripts.have_a_turn() {
             let children = linux::children_of(harness);
             processes.retain(|pid, _| children.contains(pid));
             for pid in children {
@@ -80,7 +80,14 @@ impl Held {
                 }
             }
             if Instant::now() >= until {
+                let known: BTreeSet<&str> = processes.values().flatten().copied().collect();
+                let left: Vec<&str> = (listed.iter())
+                    .filter(|(_, server)| server.get("command").is_some())
+                    .map(|(name, _)| name.as_str())
+                    .filter(|name| !known.contains(name))
+                    .collect();
                 for (&pid, names) in &processes {
+                    let names = if names.is_empty() { &left } else { names };
                     if !names.is_empty() && !names.iter().any(|name| started(name)) {
                         linux::kill_tree(pid);
                     }
@@ -89,7 +96,7 @@ impl Held {
                     if let Some(authority) = authority(server)
                         && !started(name)
                     {
-                        let to = addresses.entry(name).or_insert_with(|| {
+                        let to = addresses.entry(authority).or_insert_with_key(|authority| {
                             let found = authority.to_socket_addrs();
                             found.into_iter().flatten().collect()
                         });
@@ -159,7 +166,9 @@ impl Process {
             Some(Value::Object(variables)) => &variables[..],
             _ => &[],
         };
-        let directory = server.get("cwd").and_then(Value::as_str);
+        // What a relative one is relative to isn't known.
+        let directory = (server.get("cwd").and_then(Value::as_str))
+            .filter(|directory| directory.starts_with('/'));
         before.last().is_some_and(|ran| name(ran) == name(&command))
             && (args.iter().zip(own)).all(|(arg, own)| covers(arg, own))
             && variables.iter().all(|(name, value)| {
@@ -325,6 +334,7 @@ mod tests {
             ),
             (&["notes"], r#"{"command": "notes", "cwd": "/"}"#, true),
             (&["notes"], r#"{"command": "notes", "cwd": "/proc"}"#, false),
+            (&["notes"], r#"{"command": "notes", "cwd": "."}"#, true),
             (
                 &["notes"],
                 r#"{"command": "notes", "cwd": "/not-there"}"#,

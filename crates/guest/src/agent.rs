@@ -438,7 +438,9 @@ pub fn serve(
                 let relays = Some(&context.relays);
                 let transcripts = (start.transcripts.as_deref())
                     .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
-                let shared = start.shares.iter().map(|share| &share.path);
+                let shared = (start.shares.iter())
+                    .filter(|share| share.file.is_none())
+                    .map(|share| &share.path);
                 let directories = [&start.directory].into_iter().chain(shared);
                 let kept = Kept {
                     held: (start.servers.clone().zip(transcripts.clone())).map(

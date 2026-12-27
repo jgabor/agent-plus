@@ -44,12 +44,13 @@ impl Transcripts {
     }
 
     /// Whether the run has begun a turn. Antigravity 1.5.30 writes a turn's
-    /// first step only once its MCP servers have started or failed. False
+    /// first step only once its MCP servers have started or failed. True
     /// when that can't be told, as when a rule in `PERMISSIONS` denies the
     /// transcripts.
     pub fn have_a_turn(&self) -> bool {
-        (lengths(&self.directory).unwrap_or_default().into_iter())
-            .any(|(path, length)| length > self.length_before(&path))
+        lengths(&self.directory).map_or(true, |lengths| {
+            (lengths.iter()).any(|(path, length)| *length > self.length_before(path))
+        })
     }
 
     /// How long the transcript at `path` was before the run.

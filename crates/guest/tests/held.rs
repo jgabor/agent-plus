@@ -59,6 +59,22 @@ impl Run {
             transcripts: Transcripts::before_run(&self.0.join("brain")),
         }
     }
+
+    /// Runs [`harness`] to its end, with the limit `within`. Each of `held`
+    /// has to end for that, and none of `kept` can.
+    fn ends_only(&self, within: Duration, kept: &[&str], held: &[&str]) {
+        self.write("server.sh", SERVER);
+        let wait = self.held();
+        let (ended, running) = io::pipe().unwrap();
+        let start = Instant::now();
+        let mut harness = harness(&self.0, kept, held).spawn().unwrap();
+        wait.end_after(within, harness.id(), ended);
+        let took = start.elapsed();
+        drop(running);
+        harness.wait().unwrap();
+        assert!(took >= within && took < NEVER, "{took:?}");
+        assert!(self.has("alive"), "a server that started was killed");
+    }
 }
 
 impl Drop for Run {
@@ -68,24 +84,32 @@ impl Drop for Run {
     }
 }
 
-/// A configuration with one server.
-const STUCK: &str = r#"{"mcpServers": {"stuck": {"command": "./server.sh", "args": ["stuck"]}}}"#;
-
 const TRANSCRIPT: &str = "brain/run/.system_generated/logs/transcript_full.jsonl";
 
-/// A harness that starts the script `server.sh` in `dir` as four servers, and
-/// waits for three. It tries each of those twice, one after the other, and
-/// reads its output to the end, as Antigravity does. Then it says whether
-/// `notes` still runs, and begins its turn.
-fn harness(dir: &Path) -> Command {
-    let mut command = Command::new("sh");
-    let script = format!(
-        r#"sh ./server.sh notes & notes=$!
-        for name in stuck stuck jot jot proj proj; do NAME=$name sh ./server.sh $name | cat; done
-        kill -0 $notes && touch alive
-        kill $notes
+/// A server's script, which stays the parent of what it runs, so its command
+/// line stays too. What it runs holds its output open after the script's end.
+const SERVER: &str = "trap 'kill $!' TERM\nsleep 60 &\nwait\n";
+
+/// What a script that replaced itself with another program looks like.
+const REPLACED: &str = "sleep 60";
+
+/// A harness that starts each of `kept`, and then tries each of `held` twice,
+/// one after the other, and reads its output to the end, as Antigravity does.
+/// Then it says whether each of `kept` still runs, and begins its turn.
+fn harness(dir: &Path, kept: &[&str], held: &[&str]) -> Command {
+    let mut script = String::new();
+    for server in kept {
+        script += &format!("{server} & kept=\"$kept $!\"\n");
+    }
+    for server in held {
+        script += &format!(": \"$({server})\"\n").repeat(2);
+    }
+    script += &format!(
+        r#"touch alive
+        for pid in $kept; do kill -0 $pid || rm -f alive; kill $pid; done
         mkdir -p "$(dirname {TRANSCRIPT})" && echo '{{}}' > {TRANSCRIPT}"#
     );
+    let mut command = Command::new("sh");
     command.arg("-c").arg(script).current_dir(dir);
     command
 }
@@ -96,17 +120,12 @@ fn harness(dir: &Path) -> Command {
 fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
     assert_eq!(HELD_WITHIN, Duration::from_secs(30));
     let run = Run::new("stdio");
-    // The `sleep` holds the server's output open after the shell's end.
-    let never = NEVER.as_secs();
-    run.write(
-        "server.sh",
-        &format!("[ $1 = notes ] && exec sleep {never}\nsleep {never}\ntrue\n"),
-    );
     run.write(
         "config/mcp_config.json",
         r#"{"mcpServers": {
             "notes": {"command": "./server.sh", "args": ["notes"]},
-            "stuck": {"command": "./server.sh", "args": ["stuck"], "env": {"NAME": "stuck"}}
+            "stuck": {"command": "./server.sh", "args": ["stuck"], "env": {"NAME": "stuck"}},
+            "replaced": {"command": "./replaced.sh"}
         }}"#,
     );
     run.write(
@@ -118,17 +137,34 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
         r#"{"mcpServers": {"proj": {"command": "/elsewhere/server.sh", "args": ["proj"]}}}"#,
     );
     fs::create_dir_all(run.0.join("started/notes")).unwrap();
-    let held = run.held();
-    let (ended, running) = io::pipe().unwrap();
-    let within = Duration::from_millis(300);
-    let start = Instant::now();
-    let mut harness = harness(&run.0).spawn().unwrap();
-    held.end_after(within, harness.id(), ended);
-    let took = start.elapsed();
-    drop(running);
-    harness.wait().unwrap();
-    assert!(took >= within && took < NEVER, "{took:?}");
-    assert!(run.has("alive"), "the server that started was killed");
+    run.ends_only(
+        Duration::from_millis(300),
+        &["sh ./server.sh notes"],
+        &[
+            "NAME=stuck sh ./server.sh stuck",
+            "sh ./server.sh jot",
+            "sh ./server.sh proj",
+            REPLACED,
+        ],
+    );
+}
+
+// spec(MCP under Antigravity): It kills no process that can be one of a server that has started, such as when the scripts of two servers each replace themselves with another program.
+#[test]
+fn a_process_that_can_be_one_of_a_started_server_is_left() {
+    let run = Run::new("replaced");
+    run.write(
+        "config/mcp_config.json",
+        r#"{"mcpServers": {
+            "notes": {"command": "./notes.sh"},
+            "replaced": {"command": "./replaced.sh"},
+            "stuck": {"command": "./server.sh", "args": ["stuck"]}
+        }}"#,
+    );
+    fs::create_dir_all(run.0.join("started/notes")).unwrap();
+    // The end of `stuck` shows that the limit has passed.
+    let stuck = &["sh ./server.sh stuck"];
+    run.ends_only(Duration::ZERO, &[REPLACED, REPLACED], stuck);
 }
 
 // spec(MCP under Antigravity): `ap` kills the processes of a stdio server, and closes Antigravity's connections to the host and port of an HTTP server.
@@ -177,36 +213,15 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
     assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
 }
 
-/// A `-read` rule in `PERMISSIONS` can deny the transcripts.
-#[test]
-fn a_wait_ends_when_the_transcripts_cant_be_read() {
-    let run = Run::new("denied");
-    run.write("server.sh", &format!("exec sleep {}\n", NEVER.as_secs()));
-    run.write("config/mcp_config.json", STUCK);
-    fs::create_dir(run.0.join("brain")).unwrap();
-    fs::set_permissions(run.0.join("brain"), Permissions::from_mode(0o300)).unwrap();
-    let held = run.held();
-    let (ended, running) = io::pipe().unwrap();
-    let start = Instant::now();
-    let mut harness = Command::new("sh")
-        .args(["-c", "sh ./server.sh stuck | cat"])
-        .current_dir(&run.0)
-        .spawn()
-        .unwrap();
-    let id = harness.id();
-    thread::scope(|scope| {
-        scope.spawn(|| held.end_after(Duration::ZERO, id, ended));
-        harness.wait().unwrap();
-        drop(running);
-    });
-    assert!(start.elapsed() < NEVER, "{:?}", start.elapsed());
-}
-
+// spec(MCP under Antigravity): It ends nothing when a `-read` rule covers Antigravity's transcripts (see [PERMISSIONS](#permissions)), because it can't tell when Antigravity sends the prompt.
 #[test]
 fn a_wait_that_is_over_ends_nothing() {
     let run = Run::new("over");
-    run.write("server.sh", &format!("exec sleep {}\n", NEVER.as_secs()));
-    run.write("config/mcp_config.json", STUCK);
+    run.write("server.sh", SERVER);
+    run.write(
+        "config/mcp_config.json",
+        r#"{"mcpServers": {"stuck": {"command": "./server.sh", "args": ["stuck"]}}}"#,
+    );
     // The turn of an earlier run, which this one resumes.
     run.begin_a_turn();
     let mut harness = Command::new("sh")
@@ -216,21 +231,30 @@ fn a_wait_that_is_over_ends_nothing() {
         .spawn()
         .unwrap();
     harness.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
-    let (ended, _open) = io::pipe().unwrap();
+    let start = Instant::now();
+    let end_after = |held: Held, within| {
+        let (ended, _running) = io::pipe().unwrap();
+        held.end_after(within, harness.id(), ended);
+    };
     let held = run.held();
     run.write(TRANSCRIPT, "{}\n{}\n");
-    let start = Instant::now();
-    held.end_after(Duration::ZERO, harness.id(), ended);
+    end_after(held, Duration::ZERO);
+    // Nor does one that can't be told.
+    let brain = |mode| fs::set_permissions(run.0.join("brain"), Permissions::from_mode(mode));
+    brain(0o300).unwrap();
+    end_after(run.held(), Duration::ZERO);
+    brain(0o700).unwrap();
 
     // Nor does one whose harness has ended last to its limit.
     let (ended, ending) = io::pipe().unwrap();
     drop(ending);
     run.held().end_after(NEVER, harness.id(), ended);
+    // Nor one whose servers have all started.
+    fs::create_dir_all(run.0.join("started/stuck")).unwrap();
+    end_after(run.held(), NEVER);
     // Nor one with no server.
     run.write("config/mcp_config.json", "{}");
-    let held = run.held();
-    let (ended, _running) = io::pipe().unwrap();
-    held.end_after(NEVER, harness.id(), ended);
+    end_after(run.held(), NEVER);
     assert!(start.elapsed() < NEVER, "{:?}", start.elapsed());
 
     assert_eq!(harness.try_wait().unwrap(), None);

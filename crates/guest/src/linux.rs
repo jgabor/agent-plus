@@ -12,7 +12,9 @@ use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{self as unix_fs, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{
+    self as unix_fs, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -968,6 +970,7 @@ pub fn kill_tree(pid: u32) {
 /// addresses in `to`, also one that is still being made, so that the process
 /// finds it closed.
 pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
+    // Each by its inode, which is 0 for one that no process has any longer.
     let mut sockets = BTreeSet::new();
     for file in ["tcp", "tcp6"] {
         // A kernel without IPv6 has no `tcp6`.
@@ -976,8 +979,9 @@ pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
             let mut fields = line.split_ascii_whitespace();
             if let (Some(remote), Some(inode)) = (fields.nth(2), fields.nth(6))
                 && remote_address(remote).is_some_and(|remote| to.contains(&remote))
+                && let Ok(inode @ 1..) = inode.parse::<u64>()
             {
-                sockets.insert(format!("socket:[{inode}]"));
+                sockets.insert(inode);
             }
         }
     }
@@ -987,17 +991,23 @@ pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
     // SAFETY: the call takes no pointer, and returns a new descriptor.
     let process = unsafe { new_fd(syscall(PIDFD_OPEN, pid, 0)) }?;
     for entry in fs::read_dir(format!("/proc/{pid}/fd"))?.flatten() {
-        let is_one = fs::read_link(entry.path())
-            .is_ok_and(|target| target.to_str().is_some_and(|it| sockets.contains(it)));
+        let is_one = |found: io::Result<fs::Metadata>| {
+            found.is_ok_and(|found| found.file_type().is_socket() && sockets.contains(&found.ino()))
+        };
         let number = entry.file_name().to_str().and_then(|it| it.parse().ok());
-        let (true, Some(number)) = (is_one, number) else {
+        let (true, Some(number)) = (is_one(fs::metadata(entry.path())), number) else {
             continue;
         };
         let number: c_int = number;
         // SAFETY: as above.
-        let socket = unsafe { new_fd(syscall(PIDFD_GETFD, process.as_raw_fd(), number, 0)) };
-        // The process can close it at any time.
-        let _ = socket.and_then(|socket| TcpStream::from(socket).shutdown(Shutdown::Both));
+        let copy = unsafe { new_fd(syscall(PIDFD_GETFD, process.as_raw_fd(), number, 0)) };
+        // The process can close it at any time, and the number can then be
+        // another socket's.
+        if let Ok(copy) = copy.map(File::from)
+            && is_one(copy.metadata())
+        {
+            let _ = TcpStream::from(OwnedFd::from(copy)).shutdown(Shutdown::Both);
+        }
     }
     Ok(())
 }

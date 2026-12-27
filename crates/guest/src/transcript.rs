@@ -500,8 +500,10 @@ impl Follower {
     ) -> Result<(), Gone> {
         let mut paths = BTreeSet::new();
         if lost {
-            // A file that the harness made meanwhile isn't known.
-            paths.extend(self.files.keys().cloned());
+            // A file that the harness made meanwhile isn't known, and what is
+            // new in one that isn't the run's can be another run's.
+            let ours = self.files.iter().filter(|(_, file)| file.ours);
+            paths.extend(ours.map(|(path, _)| path.clone()));
             taker.left_out()?;
         }
         // The lock of a session comes before its file, so this knows whose
@@ -536,14 +538,14 @@ impl Follower {
                     if noted.is_none() || !made && !written {
                         self.note(path.clone(), length);
                     }
-                    if written {
-                        if length > 0 && noted.is_none_or(|noted| noted == length) {
-                            // Nothing says how long it was before.
-                            taker.left_out()?;
-                        }
-                        if let Some(file) = self.files.get_mut(&path) {
-                            file.ours = true;
-                        }
+                    if written && length > 0 && noted.is_none_or(|noted| noted == length) {
+                        // Nothing says how long it was before.
+                        taker.left_out()?;
+                    }
+                    if (made || written)
+                        && let Some(file) = self.files.get_mut(&path)
+                    {
+                        file.ours = true;
                     }
                 }
                 if made || written && self.files.contains_key(&path) {
@@ -985,20 +987,70 @@ mod tests {
 
     #[test]
     fn what_comes_as_the_guest_looks_at_a_file_that_shrank_is_read() {
-        let sessions = Sessions::new("shrinks-as-it-looks");
-        sessions.add("s.acp.jsonl", format!("{PROMPT}\n{SAID}\n"));
+        // The harness cuts the file short, or puts a shorter one in its place.
+        for replaced in [false, true] {
+            let sessions = Sessions::new("shrinks-as-it-looks");
+            sessions.add("s.acp.jsonl", format!("{PROMPT}\n{SAID}\n"));
+            let mut follower =
+                Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
+            let path = sessions.0.join("s.acp.jsonl");
+            if replaced {
+                sessions.add("new", format!("{PROMPT}\n"));
+                fs::rename(sessions.0.join("new"), path).unwrap();
+            } else {
+                let file = fs::File::options().write(true).open(path).unwrap();
+                file.set_len(PROMPT.len() as u64 + 1).unwrap();
+            }
+            assert_eq!(sent(&mut follower), [ToHost::LeftOut], "{replaced}");
+            // The harness writes on before the guest acts on what the kernel
+            // tells of the guest's own read.
+            let changes = closed(&mut follower, &["s.acp.jsonl"]);
+            sessions.add("s.acp.jsonl", format!("{ANSWER}\n"));
+            assert_eq!(sent_of(&mut follower, changes), [], "{replaced}");
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{replaced}");
+        }
+    }
+
+    // spec(ap trace under Claude Code): When the host is too busy for `ap` to look between the harness's read of the session and its first write there, the transcript can also hold turns that another run added.
+    // spec(ap trace under Codex): When the host is too busy for `ap` to look between the harness's read of the session and its first write there, the transcript can also hold turns that another run added.
+    #[test]
+    fn a_session_that_the_guest_looks_at_late_keeps_each_turn_of_the_run() {
+        for format in [SessionFormat::Claude, SessionFormat::Codex] {
+            let (sessions, _home) = Sessions::of_codex("looks-late");
+            let name = match format {
+                SessionFormat::Codex => &format!("2026/12/22/{OTHER}"),
+                _ => "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl",
+            };
+            fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+            sessions.add(name, format!("{PROMPT}\n"));
+            let mut follower = Follower::before_run(&sessions.0, format).unwrap();
+            another_run_adds(&sessions, &mut follower, name, SAID);
+            fs::read(sessions.0.join(name)).unwrap();
+            sessions.add(name, format!("{ANSWER}\n"));
+            let changes = closed(&mut follower, &[name.rsplit('/').next().unwrap()]);
+            assert_eq!(sent_of(&mut follower, changes), [acp(SAID), acp(ANSWER)]);
+        }
+    }
+
+    #[test]
+    fn when_the_kernel_lost_changes_only_the_run_s_files_are_read_on() {
+        const OTHERS: &str = "6fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+        let sessions = Sessions::new("lost");
+        sessions.add(OTHERS, format!("{PROMPT}\n"));
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::PassThrough).unwrap();
-        let file = fs::File::options()
-            .write(true)
-            .open(sessions.0.join("s.acp.jsonl"));
-        file.unwrap().set_len(PROMPT.len() as u64 + 1).unwrap();
-        assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
-        // The harness writes on before the guest acts on what the kernel tells
-        // of the guest's own read.
-        let changes = closed(&mut follower, &["s.acp.jsonl"]);
-        sessions.add("s.acp.jsonl", format!("{ANSWER}\n"));
-        assert_eq!(sent_of(&mut follower, changes), []);
-        assert_eq!(sent(&mut follower), [acp(ANSWER)]);
+        sessions.add("s.acp.jsonl", format!("{PROMPT}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT)]);
+        for name in [OTHERS, "s.acp.jsonl"] {
+            another_run_adds(&sessions, &mut follower, name, ANSWER);
+        }
+        let changes = Changes {
+            names: BTreeMap::new(),
+            lost: true,
+        };
+        assert_eq!(
+            sent_of(&mut follower, changes),
+            [ToHost::LeftOut, acp(ANSWER)]
+        );
     }
 
     #[test]

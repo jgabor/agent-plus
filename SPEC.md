@@ -4528,7 +4528,9 @@ goes through a symlink.
   transcript holds only the turns that the run added, even when another run
   started the session after this run started. Where `ap` can't tell which turns
   the run added, the transcript can leave out some of them, and `ap trace` says
-  so on standard error.
+  so on standard error. When the host is too busy for `ap` to look between the
+  harness's read of the session and its first write there, the transcript can
+  also hold turns that another run added.
 - When a prompt to Claude Code holds more than text, or Claude Code moves its
   session file to another directory's folder, `ap trace` says on standard error
   that the transcript leaves something out.
@@ -4735,7 +4737,9 @@ it there too.
   holds only the turns that the run added, even when another run started the
   session after this run started. Where `ap` can't tell which turns the run
   added, the transcript can leave out some of them, and `ap trace` says so on
-  standard error.
+  standard error. When the host is too busy for `ap` to look between the
+  harness's read of the session and its first write there, the transcript can
+  also hold turns that another run added.
 
 #### ap acp under Codex
 

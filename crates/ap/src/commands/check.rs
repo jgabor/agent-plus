@@ -3,10 +3,11 @@
 //! building, in one pass, and prints each finding once in that order, by
 //! line then message within each part.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::build::Level;
+use super::build::{Finding, Level};
 use super::lint::{find, flags_and_dir, locate, print_findings, read_agent};
 use ap::output;
 
@@ -62,14 +63,11 @@ pub fn run(args: &Args) -> u8 {
     let mut contract = std::mem::take(&mut reading.findings);
     let lint = find(reading);
     print_findings(&shown, &lint);
-    contract.retain(|finding| !lint.contains(finding));
-    contract.sort_by(|a, b| {
-        (a.line, &a.message, a.level == Level::Warning).cmp(&(
-            b.line,
-            &b.message,
-            b.level == Level::Warning,
-        ))
-    });
+    // A plugin decides how many findings each part has, so one part is never
+    // searched for each finding of the other.
+    let linted: HashSet<_> = lint.iter().map(order).collect();
+    contract.retain(|finding| !linted.contains(&order(finding)));
+    contract.sort_by(|a, b| order(a).cmp(&order(b)));
     contract.dedup();
     print_findings(&shown, &contract);
     let error = unformatted.is_some()
@@ -77,4 +75,15 @@ pub fn run(args: &Args) -> u8 {
         || contract.iter().any(|finding| finding.level == Level::Error);
     let any = !lint.is_empty() || !contract.is_empty();
     u8::from(error || (args.strict && any))
+}
+
+/// All of `finding`, in the order that the contract part prints by: its line,
+/// its message, and then an error before a warning.
+fn order(finding: &Finding) -> (usize, &str, bool) {
+    let Finding {
+        line,
+        level,
+        message,
+    } = finding;
+    (*line, message, *level == Level::Warning)
 }

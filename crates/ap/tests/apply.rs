@@ -638,6 +638,136 @@ fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {
     }
 }
 
+/// From #3080: `ap apply` skips each of the agent's entries here for a reason
+/// that isn't a change on your side, and it applies the last removal. The
+/// agent emptied each directory first, and then you set its time. Each
+/// stays, though nothing is left in it, and one you left as it was goes.
+// spec(SHARE): Where the agent removed or replaced your directory, `ap apply` leaves each directory at or beneath that path that you changed or added since, even an empty one, whatever it does with the agent's change there.
+#[test]
+fn your_changed_directory_stays_whatever_becomes_of_the_agent_s_entry() {
+    let scratch = Scratch::new("changed-directory");
+    let share = &scratch.share;
+    fs::write(share.join(".gitignore"), "/ignored\n").unwrap();
+    let changed = ["d", "ignored", "large", "pipe", "removed"];
+    for path in changed.iter().chain(&["untouched"]) {
+        fs::create_dir(share.join(path)).unwrap();
+    }
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    delete(share, &pending, "d/x");
+    for path in ["d", "untouched"] {
+        record(&pending, &base(share, path));
+        link(&pending, path, "/elsewhere");
+    }
+    change(share, &pending, "ignored", 0o644, b"ignored\n");
+    change(share, &pending, "large", 0o644, b"");
+    let large = fs::OpenOptions::new()
+        .write(true)
+        .open(pending.join("tree/large"))
+        .unwrap();
+    large.set_len((512 << 20) + 1).unwrap();
+    record(&pending, &base(share, "pipe"));
+    record(&pending, "FIFO \"pipe\" 644");
+    delete(share, &pending, "removed");
+    for path in changed {
+        let dir = fs::File::open(share.join(path)).unwrap();
+        dir.set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+
+    let output = scratch.ap(&["apply", &run]);
+
+    let leaves = "it is a symlink whose target leaves the share";
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "skipped d: {leaves}\n\
+             skipped large: it is larger than 512 MiB\n\
+             skipped pipe: it is a fifo, and special files are never applied\n\
+             skipped untouched: {leaves}\n\
+             skipped 1 git-ignored file\n"
+        )
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        scratch.names(""),
+        [".gitignore", "d", "ignored", "large", "pipe", "removed"]
+    );
+    assert!(scratch.names("d").is_empty());
+}
+
+/// From #3080: you made a directory in each one the agent replaced or
+/// removed, straight in it or deeper, and one where the agent made a file
+/// and removed it again. Each stays, each time `ap apply` runs, with the
+/// directories above it, so the agent's files can't take their place. A
+/// directory you left as it was goes from beside them.
+// spec(SHARE): Where the agent removed or replaced your directory, `ap apply` leaves each directory at or beneath that path that you changed or added since, even an empty one, whatever it does with the agent's change there.
+// spec(SHARE): A directory in it that you changed or added counts as a file there does.
+#[test]
+fn a_directory_you_added_where_the_agent_replaced_yours_stays() {
+    let scratch = Scratch::new("added-directory");
+    let share = &scratch.share;
+    for path in ["d/old", "e/sub", "f/sub"] {
+        fs::create_dir_all(share.join(path)).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    // The agent empties each directory before it replaces or removes it.
+    delete(share, &pending, "d/old");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    delete(share, &pending, "e/sub");
+    change(share, &pending, "e", 0o644, b"the agent's\n");
+    delete(share, &pending, "f/sub");
+    delete(share, &pending, "f");
+    delete(share, &pending, "made");
+    for path in ["d/new", "e/sub/new", "f/sub/new", "made"] {
+        fs::create_dir(share.join(path)).unwrap();
+    }
+    let why = "it changed on your side after the agent first changed it";
+    let skipped = format!("skipped d: {why}\nskipped e: {why}\n");
+
+    let diff = scratch.ap(&["diff", &run]);
+
+    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    assert_eq!(stdout(&diff), skipped);
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(stdout(&output), skipped);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(scratch.names(""), ["d", "e", "f", "made"]);
+        assert_eq!(scratch.names("d"), ["new"]);
+        assert_eq!(scratch.names("e/sub"), ["new"]);
+        assert_eq!(scratch.names("f/sub"), ["new"]);
+    }
+}
+
+/// `ap apply` can't empty your directory, because one in it is read-only,
+/// so the agent's file can't take its place. You changed neither, so the
+/// next one tries again and fails the same way, and takes neither for one
+/// that you changed or added.
+#[test]
+fn your_directory_that_apply_can_t_empty_is_no_change_on_your_side() {
+    let scratch = Scratch::new("unemptied");
+    let share = &scratch.share;
+    fs::create_dir_all(share.join("d/sub")).unwrap();
+    fs::write(share.join("d/sub/y"), "yours\n").unwrap();
+    let read_only = fs::Permissions::from_mode(0o555);
+    fs::set_permissions(share.join("d/sub"), read_only).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    delete(share, &pending, "d/sub/y");
+    delete(share, &pending, "d/sub");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        let printed = stdout(&output);
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(lines.len(), 2, "{printed}");
+        assert!(lines[0].starts_with("failed d: "), "{printed}");
+        assert!(lines[1].starts_with("failed d/sub/y: "), "{printed}");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(scratch.read("d/sub/y"), "yours\n");
+    }
+}
+
 /// Only a file `ap apply` itself landed is exempt from the check, not one
 /// you changed to match the agent's, and not one it can't read.
 #[test]

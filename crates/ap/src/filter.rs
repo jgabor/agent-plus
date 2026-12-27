@@ -18,6 +18,8 @@
 //! with text that no sequence frames, so that it looks typed, and `ESC SP G`
 //! and DECSCL, which can make a terminal reply with 8-bit controls, which look
 //! like the coordinates in a mouse report.
+//! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
+//! which the terminal would look up on the host.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -60,8 +62,12 @@ enum State {
     OscKey,
     /// In an OSC 50 or 701, until it is a whole query or anything else.
     Query,
-    /// Saw ESC after a query. Only `\` makes the query whole.
-    QueryEscape,
+    /// After `ESC _`, until the character that says whether it is an image.
+    Apc,
+    /// In an image for kitty, until its payload starts.
+    Image,
+    /// Saw ESC after a query or an image. Only `\` makes it whole.
+    WholeEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
     Palette,
     Dcs,
@@ -152,11 +158,12 @@ impl Filter {
             C1_CSI => self.begin(State::Csi, raw),
             C1_OSC => self.begin(State::Osc, raw),
             C1_DCS => self.begin(State::Dcs, raw),
+            C1_APC => self.begin(State::Apc, raw),
             C1_ST if removing => {}
             _ => {
                 match control {
                     C1_ST => self.string_open = false,
-                    C1_SOS | C1_PM | C1_APC => self.string_open = true,
+                    C1_SOS | C1_PM => self.string_open = true,
                     _ => {}
                 }
                 out.extend_from_slice(raw);
@@ -175,7 +182,7 @@ impl Filter {
             }
             self.begin(State::Escape, &[ESC]);
         }
-        if self.state == State::QueryEscape {
+        if self.state == State::WholeEscape {
             if byte == b'\\' {
                 self.pass(out);
             } else {
@@ -186,8 +193,10 @@ impl Filter {
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
-            } else if self.state == State::Query && self.held.ends_with(b"?") {
-                self.state = State::QueryEscape;
+            } else if (self.state == State::Query && self.held.ends_with(b"?"))
+                || (self.state == State::Image && names_nothing(&self.held))
+            {
+                self.state = State::WholeEscape;
             } else {
                 self.discard();
                 self.begin(State::Escape, &[ESC]);
@@ -221,6 +230,8 @@ impl Filter {
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
             State::Query => self.query(byte, out),
+            State::Apc => self.apc(byte, out),
+            State::Image => self.image(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -228,7 +239,7 @@ impl Filter {
                     self.state = State::Ground;
                 }
             }
-            State::QueryEscape | State::RemovingEscape => unreachable!("handled above"),
+            State::WholeEscape | State::RemovingEscape => unreachable!("handled above"),
         }
     }
 
@@ -245,6 +256,7 @@ impl Filter {
             b'[' => self.state = State::Csi,
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
+            b'_' => self.state = State::Apc,
             _ => self.pass(out),
         }
     }
@@ -355,6 +367,32 @@ impl Filter {
         }
     }
 
+    /// kitty 0.32 and older skip NUL and DEL before the `G`. BEL ends the string
+    /// in some terminals, and is its first character in the others.
+    fn apc(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if !self.hold(byte) {
+            self.remove_from(byte, out);
+        } else if byte == b'G' {
+            self.state = State::Image;
+        } else if byte == BEL || !is_ignored_inside(byte) {
+            self.pass(out);
+        }
+    }
+
+    /// Passes an image once its payload starts, because no key can follow. One
+    /// without a payload passes only at `ESC \`, because Ghostty reads more keys
+    /// after a BEL.
+    fn image(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte == b';' && names_nothing(&self.held) {
+            self.held.push(byte);
+            self.pass(out);
+        } else if !(byte.is_ascii_alphanumeric() || matches!(byte, b'=' | b',' | b'-'))
+            || !self.hold(byte)
+        {
+            self.remove_from(byte, out);
+        }
+    }
+
     /// The Linux console ends the sequence at its seventh digit, or at the
     /// first character that is neither a digit nor a control.
     fn palette(&mut self, byte: u8, out: &mut Vec<u8>) {
@@ -418,8 +456,8 @@ impl Filter {
         // so BEL, which ends some strings and not others, doesn't count.
         if matches!(
             self.state,
-            State::Osc | State::OscKey | State::Query | State::Dcs
-        ) || matches!(self.held[..], [ESC, b'X' | b'^' | b'_'])
+            State::Osc | State::OscKey | State::Query | State::Apc | State::Image | State::Dcs
+        ) || matches!(self.held[..], [ESC, b'X' | b'^'])
         {
             self.string_open = true;
         } else if self.held == [ESC, b'\\'] {
@@ -521,6 +559,22 @@ fn iterm2_key(held: &[u8]) -> Vec<u8> {
         .copied()
         .filter(|byte| !is_ignored_inside(*byte) || *byte == BEL)
         .collect()
+}
+
+/// Whether an image's keys are all ones that every terminal reads the same way,
+/// and none of them names a file or shared memory. Only `t` can, and with `d`
+/// the image is in the payload.
+fn names_nothing(held: &[u8]) -> bool {
+    let start = held.iter().position(|byte| *byte == b'G');
+    let keys = &held[start.expect("the `G` was held") + 1..];
+    keys.is_empty()
+        || keys.split(|byte| *byte == b',').all(|pair| match pair {
+            [b't', b'=', value @ ..] => value == b"d",
+            [key, b'=', value @ ..] => {
+                key.is_ascii_alphabetic() && !value.is_empty() && !value.contains(&b'=')
+            }
+            _ => false,
+        })
 }
 
 /// Whether a whole CSI is a title report, iTerm2's query for its version, or

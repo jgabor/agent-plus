@@ -798,6 +798,7 @@ fn an_image_that_the_guest_sends_itself_passes() {
         assert_passes(chunks.as_bytes());
     }
     assert_passes(b"\x1b_Ga=T;AAAA\x07b");
+    assert_passes(b"\x1b_\x07Gt=s;");
 }
 
 // spec(Run): An image is removed too if a key isn't one letter with a value of letters, digits, or minus signs, or if it has no payload and anything but `ESC \` ends it, because terminals differ on how to read those.

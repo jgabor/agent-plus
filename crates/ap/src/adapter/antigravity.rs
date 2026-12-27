@@ -22,13 +22,14 @@
 //! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
 //! because `agy acp` answers `session/new` before it has started them, and
 //! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
-//! run doesn't count. In a headless run, Antigravity itself holds the prompt,
-//! for as long as 10 minutes, so [`guest::held`] ends that hold. It holds it for the project's own servers too, which
+//! run doesn't count. It holds it for the project's own servers too, which
 //! [`guest::agent::add_project_servers`] lists in [`MCP_CONFIG`] while
 //! Antigravity starts, because `agy acp` on its own starts them only once it
-//! takes a prompt. Its environment turns automatic updates off with
-//! `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity 1.5.30 still
-//! spawns its background updater when the variable is `"1"`.
+//! takes a prompt. In a headless run, Antigravity itself holds the prompt, for
+//! as long as 10 minutes, and [`guest::held`] ends that. Its environment
+//! turns automatic updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because
+//! Antigravity 1.5.30 still spawns its background updater when the variable is
+//! `"1"`.
 //!
 //! Antigravity 1.5.30 accepts all five `EFFORT` levels (`low` to `max`) on
 //! `--effort`, honors `cwd` natively for stdio MCP servers, supports only

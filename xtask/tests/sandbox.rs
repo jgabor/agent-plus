@@ -316,7 +316,7 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
             &[
                 "status --check",
                 "list --filter s --json",
-                "fork bx_warm --no-env --no-snapshots --ttl 3300 --wait --json",
+                "fork bx_warm --no-env --no-snapshots --ttl 4200 --wait --json",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
@@ -443,7 +443,7 @@ fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(
         repo.calls().iter().any(|call| {
-            call == "1 fork bx_warm --no-env --no-snapshots --ttl 3300 --wait --json"
+            call == "1 fork bx_warm --no-env --no-snapshots --ttl 4200 --wait --json"
         }),
         "{:?}",
         repo.calls()
@@ -2116,7 +2116,7 @@ fn the_vm_has_its_limits_and_reaches_no_network_of_the_machine() {
         "--unit=agent-plus-check.scope",
         "-p CPUWeight=idle -p IOWeight=1 -p MemoryMax=9G -p MemorySwapMax=0",
         "-p IOWriteBandwidthMax=",
-        "-p RuntimeMaxSec=2880 ",
+        "-p RuntimeMaxSec=3780 ",
     ] {
         assert!(scope.contains(limit), "no {limit} in {scope}");
     }

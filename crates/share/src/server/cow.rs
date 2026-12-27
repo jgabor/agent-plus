@@ -97,9 +97,11 @@
 //! that stopped. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts. A whiteout whose empty file isn't in the
-//! tree gets one then. The other server removes a copy that a server left
-//! in the tree after its `DELETE`. While no server serves it, `ap` adds
-//! records of its own, with [`records::forget`] and [`records::add`].
+//! tree gets one then, and any other path with a record that the tree lacks,
+//! as after a power loss, gets a `DELETE`. The other server removes a copy
+//! that a server left in the tree after its `DELETE`. While no server serves
+//! it, `ap` adds records of its own, with [`records::forget`] and
+//! [`records::add`].
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,
@@ -132,6 +134,8 @@
 //! open it, as it can't open a symlink there.
 
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Write;
 use std::ops::Bound;
 
 use super::*;
@@ -406,8 +410,9 @@ pub(super) struct Cow {
     /// Each directory in the tree that the server put a name in, and each
     /// copy it made of your file, unless it was synced since. The records
     /// rely on them, and the guest can't know to sync them all. A share of
-    /// kept state has none, because it has no copy of your files, and a
-    /// record there of a file the tree lacks shows the guest nothing.
+    /// kept state has only the directories that a move failed to sync,
+    /// because it has no copy of your files, and its next server drops the
+    /// record of a file the tree lacks.
     unsynced: BTreeSet<Vec<u8>>,
     /// Each path recorded since the records were last synced, and not there
     /// before, so the server has synced no record that names its copy. A
@@ -416,7 +421,8 @@ pub(super) struct Cow {
     /// Each other path whose copy left the tree since the records were last
     /// synced, and whether a regular file there replaces it, which only a
     /// share of your files needs to know. While that has any, `unsynced` is
-    /// empty, so that the records can be synced before all else.
+    /// empty, so that the records can be synced before all else, but for
+    /// what another server of a share of kept state removed.
     removed: BTreeMap<Vec<u8>, bool>,
     /// Where the last move put its copy, and how long the records were with
     /// its group. While they are synced no further, that group is the last
@@ -797,6 +803,36 @@ impl Kept {
         let deleted = (entry == Entry::Deleted).then(|| path.clone());
         self.entries.insert(path, entry);
         Some(deleted)
+    }
+
+    /// Makes the tree and `records` agree, once they have been read, and
+    /// returns each path that this dropped. The tree loses what no record
+    /// names, and gets the empty file of each whiteout it lacks, such as one
+    /// that a server recorded with a rename, and stopped before it made. Any
+    /// other path it lacks, such as one that a power loss took, gets a
+    /// `DELETE`, so that nothing the records say of it comes back with a new
+    /// file there.
+    fn mend(
+        &mut self,
+        records: BorrowedFd,
+        tree: BorrowedFd,
+        ours: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        let lost = prune(tree, &self.entries, ours)?;
+        let mut lines = Vec::new();
+        for &path in &lost {
+            // The `DELETE` of a directory covers what was in it.
+            if parents(path).any(|above| lost.contains(above))
+                || self.entries.get(path) == Some(&WHITEOUT) && make_whiteout(tree, path)?
+            {
+                continue;
+            }
+            lines.extend(line(path, &Entry::Deleted));
+            lines.push(b'\n');
+        }
+        // The file is open to append, so they land at its end.
+        File::from(records.try_clone_to_owned()?).write_all(&lines)?;
+        self.read(records, tree, ours)
     }
 }
 
@@ -1221,12 +1257,17 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 /// after its `DELETE`: what a server that stopped between changing the tree
 /// and recording it left there. It leaves what `ours` refuses alone. It holds
 /// no directory open for each level, because the agent decides how deep they
-/// go.
-fn prune(
+/// go. Returns each path in `entries` that the tree lacks.
+fn prune<'a>(
     tree: BorrowedFd,
-    entries: &BTreeMap<Vec<u8>, Entry>,
+    entries: &'a BTreeMap<Vec<u8>, Entry>,
     ours: &dyn Fn(&[u8]) -> bool,
-) -> io::Result<()> {
+) -> io::Result<BTreeSet<&'a [u8]>> {
+    // The share's root is always there.
+    let mut lost: BTreeSet<&[u8]> = (entries.iter())
+        .filter(|(path, entry)| !path.is_empty() && **entry != Entry::Deleted)
+        .map(|(path, _)| path.as_slice())
+        .collect();
     let mut left = vec![Vec::new()];
     while let Some(path) = left.pop() {
         let dir = match sys::open_beneath(tree, &c(&path), libc::O_PATH | libc::O_DIRECTORY) {
@@ -1240,6 +1281,7 @@ fn prune(
             if !ours(&at) {
                 continue;
             }
+            lost.remove(at.as_slice());
             match entries.get(&at) {
                 Some(Entry::Dir { .. }) => left.push(at),
                 Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
@@ -1252,27 +1294,22 @@ fn prune(
             }
         }
     }
-    Ok(())
+    Ok(lost)
 }
 
-/// Makes the empty file of each whiteout in `entries` that the tree of a
-/// share of kept state lacks, such as one that a server recorded with a
-/// rename, and stopped before it made. One whose directory isn't there stays
-/// out, as any other entry does.
-fn make_whiteouts(tree: BorrowedFd, entries: &BTreeMap<Vec<u8>, Entry>) -> io::Result<()> {
-    let whiteouts = entries.iter().filter(|(_, entry)| **entry == WHITEOUT);
-    for (path, _) in whiteouts {
-        let flags = libc::O_WRONLY | libc::O_EXCL;
-        match sys::create_beneath(tree, &c(path), flags, FILE_MODE) {
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::EEXIST | libc::ENOENT | libc::ENOTDIR)
-                ) => {}
-            made => drop(made?),
-        }
+/// Makes the empty file of the whiteout at `path`, which the tree of a share
+/// of kept state lacks. Returns whether it could, which it can't once the
+/// directory isn't there.
+fn make_whiteout(tree: BorrowedFd, path: &[u8]) -> io::Result<bool> {
+    let flags = libc::O_WRONLY | libc::O_EXCL;
+    match sys::create_beneath(tree, &c(path), flags, FILE_MODE) {
+        Err(error) => match error.raw_os_error() {
+            Some(libc::EEXIST) => Ok(true),
+            Some(libc::ENOENT | libc::ENOTDIR) => Ok(false),
+            _ => Err(error),
+        },
+        Ok(_) => Ok(true),
     }
-    Ok(())
 }
 
 /// Whether `path` in a git directory is where git keeps refs, or beneath
@@ -1456,9 +1493,8 @@ impl Cow {
         let mut kept = Kept::default();
         let read = kept
             .read(records.as_fd(), tree.as_fd(), &ours)
-            .and_then(|deleted| {
-                prune(tree.as_fd(), &kept.entries, &ours)?;
-                make_whiteouts(tree.as_fd(), &kept.entries)?;
+            .and_then(|mut deleted| {
+                deleted.extend(kept.mend(records.as_fd(), tree.as_fd(), &ours)?);
                 Ok(deleted)
             });
         let_records_go(records.as_fd())?;
@@ -1851,18 +1887,26 @@ impl Cow {
         self.sync_records()
     }
 
-    /// Syncs the name that a move gave the copy now at `path`, before a
-    /// record says that the tree shows the move. Any later sync of the
-    /// records puts that record on disk, whether the move is there or not.
-    fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
-        self.moved = Some((path.to_vec(), self.store(path).recorded.get()));
-        if !self.is_shared(path) {
-            return Ok(());
+    /// Syncs the name that a move gave the copy now at each of `paths`,
+    /// before a record says that the tree shows the move. Any later sync of
+    /// the records puts that record on disk, whether the move is there or
+    /// not.
+    fn sync_moved(&mut self, paths: &[&[u8]]) -> Result<(), i32> {
+        for path in paths {
+            self.moved = Some((path.to_vec(), self.store(path).recorded.get()));
+            if self.is_shared(path) {
+                // If a sync fails, the next sync of the records tries each
+                // one that is left again, because the move's records are
+                // there already.
+                self.unsynced.insert(split(path).0.to_vec());
+            }
         }
-        // If this fails in a share of your files, the next sync of the
-        // records tries it again.
-        self.named_upper(path);
-        self.sync_upper(split(path).0)
+        for path in paths {
+            if self.is_shared(path) {
+                self.sync_upper(split(path).0)?;
+            }
+        }
+        Ok(())
     }
 
     /// Records that the tree shows the move to `path`, so that the group
@@ -2800,7 +2844,7 @@ impl Cow {
         let old = if whiteout { WHITEOUT } else { Entry::Deleted };
         self.entries.insert(from.clone(), old);
         self.based.extend(based);
-        self.sync_moved(&into)?;
+        self.sync_moved(&[&into])?;
         self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
@@ -2877,8 +2921,7 @@ impl Cow {
         for (_, _, moved) in sides {
             self.put(moved);
         }
-        self.sync_moved(into)?;
-        self.sync_moved(from)?;
+        self.sync_moved(&[into, from])?;
         for (to, _) in recorded {
             self.record_moved(to)?;
         }

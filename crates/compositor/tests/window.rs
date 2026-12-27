@@ -61,8 +61,6 @@ struct Opened {
     text_inputs: ZwpTextInputManagerV3,
     surface: WlSurface,
     xdg_surface: XdgSurface,
-    /// The configure that the window hasn't acknowledged yet.
-    serial: u32,
     toplevel: XdgToplevel,
     /// The buffer it last showed.
     buffer: Option<WlBuffer>,
@@ -95,12 +93,9 @@ impl Opened {
         }
         surface.commit();
         let mut client = Client::default();
-        let serial = loop {
-            if let Some(serial) = client.configured.take() {
-                break serial;
-            }
+        while !client.configured {
             queue.blocking_dispatch(&mut client).unwrap();
-        };
+        }
         Self {
             queue,
             client,
@@ -113,19 +108,17 @@ impl Opened {
             text_inputs,
             surface,
             xdg_surface,
-            serial,
             toplevel,
             buffer: None,
         }
     }
 
-    /// Waits for the compositor to configure the window again, and returns
-    /// the size it gave, where 0 leaves a side to the client.
-    fn reconfigured(&mut self) -> (i32, i32) {
+    /// Waits for the compositor to configure the window at another size, and
+    /// returns that size, where 0 leaves a side to the client.
+    fn resized(&mut self) -> (i32, i32) {
         loop {
-            if let Some(serial) = self.client.configured.take() {
-                self.serial = serial;
-                return self.client.size;
+            if let Some(size) = self.client.resized.take() {
+                return size;
             }
             self.queue.blocking_dispatch(&mut self.client).unwrap();
         }
@@ -201,7 +194,6 @@ impl Opened {
     /// little-endian XRGB number, from the file at `pool`. Returns once the
     /// compositor has handled it.
     fn show(&mut self, pool: &Path, width: i32, height: i32, pixel: u32) {
-        self.xdg_surface.ack_configure(self.serial);
         let buffer = self.buffer(pool, width, height, pixel);
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, width, height);
@@ -231,6 +223,14 @@ impl Opened {
     fn focus(&mut self, compositor: &Compositor) -> Option<WlSurface> {
         self.hear(compositor);
         self.client.focus.clone()
+    }
+
+    /// Whether the window became active, or no longer was, each time that
+    /// changed since this last asked, once the compositor has handled
+    /// everything it already has.
+    fn activated(&mut self, compositor: &Compositor) -> Vec<bool> {
+        self.hear(compositor);
+        mem::take(&mut self.client.activated)
     }
 
     /// The popups that the compositor dismissed since this last asked, in
@@ -275,8 +275,6 @@ impl Opened {
     /// Returns once the compositor has handled it.
     fn show_popup(&mut self, popup: &Popup, buffer: &WlBuffer) {
         self.client.popup = None;
-        let serial = self.client.configured.take().unwrap();
-        popup.xdg_surface.ack_configure(serial);
         popup.surface.attach(Some(buffer), 0, 0);
         popup.surface.commit();
         self.queue.roundtrip(&mut self.client).unwrap();
@@ -716,12 +714,12 @@ fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
     // A move with a size asks the window to take it, no larger than the
     // screen, and places it as that size fits.
     let resizing = asking(&compositor, moved(2, 1200, 700, Some((200, 150))));
-    assert_eq!(over.reconfigured(), (200, 150));
+    assert_eq!(over.resized(), (200, 150));
     over.show(&directory.join("resized"), 200, 150, 0x00aa_bbcc);
     assert_eq!(resizing.join().unwrap().0, Ok(Carried::Settled));
     assert_eq!(listed(&compositor)[1], (2, 1080, 650, 200, 150, false));
     let cut = asking(&compositor, moved(2, 0, 0, Some((u16::MAX, 1))));
-    assert_eq!(over.reconfigured(), (1280, 1));
+    assert_eq!(over.resized(), (1280, 1));
     over.show(&directory.join("cut"), 1280, 1, 0x00aa_bbcc);
     assert_eq!(cut.join().unwrap().0, Ok(Carried::Settled));
     assert_eq!(listed(&compositor)[1], (2, 0, 0, 1280, 1, false));
@@ -732,7 +730,7 @@ fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
         ask(&compositor, moved(2, 1000, 0, Some((100, 1)))),
         Ok(Carried::Settled)
     );
-    assert_eq!(over.reconfigured(), (100, 1));
+    assert_eq!(over.resized(), (100, 1));
     over.show(&directory.join("grown"), 400, 1, 0x00aa_bbcc);
     assert_eq!(listed(&compositor)[1], (2, 880, 0, 400, 1, false));
 
@@ -998,6 +996,41 @@ fn a_popup_that_would_not_fit_on_the_screen_goes_as_its_positioner_asks() {
         assert_eq!(window.client.repositioned.take(), Some(7));
         assert_eq!(window.client.popup.take(), Some(expected), "{adjustment:?}");
     }
+    compositor.stop();
+}
+
+// spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
+#[test]
+fn a_window_is_active_while_it_or_its_menu_has_the_keyboard() {
+    let compositor = Compositor::start("compositor-active");
+    let directory = &compositor.directory.link;
+    let pool = &directory.join("menu");
+    let mut window = Opened::new(&compositor, "menus", None);
+    assert!(window.activated(&compositor).is_empty());
+    window.show(&directory.join("window"), 100, 80, 0);
+    assert_eq!(window.activated(&compositor), [true]);
+
+    // Its app hears of no change as a menu takes the keyboard from the
+    // window, and gives it back.
+    let parent = window.xdg_surface.clone();
+    click(&compositor, 20, 20);
+    let menu = window.menu(&parent, (10, 10), pool);
+    assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
+    window.close_popup(&menu);
+    assert_eq!(window.focus(&compositor), Some(window.surface.clone()));
+    let menu = window.menu(&parent, (10, 10), pool);
+    assert!(window.activated(&compositor).is_empty());
+
+    // Another window takes the keyboard from the menu, and a menu of the
+    // first takes it back.
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 40, 40, 0);
+    assert_eq!(other.activated(&compositor), [true]);
+    assert_eq!(window.activated(&compositor), [false]);
+    window.close_popup(&menu);
+    window.menu(&parent, (10, 10), pool);
+    assert_eq!(window.activated(&compositor), [true]);
+    assert_eq!(other.activated(&compositor), [false]);
     compositor.stop();
 }
 
@@ -1587,9 +1620,17 @@ fn one_more_file() -> Rlimit {
 
 #[derive(Default)]
 struct Client {
-    configured: Option<u32>,
-    /// The size of the last configure.
+    /// Whether the compositor has configured a surface, each of which the
+    /// client acknowledges as it hears it.
+    configured: bool,
+    /// The size of the window's last configure.
     size: (i32, i32),
+    /// That size, when it changed, until it is read.
+    resized: Option<(i32, i32)>,
+    /// Whether the window's last configure said it is active.
+    active: bool,
+    /// Each change of that, in order.
+    activated: Vec<bool>,
     asked_to_close: bool,
     /// What the pointer told the window: `enter`, `leave`, `motion`,
     /// `press`, and `release`.
@@ -1783,7 +1824,22 @@ impl Dispatch<XdgToplevel, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => client.size = (width, height),
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                if client.size != (width, height) {
+                    client.size = (width, height);
+                    client.resized = Some(client.size);
+                }
+                let activated = u32::from(xdg_toplevel::State::Activated).to_ne_bytes();
+                let (states, _) = states.as_chunks();
+                if client.active != states.contains(&activated) {
+                    client.active = !client.active;
+                    client.activated.push(client.active);
+                }
+            }
             xdg_toplevel::Event::Close => client.asked_to_close = true,
             _ => {}
         }
@@ -1820,14 +1876,15 @@ impl Dispatch<XdgWmBase, ()> for Client {
 impl Dispatch<XdgSurface, ()> for Client {
     fn event(
         client: &mut Self,
-        _: &XdgSurface,
+        surface: &XdgSurface,
         event: xdg_surface::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
-            client.configured = Some(serial);
+            surface.ack_configure(serial);
+            client.configured = true;
         }
     }
 }

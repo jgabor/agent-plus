@@ -62,24 +62,26 @@
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
-//! `/x11-client`, and lists the windows until its window, window 1, shows.
-//! It calls `move` for window 1 to 700 and 300, and once X's input focus is
-//! on that window, `key` for `a`, and `type` for `b`. Then it starts
-//! `/window-client` asking for 640 by 200, window 2, and once it shows,
-//! calls `type` for `w`, and `focus` for window 1. Once X's input focus is
-//! on window 1 again, it calls `windows`, `type` for `Grüße`, `type` for
-//! the characters from `®` to `ÿ`, those from `a` to `n`, which makes 96,
-//! and `®` again, `type` for `x`, `focus` for window 2, `type` for `Grüße`,
-//! `type` for `y`, and `focus` for window 1 again. Once X's input focus is on
-//! it, it calls `type` for the printable ASCII characters, three times over,
-//! and `click` at 710 and 310, on window 1, then at 10 and 10, on window 2.
-//! It stops `/x11-client` during each call that presses keys for window 1 but
-//! the last, so the client reads the first only once the screen has settled
-//! after the last, and then waits until the client has printed them. It
-//! prints each answer as above, then `x11`, its length, a newline, and what
-//! `/x11-client` printed after its window's ID, until it exited, then
-//! `wayland`, its length, a newline, and what `/window-client` printed after
-//! it showed, until it closed its stdout.
+//! `/x11-client`, and lists the windows until its window, window 1, shows. It
+//! calls `move` for window 1 to 700 and 300, and once X's input focus is on
+//! that window, `key` for `a`, and `type` for `b`. Then it starts
+//! `/window-client` asking for 640 by 200, window 2, and once it shows, calls
+//! `type` for `w`, and `focus` for window 1. Once X's input focus is on window
+//! 1 again, it calls `windows`, `type` for `Grüße`, `type` for the characters
+//! from `®` to `ÿ`, those from `a` to `n`, which makes 96, and `®` again,
+//! `type` for `x`, `focus` for window 2, `type` for `Grüße`, `type` for `y`,
+//! and `focus` for window 1 again. Once X's input focus is on it, it calls
+//! `type` for the printable ASCII characters, three times over, and `click` at
+//! 710 and 310, on window 1, then at 10 and 10, on window 2. X says that
+//! window 1 is active each time it has X's input focus, and that it isn't each
+//! time window 2 has taken the keyboard, or the probe fails. It stops
+//! `/x11-client` during each call that presses keys for window 1 but the last,
+//! so the client reads the first only once the screen has settled after the
+//! last, and then waits until the client has printed them. It prints each
+//! answer as above, then `x11`, its length, a newline, and what `/x11-client`
+//! printed after its window's ID, until it exited, then `wayland`, its length,
+//! a newline, and what `/window-client` printed after it showed, until it
+//! closed its stdout.
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -423,6 +425,7 @@ fn x11_keys() -> Vec<u8> {
         stdout.extend(framed("answer", &answer));
     }
     let (wayland, mut said) = window_client(&["640", "200"]);
+    unfocused(&display, window);
     for answer in [
         ask(&call("type", r#"{"text":"w"}"#)),
         ask(&call("focus", r#"{"window":1}"#)),
@@ -434,7 +437,10 @@ fn x11_keys() -> Vec<u8> {
         typed("type", &format!(r#"{{"text":"{many}"}}"#), 97),
         typed("type", r#"{"text":"x"}"#, 1),
         ask(&call("focus", r#"{"window":2}"#)),
-        ask(&call("type", r#"{"text":"Grüße"}"#)),
+        {
+            unfocused(&display, window);
+            ask(&call("type", r#"{"text":"Grüße"}"#))
+        },
         ask(&call("type", r#"{"text":"y"}"#)),
         ask(&call("focus", r#"{"window":1}"#)),
         {
@@ -588,12 +594,40 @@ fn x11_menu() -> Vec<u8> {
     stdout
 }
 
-/// Waits until X's input focus is on `window`. The compositor gives it on
-/// its own connection to X, and keys and clicks on XWayland's to the
-/// compositor, so what should reach `window` waits for this.
+/// Waits until X's input focus is on `window`, and checks that X says the
+/// window is active. The compositor gives it the focus on its own connection
+/// to X, and keys and clicks on XWayland's to the compositor, so what should
+/// reach `window` waits for this. The compositor changes which window is
+/// active first, on the connection that moves the focus, so X has done both.
 #[cfg(target_os = "linux")]
 fn focused(display: &impl x11rb::protocol::xproto::ConnectionExt, window: u32) {
     while display.get_input_focus().unwrap().reply().unwrap().focus != window {}
+    assert!(active(display, window), "{window} has the focus, inactive");
+}
+
+/// Waits until X's input focus isn't on `window`, and checks that X says the
+/// window isn't active, as [`focused`] does.
+#[cfg(target_os = "linux")]
+fn unfocused(display: &impl x11rb::protocol::xproto::ConnectionExt, window: u32) {
+    while display.get_input_focus().unwrap().reply().unwrap().focus == window {}
+    assert!(!active(display, window), "{window} is active, unfocused");
+}
+
+/// Whether X says that `window` is active, in its `_NET_WM_STATE`.
+#[cfg(target_os = "linux")]
+fn active(display: &impl x11rb::protocol::xproto::ConnectionExt, window: u32) -> bool {
+    use x11rb::protocol::xproto::AtomEnum;
+
+    let [state, focused] = [&b"_NET_WM_STATE"[..], b"_NET_WM_STATE_FOCUSED"]
+        .map(|name| (display.intern_atom(false, name).unwrap().reply().unwrap()).atom);
+    let states = (display.get_property(false, window, state, AtomEnum::ATOM, 0, u32::MAX))
+        .unwrap()
+        .reply()
+        .unwrap();
+    // A window that never was active has no such property.
+    states
+        .value32()
+        .is_some_and(|mut atoms| atoms.any(|atom| atom == focused))
 }
 
 /// The X11 window ID on the next line that `/x11-client` prints, which

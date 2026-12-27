@@ -414,8 +414,7 @@ impl Store {
 
     /// Where the file with this digest lives, whether or not it's stored yet.
     pub fn path(&self, sha256: &str) -> io::Result<PathBuf> {
-        let lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-        if sha256.len() != 64 || !sha256.bytes().all(lowercase_hex) {
+        if !::store::is_digest(sha256) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{sha256:?} isn't a SHA-256 digest"),

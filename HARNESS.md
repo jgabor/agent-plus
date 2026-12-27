@@ -2378,9 +2378,10 @@ for the owner`, or `not proven`), the status description, and how long the proof
 took. A run that found none prints nothing.
 
 Each `prepare` and `merge` proves its PRs with the xtask of the `main` it
-fetched, as in the [merge sequence](#merge-sequence), so a PR that changes
-`xtask/` outside `xtask/tests/` is proven both ways here too. If `main` moves
-during a run, the rest are proven on the newer `main`.
+fetched, as in the [merge sequence](#merge-sequence). So a PR that changes
+`xtask/` outside `xtask/tests/` is proven both ways here too, except an exact
+revert under `prepare`, which only `main`'s xtask proves. If `main` moves during
+a run, the rest are proven on the newer `main`.
 
 ### Runner gate
 

@@ -1694,7 +1694,7 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
 /// Starts a download into the cache of `scratch`, in a process that waits for
 /// the rest of the file once it has written the start.
 pub(super) fn download(scratch: &Scratch) -> common::Started {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "harness::download_the_input", "--ignored"])
         .args(["--test-threads", "1", "--quiet"])
         .env("DOWNLOAD_TEST_CACHE", scratch.cache())

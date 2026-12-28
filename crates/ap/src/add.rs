@@ -974,7 +974,8 @@ fn place_plugin(
         // The plugin goes in as it is, so the harness could read a
         // component through a symlink that the reader didn't follow.
         let link = crate::adapter::plugin::own_places(harness)
-            .find_map(|(place, depth)| symlink_at(&tree, place, depth));
+            .find_map(|(place, depth)| symlink_at(&tree, place, depth))
+            .or_else(|| (plugin.looked_in.iter()).find_map(|dir| symlink_at(&tree, dir, 1)));
         if let Some(link) = link {
             return Err(io::Error::other(format!(
                 "{}: the plugin `{}` keeps components here, and `ap` reads none \
@@ -1606,11 +1607,11 @@ fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
 
 /// The path of the first symlink that a reader of `place`, relative to
 /// `entries`, would follow: one at or above it, or, when it is a folder,
-/// one no more than `depth` folders below it.
+/// one no more than `depth` folders below it. An empty `place` is the top.
 fn symlink_at(entries: &BTreeMap<Vec<u8>, Entry>, place: &str, depth: usize) -> Option<Vec<u8>> {
     let mut path = Vec::new();
     let mut entries = entries;
-    for name in place.split('/') {
+    for name in place.split('/').filter(|name| !name.is_empty()) {
         join(&mut path, name.as_bytes());
         match entries.get(name.as_bytes())? {
             Entry::Symlink(_) => return Some(path),

@@ -1330,6 +1330,47 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     assert_eq!(read["agents"], ["other"]);
 }
 
+// The reader can't tell a symlink from a file, so it says where one would
+// lead the harness to a skill or a command.
+#[test]
+fn a_plugin_says_which_folders_the_harness_looks_in() {
+    let looked_in = |keys: &str, files: &[&str]| {
+        let manifest = format!(r#"{{"name": "p"{keys}}}"#);
+        let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
+        for file in files {
+            source = source.with(file, &skill("s"));
+        }
+        Vec::from_iter(source.plugin(Harness::Claude).looked_in)
+    };
+    // A folder of skills, but not one that is a skill, or is inside one.
+    let skills = ["extra/link", "extra/a/deep/x", "own/SKILL.md", "own/in/x"];
+    assert_eq!(
+        looked_in(r#", "skills": ["./extra", "./own", "./own/in"]"#, &skills),
+        ["extra"]
+    );
+    assert_eq!(looked_in(r#", "skills": "./""#, &["a/SKILL.md"]), [""]);
+
+    // Each folder below one of commands, but not one with a `SKILL.md`.
+    let commands = [
+        "cmds/a/b/link",
+        "cmds/foo/skill.md",
+        "cmds/foo/deep/x",
+        "cmds/x.md",
+        "other/link",
+    ];
+    assert_eq!(
+        looked_in(r#", "commands": "./cmds""#, &commands),
+        ["cmds", "cmds/a/b"]
+    );
+    assert_eq!(
+        looked_in(
+            r#", "commands": {"c": {"source": "./cmds/foo/deep"}}"#,
+            &commands
+        ),
+        ["cmds/foo/deep"]
+    );
+}
+
 // Claude Code 2.1.323 lists each name that a case here expects, and no other.
 //
 // spec(PLUGIN): A folder with a `SKILL.md`, with `SKILL` in any case, gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.

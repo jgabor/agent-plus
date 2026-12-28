@@ -522,7 +522,10 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
         link
     };
     let fails = |agent: &str, keys: &str, link: &Path| {
-        scratch.write_agentfile(&dir, &format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n"));
+        scratch.write_agentfile(
+            &dir,
+            &format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n"),
+        );
         let output = scratch.ap(&dir, &["build"]);
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{keys}: {message}");

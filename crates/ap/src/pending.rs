@@ -1328,25 +1328,34 @@ impl Share<'_> {
         Ok(text)
     }
 
-    /// The `.gitignore` files that say which of the agent's changes, which
-    /// `records` hold, are left out. A share of one file has none.
-    fn ignore(&self, records: &Records) -> io::Result<Gitignore> {
-        match self.directory()? {
-            (_, true) => Ok(Gitignore::default()),
-            (directory, false) => Gitignore::load(directory, records.touched()),
-        }
-    }
-
     /// Syncs each of the agent's files that an `ap apply` can read, and the
     /// directories that name them, because the share server syncs what the
     /// agent wrote only when the agent does. An `ap apply` reads no
     /// git-ignored file, and those can be most of what the agent wrote.
-    fn sync_copies(&self, records: &Records, ignore: &Gitignore) -> io::Result<()> {
+    fn sync_copies(&self, records: &Records) -> io::Result<()> {
+        let files: Vec<&[u8]> = (records.entries.iter())
+            .filter(|(_, entry)| matches!(entry, Entry::File { .. }))
+            .map(|(path, _)| path.as_slice())
+            .collect();
+        let mut ignore = Gitignore::default();
+        if let (directory, false) = self.directory()? {
+            // Your share can be far larger than what the agent wrote, so this
+            // reads no other `.gitignore`. Where it can't read one, it syncs
+            // more.
+            let above = |path| parents(path).chain([&b""[..]]);
+            let dirs: BTreeSet<&[u8]> = files.iter().copied().flat_map(above).collect();
+            for dir in dirs.into_iter().map(bytes_path) {
+                let file = directory.join(dir).join(".gitignore");
+                if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file())
+                    && let Ok(content) = fs::read(file)
+                {
+                    ignore.add(dir, &content);
+                }
+            }
+        }
         let mut paths = BTreeSet::new();
-        for (path, entry) in &records.entries {
-            if matches!(entry, Entry::File { .. })
-                && (in_git(path) || !ignore.is_ignored(bytes_path(path), false))
-            {
+        for path in files {
+            if in_git(path) || !ignore.is_ignored(bytes_path(path), false) {
                 let copy = tree_file(self.dir, path);
                 let above = copy.ancestors().take_while(|above| *above != self.dir);
                 paths.extend(above.map(Path::to_owned));
@@ -1547,7 +1556,10 @@ impl Share<'_> {
         for temp in landed.temps.values().flatten() {
             let _ = host.remove(temp);
         }
-        let ignore = self.ignore(&records)?;
+        let ignore = match one_file {
+            true => Gitignore::default(),
+            false => Gitignore::load(directory, records.touched())?,
+        };
         let mut applied = Applied {
             text: Vec::new(),
             ignored: 0,
@@ -1603,7 +1615,7 @@ impl Share<'_> {
         let mut host = host;
         // After a power loss, the next `ap apply` compares what landed with
         // the agent's files, so they are on disk before the journal is.
-        self.sync_copies(&records, &ignore)?;
+        self.sync_copies(&records)?;
         let mut journal = Journal::open(&self.dir.join(LANDED))?;
         let temps = journal.temps(changes.iter().filter(|path| records.written(path)))?;
         if !temps.is_empty() {
@@ -1814,10 +1826,7 @@ pub fn sync_run(runs: &store::Runs, name: &str) -> io::Result<()> {
             root: &share.root,
             dir: &share.dir,
         };
-        let records = share.read()?;
-        // Where yours can't be read, none of the agent's is left out.
-        let ignore = share.ignore(&records).unwrap_or_default();
-        share.sync_copies(&records, &ignore)?;
+        share.sync_copies(&share.read()?)?;
     }
     Ok(())
 }

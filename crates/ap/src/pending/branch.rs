@@ -896,7 +896,7 @@ impl Share<'_> {
         let ignore = Gitignore::load(root, records.touched())?;
         // After a power loss, the next `ap apply` makes the branch from the
         // agent's files again, so they are on disk before the branch is.
-        self.sync_copies(&records, &ignore)?;
+        self.sync_copies(&records)?;
         let mut agent = Agent::new(self, &records);
         let head = agent.head().0.map_err(read_failed)?;
         // The agent's history, checked as it is walked, then the files it

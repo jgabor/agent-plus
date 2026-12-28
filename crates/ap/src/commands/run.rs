@@ -18,9 +18,10 @@
 //! on the bottom line of your terminal, as [`Asking`] says, a session's run
 //! asks its client, as [`AskingClient`] says, and any other headless one,
 //! which reads none of your keys, opens nothing. A chain's first run asks
-//! you each question of a run that its chain called in the same way, one
-//! open at a time with a URL's, and a headless one says no to each, as
-//! [`asker`] says.
+//! you each question of a run that its chain called in the same way, but on
+//! as many lines as it needs, or not at all if it needs more than your
+//! terminal has. One is open at a time with a URL's, and a headless run says
+//! no to each, as [`asker`] says.
 //!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the
@@ -163,6 +164,7 @@ use ap::pending::Symlinks;
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
+use control::Host as _;
 use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -1072,9 +1074,6 @@ fn run_agent(
         .transpose()
         .map_err(fail("can't start the run"))?
         .unzip();
-    let warnings = (called_stderr.as_ref().map(io::PipeWriter::try_clone))
-        .transpose()
-        .map_err(fail("can't start the run"))?;
     let raw = match interactive {
         true => {
             // Raw mode comes first, so a signal taken from here on finds the
@@ -1100,7 +1099,7 @@ fn run_agent(
                 root: root.to_owned(),
                 stderr: called_stderr,
             };
-            let asker = asker(asking.as_ref().zip(warnings), turns.client());
+            let asker = asker(asking.as_ref(), turns.client());
             (first, host, Arc::clone(&writer), asker)
         }),
         chain: None,
@@ -1199,32 +1198,28 @@ struct Calls {
     chain: Option<Chain>,
 }
 
-/// Who a called run's questions go to.
-type Asker = Box<dyn Fn(calls::Question) + Send + Sync>;
+/// Who a called run's questions go to. It returns what `ap` warns of, if it
+/// denied one that you could have approved another way.
+type Asker = Box<dyn Fn(calls::Question) -> Option<String> + Send + Sync>;
 
 /// Who a called run's questions go to, by SPEC.md's `Agents calling
 /// agents`: your terminal, which `asking` asks on, or the session's
-/// `client`. What `ap` warns of a question that it denied goes with
-/// `asking`, to what [`HeldBack`] holds. A headless run reads none of your
-/// keys, so it drops each one, which says no.
-fn asker(
-    asking: Option<(&Arc<Asking>, io::PipeWriter)>,
-    client: Option<&Arc<AskingClient>>,
-) -> Asker {
+/// `client`. A headless run reads none of your keys, so it drops each one,
+/// which says no.
+fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> Asker {
     match (asking, client) {
-        (Some((asking, warnings)), _) => {
+        (Some(asking), _) => {
             let asking = Arc::clone(asking);
-            Box::new(move |question| {
-                if let Some(warning) = asking.ask_called(question, terminal_size()) {
-                    let _ = writeln!(&warnings, "{warning}");
-                }
-            })
+            Box::new(move |question| asking.ask_called(question, terminal_size()))
         }
         (None, Some(client)) => {
             let client = Arc::clone(client);
-            Box::new(move |question| client.ask_called(question))
+            Box::new(move |question| {
+                client.ask_called(question);
+                None
+            })
         }
-        (None, None) => Box::new(drop),
+        (None, None) => Box::new(|_| None),
     }
 }
 
@@ -1244,7 +1239,12 @@ impl Calls {
                     // A run process that has gone needs no answer.
                     let _ = runs::send_answer(&mut *to_run, id, frames);
                 };
-                calls::serve(&host, first, taken, answer, asker);
+                let ask = |question| {
+                    if let Some(warning) = asker(question) {
+                        host.warn(&warning);
+                    }
+                };
+                calls::serve(&host, first, taken, answer, ask);
             });
             self.chain = Some((calls, served));
         }
@@ -5620,7 +5620,7 @@ mod tests {
         assert_eq!(
             denied.as_deref(),
             Some(
-                "ap: denied what agent helper asked in run helper-1, because the question doesn't fit your terminal. To approve it, use a larger terminal, or start the agent yourself with `ap run helper`"
+                "denied what agent helper asked in run helper-1, because the question doesn't fit your terminal. To approve it, use a larger terminal, or start the agent yourself with `ap run helper`"
             )
         );
         assert_eq!(run.answered().as_deref(), Some("reject_once"));

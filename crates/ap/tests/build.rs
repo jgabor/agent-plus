@@ -7041,7 +7041,7 @@ fn a_local_repo_outside_the_context_is_a_grant() {
 /// reads an object or a pack index past them, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
@@ -7103,7 +7103,7 @@ fn a_local_repo_that_takes_more_than_1_tib_to_read_fails() {
 /// `ap build` stops when the clone would take 4 GiB, within a fixed memory,
 /// and the CPU limit only stops a hang.
 // spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
@@ -7184,7 +7184,7 @@ fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
 /// before it inflates it, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
 #[test]
@@ -7217,7 +7217,7 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 // spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
@@ -8182,7 +8182,7 @@ fn skill_at_root(scratch: &Scratch) -> Remote {
 /// empty file, and none of them holds a `SKILL.md`: about 15 million
 /// entries from a few small objects. `ap build` stops when finding the
 /// skills would read 4 GiB, within a fixed memory and time.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
@@ -8215,7 +8215,7 @@ fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 /// search for skills stops at the root's `SKILL.md`, and each entry of the
 /// skill takes a block, so `ap build` stops when the skills would take
 /// 4 GiB, within a fixed memory, and the CPU limit only stops a hang.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
@@ -8246,7 +8246,7 @@ fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
 /// than 512 MiB of zeros, which git compresses to about half a MiB. `ap
 /// build` fails before it inflates it, within a fixed memory.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
@@ -8275,7 +8275,7 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
 /// the cached fetch, so the next one fails before it reads an index,
 /// within a fixed memory.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
@@ -14158,7 +14158,7 @@ fn plugin_at_root(scratch: &Scratch) -> Remote {
 /// The remote's tree names one tree from 62 entries, which names one from
 /// 62, and so on, four deep: about 15 million entries from a few small
 /// objects. The CPU limit only stops a hang.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
@@ -14180,7 +14180,7 @@ fn a_remote_source_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 
 /// The source names one file of 256 MiB from 17 entries, which takes more
 /// than 4 GiB in the layer, and is read once.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
@@ -14208,7 +14208,7 @@ fn a_remote_source_that_would_take_more_than_4_gib_fails_within_a_bound() {
 /// so 40 would take more than a layer may. 10 fit there, but `ap` lists them
 /// to look for the skills that Codex finds in a plugin with a hook, and counts
 /// their paths first.
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 1 GiB of tree read, or 4 GiB for a `SKILL` | Fails when finding what to install would read more than 1 GiB, or 4 GiB for a `SKILL`, of the tree below the source's subdirectory, and of each plugin with a hook that it renders for Codex, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one. `REPO` has no such limit |
 #[cfg(target_os = "linux")]
 #[test]
@@ -14318,7 +14318,7 @@ fn a_remote_plugin_nests_as_deep_as_git_sends_it() {
 }
 
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
-// spec(Sources): Past any of these limits on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]

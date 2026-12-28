@@ -307,7 +307,7 @@ A subdirectory that a remote source's commit doesn't have is an error that
 names it. `ap build` does not fetch a remote source's submodules, so what it
 installs has none of their files.
 
-Past any of these limits on a remote source, or on a local one for a `REPO`,
+Past any of the limits below on a remote source, or on a local one for a `REPO`,
 `ap build` fails with an error that names the source.
 
 | Limit | Rule |

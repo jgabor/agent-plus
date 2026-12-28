@@ -13,8 +13,10 @@
 //! element before the elements under it. A reply that doesn't parse, a
 //! window's element that alone is past [`MAX_TEXT`], an element with more
 //! than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and an app
-//! that doesn't finish answering within [`TIME_LIMIT`] are each an error. An
-//! app connects once, so its connection stays after an error.
+//! that doesn't finish answering within [`TIME_LIMIT`] are each an error. So
+//! is a window's element that the app no longer has, but the tree only leaves
+//! out any other such element. An app connects once, so its connection stays
+//! after an error.
 //! What the app sent waits until it parses, a message that is too long is
 //! passed over, and so is a reply that comes after its call gave up. Only
 //! a header that doesn't parse ends the connection, as
@@ -236,7 +238,8 @@ pub struct Element {
     pub actions: Vec<String>,
     /// The elements under it, as many as the tree's limits let in.
     pub children: Vec<Element>,
-    /// How many of the elements under it `children` leaves out.
+    /// How many of the elements under it `children` leaves out, without
+    /// those that the app no longer has.
     pub unread: usize,
 }
 
@@ -379,7 +382,8 @@ impl App {
         }
         for (_, path) in children {
             let [name] = self.calls([call(&path, PROPERTIES, "Get", &(ACCESSIBLE, "Name"))?])?;
-            if property::<String>(&name)? == title {
+            // Another window can go away before its name is read.
+            if unless_gone(property::<String>(&name))?.is_some_and(|name| name == title) {
                 let mut found = Found {
                     elements: 1,
                     text: path.len(),
@@ -428,7 +432,9 @@ impl App {
     /// Reads the element `id`, `depth` levels under the window's element,
     /// and the elements under it, up to the first element that doesn't fit
     /// in the tree's limits, which stops the read. `found` counts this one,
-    /// and its ID. Returns `None` when this one is that first element.
+    /// and its ID. Returns `None` when this one is that first element, and an
+    /// error of [`ErrorKind::NotFound`] when the app no longer has it. Those
+    /// under it that the app no longer has are left out.
     fn element(
         &mut self,
         id: String,
@@ -438,7 +444,7 @@ impl App {
         let Some((mut element, ids)) = self.one(id, found)? else {
             return Ok(None);
         };
-        let under = ids.len();
+        let mut under = ids.len();
         if depth == MAX_DEPTH && under > 0 {
             // The first element under it is too deep.
             found.stop();
@@ -446,7 +452,10 @@ impl App {
             found.push(ids);
             // An element that doesn't fit leaves none still to read.
             while let Some(id) = found.next() {
-                element.children.extend(self.element(id, depth + 1, found)?);
+                match unless_gone(self.element(id, depth + 1, found))? {
+                    Some(child) => element.children.extend(child),
+                    None => under -= 1,
+                }
             }
             found.left.pop();
         }
@@ -699,7 +708,17 @@ fn call(
         .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
-/// The body of `reply`, or the error that the app answered with.
+/// What the app answered about an object, or `None` when it no longer has the
+/// object.
+fn unless_gone<T>(answer: io::Result<T>) -> io::Result<Option<T>> {
+    match answer {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// The body of `reply`, or the error that the app answered with, which is
+/// [`ErrorKind::NotFound`] when the app has no such object.
 fn body<T: for<'d> DynamicDeserialize<'d>>(reply: &Message) -> io::Result<T> {
     if reply.message_type() == Type::Error {
         let header = reply.header();
@@ -709,7 +728,15 @@ fn body<T: for<'d> DynamicDeserialize<'d>>(reply: &Message) -> io::Result<T> {
             text.truncate(text.floor_char_boundary(MAX_ERROR));
             text.push('…');
         }
-        return Err(io::Error::other(format!("the app answered {name}: {text}")));
+        let kind = match name {
+            // GLib's D-Bus server, which GTK 4 serves its elements with, has
+            // no other name for an object that it doesn't have.
+            "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownMethod" => ErrorKind::NotFound,
+            _ => ErrorKind::Other,
+        };
+        let text = format!("the app answered {name}: {text}");
+        return Err(io::Error::new(kind, text));
     }
     reply.body().deserialize().map_err(malformed)
 }
@@ -764,6 +791,7 @@ pub(crate) mod tests {
     use std::thread;
     use zbus::connection::{self, Connection};
     use zbus::interface;
+    use zbus::wire::Variant;
 
     const WINDOW: &str = "/org/a11y/atspi/accessible/0";
     const BUTTON: &str = "/org/a11y/atspi/accessible/1";
@@ -1178,6 +1206,11 @@ pub(crate) mod tests {
             error.to_string().contains("org.freedesktop.DBus.Error"),
             "{error}"
         );
+        // One about an element under the window's fails the whole tree.
+        let failed = "org.freedesktop.DBus.Error.Failed";
+        let mut app = listing(failed, &[WINDOW], &[FADING]);
+        let error = app.window(WINDOW).unwrap_err();
+        assert!(error.to_string().contains(failed), "{error}");
     }
 
     /// Takes the client's side of the handshake on `stream`, and says Hello,
@@ -1228,6 +1261,94 @@ pub(crate) mod tests {
             }
         });
         App::accept(ours).unwrap()
+    }
+
+    /// An element that goes away once it has said that it takes one action.
+    const FADING: &str = "/org/a11y/atspi/accessible/3";
+
+    /// The path that at-spi2-core lists for a child that is missing.
+    const NULL: &str = "/org/a11y/atspi/null";
+
+    /// An app that lists `windows`, and lists `children` under the window's
+    /// element, which is named by its path, as each element is. It has only
+    /// the window's element, the button, the panel, and, until it is asked for
+    /// its action's name, [`FADING`], and it answers a call to any other object
+    /// with the error `gone`.
+    fn listing(gone: &'static str, windows: &[&'static str], children: &[&'static str]) -> App {
+        let (windows, children) = (windows.to_vec(), children.to_vec());
+        answering(move |call| {
+            let header = call.header();
+            let path = header.path().unwrap().as_str();
+            let member = header.member().unwrap().as_str();
+            let under = match path {
+                ROOT => &windows[..],
+                WINDOW => &children[..],
+                _ => &[],
+            };
+            let reply = Message::method_return(&header);
+            let reply = match (path, member) {
+                (ROOT | WINDOW | BUTTON | PANEL | FADING, "GetChildren") => {
+                    let child = |path: &&str| ("", OwnedObjectPath::try_from(*path).unwrap());
+                    reply.build(&under.iter().map(child).collect::<Vec<_>>())
+                }
+                (WINDOW | BUTTON | PANEL, "GetInterfaces") => reply.build(&vec![ACCESSIBLE]),
+                (FADING, "GetInterfaces") => reply.build(&vec![ACCESSIBLE, ACTION]),
+                (WINDOW | BUTTON | PANEL | FADING, "GetRole") => reply.build(&0u32),
+                (WINDOW | BUTTON | PANEL | FADING, "Get") => {
+                    let (interface, _) = call.body().deserialize::<(String, String)>().unwrap();
+                    match &interface[..] {
+                        ACTION => reply.build(&Variant::from(1)),
+                        _ => reply.build(&Variant::from(path)),
+                    }
+                }
+                _ => Message::error(&header, gone).build(&"no such object"),
+            };
+            reply.unwrap().data().bytes().to_vec()
+        })
+    }
+
+    // spec(OS): `ui_tree` leaves out an element that the app lists but no longer has, as when it goes away while the tree is read.
+    #[test]
+    fn an_element_that_goes_away_is_left_out_and_the_rest_are_read() {
+        const GONE: &str = "/org/a11y/atspi/accessible/4";
+        // at-spi2-core and Qt answer with the first, and GTK 4 with the second.
+        for error in [
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "org.freedesktop.DBus.Error.UnknownMethod",
+        ] {
+            for gone in [GONE, NULL, FADING] {
+                // Another window's element goes away before its name is read.
+                let mut app = listing(error, &[GONE, WINDOW], &[BUTTON, gone, PANEL]);
+                let window = app.window(WINDOW).unwrap();
+                let ids: Vec<&str> = window.children.iter().map(|child| &child.id[..]).collect();
+                assert_eq!(ids, [BUTTON, PANEL], "{error} {gone}");
+                assert_eq!(window.unread, 0, "{error} {gone}");
+            }
+        }
+    }
+
+    // spec(OS): Such an element counts toward those limits, but not in `unread`.
+    #[test]
+    fn an_element_that_goes_away_counts_toward_the_limits_but_not_in_unread() {
+        // With the window's element, the last button is one element too many.
+        let mut children = vec![BUTTON; MAX_ELEMENTS];
+        children[0] = NULL;
+        let gone = "org.freedesktop.DBus.Error.UnknownObject";
+        let mut app = listing(gone, &[WINDOW], &children);
+        // A guard against a hang, as for the element limit.
+        app.limit = Duration::from_secs(60);
+        let window = app.window(WINDOW).unwrap();
+        assert_eq!(window.children.len(), MAX_ELEMENTS - 2);
+        assert_eq!(window.unread, 1);
+    }
+
+    // spec(OS): A window whose own element goes away is a tool error.
+    #[test]
+    fn a_window_whose_own_element_goes_away_is_an_error() {
+        let gone = "org.freedesktop.DBus.Error.UnknownObject";
+        let mut app = listing(gone, &[FADING], &[]);
+        let error = app.window(FADING).unwrap_err();
+        assert!(error.to_string().contains(gone), "{error}");
     }
 
     #[test]

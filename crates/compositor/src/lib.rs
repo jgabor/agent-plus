@@ -1315,12 +1315,12 @@ struct State {
     /// Whether the compositor's caller has gone, so it stops serving.
     stopped: bool,
     screen: Showing,
-    /// What clients said changed in their surfaces, where those are on the
-    /// screen, since it was last drawn.
-    damage: Vec<Rect>,
+    /// What clients said changed in their surfaces since the screen was last
+    /// drawn, each from its surface's top left corner.
+    damage: Vec<(WlSurface, Rectangle<i32, Logical>)>,
     /// Each surface on the screen when it was last drawn, as
     /// [`State::on_screen`] gives them.
-    places: Vec<(WlSurface, Rectangle<i32, Logical>)>,
+    places: Vec<Placed<WlSurface>>,
     /// Whether a window committed since the compositor last told its
     /// windows to draw their next frame, and so waits to hear it.
     committed: bool,
@@ -1869,20 +1869,28 @@ impl State {
     }
 
     /// Redraws what changed since the screen was last drawn: what
-    /// [`State::damage`] holds, and what [`moved`] finds.
+    /// [`State::damage`] holds, and what [`moved`] finds, as far as either
+    /// is [`visible`]. A change that isn't draws nothing.
     fn draw(&mut self) {
         let places = self.on_screen();
-        let moved_damage: Vec<Rect> = moved(&self.places, &places).collect();
+        // A surface that isn't on the screen now changed where it was, which
+        // `moved` finds.
+        let reported = mem::take(&mut self.damage);
+        let reported = reported.into_iter().filter_map(|(surface, area)| {
+            let index = places.iter().position(|(shown, _)| *shown == surface)?;
+            Some((within(places[index].1, area)?, &places[index + 1..]))
+        });
+        let damage: Vec<Rect> = reported
+            .chain(moved(&self.places, &places))
+            .flat_map(|(area, over)| visible(area, over))
+            .map(rect)
+            .collect();
         let mut hints = window_move_hints(&self.places, &places);
-        self.damage.extend(moved_damage);
         let prev_places = mem::replace(&mut self.places, places);
-        if self.damage.is_empty() {
+        if damage.is_empty() {
             return;
         }
-        let damage = mem::take(&mut self.damage);
-        if damage.iter().any(|area| area.width > 0 && area.height > 0) {
-            self.drawn.drew();
-        }
+        self.drawn.drew();
         if let Showing::Display(screen) = &mut self.screen
             && screen.has_hint_buffer()
             && hints.len() < MAX_MOTION_HINTS
@@ -1919,7 +1927,7 @@ impl State {
 
     /// Each surface on the screen, bottom first, so that each covers the
     /// ones under it, with its place there.
-    fn on_screen(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    fn on_screen(&self) -> Vec<Placed<WlSurface>> {
         (self.space.elements())
             .flat_map(|window| self.placed(window))
             .collect()
@@ -1928,7 +1936,7 @@ impl State {
     /// Each surface that `window` draws on, bottom first, with its place on
     /// the screen: its own surface and that one's subsurfaces, then its
     /// popups, each with its own subsurfaces.
-    fn placed(&self, window: &Window) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    fn placed(&self, window: &Window) -> Vec<Placed<WlSurface>> {
         let Some(origin) = self.origin(window) else {
             return Vec::new();
         };
@@ -2361,18 +2369,16 @@ fn surface_of(target: &impl WaylandFocus) -> Option<WlSurface> {
 
 /// Adds `surface`, with its top left corner at `at`, and its subsurfaces,
 /// to `surfaces`, in the order they stack, bottom first, each with its
-/// place. A surface with no buffer isn't shown, and nor are its
-/// subsurfaces.
-fn tree(
-    surface: &WlSurface,
-    at: Point<i32, Logical>,
-    surfaces: &mut Vec<(WlSurface, Rectangle<i32, Logical>)>,
-) {
+/// place, which has the size of its buffer, because that is what is drawn.
+/// A surface with no buffer isn't shown, and nor are its subsurfaces.
+fn tree(surface: &WlSurface, at: Point<i32, Logical>, surfaces: &mut Vec<Placed<WlSurface>>) {
     // A subsurface's view holds where it is in its parent.
     let place = |states: &SurfaceData, parent: &Point<i32, Logical>| {
         let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
-        let view = state.lock().ok()?.view()?;
-        Some(Rectangle::new(*parent + view.offset, view.dst))
+        let state = state.lock().ok()?;
+        let size = buffer_dimensions(state.buffer()?)?;
+        let at = *parent + state.view()?.offset;
+        Some(Rectangle::new(at, (size.w, size.h).into()))
     };
     compositor::with_surface_tree_upward(
         surface,
@@ -2390,18 +2396,26 @@ fn tree(
     );
 }
 
+/// A surface with its place on the screen, among others, bottom first.
+type Placed<S> = (S, Rectangle<i32, Logical>);
+
 /// Where the screen changed from `before` to `after`, which hold each
 /// surface's place, bottom first: each place in `before` that `after`
 /// doesn't have, each in `after` that `before` didn't have, and where two
 /// surfaces that kept their places changed which is on top. That is where
 /// each surface was and is that appeared, went, moved, or changed size,
-/// and where one went over or under another.
+/// and where one went over or under another. Each comes with the surfaces
+/// that were or are over it, which can hide the change. Where one of those
+/// changed too, that is a change of its own.
 fn moved<'a, S: PartialEq>(
-    before: &'a [(S, Rectangle<i32, Logical>)],
-    after: &'a [(S, Rectangle<i32, Logical>)],
-) -> impl Iterator<Item = Rect> + 'a {
-    let went = before.iter().filter(|place| !after.contains(place));
-    let came = after.iter().filter(|place| !before.contains(place));
+    before: &'a [Placed<S>],
+    after: &'a [Placed<S>],
+) -> impl Iterator<Item = (Rectangle<i32, Logical>, &'a [Placed<S>])> {
+    let only_in = |places: &'a [Placed<S>], others: &'a [Placed<S>]| {
+        (places.iter().enumerate())
+            .filter(|(_, place)| !others.contains(place))
+            .map(|(index, place)| (place.1, &places[index + 1..]))
+    };
     // Each place in both, bottom first as it was, with its index in `after`.
     let kept: Vec<_> = (before.iter())
         .filter_map(|place| Some((place.1, after.iter().position(|other| other == place)?)))
@@ -2410,21 +2424,53 @@ fn moved<'a, S: PartialEq>(
     for (index, (under, under_now)) in kept.iter().enumerate() {
         for (over, over_now) in &kept[index + 1..] {
             if over_now < under_now {
-                swapped.extend(under.intersection(*over));
+                let shared = under.intersection(*over);
+                swapped.extend(shared.map(|shared| (shared, &after[under_now + 1..])));
             }
         }
     }
-    (went.chain(came).map(|(_, place)| *place))
-        .chain(swapped)
-        .map(rect)
+    (only_in(before, after).chain(only_in(after, before))).chain(swapped)
+}
+
+/// `area`, which counts from the top left corner of a surface at `place`,
+/// as a part of the screen, and as far as it is in that surface.
+fn within(
+    place: Rectangle<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Option<Rectangle<i32, Logical>> {
+    let at = (
+        place.loc.x.saturating_add(area.loc.x),
+        place.loc.y.saturating_add(area.loc.y),
+    );
+    Rectangle::new(at.into(), area.size).intersection(place)
+}
+
+/// The parts of `area` that are on the screen, and that no surface in
+/// `over` hides. A surface hides what is under its opaque parts, which are
+/// all of a buffer with no alpha, and otherwise what its client says.
+fn visible(
+    area: Rectangle<i32, Logical>,
+    over: &[Placed<WlSurface>],
+) -> Vec<Rectangle<i32, Logical>> {
+    let screen = Rectangle::from_size(SIZE.into());
+    let shown = area.intersection(screen).filter(|area| !area.is_empty());
+    let mut left: Vec<_> = shown.into_iter().collect();
+    for (surface, place) in over {
+        if left.is_empty() {
+            break;
+        }
+        with_renderer_surface_state(surface, |state| {
+            let opaque = state.opaque_regions().unwrap_or_default().iter();
+            let hidden = opaque.filter_map(|area| within(*place, *area));
+            left = Rectangle::subtract_rects_many_in_place(mem::take(&mut left), hidden);
+        });
+    }
+    left
 }
 
 /// Bounded window-move motion hints for surfaces that kept their size and
 /// moved to a different position between `before` and `after`.
-fn window_move_hints<S: PartialEq>(
-    before: &[(S, Rectangle<i32, Logical>)],
-    after: &[(S, Rectangle<i32, Logical>)],
-) -> Vec<MotionHint> {
+fn window_move_hints<S: PartialEq>(before: &[Placed<S>], after: &[Placed<S>]) -> Vec<MotionHint> {
     let mut hints = Vec::new();
     for (surface, new_rect) in after {
         if hints.len() >= MAX_MOTION_HINTS {
@@ -2478,8 +2524,8 @@ const MAX_SCROLL_SHIFT: i32 = 256;
 fn collect_scroll_hints(
     prev_screen: &[u8],
     screen_stride: i32,
-    before: &[(WlSurface, Rectangle<i32, Logical>)],
-    after: &[(WlSurface, Rectangle<i32, Logical>)],
+    before: &[Placed<WlSurface>],
+    after: &[Placed<WlSurface>],
     damage: &[Rect],
     hints: &mut Vec<MotionHint>,
 ) {
@@ -2867,13 +2913,15 @@ fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
 /// The rectangles of `surface` that its client said this commit changed.
 /// The screen's scale is 1, and buffers aren't transformed, so the
 /// buffer's coordinates are the surface's.
-fn reported_damage(surface: &WlSurface) -> Vec<Rect> {
+fn reported_damage(surface: &WlSurface) -> Vec<Rectangle<i32, Logical>> {
     compositor::with_states(surface, |states| {
         let mut attributes = states.cached_state.get::<SurfaceAttributes>();
         (attributes.current().damage.iter())
             .map(|damage| match damage {
-                Damage::Surface(area) => rect(*area),
-                Damage::Buffer(area) => rect(*area),
+                Damage::Surface(area) => *area,
+                Damage::Buffer(Rectangle { loc, size }) => {
+                    Rectangle::new((loc.x, loc.y).into(), (size.w, size.h).into())
+                }
             })
             .collect()
     })
@@ -2943,18 +2991,9 @@ impl CompositorHandler for State {
                 }
             }
         }
-        // What the client said changed, where the surface is. The next draw
-        // sees where each of the window's surfaces moved.
-        let placed = self.placed(&window);
-        if let Some((_, Rectangle { loc: at, .. })) =
-            placed.into_iter().find(|(shown, _)| shown == surface)
-        {
-            self.damage.extend(reported.into_iter().map(|area| Rect {
-                x: area.x.saturating_add(at.x),
-                y: area.y.saturating_add(at.y),
-                ..area
-            }));
-        }
+        // The next draw sees where the surface is, and where each of the
+        // window's surfaces moved.
+        (self.damage).extend(reported.into_iter().map(|area| (surface.clone(), area)));
         self.place(&window);
         self.show(&window);
         self.committed = true;
@@ -3520,32 +3559,30 @@ mod tests {
             // Another surface where one went.
             ('f', place(20, 0, 4, 4)),
         ];
+        // Each with the surfaces that were or are over it.
         let expected = [
-            place(5, 5, 2, 2),
-            place(20, 0, 4, 4),
-            place(0, 30, 3, 3),
-            place(6, 5, 2, 2),
-            place(0, 30, 3, 4),
-            place(40, 0, 1, 1),
-            place(20, 0, 4, 4),
+            (place(5, 5, 2, 2), &before[2..]),
+            (place(20, 0, 4, 4), &before[3..]),
+            (place(0, 30, 3, 3), &[]),
+            (place(6, 5, 2, 2), &after[2..]),
+            (place(0, 30, 3, 4), &after[3..]),
+            (place(40, 0, 1, 1), &after[4..]),
+            (place(20, 0, 4, 4), &[]),
         ];
-        assert_eq!(
-            moved(&before, &after).collect::<Vec<_>>(),
-            expected.map(rect)
-        );
+        assert_eq!(moved(&before, &after).collect::<Vec<_>>(), expected);
     }
 
     #[test]
     fn what_moved_is_where_two_surfaces_that_changed_which_is_on_top_overlap() {
         let (a, b, c) = (place(0, 0, 10, 10), place(5, 5, 10, 10), place(8, 0, 4, 4));
-        // `a` goes over `b` and `c`, and `c` stays over `b`.
-        let before = [('a', a), ('b', b), ('c', c)];
-        let after = [('b', b), ('c', c), ('a', a)];
-        let expected = [place(5, 5, 5, 5), place(8, 0, 2, 4)];
-        assert_eq!(
-            moved(&before, &after).collect::<Vec<_>>(),
-            expected.map(rect)
-        );
+        // `a` goes over `b` and `c`, `c` stays over `b`, and `d` over all.
+        let before = [('a', a), ('b', b), ('c', c), ('d', a)];
+        let after = [('b', b), ('c', c), ('a', a), ('d', a)];
+        let expected = [
+            (place(5, 5, 5, 5), &after[3..]),
+            (place(8, 0, 2, 4), &after[3..]),
+        ];
+        assert_eq!(moved(&before, &after).collect::<Vec<_>>(), expected);
     }
 
     #[test]

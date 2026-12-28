@@ -978,6 +978,10 @@ fn run_agent(
     let mut log = runs
         .create_log(&run.name)
         .map_err(fail("can't create the run's log"))?;
+    let mut recorded = RecordedExit {
+        record: &adding,
+        status: runs::FAILED_STATUS,
+    };
     // The guest starts only once the request is sent, so the network
     // process decides nothing before its decisions have a log to go to.
     let keeper = log
@@ -1152,10 +1156,9 @@ fn run_agent(
         };
         log.end(&why, models.model());
     }
-    // The status this process exits with, recorded as soon as it is known.
-    // Without it, `ap ps -a` shows `?`.
-    let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
-    let _ = ::store::record_exit(&adding, status);
+    // Recorded as soon as it is known.
+    recorded.status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
+    drop(recorded);
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
@@ -1190,6 +1193,23 @@ fn run_agent(
         held_back.show(&mut output::stderr());
     }
     ended
+}
+
+/// The status that `ap run` exits with, which goes in the run's record when
+/// this drops, however early `ap run` gives up on the run. Without it, `ap
+/// ps -a` shows `?`. A panic exits with a status of its own, so it records
+/// none.
+struct RecordedExit<'a> {
+    record: &'a File,
+    status: u8,
+}
+
+impl Drop for RecordedExit<'_> {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            let _ = ::store::record_exit(self.record, self.status);
+        }
+    }
 }
 
 /// Where a run's calls of agents go, as SPEC.md's `Agents calling agents`

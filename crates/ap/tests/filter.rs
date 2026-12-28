@@ -748,6 +748,25 @@ fn a_font_that_could_hide_a_question_is_removed() {
     assert_passes(b"\x1b]501;cursor\x07");
 }
 
+// spec(Run): Any OSC 710 is removed too, except the query `710;?` that BEL or `ESC \` ends, because the font it sets on rxvt-unicode could make that question unreadable.
+#[test]
+fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
+    // A font one pixel high.
+    let tiny = "710;xft:DejaVu Sans Mono:pixelsize=1";
+    for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+        assert_filters(format!("a{start}{tiny}{end}b").as_bytes(), b"ab");
+    }
+    // 2^32 + 710, which wraps at 32 bits.
+    assert_filters(b"a\x1b]4294968006;x:5x7\x07b", b"ab");
+    assert_filters(b"a\x1b]710\x07b", b"ab");
+    assert_filters(b"a\x1b]710;?1\x07b", b"ab");
+    assert_filters(b"a\x1b]710;?\x9cb", b"a\x9cb");
+    assert_passes(b"\x1b]710;?\x07");
+    assert_passes(b"\x1b]710;?\x1b\\");
+    // The fonts for bold and italic text, which the question isn't in.
+    assert_passes(b"\x1b]711;x:5x7\x07\x1b]712;x:5x7\x07\x1b]713;x:5x7\x07");
+}
+
 // spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, such as a command for your shell.
 #[test]
 fn kittys_color_control_is_removed() {

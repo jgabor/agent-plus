@@ -182,7 +182,7 @@ type Shared = Arc<dyn Fn(&Tool, Client) -> Result<Carried, String> + Send + Sync
 
 /// The calls under way of the older versions' clients: each one's session,
 /// its request's ID, and the socket that hangs up its [`Client`] when it is
-/// dropped.
+/// shut down.
 #[derive(Default)]
 pub struct Calls(Mutex<Vec<(String, mcp::Id, UnixStream)>>);
 
@@ -201,10 +201,16 @@ impl Calls {
 
     /// Ends the call `id` of `session`, if it is under way, because it was
     /// answered, or because its client gave up on it. MCP lets a session use
-    /// an ID once.
+    /// an ID once. A process that the guest starts holds a copy of the call's
+    /// socket until its `exec`, so to drop the socket wouldn't hang up at once.
     fn end(&self, session: &str, id: &mcp::Id) {
-        self.lock()
-            .retain(|(of, call, _)| (of.as_str(), call) != (session, id));
+        self.lock().retain(|(of, call, socket)| {
+            let ends = (of.as_str(), call) == (session, id);
+            if ends {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            !ends
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<(String, mcp::Id, UnixStream)>> {
@@ -2302,8 +2308,10 @@ mod tests {
 
         /// Calls the tool that `call` names, with the headers `ours`. During its
         /// first step, a `notifications/cancelled` with the params `cancelled`
-        /// comes with the headers `theirs`, on a connection of its own. Returns
-        /// the tools that the host is asked for, and the call's answer.
+        /// comes with the headers `theirs`, on a connection of its own, while a
+        /// copy of the server's end of the call's socket is open, as a process
+        /// that starts holds one from its `fork` until its `exec`. Returns the
+        /// tools that the host is asked for, and the call's answer.
         fn cancelled(
             ours: &[(&str, &str)],
             call: &str,
@@ -2311,10 +2319,14 @@ mod tests {
             cancelled: &str,
         ) -> (Vec<Tool>, String) {
             let calls = Calls::default();
-            let asked = RefCell::new(Vec::new());
+            let (asked, copies) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
             let host = |tool: &Tool, _: Client| {
                 asked.borrow_mut().push(tool.clone());
                 if asked.borrow().len() == 1 {
+                    for (_, _, socket) in calls.lock().iter() {
+                        copies.borrow_mut().push(socket.try_clone().unwrap());
+                    }
+                    assert_eq!(copies.borrow().len(), 1);
                     let cancel = format!(
                         r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
                     );
@@ -2486,7 +2498,7 @@ mod tests {
             let (ours, socket) = UnixStream::pair().unwrap();
             let client = Client(Some(socket.as_fd()));
             assert_eq!(in_turn(client, || Ok(1)), Ok(1));
-            drop(ours);
+            ours.shutdown(Shutdown::Both).unwrap();
             let act = || -> Result<(), String> { panic!("the client gave up") };
             assert_eq!(in_turn(client, act), Err(GAVE_UP.to_owned()));
         }

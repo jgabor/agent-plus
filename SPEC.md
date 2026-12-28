@@ -340,8 +340,9 @@ configuration. Without your credentials, `git` finds no Kerberos ticket, so a
 fetch through a proxy that asks for one fails. On macOS, without them it also
 finds no NTLM login that your Mac has stored. A fetch without them fails when
 `ap` runs in a macOS sandbox that lets it reach those logins. On Linux,
-without them it loads no GSSAPI plugin, which could send an NTLM login that
-your host has stored.
+without them `git` finds no NTLM login in a file that `NTLM_USER_FILE` names,
+and with MIT Kerberos 1.18 or later it loads no GSSAPI plugin, which could
+send one that your host has stored.
 
 ## Grants
 

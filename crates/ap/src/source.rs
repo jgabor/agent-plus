@@ -525,8 +525,10 @@ impl Work {
                     // plugin for it. That one sends the login in the file
                     // that `NTLM_USER_FILE` names, or one that winbind
                     // keeps. So Kerberos reads an empty list of plugins in
-                    // place of the system's.
+                    // place of the system's. MIT Kerberos before 1.18 and
+                    // Heimdal 7 don't read this list, so the file goes too.
                     .env("GSS_MECH_CONFIG", "/dev/null")
+                    .env_remove("NTLM_USER_FILE")
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and
@@ -2395,11 +2397,12 @@ mod tests {
     }
 
     /// A fetch without credentials drops the variables that name your
-    /// configuration directory, your netrc file, and your Kerberos principal,
-    /// and names an empty Kerberos ticket cache and keytab, and an empty list
-    /// of GSSAPI plugins. One with yours keeps them all.
+    /// configuration directory, your netrc file, your Kerberos principal, and
+    /// your NTLM login file, and names an empty Kerberos ticket cache and
+    /// keytab, and an empty list of GSSAPI plugins. One with yours keeps them
+    /// all.
     // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
-    // spec(Sources): On Linux, without them it loads no GSSAPI plugin, which could send an NTLM login that your host has stored.
+    // spec(Sources): On Linux, without them `git` finds no NTLM login in a file that `NTLM_USER_FILE` names, and with MIT Kerberos 1.18 or later it loads no GSSAPI plugin, which could send one that your host has stored.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
@@ -2411,6 +2414,7 @@ mod tests {
                 "XDG_CONFIG_HOME",
                 "NETRC",
                 "KRB5CCPRINCIPAL",
+                "NTLM_USER_FILE",
                 "KRB5CCNAME",
                 "KRB5_CLIENT_KTNAME",
                 "GSS_MECH_CONFIG",
@@ -2432,12 +2436,13 @@ mod tests {
                 Some(None),
                 Some(None),
                 Some(None),
+                Some(None),
                 named("MEMORY:none"),
                 named("FILE:/dev/null"),
                 named("/dev/null"),
             ]
         );
-        assert_eq!(yours, [None, None, None, None, None, None]);
+        assert_eq!(yours, [None, None, None, None, None, None, None]);
     }
 
     /// Whether macOS stops `git`, as [`Work::remote`] gives it, from asking

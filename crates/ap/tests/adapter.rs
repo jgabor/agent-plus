@@ -1892,6 +1892,7 @@ fn worked_example_with(harness: agentfile::Harness, provider: Option<&str>, url:
     let hosts = ap::adapter::reserved(harness, provider).hosts;
     match net::proxied(&network, hosts, &connection) {
         net::Proxied::Harness => "allow by harness host".to_owned(),
+        net::Proxied::HarnessByDefault => "allow by default".to_owned(),
         net::Proxied::Decided(decision) => match (decision.sign, decision.by) {
             (agentfile::Sign::Deny, net::By::Default) => "deny by default".to_owned(),
             other => format!("{other:?}"),

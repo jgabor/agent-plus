@@ -72,6 +72,7 @@ impl Rule {
         match proxied {
             Proxied::Decided(decision) => Rule::by(network, decision.by),
             Proxied::Harness => Rule::Harness,
+            Proxied::HarnessByDefault => Rule::Default,
             Proxied::Loopback => Rule::Loopback,
             Proxied::Metadata => Rule::Metadata,
             Proxied::Local => Rule::Local,

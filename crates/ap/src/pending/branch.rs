@@ -499,7 +499,7 @@ impl<'a> Agent<'a> {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
             // Git keeps no `.git`, and the agent's history comes as commits.
-            let left = match is_dot_git(&name) {
+            let left = match host.is_git(&inner)? {
                 true => head,
                 false => self.left_at(host, ignore, &inner, within, head, removed, keep)?,
             };
@@ -1225,10 +1225,7 @@ mod tests {
             head = tree(names, TREE, head);
         }
         head = tree(&["d"], TREE, head);
-        let host = Host {
-            root: None,
-            journal: None,
-        };
+        let host = Host::default();
 
         agent.replacing = agent.replacing_in(ignore, Some(head)).unwrap();
         (agent.left(&host, ignore, Some(head), &mut |object| Ok(object.id()))).unwrap();

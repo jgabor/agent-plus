@@ -189,19 +189,22 @@ fn a_file_isn_t_applied_in_place_of_your_git_by_its_second_name() {
     let applied = scratch.ap("apply");
 
     assert_eq!(applied, "skipped a/GIT~1: it is under .git\n");
+    assert!(!scratch.pending.exists());
 }
 
 // spec(SHARE): That counts the names along the share's own path on your host, so nothing is applied to your files in a share at or beneath a `.git` directory.
 // spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
 #[test]
-fn nothing_is_applied_in_a_share_beneath_a_second_name_of_your_git() {
-    let binds = [["repo/.git", "repo/GIT~1"]];
-    let scratch = Scratch::new("apply-mount-root", "repo/GIT~1/hooks", &binds);
-    fs::create_dir(scratch.root.join("repo/.git/hooks")).unwrap();
-    scratch.agent(&["pre-commit"], &[]);
+fn nothing_is_applied_in_a_share_at_or_beneath_a_second_name_of_your_git() {
+    for (name, beneath) in [("apply-mount-at", ""), ("apply-mount-beneath", "/hooks")] {
+        let binds = [["repo/.git", "repo/GIT~1"]];
+        let scratch = Scratch::new(name, &format!("repo/GIT~1{beneath}"), &binds);
+        fs::create_dir(scratch.root.join("repo/.git/hooks")).unwrap();
+        scratch.agent(&["file"], &[]);
 
-    let applied = scratch.ap("apply");
+        let applied = scratch.ap("apply");
 
-    assert_eq!(applied, "skipped pre-commit: it is under .git\n");
-    assert!(!scratch.holds("repo/.git/hooks/pre-commit"));
+        assert_eq!(applied, "skipped file: it is under .git\n", "{name}");
+        assert!(!scratch.holds(&format!("repo/.git{beneath}/file")));
+    }
 }

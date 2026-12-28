@@ -4548,6 +4548,32 @@ fn a_submodule_s_directory_and_an_ignored_file_land_as_committed() {
     );
 }
 
+/// A file the agent committed and deleted, where a hard link gives the `.git`
+/// file beside it that name too.
+// spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
+// spec(SHARE): When nothing is uncommitted, there is no such commit.
+#[test]
+fn a_second_name_of_your_git_lands_as_committed() {
+    let repository = Repository::new("second-git", true, &[]);
+    let sub = repository.share().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join(".git"), "gitdir: ../elsewhere\n").unwrap();
+    fs::hard_link(sub.join(".git"), sub.join("alias")).unwrap();
+    repository.commit("sub/alias", "the agent's\n");
+    repository.land();
+    record(&repository.pending, "DELETE \"sub/alias\"");
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let skipped = "skipped sub/alias: it is under .git\n";
+    assert!(stdout(&output).contains(skipped), "{}", stdout(&output));
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        repo::history(&repository.guest, "HEAD")
+    );
+}
+
 /// A directory the agent deleted, which held only git-ignored files in its
 /// `HEAD`, leaves out what was in it, as each file is left out.
 // spec(SHARE): When nothing is uncommitted, there is no such commit.

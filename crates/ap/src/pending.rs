@@ -344,13 +344,11 @@ impl Bare {
                 !matches!(found, Err(error) if error.kind() == io::ErrorKind::NotFound)
             })
         });
-        let open = |path: &Path| {
-            let flags = O_PATH | libc::O_NOFOLLOW;
-            let opened = File::options().read(true).custom_flags(flags).open(path);
-            opened.ok()
-        };
-        let git = root.iter().any(|name| is_dot_git(name.as_bytes()))
-            || root.ancestors().any(|at| is_second_dot_git(at, open));
+        // The same goes for a name that can't be compared with `.git`.
+        let path = root.as_os_str().as_bytes();
+        let path = path.strip_prefix(b"/").unwrap_or(path);
+        let git = Host::new(Path::new("/")).and_then(|host| host.in_git(path));
+        let git = git.unwrap_or(true);
         Bare {
             made,
             above,
@@ -509,28 +507,17 @@ fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Res
     Err(crate::not_on_macos())
 }
 
-/// Whether the entry at `path` is the `.git` beside it, by a second name that
-/// your filesystem gives it, as vfat gives it `GIT~1`. `open` opens a path as
-/// itself. Both stay open while they are compared, because vfat can number a
-/// file anew once nothing holds it. What can't be opened counts as another
-/// file, because `ap apply` can't write through it either.
-fn is_second_dot_git(path: &Path, open: impl Fn(&Path) -> Option<File>) -> bool {
-    let Some(git) = open(&path.with_file_name(".git")) else {
-        return false;
-    };
-    let Some(entry) = open(path) else {
-        return false;
-    };
-    let id = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()));
-    matches!((id(&git), id(&entry)), (Ok(git), Ok(entry)) if git == entry)
-}
-
 /// Your files in a share, each reached beneath the share's root and never
 /// through a symlink.
+#[derive(Default)]
 struct Host {
     root: Option<OwnedFd>,
     /// While `ap apply` changes your files, its journal.
     journal: Option<std::cell::RefCell<Journal>>,
+    /// Each directory that [`Host::in_git`] looked at, and whether it is a
+    /// `.git`. That holds while `ap apply` changes your files, because
+    /// nothing it applies becomes one.
+    git: std::cell::RefCell<BTreeMap<Vec<u8>, bool>>,
 }
 
 impl Host {
@@ -541,12 +528,9 @@ impl Host {
         match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, NO_SYMLINKS) {
             Ok(root) => Ok(Host {
                 root: Some(root),
-                journal: None,
+                ..Host::default()
             }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Host {
-                root: None,
-                journal: None,
-            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Host::default()),
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(
                 "the share's directory is now reached through a symlink",
             )),
@@ -578,15 +562,44 @@ impl Host {
         }
     }
 
-    /// Whether `path` is a `.git` or beneath one, by a name that matches it
-    /// folded, or by a second name of yours.
-    fn in_git(&self, path: &[u8]) -> bool {
-        let open = |path: &Path| {
-            let opened = self.open(path.as_os_str().as_bytes(), O_PATH);
-            opened.ok().flatten().map(File::from)
+    /// Whether the entry at `path` is a `.git`, by a name that matches it
+    /// folded, or by a second name that your filesystem gives yours, as vfat
+    /// gives it `GIT~1`. Both stay open while they are compared, because vfat
+    /// can number a file anew once nothing holds it.
+    fn is_git(&self, path: &[u8]) -> io::Result<bool> {
+        let (dir, name) = split(path);
+        if is_dot_git(name) {
+            return Ok(true);
+        }
+        let mut git = dir.to_vec();
+        join(&mut git, b".git");
+        let Some(git) = self.open(&git, O_PATH)?.map(File::from) else {
+            return Ok(false);
         };
-        path.split(|&byte| byte == b'/').any(is_dot_git)
-            || (parents(path).chain([path])).any(|at| is_second_dot_git(bytes_path(at), open))
+        let Some(entry) = self.open(path, O_PATH)?.map(File::from) else {
+            return Ok(false);
+        };
+        let (yours, found) = (git.metadata()?, entry.metadata()?);
+        Ok((yours.dev(), yours.ino()) == (found.dev(), found.ino()))
+    }
+
+    /// Whether `path` is a `.git` or beneath one, as [`Host::is_git`] says.
+    fn in_git(&self, path: &[u8]) -> io::Result<bool> {
+        for dir in parents(path) {
+            let known = self.git.borrow().get(dir).copied();
+            let git = match known {
+                Some(git) => git,
+                None => {
+                    let git = self.is_git(dir)?;
+                    self.git.borrow_mut().insert(dir.to_vec(), git);
+                    git
+                }
+            };
+            if git {
+                return Ok(true);
+            }
+        }
+        self.is_git(path)
     }
 
     /// Your file at `path` now.
@@ -1486,7 +1499,7 @@ impl Share<'_> {
         // directories. One that can't be looked up stays.
         let goes = |dir: &Vec<u8>| {
             !bare.git
-                && !host.in_git(dir)
+                && matches!(host.in_git(dir), Ok(false))
                 && matches!(bare.holds(&host, dir), Ok(false))
                 && matches!(
                     changed_on_your_side(&records, &landed.bases, &host, dir),
@@ -1838,7 +1851,7 @@ fn verdict(
             conflict: false,
         })
     };
-    if bare.is_some_and(|bare| bare.git) || host.in_git(path) {
+    if bare.is_some_and(|bare| bare.git) || host.in_git(path)? {
         return skipped("it is under .git");
     }
     if let Some(bare) = bare
@@ -2606,10 +2619,7 @@ mod tests {
                 target: b"/".to_vec(),
             },
         );
-        let host = Host {
-            root: None,
-            journal: None,
-        };
+        let host = Host::default();
         let inside =
             |path: &[u8], target: &[u8]| leaves(&records, &host, path, target).unwrap().is_none();
         assert!(inside(b"latest", b"build/out"));

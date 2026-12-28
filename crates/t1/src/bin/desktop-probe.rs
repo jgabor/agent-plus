@@ -57,6 +57,20 @@
 //! the compositor, and prints `compositor <line>` with the first line the
 //! compositor says on that connection.
 //!
+//! With `no-thread-as-x11-ends`, it starts `/x11-client`, keeps the
+//! compositor from starting a thread, kills XWayland, and waits until the
+//! client has ended. With `no-thread-as-x11-starts`, it starts
+//! `/window-client`, whose connection starts the compositor, keeps the
+//! compositor from starting a thread before it lets XWayland start, and
+//! prints `x11 <status>` once `/x11-client` has ended. Both then start a
+//! `/window-client`, still with no thread for the compositor, and print
+//! `client <what it says as it shows its window>`, and then `same
+//! compositor`, or `another compositor`, as the one that serves it is the
+//! one that had no thread, or not.
+//!
+//! Run as `Xwayland`, it waits until something opens [`GATE`] to write,
+//! and then runs [`XWAYLAND`].
+//!
 //! Run as the compositor, by the path that the kernel command line names, it
 //! writes [`NOISE`] bytes to the standard error the init gave it. Then it
 //! says `wrote <count>` on the connection that started it, which is its
@@ -67,7 +81,7 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::agent::x11_socket_path;
+use guest::agent::{self, x11_socket_path};
 use guest::mcp;
 use guest::protocol::{Button, Computer, Point};
 use std::fs;
@@ -82,6 +96,12 @@ use t1::devices::Devices;
 /// Where a command beside the harness writes its variables, and the
 /// harness reads them.
 const FIFO: &str = "/tmp/variables";
+
+/// What the probe opens to let XWayland start, when it runs in its place.
+const GATE: &str = "/tmp/xwayland";
+
+/// Where XWayland is when the probe runs in its place.
+const XWAYLAND: &str = "/usr/bin/Xwayland-behind-the-gate";
 
 /// Where the probe moves the pointer, and clicks. Neither coordinate is 0,
 /// where a new pointer is.
@@ -176,18 +196,17 @@ fn wait_for_x11_socket(was: u64) {
         fs::metadata(x11_socket_path())
             .is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
     };
-    while !bound() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(bound);
 }
 
 /// Waits until a compositor runs, which nothing in the guest starts.
 fn wait_for_compositor() {
-    while t1::compositors().is_empty() {
+    wait_until(|| !t1::compositors().is_empty());
+}
+
+/// Waits until `holds` does.
+fn wait_until(holds: impl Fn() -> bool) {
+    while !holds() {
         #[expect(
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"
@@ -277,6 +296,95 @@ fn noisy() {
     say(&format!("compositor {}", said.trim_end()));
 }
 
+/// Keeps the one compositor that runs from starting a thread from now on,
+/// and returns its process ID.
+#[cfg(target_os = "linux")]
+fn leave_no_thread() -> i32 {
+    let compositors = t1::compositors();
+    let [compositor] = compositors[..] else {
+        panic!("not one compositor: {compositors:?}");
+    };
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the kernel reads one `rlimit` from `none`, which outlives the
+    // call, and writes nothing.
+    let limited = unsafe {
+        libc::prlimit(
+            compositor,
+            libc::RLIMIT_NPROC,
+            &raw const none,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(limited, 0, "{}", io::Error::last_os_error());
+    compositor
+}
+
+/// Shows a window, and says whether the compositor `was` serves it. It is of
+/// another size than the first, which has the file of its size.
+#[cfg(target_os = "linux")]
+fn still_serves(was: i32) {
+    let (_client, _said, shown) = show("/window-client", &["640", "200"]);
+    say(&format!("client {shown}"));
+    let same = t1::compositors() == [was];
+    say(&format!(
+        "{} compositor",
+        if same { "same" } else { "another" }
+    ));
+}
+
+#[cfg(target_os = "linux")]
+fn no_thread_as_x11_ends() {
+    // It names its menu once the window manager has mapped its window, so
+    // the window manager's thread runs by then.
+    let (mut x11, mut said, _named) = show("/x11-client", &["0", "0", "10", "10"]);
+    let mut menu = String::new();
+    said.read_line(&mut menu).unwrap();
+    assert!(menu.starts_with("menu "), "{menu:?}");
+    let compositor = leave_no_thread();
+    let threads = || fs::read_dir(format!("/proc/{compositor}/task")).map_or(0, Iterator::count);
+    let before = threads();
+    let runs_xwayland =
+        |line: &[u8]| line.split(|byte| *byte == 0).next() == Some(agent::XWAYLAND.as_bytes());
+    let xwaylands = t1::processes(runs_xwayland);
+    let [xwayland] = xwaylands[..] else {
+        panic!("not one XWayland: {xwaylands:?}");
+    };
+    kill(xwayland);
+    let _ = x11.wait();
+    // The window manager's thread tells the compositor that XWayland has
+    // ended, and ends, before the next window opens.
+    wait_until(|| threads() < before);
+    still_serves(compositor);
+}
+
+#[cfg(target_os = "linux")]
+fn no_thread_as_x11_starts() {
+    t1::make_fifo(GATE);
+    let (_first, _said, _shown) = show("/window-client", &[]);
+    let compositor = leave_no_thread();
+    // Opening blocks until the other end is open too.
+    drop(fs::File::options().write(true).open(GATE).unwrap());
+    let status = Command::new("/x11-client").status().unwrap();
+    say(&format!("x11 {}", status.code().unwrap_or(-1)));
+    still_serves(compositor);
+}
+
+/// Stands in for XWayland, as the module says.
+#[cfg(target_os = "linux")]
+fn gated_xwayland() {
+    use std::os::unix::process::CommandExt;
+    fs::read(GATE).unwrap();
+    let args = std::env::args_os().skip(1);
+    let error = Command::new(XWAYLAND)
+        .arg0(agent::XWAYLAND)
+        .args(args)
+        .exec();
+    panic!("can't run {XWAYLAND}: {error}");
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -285,6 +393,15 @@ fn main() {}
 fn main() {
     if std::env::args_os().next().map(PathBuf::from) == guest::linux::compositor().unwrap() {
         return noisy_compositor();
+    }
+    if std::env::args().next().as_deref() == Some(agent::XWAYLAND) {
+        return gated_xwayland();
+    }
+    if std::env::args().nth(1).as_deref() == Some("no-thread-as-x11-ends") {
+        return no_thread_as_x11_ends();
+    }
+    if std::env::args().nth(1).as_deref() == Some("no-thread-as-x11-starts") {
+        return no_thread_as_x11_starts();
     }
     if std::env::args().nth(1).as_deref() == Some("noisy") {
         return noisy();

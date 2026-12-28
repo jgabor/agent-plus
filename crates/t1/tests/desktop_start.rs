@@ -39,6 +39,9 @@ enum Compositor {
     Missing,
     /// `desktop-probe`, which stands in for it as the probe says.
     Probe,
+    /// The compositor, with `desktop-probe` in XWayland's place, as the
+    /// probe says.
+    GatedXwayland,
 }
 
 /// Boots a desktop with `compositor`, and starts `desktop-probe` as the
@@ -50,7 +53,7 @@ fn boot(compositor: Compositor, args: &[&str], input: &Input) -> Booted {
     let client = fs::read(guest_binary::build("window-client")).unwrap();
     let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
     let ours = match compositor {
-        Compositor::Ours => desktop::compositor(COMPOSITOR),
+        Compositor::Ours | Compositor::GatedXwayland => desktop::compositor(COMPOSITOR),
         Compositor::Missing | Compositor::Probe => Vec::new(),
     };
     let mut files = vec![
@@ -70,7 +73,26 @@ fn boot(compositor: Compositor, args: &[&str], input: &Input) -> Booted {
             contents: &x11,
         },
     ];
-    files.extend(ours.iter().map(desktop::File::entry));
+    let gated = matches!(compositor, Compositor::GatedXwayland);
+    files.extend(ours.iter().map(|file| match file.entry() {
+        Entry::File {
+            path: "usr/bin/Xwayland",
+            mode,
+            contents,
+        } if gated => Entry::File {
+            path: "usr/bin/Xwayland-behind-the-gate",
+            mode,
+            contents,
+        },
+        entry => entry,
+    }));
+    if gated {
+        files.push(Entry::File {
+            path: "usr/bin/Xwayland",
+            mode: 0o755,
+            contents: &probe,
+        });
+    }
     if let Compositor::Probe = compositor {
         files.push(Entry::File {
             path: COMPOSITOR.trim_start_matches('/'),
@@ -246,6 +268,43 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     assert_eq!(said, "x11 2\nclient 101\n", "{stderr}");
 }
 
+/// Boots a desktop with `compositor`, has `desktop-probe` do `what`, and
+/// checks that it says `expected`.
+#[track_caller]
+fn check_says(compositor: Compositor, what: &str, expected: &str) {
+    let booted = boot(compositor, &[what], &Input::new([-1, -1]));
+    let said = String::from_utf8_lossy(&booted.stdout);
+    let (status, stderr) = (booted.status, booted.stderr);
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{said}\n{stderr}"
+    );
+    assert_eq!(said, expected, "{stderr}");
+}
+
+// Smithay starts a thread to wait for XWayland's end, and panics when it
+// can't. The probe sees XWayland end before it opens the window.
+#[test]
+fn the_compositor_serves_on_when_xwayland_ends_and_no_thread_can_start() {
+    check_says(
+        Compositor::Ours,
+        "no-thread-as-x11-ends",
+        "client shown 640 200\nsame compositor\n",
+    );
+}
+
+// Smithay starts a thread to read what X says, and panics when it can't.
+// The X11 app's connection is refused once XWayland has ended, which it does
+// only after the compositor has found it ready.
+#[test]
+fn the_compositor_serves_on_when_xwayland_starts_and_no_thread_can_start() {
+    check_says(
+        Compositor::GatedXwayland,
+        "no-thread-as-x11-starts",
+        "x11 2\nclient shown 640 200\nsame compositor\n",
+    );
+}
+
 // The kernel gives the init the console's terminal as its standard streams.
 // The serial port never interrupts, so the terminal never drains, and once a
 // page has gone there in all, the next write waits for good. XWayland's
@@ -254,12 +313,5 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
 // somewhere that never fills.
 #[test]
 fn a_compositor_that_writes_more_than_the_console_holds_still_answers() {
-    let booted = boot(Compositor::Probe, &["noisy"], &Input::new([-1, -1]));
-    let said = String::from_utf8_lossy(&booted.stdout);
-    let (status, stderr) = (booted.status, booted.stderr);
-    assert!(
-        matches!(status, Ok(Some(0))),
-        "{status:?}\n{said}\n{stderr}"
-    );
-    assert_eq!(said, "compositor wrote 65536\n", "{stderr}");
+    check_says(Compositor::Probe, "noisy", "compositor wrote 65536\n");
 }

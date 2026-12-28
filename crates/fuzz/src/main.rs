@@ -2106,9 +2106,9 @@ const TARGETS: [Target; 54] = [
             // That session again, with a driver that takes an error named
             // `CatalogNotReady` to mean signed out.
             concat!(
-                "\x3e\0\0\0$\x01\0\0\0CatalogNotReady\0\0\0\0\0\0",
+                "\x3f\0\0\0$\x01\0\0\0CatalogNotReady\0\0\0\0\0\0",
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-                "h\0/w\0\0\0\0",
+                "h\0/w\0\0\0\0\0",
             ),
             // Frames one byte too long: for an ACP message, and for any
             // other.

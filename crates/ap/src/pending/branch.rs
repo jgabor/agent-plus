@@ -432,12 +432,15 @@ impl<'a> Agent<'a> {
                 View::Yours if !removed || ignore.is_ignored_below(path, false) => {
                     return Ok(head);
                 }
+                // As `verdict` says of a second name of your `.git`, which
+                // the walk goes into.
+                _ if host.in_git(path)? => return Ok(head),
                 View::Yours => match head {
                     Some((GITLINK, _)) => host.stat(path)?.is_some_and(|m| m.is_dir()),
                     _ => host.stat(path)?.is_some(),
                 },
                 // What `verdict` says of a path the agent removed, which is
-                // under no `.git`, because the walk goes into none.
+                // under no `.git`, as said above.
                 View::Absent if ignore.is_ignored_below(path, false) => return Ok(head),
                 View::Absent => true,
                 _ => {
@@ -499,7 +502,7 @@ impl<'a> Agent<'a> {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
             // Git keeps no `.git`, and the agent's history comes as commits.
-            let left = match host.is_git(&inner)? {
+            let left = match is_dot_git(&name) {
                 true => head,
                 false => self.left_at(host, ignore, &inner, within, head, removed, keep)?,
             };

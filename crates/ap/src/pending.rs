@@ -565,7 +565,8 @@ impl Host {
     /// Whether the entry at `path` is a `.git`, by a name that matches it
     /// folded, or by a second name that your filesystem gives yours, as vfat
     /// gives it `GIT~1`. Both stay open while they are compared, because vfat
-    /// can number a file anew once nothing holds it.
+    /// can number a file anew once nothing holds it. A name too long for your
+    /// filesystem is no entry of yours.
     fn is_git(&self, path: &[u8]) -> io::Result<bool> {
         let (dir, name) = split(path);
         if is_dot_git(name) {
@@ -576,7 +577,11 @@ impl Host {
         let Some(git) = self.open(&git, O_PATH)?.map(File::from) else {
             return Ok(false);
         };
-        let Some(entry) = self.open(path, O_PATH)?.map(File::from) else {
+        let entry = match self.open(path, O_PATH) {
+            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+            opened => opened?,
+        };
+        let Some(entry) = entry.map(File::from) else {
             return Ok(false);
         };
         let (yours, found) = (git.metadata()?, entry.metadata()?);

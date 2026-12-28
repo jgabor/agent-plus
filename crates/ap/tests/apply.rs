@@ -4574,6 +4574,61 @@ fn a_second_name_of_your_git_lands_as_committed() {
     );
 }
 
+/// The agent's `HEAD` holds names too long for your filesystem, at the root
+/// and in a directory the agent deleted, and each has a `.git` of yours
+/// beside it.
+#[test]
+fn a_name_too_long_for_your_filesystem_beside_your_git_lands() {
+    let repository = Repository::new("long-name", true, &[]);
+    let guest = &repository.guest;
+    let long = "x".repeat(300);
+    let gone = format!("dir/{long}");
+    for path in [&long, &gone] {
+        let start = repo::run(guest, &["rev-parse", "HEAD:README"]);
+        let entry = format!("100644,{start},{path}");
+        repo::run(guest, &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    repo::run(guest, &["commit", "-q", "-m", "long names"]);
+    repository.land();
+    fs::create_dir(repository.share().join("dir")).unwrap();
+    fs::write(repository.share().join("dir/.git"), "yours\n").unwrap();
+    record(&repository.pending, "DELETE \"dir\"");
+    let tree = repository.tree_after(&[&["update-index", "--force-remove", &gone]]);
+
+    let (output, during) = repository.apply_timed();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    repository.assert_last_commit(&tree, during);
+}
+
+/// The agent changed only the mode of a directory that you can't search
+/// now, so what is in it lands as the agent's `HEAD` holds it.
+#[test]
+fn a_directory_you_can_t_search_lands_as_committed() {
+    let before = |share: &Path| {
+        repo::commit(share, "locked/a", "a\n", "locked");
+    };
+    let setup = Setup {
+        before: Some(&before),
+        ..Setup::default()
+    };
+    let repository = Repository::with("unsearchable", true, setup);
+    repository.commit("new", "the agent's\n");
+    repository.land();
+    record(&repository.pending, "DIR \"locked\" 700");
+    let locked = repository.share().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+
+    let output = repository.apply();
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        repo::history(&repository.guest, "HEAD")
+    );
+}
+
 /// A directory the agent deleted, which held only git-ignored files in its
 /// `HEAD`, leaves out what was in it, as each file is left out.
 // spec(SHARE): When nothing is uncommitted, there is no such commit.

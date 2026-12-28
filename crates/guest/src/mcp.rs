@@ -2302,8 +2302,10 @@ mod tests {
 
         /// Calls the tool that `call` names, with the headers `ours`. During its
         /// first step, a `notifications/cancelled` with the params `cancelled`
-        /// comes with the headers `theirs`, on a connection of its own. Returns
-        /// the tools that the host is asked for, and the call's answer.
+        /// comes with the headers `theirs`, on a connection of its own, while a
+        /// copy of the server's end of the call's socket is open, as a process
+        /// that starts holds one from its `fork` until its `exec`. Returns the
+        /// tools that the host is asked for, and the call's answer.
         fn cancelled(
             ours: &[(&str, &str)],
             call: &str,
@@ -2311,10 +2313,14 @@ mod tests {
             cancelled: &str,
         ) -> (Vec<Tool>, String) {
             let calls = Calls::default();
-            let asked = RefCell::new(Vec::new());
+            let (asked, copies) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
             let host = |tool: &Tool, _: Client| {
                 asked.borrow_mut().push(tool.clone());
                 if asked.borrow().len() == 1 {
+                    for (_, _, socket) in calls.lock().iter() {
+                        copies.borrow_mut().push(socket.try_clone().unwrap());
+                    }
+                    assert_eq!(copies.borrow().len(), 1);
                     let cancel = format!(
                         r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{{cancelled}}}}}"#
                     );

@@ -102,8 +102,7 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
         .args(&start.network)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    let mut process = command
-        .spawn()
+    let mut process = runs::spawn_past_stops(&mut command)
         .map_err(|error| failed(format!("can't start the session's run: {error}")))?;
     let (Some(input), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
         let _ = process.kill();

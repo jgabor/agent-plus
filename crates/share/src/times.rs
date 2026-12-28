@@ -56,10 +56,17 @@ impl Times {
         // nothing behind once it ends. The child in between keeps the two
         // descriptors alone at once, because it holds a copy of every other
         // thread's too, then forks.
+        // Job control's stops are held back in both, so that one sent to the
+        // job before the process leaves it doesn't stop it afterwards, where
+        // nothing resumes it.
+        crate::job_control(libc::SIG_BLOCK);
         // SAFETY: each child makes only system calls, allocates nothing,
         // then ends at once, without running anything this process set up
         // to run.
         let child = unsafe { libc::fork() };
+        if child != 0 {
+            crate::job_control(libc::SIG_UNBLOCK);
+        }
         match child {
             -1 => return Err(io::Error::last_os_error()),
             // SAFETY: this is the child. As above, it and its own child make

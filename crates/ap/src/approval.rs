@@ -486,7 +486,22 @@ fn start_opener(opener: &str, url: &str) -> io::Result<()> {
         // Out of `ap run`'s job, so that closing your terminal leaves the
         // browser it may start.
         .process_group(0);
-    let mut opener = crate::unblock_signals(&mut command).spawn()?;
+    // The opener starts in the job, and `ap run` waits until its program
+    // begins. A stop that came first and took effect once the opener had left
+    // would hold both, and `fg` wouldn't resume it. So the stops are held back
+    // until it has left, and then dropped, as ignoring a signal does.
+    // SAFETY: `signal` is async-signal-safe, and puts back the action that it
+    // returned.
+    unsafe {
+        command.pre_exec(|| {
+            for signal in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+                let action = libc::signal(signal, libc::SIG_IGN);
+                libc::signal(signal, action);
+            }
+            Ok(())
+        })
+    };
+    let mut opener = crate::runs::spawn_past_stops(crate::unblock_signals(&mut command))?;
     thread::spawn(move || opener.wait());
     Ok(())
 }

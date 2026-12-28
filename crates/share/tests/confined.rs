@@ -840,6 +840,10 @@ fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first
     let [times] = children(one.id())[..] else {
         panic!("no one times process: {:?}", children(one.id()));
     };
+    // A stop sent to the job before the times process left it would stop it
+    // outside the job, so the process holds that back, and its server doesn't.
+    assert!(in_set(times, "SigBlk", libc::SIGTSTP));
+    assert!(!in_set(one.id(), "SigBlk", libc::SIGTSTP));
     let resumed = Resumed {
         server: one.id(),
         times,
@@ -858,7 +862,7 @@ fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first
     // As Ctrl-Z does.
     signal(one.id(), libc::SIGTSTP);
     until(
-        || state_of(one.id()) == 'T' || pending(one.id(), libc::SIGTSTP),
+        || state_of(one.id()) == 'T' || in_set(one.id(), "ShdPnd", libc::SIGTSTP),
         "the stop didn't reach the server",
     );
     signal(times, libc::SIGCONT);
@@ -931,11 +935,13 @@ fn state_of(pid: u32) -> char {
     after.chars().next().unwrap()
 }
 
-/// Whether `signal` waits for the process `pid` to take it.
-fn pending(pid: u32, signal: i32) -> bool {
+/// Whether `signal` is in the process `pid`'s set `name`, as
+/// `/proc/<pid>/status` names it: `ShdPnd` holds the signals that wait for
+/// the process to take them, and `SigBlk` those that it holds back.
+fn in_set(pid: u32, name: &str, signal: i32) -> bool {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let mask = (status.lines())
-        .find_map(|line| line.strip_prefix("ShdPnd:"))
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
         .map(|mask| u64::from_str_radix(mask.trim(), 16).unwrap())
         .unwrap();
     mask & 1 << (signal - 1) != 0

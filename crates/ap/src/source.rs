@@ -10,8 +10,8 @@
 //! what they fetched. Each runs with the [`Credentials`] it is given. With
 //! them off, `git` has no configuration but its defaults, no credential
 //! helper, no `.netrc` or file that `NETRC` names, no Kerberos ticket, no
-//! NTLM login that a Mac has stored, no ssh key or agent, and no prompt, and
-//! a remote that asks for credentials fails it with an error that
+//! NTLM login that your host has stored, no ssh key or agent, and no prompt,
+//! and a remote that asks for credentials fails it with an error that
 //! [`needs_credentials`] tells apart. With yours, it also has your home and
 //! your system and global configuration, so their credential helpers find
 //! what they keep, and your ssh-agent, and it follows no redirect, and
@@ -521,6 +521,14 @@ impl Work {
                     .env_remove("KRB5CCPRINCIPAL")
                     .env("KRB5CCNAME", "MEMORY:none")
                     .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
+                    // `Negotiate` can also carry NTLM, when Kerberos loads a
+                    // plugin for it. That one sends the login in the file
+                    // that `NTLM_USER_FILE` names, or one that winbind
+                    // keeps. So Kerberos reads an empty list of plugins in
+                    // place of the system's. MIT Kerberos before 1.18 and
+                    // Heimdal 7 don't read this list, so the file goes too.
+                    .env("GSS_MECH_CONFIG", "/dev/null")
+                    .env_remove("NTLM_USER_FILE")
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and
@@ -2389,10 +2397,12 @@ mod tests {
     }
 
     /// A fetch without credentials drops the variables that name your
-    /// configuration directory, your netrc file, and your Kerberos principal,
-    /// and names an empty Kerberos ticket cache and keytab. One with yours
-    /// keeps them all.
+    /// configuration directory, your netrc file, your Kerberos principal, and
+    /// your NTLM login file, and names an empty Kerberos ticket cache and
+    /// keytab, and an empty list of GSSAPI plugins. One with yours keeps them
+    /// all.
     // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
+    // spec(Sources): Without them, `git` finds no NTLM login in a file that `NTLM_USER_FILE` names, and with MIT Kerberos 1.18 or later it loads no GSSAPI plugin, which could send one that your host has stored.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
@@ -2404,8 +2414,10 @@ mod tests {
                 "XDG_CONFIG_HOME",
                 "NETRC",
                 "KRB5CCPRINCIPAL",
+                "NTLM_USER_FILE",
                 "KRB5CCNAME",
                 "KRB5_CLIENT_KTNAME",
+                "GSS_MECH_CONFIG",
             ]
             .map(|wanted| {
                 let mut envs = command.get_envs();
@@ -2424,11 +2436,13 @@ mod tests {
                 Some(None),
                 Some(None),
                 Some(None),
+                Some(None),
                 named("MEMORY:none"),
                 named("FILE:/dev/null"),
+                named("/dev/null"),
             ]
         );
-        assert_eq!(yours, [None, None, None, None, None]);
+        assert_eq!(yours, [None, None, None, None, None, None, None]);
     }
 
     /// Whether macOS stops `git`, as [`Work::remote`] gives it, from asking

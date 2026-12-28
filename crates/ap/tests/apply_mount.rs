@@ -150,26 +150,16 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
 // spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
 #[test]
 fn nothing_is_applied_under_a_second_name_of_your_git() {
-    let binds = [
-        ["share/a/.git", "share/a/GIT~1"],
-        ["share/b/.git", "share/b/GIT~1"],
-    ];
+    let binds = [["share/a/.git", "share/a/GIT~1"]];
     let scratch = Scratch::new("apply-mount-git", "share", &binds);
     fs::write(scratch.share.join("a/.git/HEAD"), "yours\n").unwrap();
     fs::create_dir(scratch.share.join("a/.git/refs")).unwrap();
-    // `b/GIT~1` is a file in place of your `.git`. The last two names lead
-    // to no `.git`, though one is beside yours.
-    let files = [
-        "a/GIT~1/hooks/pre-commit",
-        "b/GIT~1",
-        "a/GIT~2/file",
-        "c/GIT~1/file",
-    ];
+    // The last two lead to no `.git`, though one is beside yours.
+    let files = ["a/GIT~1/hooks/pre-commit", "a/GIT~2/file", "c/GIT~1/file"];
     scratch.agent(&files, &["a/GIT~1/HEAD", "a/GIT~1/refs"]);
     let skipped = concat!(
         "skipped a/GIT~1/HEAD: it is under .git\n",
         "skipped a/GIT~1/hooks/pre-commit: it is under .git\n",
-        "skipped b/GIT~1: it is under .git\n",
     );
 
     let diff = scratch.ap("diff");
@@ -187,6 +177,18 @@ fn nothing_is_applied_under_a_second_name_of_your_git() {
     assert!(scratch.holds("share/c/GIT~1/file"));
     // Left out on purpose, so none of it stays pending.
     assert!(!scratch.pending.exists());
+}
+
+// spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
+#[test]
+fn a_file_isn_t_applied_in_place_of_your_git_by_its_second_name() {
+    let binds = [["share/a/.git", "share/a/GIT~1"]];
+    let scratch = Scratch::new("apply-mount-file", "share", &binds);
+    scratch.agent(&["a/GIT~1"], &[]);
+
+    let applied = scratch.ap("apply");
+
+    assert_eq!(applied, "skipped a/GIT~1: it is under .git\n");
 }
 
 // spec(SHARE): That counts the names along the share's own path on your host, so nothing is applied to your files in a share at or beneath a `.git` directory.

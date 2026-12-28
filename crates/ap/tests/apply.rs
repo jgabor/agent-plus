@@ -5662,3 +5662,76 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
     let tree = ["ls-tree", "-r", "--name-only", &repository.branch()];
     assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
 }
+
+/// From #3421: the agent made a symlink whose target is one name of 300
+/// bytes, and a file and a symlink at paths longer than `PATH_MAX`. The first
+/// lands with its ordinary change, in a plain share and a repository, and
+/// each of the others gets a line. None stays pending.
+// spec(SHARE): `ap diff` and `ap apply` skip each file and symlink the agent wrote at a path too long for your host, and say why.
+#[test]
+fn names_and_paths_too_long_for_your_host_don_t_stop_the_apply() {
+    let applied = |pending: &Path, apply: &dyn Fn() -> Output| {
+        write(pending, "main.rs", 0o644, b"one\n");
+        let (target, skipped) = common::write_too_long(pending);
+        let output = apply();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        assert_eq!(stdout(&output), skipped);
+        target
+    };
+
+    let scratch = Scratch::new("too-long");
+    let (run, pending) = scratch.run("notes", 1);
+    let target = applied(&pending, &|| scratch.ap(&["apply", &run]));
+    assert_eq!(scratch.names(""), ["main.rs", "note"]);
+    assert_eq!(scratch.read("main.rs"), "one\n");
+    let note = fs::read_link(scratch.share.join("note")).unwrap();
+    assert_eq!(note, Path::new(&target));
+    assert!(!scratch.runs().has_pending(&run).unwrap());
+
+    let repository = Repository::new("too-long-branch", true, &[]);
+    let target = applied(&repository.pending, &|| repository.apply());
+    let branch = repository.branch();
+    let names = repo::run(
+        repository.share(),
+        &["ls-tree", "-r", "--name-only", &branch],
+    );
+    assert_eq!(names, "README\nmain.rs\nnote");
+    let note = repo::run(repository.share(), &["show", &format!("{branch}:note")]);
+    assert_eq!(note, target);
+    assert!(
+        !repository
+            .scratch
+            .runs()
+            .has_pending(&repository.run)
+            .unwrap()
+    );
+}
+
+/// From #3421: the target of the agent's symlink leads through a symlink of
+/// yours, at a path longer than `PATH_MAX`. Your `.gitignore` names the
+/// directory that holds yours.
+// spec(SHARE): A symlink is applied only if its target stays inside the share.
+#[test]
+fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
+    let scratch = Scratch::new("through-too-long");
+    let share = &scratch.share;
+    let [above, below] = ["a", "b"].map(|name| vec![name.repeat(200); 12].join("/"));
+    fs::create_dir_all(share.join(&above)).unwrap();
+    fs::create_dir_all(share.join(&below)).unwrap();
+    symlink("/etc", share.join(&below).join("out")).unwrap();
+    let first = below.split('/').next().unwrap();
+    fs::rename(share.join(first), share.join(&above).join(first)).unwrap();
+    fs::write(share.join(".gitignore"), "bbb*\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    fs::create_dir_all(pending.join("tree").join(&above)).unwrap();
+    let path = format!("{above}/link");
+    link(&pending, &path, &format!("{below}/out/passwd"));
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let why = "it is a symlink whose target goes through a symlink";
+    assert_eq!(stdout(&output), format!("skipped {path}: {why}\n"));
+    assert!(!scratch.exists(&path));
+}

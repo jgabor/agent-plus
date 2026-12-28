@@ -570,3 +570,46 @@ pub fn waits_for_a_lock(pid: u32, on: Option<&Path>) -> bool {
                 .is_none_or(|inode| fields.get(6).is_some_and(|file| file.ends_with(inode)))
     })
 }
+
+/// Writes `data` at `path` beneath `dir`, even where that is too long to open
+/// in one call. So each directory on the way is made around what it holds,
+/// from the last one up.
+fn write_deep(dir: &Path, path: &str, data: &[u8]) {
+    let (inner, outer) = (dir.join(".inner"), dir.join(".outer"));
+    fs::write(&inner, data).unwrap();
+    let (first, below) = path.split_once('/').unwrap();
+    for name in below.rsplit('/') {
+        fs::create_dir(&outer).unwrap();
+        fs::rename(&inner, outer.join(name)).unwrap();
+        fs::rename(&outer, &inner).unwrap();
+    }
+    fs::rename(&inner, dir.join(first)).unwrap();
+}
+
+/// Puts in the share's directory `pending` what an agent made that is too
+/// long for your host: a file and a symlink that each have a path longer than
+/// `PATH_MAX`, and `note`, a symlink whose target is the name returned, of 300
+/// bytes. Also returns the lines that say why the first two are skipped.
+pub fn write_too_long(pending: &Path) -> (String, String) {
+    let target = "x".repeat(300);
+    let tree = pending.join("tree");
+    let mut records = fs::OpenOptions::new()
+        .append(true)
+        .open(pending.join("records"))
+        .unwrap();
+    let mut skipped = String::new();
+    for (name, entry) in [("a", "FILE {} 644"), ("b", "SYMLINK {} \"main.rs\"")] {
+        let dirs = vec![name.repeat(200); libc::PATH_MAX as usize / 200 + 1];
+        for depth in 1..=dirs.len() {
+            writeln!(records, "DIR \"{}\" 755", dirs[..depth].join("/")).unwrap();
+        }
+        let path = format!("{}/{name}", dirs.join("/"));
+        write_deep(&tree, &path, b"");
+        let entry = entry.replace("{}", &format!("\"{path}\""));
+        writeln!(records, "{entry}").unwrap();
+        skipped += &format!("skipped {path}: its path is too long\n");
+    }
+    fs::write(tree.join("note"), "").unwrap();
+    writeln!(records, "SYMLINK \"note\" \"{target}\"").unwrap();
+    (target, skipped)
+}

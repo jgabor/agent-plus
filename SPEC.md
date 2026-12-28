@@ -3383,6 +3383,8 @@ those can run commands.
     more, each time it is read.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it.
+  - `ap diff` and `ap apply` skip each file and symlink the agent wrote at a
+    path too long for your host, and say why.
   - Otherwise, changed, added, and deleted files are applied to your files,
     even if a repository lies above or below the share. Where a file changed
     on your side after the agent first changed it, or you changed or added one

@@ -2786,3 +2786,39 @@ fn a_deletion_in_a_directory_you_can_t_list_is_applied() {
     assert_eq!(stdout(&output), "");
     assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
 }
+
+/// From #3421: the agent made a symlink whose target is one name of 300
+/// bytes, and a file and a symlink at paths longer than `PATH_MAX`. None of
+/// them hides its ordinary change, in a plain share or a repository.
+// spec(SHARE): `ap diff` and `ap apply` skip each file and symlink the agent wrote at a path too long for your host, and say why.
+#[test]
+fn names_and_paths_too_long_for_your_host_don_t_stop_the_diff() {
+    for repository in [false, true] {
+        let scratch = Scratch::new(&format!("too-long-{repository}"));
+        let share = &scratch.share;
+        if repository {
+            repo::run(share, &["init", "-q"]);
+            repo::commit(share, "README", "hello\n", "start");
+        }
+        let (run, pending) = scratch.run("notes", 1);
+        if repository {
+            repo::capture(share, &pending);
+        }
+        write(&pending, "main.rs", 0o644, b"one\n");
+        let (target, skipped) = common::write_too_long(&pending);
+
+        let output = scratch.ap(&["diff", &run]);
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        let title = match repository {
+            true => format!("branch ap/notes/{run} would carry 0 commits\n"),
+            false => String::new(),
+        };
+        let file = "diff --git a/main.rs b/main.rs\nnew file mode 100644\n--- /dev/null\n+++ b/main.rs\n@@ -0,0 +1 @@\n+one\n";
+        assert_eq!(
+            stdout(&output),
+            format!("{title}{skipped}{file}symlink note -> {target}\n")
+        );
+    }
+}

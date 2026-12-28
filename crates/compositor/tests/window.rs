@@ -866,13 +866,18 @@ fn a_window_that_draws_under_one_that_hides_it_does_not_keep_an_action_waiting()
     let shadowed = over.buffer_in(format, &directory.join("shadowed"), 100, 80, 0xffcc_bbaa);
     let region = over.wl_compositor.create_region(&over.handle, ());
     region.add(0, 0, 95, 80);
-    for (cover, shown) in [(opaque, 0x00aa_bbcc), (shadowed, 0x00cc_bbaa)] {
-        over.surface.set_opaque_region(Some(&region));
+    for (cover, region, shown) in [
+        (opaque, None, 0x00aa_bbcc),
+        (shadowed, Some(&region), 0x00cc_bbaa),
+    ] {
+        over.surface.set_opaque_region(region);
         over.show_buffer(cover);
         let focusing = asking(&compositor, ToCompositor::Focus(2));
         let mut last = 0;
         for next in [1, 0].into_iter().cycle() {
             under.surface.frame(&under.handle, ());
+            // In the window, but with no area.
+            under.surface.damage(50, 20, 0, 0);
             under.show_buffer(frames[next].0.clone());
             under.told();
             last = next;
@@ -903,6 +908,7 @@ fn a_window_that_draws_under_one_that_hides_it_does_not_keep_an_action_waiting()
     }
 
     // And once the other closes.
+    under.show_buffer(frames[1].0.clone());
     under.show_buffer(frames[0].0.clone());
     assert_screen(
         &compositor,
@@ -945,14 +951,26 @@ fn a_window_that_draws_under_one_that_hides_part_of_it_redraws_the_rest() {
         50,
         0x8080_8080,
     );
-    over.show_buffer(half);
+    over.show_buffer(half.clone());
     under.show(&directory.join("third"), 100, 80, 0x0020_4060);
     // Each channel is half of 0x20, 0x40, or 0x60, and 0x80 more.
-    assert_screen(&compositor, |x, y| match (x, y) {
+    let through = |x, y| match (x, y) {
         (30..70, 20..70) => 0x0090_a0b0,
         (0..100, 0..80) => 0x0020_4060,
         _ => 0,
-    });
+    };
+    assert_screen(&compositor, through);
+
+    // Nor does one that says it's opaque in a buffer that it scaled, which
+    // the screen shows as it is.
+    let region = over.wl_compositor.create_region(&over.handle, ());
+    region.add(0, 0, 20, 25);
+    over.surface.set_opaque_region(Some(&region));
+    over.surface.set_buffer_scale(2);
+    over.show_buffer(half);
+    under.show(&directory.join("fourth"), 100, 80, 0x0010_2030);
+    under.show(&directory.join("fifth"), 100, 80, 0x0020_4060);
+    assert_screen(&compositor, through);
     compositor.stop();
 }
 

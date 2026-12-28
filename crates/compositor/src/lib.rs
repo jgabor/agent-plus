@@ -1885,12 +1885,12 @@ impl State {
             .flat_map(|(area, over)| visible(area, over))
             .map(rect)
             .collect();
-        let mut hints = window_move_hints(&self.places, &places);
         let prev_places = mem::replace(&mut self.places, places);
         if damage.is_empty() {
             return;
         }
         self.drawn.drew();
+        let mut hints = window_move_hints(&prev_places, &self.places);
         if let Showing::Display(screen) = &mut self.screen
             && screen.has_hint_buffer()
             && hints.len() < MAX_MOTION_HINTS
@@ -2447,19 +2447,23 @@ fn within(
 
 /// The parts of `area` that are on the screen, and that no surface in
 /// `over` hides. A surface hides what is under its opaque parts, which are
-/// all of a buffer with no alpha, and otherwise what its client says.
+/// all of a buffer with no alpha, and otherwise what its client says. A
+/// client that scaled or transformed its buffer, which is drawn as it is,
+/// says so of other pixels than those drawn, so its surface hides nothing.
 fn visible(
     area: Rectangle<i32, Logical>,
     over: &[Placed<WlSurface>],
 ) -> Vec<Rectangle<i32, Logical>> {
     let screen = Rectangle::from_size(SIZE.into());
-    let shown = area.intersection(screen).filter(|area| !area.is_empty());
-    let mut left: Vec<_> = shown.into_iter().collect();
+    let mut left: Vec<_> = area.intersection(screen).into_iter().collect();
     for (surface, place) in over {
         if left.is_empty() {
             break;
         }
         with_renderer_surface_state(surface, |state| {
+            if state.buffer_scale() != 1 || state.buffer_transform() != Transform::Normal {
+                return;
+            }
             let opaque = state.opaque_regions().unwrap_or_default().iter();
             let hidden = opaque.filter_map(|area| within(*place, *area));
             left = Rectangle::subtract_rects_many_in_place(mem::take(&mut left), hidden);
@@ -2910,7 +2914,8 @@ fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
     Some((size.w, size.h))
 }
 
-/// The rectangles of `surface` that its client said this commit changed.
+/// The rectangles of `surface` that its client said this commit changed,
+/// without those that have no area, whose sides a client can make 0 or less.
 /// The screen's scale is 1, and buffers aren't transformed, so the
 /// buffer's coordinates are the surface's.
 fn reported_damage(surface: &WlSurface) -> Vec<Rectangle<i32, Logical>> {
@@ -2923,6 +2928,7 @@ fn reported_damage(surface: &WlSurface) -> Vec<Rectangle<i32, Logical>> {
                     Rectangle::new((loc.x, loc.y).into(), (size.w, size.h).into())
                 }
             })
+            .filter(|area| area.size.w > 0 && area.size.h > 0)
             .collect()
     })
 }

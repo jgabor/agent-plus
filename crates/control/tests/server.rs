@@ -1485,6 +1485,42 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
     fs::remove_dir_all(&me).unwrap();
 }
 
+// spec(Sessions): When shares nest on your host, a link to a file in them gets its path in the innermost one.
+#[test]
+fn a_link_to_a_file_in_nested_shares_reaches_the_run_in_the_innermost_one() {
+    let share = |guest: &str, host: &str| Share {
+        guest: guest.into(),
+        host: host.into(),
+    };
+    let fake = Arc::new(Fake {
+        shares: vec![
+            share("/work", "/src"),
+            share("/home/agent/project", "/src/project"),
+            share("/home/agent/notes.txt", "/src/notes.txt"),
+        ],
+        ..Fake::new()
+    });
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/src/project");
+    let (_, run) = fake.run(0);
+    let links = |uris: [&str; 3]| {
+        json!(uris.map(|uri| json!({"type": "resource_link", "uri": uri, "name": "a"})))
+    };
+    let sent = links([
+        "file:///src/project/a.rs",
+        "file:///src/notes.txt",
+        "file:///src/other.txt",
+    ]);
+    let params = json!({"sessionId": session_id, "prompt": sent});
+    client.send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": params}));
+    let reached = links([
+        "/home/agent/project/a.rs",
+        "/home/agent/notes.txt",
+        "/work/other.txt",
+    ]);
+    assert_eq!(run.sent(0)["params"]["prompt"], reached);
+}
+
 // spec(Messages): A message is at most 4 MiB.
 // spec(Messages): A longer one from the client is answered with ACP's `Invalid request` error, and so is a prompt that would be longer once `ap` passes it on.
 // spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.

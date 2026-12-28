@@ -12,13 +12,18 @@
 )]
 
 mod common;
+#[path = "common/outputs.rs"]
+mod outputs;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[cfg(target_os = "linux")]
+use outputs::full;
+use outputs::unread;
 use store::{Held, Runs};
 
 /// A second, in the nanoseconds a run's record keeps.
@@ -450,10 +455,9 @@ fn other_arguments_print_usage() {
 fn output_that_can_t_be_written_is_an_error() {
     let scratch = Scratch::new("full");
     scratch.fill();
-    let full = fs::File::options().write(true).open("/dev/full").unwrap();
     for (args, _, failed) in PRINTS.into_iter().chain([ALLOWED]) {
         let mut command = scratch.command(args);
-        command.stdout(full.try_clone().unwrap());
+        command.stdout(full());
         let output = command.output().unwrap();
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
@@ -462,7 +466,7 @@ fn output_that_can_t_be_written_is_an_error() {
         );
         assert_eq!(output.status.code(), Some(failed), "{args:?}");
         // The message can meet the same full disk, as with `&>`.
-        command.stderr(full.try_clone().unwrap());
+        command.stderr(full());
         let status = command.status().unwrap();
         assert_eq!(status.code(), Some(failed), "{args:?}");
     }
@@ -473,20 +477,18 @@ fn output_that_can_t_be_written_is_an_error() {
 fn a_reader_that_went_away_is_no_error() {
     let scratch = Scratch::new("no-reader");
     scratch.fill();
-    let (reader, writer) = io::pipe().unwrap();
-    drop(reader);
     for (args, status, _) in PRINTS {
         let mut command = scratch.command(args);
-        command.stdout(writer.try_clone().unwrap());
+        command.stdout(unread());
         let output = command.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
         assert_eq!(output.status.code(), Some(status), "{args:?}");
     }
-    // Standard error can be the same pipe, as with `2>&1 | head`.
+    // Standard error can lose its reader too, as with `2>&1 | head`.
     for (args, status, _) in PRINTS.into_iter().chain([ALLOWED]) {
         let mut command = scratch.command(args);
-        command.stdout(writer.try_clone().unwrap());
-        command.stderr(writer.try_clone().unwrap());
+        command.stdout(unread());
+        command.stderr(unread());
         let exited = command.status().unwrap();
         assert_eq!(exited.code(), Some(status), "{args:?}");
     }

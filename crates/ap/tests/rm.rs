@@ -333,7 +333,7 @@ fn an_agent_built_after_a_killed_rm_never_gets_the_state_it_left() {
     sign_in(&store, "notes");
     // An `ap rm` that was killed after it removed the agent's record.
     let killed_rm = || fs::remove_file(store.join("agents/notes")).unwrap();
-    for dir in [&new, &old] {
+    for dir in [&old, &new] {
         killed_rm();
         scratch.build(dir, SIMPLE_GRANTS);
         assert!(!store.join("state/notes").exists());
@@ -341,8 +341,8 @@ fn an_agent_built_after_a_killed_rm_never_gets_the_state_it_left() {
     }
 
     // The agent's own state survives a rebuild.
-    fs::write(old.join("data"), "changed").unwrap();
-    scratch.build(&old, SIMPLE_GRANTS);
+    fs::write(new.join("data"), "changed").unwrap();
+    scratch.build(&new, SIMPLE_GRANTS);
     assert!(store.join("state/notes/login/claude").is_dir());
 
     // An active run that has no state stops no build.

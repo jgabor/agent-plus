@@ -215,7 +215,7 @@ impl ByteReader {
                 | (_, 0x80..=0x9f) => Some(State::Ground),
                 _ => None,
             };
-            if byte.is_ascii() && !(byte < b' ' && state != APC) {
+            if matches!(byte, b' '..=0x7f) || (byte < b' ' && state == APC && next.is_none()) {
                 body.push(char::from(byte));
             } else if state == OSC && next.is_none() && !byte.is_ascii() {
                 body.push(char::REPLACEMENT_CHARACTER);

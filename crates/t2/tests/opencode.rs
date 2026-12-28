@@ -2173,16 +2173,36 @@ const LIST_MODEL: &str = "/tmp/list-model";
 /// reaches its time limit, as on a slow machine, and the guest has to end that
 /// server. Left alone, OpenCode 2.5.1 waits 5 seconds for a plugin, and then the
 /// replay is done in time, and `opencode acp` ends its own server.
+///
+/// OpenCode 2.5.1 loads its plugins in one batch, those with its agents and its
+/// free models before this one, and tells its interface that the agents or the
+/// models changed only once the batch ends. An interface that read them before
+/// those plugins had loaded would show none while this holds the batch. So this
+/// has the interface read them again. A new status for a connection, even one
+/// that no provider has, sends an event at once that does it for the models, and
+/// the copy of that event does it for the agents.
 const WAIT_PLUGIN: &str = r#"import { existsSync, readFileSync } from "node:fs"
+import http from "node:http"
 const parent = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0")
 if (parent.includes("acp") && !existsSync(gate)) process.kill(process.ppid, "SIGSTOP")
+const { write } = http.ServerResponse.prototype
+http.ServerResponse.prototype.write = function (chunk, ...rest) {
+  const event = this.req.url.startsWith("/api/event") ? Buffer.from(chunk).toString() : ""
+  if (event.includes('"integration.updated"')) {
+    chunk = event + event.replaceAll('"integration.updated"', '"agent.updated"')
+  }
+  return write.call(this, chunk, ...rest)
+}
 export default {
   id: "wait",
-  setup: () =>
-    new Promise((resolve) => {
-      const check = () => (existsSync(gate) ? resolve() : setTimeout(check, 50))
-      check()
-    }),
+  setup: async ({ integration }) => {
+    await integration.connection.status({
+      integrationID: "wait",
+      connection: { type: "env", name: "WAIT" },
+      status: { status: "needs_auth", message: "wait" },
+    })
+    while (!existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 50))
+  },
 }
 "#;
 

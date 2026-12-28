@@ -5,9 +5,14 @@ mod plant;
 
 #[cfg(target_os = "linux")]
 use super::credentials::{SIGNED_IN, append, credential_helper};
+use super::harness::download;
 #[cfg(target_os = "linux")]
 use super::skills::{skill, skills_remote};
 use super::*;
+
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
 
 /// Checks the repository at `repo` with the host's `git` as the oracle: it
 /// is clean at `commit`, `git fsck --strict` finds nothing, and its index
@@ -1281,4 +1286,78 @@ fn fetches_within_memory(name: &str, chains: &[&[&str]], size: u64, config: &str
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(marker.exists(), "the credential helper didn't run");
+}
+
+/// An `ap build` in a process group of its own, which is fetching a `REPO`
+/// from a server that never answers. Dropping it kills the group, with the
+/// `git` in it.
+struct Fetching {
+    ap: common::Started,
+    _connection: TcpStream,
+}
+
+impl Fetching {
+    fn start(scratch: &Scratch) -> Fetching {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A commit needs no `git ls-remote`, so the fetch is what connects.
+        let commit = "0123456789012345678901234567890123456789";
+        let line = format!("REPO https://localhost:{port}/tools@{commit}\n");
+        let dir = scratch.project("fetching", &with_repo(&line));
+        let ap = scratch
+            .command(&dir, &["build"], &[], "")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut ap = common::Started(Some(ap));
+        listener.set_nonblocking(true).unwrap();
+        let mut connection = None;
+        common::wait_until("the fetch", || {
+            assert!(!ap.exited(), "the build ended before it fetched");
+            connection = listener.accept().ok();
+            connection.is_some()
+        });
+        Fetching {
+            ap,
+            _connection: connection.unwrap().0,
+        }
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        // SAFETY: this call takes plain integers, and `ap`, which nothing has
+        // reaped, leads a process group of its own.
+        assert_eq!(
+            unsafe { libc::kill(-(self.ap.id() as i32), libc::SIGKILL) },
+            0
+        );
+    }
+}
+
+// spec(Build): `ap build` also removes what a killed `ap build` left unfinished in the download cache, and keeps what another build is still fetching.
+#[test]
+fn a_build_frees_what_a_killed_fetch_left_in_the_cache() {
+    let scratch = Scratch::new("repo-killed-fetch");
+    let git = scratch.cache().join("git");
+    drop(Fetching::start(&scratch));
+    assert_ne!(unfinished(&git), [""; 0], "the kill left nothing");
+    scratch.build_offline();
+    assert_eq!(unfinished(&git), [""; 0]);
+}
+
+// spec(Build): `ap build` also removes what a killed `ap build` left unfinished in the download cache, and keeps what another build is still fetching.
+#[test]
+fn a_build_keeps_what_another_is_still_fetching() {
+    let scratch = Scratch::new("repo-live-fetch");
+    let unfinished = || [scratch.cache(), scratch.cache().join("git")].map(|dir| unfinished(&dir));
+    let _fetching = Fetching::start(&scratch);
+    let _download = download(&scratch);
+    let live = unfinished();
+    assert!(live.iter().all(|names| !names.is_empty()), "{live:?}");
+    scratch.build_offline();
+    assert_eq!(unfinished(), live);
 }

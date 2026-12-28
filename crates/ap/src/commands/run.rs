@@ -6983,6 +6983,18 @@ mod tests {
 
     // spec(MODEL): A recorded model changes nothing that a run passes to the harness.
     #[test]
+    fn a_run_given_up_on_records_the_status_it_exits_with() {
+        let (recorded, record) = io::pipe().unwrap();
+        let record = File::from(OwnedFd::from(record));
+        drop(RecordedExit {
+            record: &record,
+            status: runs::FAILED_STATUS,
+        });
+        drop(record);
+        assert_eq!(io::read_to_string(recorded).unwrap(), "EXITED 125\n");
+    }
+
+    #[test]
     fn recorded_model_changes_nothing_passed_to_the_harness() {
         let settings = Settings {
             agent: agentfile::Agent {

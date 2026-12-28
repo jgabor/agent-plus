@@ -3,11 +3,13 @@
 //! what each record means.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::mem::MaybeUninit;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
@@ -147,9 +149,48 @@ pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
 /// counts, as [`counted`] says.
 pub fn counted_in(text: &[u8], tree: &Path) -> usize {
     counted(text, |path, ino| {
-        let copy = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)));
-        copy.is_ok_and(|copy| copy.ino() == ino)
+        inode_beneath(tree, path).is_ok_and(|copy| copy == ino)
     })
+}
+
+/// The inode of what is at `path` beneath the directory `tree`. Each name is
+/// looked up in the one before it, following no symlink, as the server does,
+/// so the path can be longer than one call takes.
+fn inode_beneath(tree: &Path, path: &[u8]) -> io::Result<u64> {
+    #[cfg(target_os = "linux")]
+    const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+    #[cfg(target_os = "macos")]
+    const SEARCH: libc::c_int = libc::O_SEARCH;
+    let flags = SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut dir = File::open(tree)?;
+    let mut names = path.split(|&byte| byte == b'/');
+    let last = CString::new(names.next_back().unwrap_or_default())?;
+    for name in names {
+        let name = CString::new(name)?;
+        // SAFETY: the descriptor is open, and the name is a C string.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `openat` returned a new descriptor that nothing else owns.
+        dir = unsafe { File::from_raw_fd(fd) };
+    }
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the descriptor is open, the name is a C string, and `stat` has
+    // room for the result.
+    let done = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            last.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it wrote the whole struct.
+    Ok(unsafe { stat.assume_init() }.st_ino)
 }
 
 /// The path, the inode, and the count of a `MOVE` record.

@@ -1188,6 +1188,68 @@ fn a_popup_that_would_not_fit_on_the_screen_goes_as_its_positioner_asks() {
     compositor.stop();
 }
 
+// spec(OS): When its window moves, a Wayland app's popup is fitted to the screen again if its app asks for that.
+#[test]
+fn a_popup_that_asks_for_it_is_fitted_to_the_screen_again_when_its_window_moves() {
+    let compositor = Compositor::start("compositor-reactive");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&directory.join("window"), 100, 80, 0);
+    let parent = window.xdg_surface.clone();
+    let buffer = window.buffer(&directory.join("menu"), 50, 60, 0);
+    // A popup under a button at `x` and `y` of its parent, 30 by 10, which
+    // flips over the button where it wouldn't fit under it.
+    let under = |window: &Opened, (x, y), (width, height), reactive: bool| {
+        let placed = positioner(window, x, y, width, height);
+        placed.set_anchor_rect(x, y, 30, 10);
+        placed.set_anchor(Anchor::BottomLeft);
+        placed.set_constraint_adjustment(ConstraintAdjustment::FlipY);
+        if reactive {
+            placed.set_reactive();
+        }
+        placed
+    };
+    let go = |window: &mut Opened, x, y| {
+        let gone = ask(&compositor, moved(1, x, y, None));
+        assert_eq!(gone, Ok(Carried::Settled));
+        window.hear(&compositor);
+        window.client.popup.take()
+    };
+
+    // A menu whose app doesn't ask stays where it is under its button, past
+    // the screen's bottom edge.
+    let placed = under(&window, (10, 20), (50, 60), false);
+    let menu = window.positioned(&parent, &placed, false);
+    assert_eq!(window.client.popup.take(), Some((10, 30, 50, 60)));
+    window.show_popup(&menu, &buffer);
+    assert_eq!(go(&mut window, 1180, 720), None);
+    window.close_popup(&menu);
+    assert_eq!(go(&mut window, 0, 0), None);
+
+    // One whose app asks hears nothing while it still fits, and flips over
+    // the button once it doesn't.
+    let placed = under(&window, (10, 20), (50, 60), true);
+    let menu = window.positioned(&parent, &placed, false);
+    assert_eq!(window.client.popup.take(), Some((10, 30, 50, 60)));
+    window.show_popup(&menu, &buffer);
+    assert_eq!(go(&mut window, 200, 100), None);
+    assert_eq!(go(&mut window, 1180, 720), Some((10, -40, 50, 60)));
+
+    // Until the menu's app draws it there, a submenu under its button at 0
+    // and 20 of the menu would reach past the bottom edge, and flips. It
+    // goes under the button once the menu has moved up.
+    let placed = under(&window, (0, 20), (40, 40), true);
+    let submenu = window.positioned(&menu.xdg_surface, &placed, false);
+    assert_eq!(window.client.popup.take(), Some((0, -20, 40, 40)));
+    window.show_popup(&menu, &buffer);
+    assert_eq!(window.client.popup.take(), Some((0, 30, 40, 40)));
+    window.close_popup(&submenu);
+
+    // The menu goes back under its button when there is room again.
+    assert_eq!(go(&mut window, 0, 0), Some((10, 30, 50, 60)));
+    compositor.stop();
+}
+
 // spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
 #[test]
 fn a_window_is_active_while_it_or_its_menu_has_the_keyboard() {

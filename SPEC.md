@@ -2012,23 +2012,25 @@ screen's top left corner, at the size it asks for, with each side no longer than
 the screen's. A window's popups, such as its menus and tooltips, show over it,
 where its app puts them. A Wayland window's newest popup shows over its others.
 A Wayland app's popup that wouldn't fit on the screen there flips, slides, or
-shrinks to fit, as far as its app allows. As an X11 app moves or restacks its
-menus and tooltips, they move and restack on the screen. A click on an X11 app's
-menu or tooltip leaves the keyboard where it was. A Wayland app's menu that asks
-for a grab raises its window, and has the keyboard while it is open. Once it
-closes, the menu that it opened from has the keyboard, or else its window. A
-click outside the menu's window and that window's menus closes the menu, and
-goes where it would without one. A click in the menu's window goes to the app,
-which decides whether the menu closes. While a menu is open, the pointer reaches
-no other app's window until a click there closes the menu. A menu closes too
-once another window gets the keyboard. When the window that has the keyboard
-closes, or its app hides it, the window that its app says it belongs to is
-raised and gets the keyboard, or else the topmost window left gets it. Any other
-window that closes leaves the keyboard where it was. A window's app is told that
-the window is active while the window or one of its menus has the keyboard, and
-at no other time. While a button is held, the pointer reaches only the app that
-it was pressed in, and another app's menu that asks for a grab closes at once.
-The tools' coordinates are screen pixels, counted from the top left corner.
+shrinks to fit, as far as its app allows. When its window moves, a Wayland app's
+popup is fitted to the screen again if its app asks for that. As an X11 app
+moves or restacks its menus and tooltips, they move and restack on the screen. A
+click on an X11 app's menu or tooltip leaves the keyboard where it was. A
+Wayland app's menu that asks for a grab raises its window, and has the keyboard
+while it is open. Once it closes, the menu that it opened from has the keyboard,
+or else its window. A click outside the menu's window and that window's menus
+closes the menu, and goes where it would without one. A click in the menu's
+window goes to the app, which decides whether the menu closes. While a menu is
+open, the pointer reaches no other app's window until a click there closes the
+menu. A menu closes too once another window gets the keyboard. When the window
+that has the keyboard closes, or its app hides it, the window that its app says
+it belongs to is raised and gets the keyboard, or else the topmost window left
+gets it. Any other window that closes leaves the keyboard where it was. A
+window's app is told that the window is active while the window or one of its
+menus has the keyboard, and at no other time. While a button is held, the
+pointer reaches only the app that it was pressed in, and another app's menu that
+asks for a grab closes at once. The tools' coordinates are screen pixels,
+counted from the top left corner.
 
 The pixel-level tools, which are for screenshots, the pointer, the keyboard, and
 scrolling, work outside the guest: a screenshot comes from the guest's

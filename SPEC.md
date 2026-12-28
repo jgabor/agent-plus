@@ -703,7 +703,9 @@ directory) and writes an image into the local store.
   except the query `701;?` that BEL or `ESC \` ends, because the locale it sets
   can switch your terminal to such an encoding. Any OSC 50 is removed too,
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
-  xterm could make the question about a URL unreadable. ENQ (0x05),
+  xterm could make the question about a URL unreadable. Any OSC 710 is removed
+  too, except the query `710;?` that BEL or `ESC \` ends, because the font it
+  sets on rxvt-unicode could make that question unreadable. ENQ (0x05),
   `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
   terminals, such as PuTTY and iTerm2, reply to them with text that looks
   typed, which could answer that question. `ESC SP G` and DECSCL are removed,

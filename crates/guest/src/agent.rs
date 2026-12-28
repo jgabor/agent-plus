@@ -964,26 +964,20 @@ fn plain_beneath(path: &Path, overlays: &[&Path]) -> io::Result<()> {
 /// Makes what a share mounts on at `target`, with the directories above it,
 /// where nothing is there: a directory, or an empty file for a `file` share.
 /// It gives `agent` each directory it makes above it in the home, so the
-/// harness can keep its state beside the share. What it makes in an overlay's
-/// upper layer, it first names in the overlay's [`share::MADE`], for
-/// [`remove_made`]. Each of `overlays` is an overlay's device number and that
-/// file.
+/// harness can keep its state beside the share. With an overlay on the home,
+/// it first names what it makes there in `made`, which is the overlay's
+/// [`share::MADE`], for [`remove_made`].
 ///
 /// [`share::MADE`]: crate::share::MADE
-fn make_mountpoint(target: &Path, file: bool, overlays: &[(u64, File)]) -> io::Result<()> {
+fn make_mountpoint(target: &Path, file: bool, made: Option<&File>) -> io::Result<()> {
     let home = Path::new(HOME);
     let missing: Vec<&Path> = (target.ancestors())
         .take_while(|path| path.starts_with(home) && *path != home && !path.exists())
         .collect();
-    if let Some(there) = missing.last().and_then(|path| path.parent()) {
-        for (device, made) in overlays {
-            // It is another device's in a share, or in what the image shows.
-            if fs::metadata(there)?.dev() == *device {
-                let names = missing.iter().map(|path| path.as_os_str().as_bytes());
-                let names: Vec<u8> = names.flat_map(|name| [name, b"\0"].concat()).collect();
-                (&*made).write_all(&names)?;
-            }
-        }
+    if let Some(mut made) = made.filter(|_| !missing.is_empty()) {
+        let names = missing.iter().map(|path| path.as_os_str().as_bytes());
+        let names: Vec<u8> = names.flat_map(|name| [name, b"\0"].concat()).collect();
+        made.write_all(&names)?;
     }
     if let Some(directory) = if file { target.parent() } else { Some(target) } {
         fs::create_dir_all(directory)?;
@@ -991,7 +985,15 @@ fn make_mountpoint(target: &Path, file: bool, overlays: &[(u64, File)]) -> io::R
     if file && !target.exists() {
         File::create(target)?;
     }
-    (missing.iter().skip(1)).try_for_each(|above| lchown(above, Some(ID), Some(ID)))
+    for above in missing.iter().skip(1) {
+        match lchown(above, Some(ID), Some(ID)) {
+            // A symlink on the way led into another share, which keeps the
+            // owner of what it holds.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            given => given?,
+        }
+    }
+    Ok(())
 }
 
 /// Removes from the overlay at `overlay` what an earlier run's
@@ -1408,9 +1410,9 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     // it.
     for (_, share) in shares.iter().filter(|(_, share)| !share.overlay) {
         let path = Path::new(OsStr::from_bytes(&share.path));
-        let _ = make_mountpoint(path, share.file.is_some(), &[]);
+        let _ = make_mountpoint(path, share.file.is_some(), None);
     }
-    let mut made = Vec::new();
+    let mut made = None;
     for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));
         let tag = crate::share::tag(index);
@@ -1418,11 +1420,11 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
             if share.overlay {
                 let names = linux::mount_overlay_share(&tag, path)?;
                 remove_made(path, &names)?;
-                made.push((fs::metadata(path)?.dev(), names));
+                made = Some(names);
                 return Ok(());
             }
             plain_beneath(path, &mounted)?;
-            make_mountpoint(path, share.file.is_some(), &made)?;
+            make_mountpoint(path, share.file.is_some(), made.as_ref())?;
             match &share.file {
                 None => linux::mount_share(&tag, path),
                 Some(name) => linux::mount_file_share(&tag, OsStr::from_bytes(name), path),
@@ -2300,7 +2302,7 @@ pub fn add_project_servers(
         return Ok(None);
     };
     if before.is_none() {
-        make_mountpoint(&path, true, &[])?;
+        make_mountpoint(&path, true, None)?;
     }
     let file = (File::options().write(true))
         .custom_flags(O_NOFOLLOW)

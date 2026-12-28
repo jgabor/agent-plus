@@ -450,7 +450,7 @@ impl Refresh<'_> {
             Ok(Checked::Goes(head) | Checked::Conflicts(head)) => head,
             Ok(Checked::Owner(why)) => {
                 drop(slot);
-                return self.park(handed, pr, &why, &turn, row);
+                return self.park(handed, pr, &why, turn, row);
             }
             Ok(Checked::Fails(why)) => {
                 drop((slot, turn));
@@ -561,7 +561,7 @@ impl Refresh<'_> {
         handed: &HandOver,
         pr: &OpenPr,
         why: &str,
-        turn: &Hold,
+        turn: Hold,
         row: &mut Row,
     ) -> Result<(), Problem> {
         let number = pr.number;
@@ -570,9 +570,11 @@ impl Refresh<'_> {
         let ceilings = limit::ceilings_reached();
         let args = ["prepare", &number.to_string(), "--thread", &handed.thread];
         let started = Instant::now();
-        let prepared = in_turn(self.root, &args, turn)?;
+        let prepared = in_turn(self.root, &args, &turn)?;
         let took = Some(started.elapsed());
         if !prepared {
+            // Nothing after this merges, and the proof of `main` can take long.
+            drop(turn);
             row.took = took;
             let ended = self.ended(pr, seen, ceilings);
             if let Some(why) = self.fault(&ended, number, PLACE, row) {

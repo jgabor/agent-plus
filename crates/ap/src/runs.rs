@@ -2721,6 +2721,24 @@ mod tests {
         assert_eq!(screen.cursor_position(), (9, 80), "{drawn:?}");
     }
 
+    /// The cursor waits past the last column, on a character or where one was
+    /// erased.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_later_text_in_the_default_colors_after_a_soft_reset() {
+        let full = "x".repeat(80);
+        for erased in ["", "\x1b[2K"] {
+            let drawn = drawn_after(&format!("\x1b[31;4;7m{full}{erased}\x1b[!p"));
+            let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
+            terminal.feed(&drawn);
+            terminal.feed("text");
+            let second = terminal.screen().row(1).unwrap();
+            assert_eq!(second.text().trim_end(), "text", "{drawn:?}");
+            let mut text = second.cells()[..4].iter();
+            assert!(text.all(|cell| cell.pen().is_default()), "{drawn:?}");
+        }
+    }
+
     /// The model keeps 32 parameters of a sequence, and uses them.
     #[cfg(target_os = "linux")]
     #[test]

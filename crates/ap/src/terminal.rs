@@ -107,14 +107,10 @@ impl Terminal {
     /// never saved is at home, with no attributes.
     pub fn rest(&self) -> impl PartialEq + std::fmt::Debug {
         let state = &self.state;
-        let home = || Cursor {
-            attributes: "\x1b[m".to_owned(),
-            ..Cursor::default()
-        };
         (
             (state.active() == 1).then_some(state.entered),
             (state.region, state.origin, state.sets),
-            state.saved.clone().map(|saved| saved.unwrap_or_else(home)),
+            state.saved.clone().map(Option::unwrap_or_default),
             (state.flags.clone(), state.other_keys, state.focus),
             self.unfinished.begun().to_owned(),
         )
@@ -189,15 +185,29 @@ struct State {
 }
 
 /// Where a terminal draws next, and how.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Cursor {
     row: u16,
     /// As many as the screen has, if the next character wraps.
     column: u16,
-    /// The sequences that set the colors and the like.
+    /// The sequences that set the colors and the like, the first of which
+    /// resets them.
     attributes: String,
     origin: bool,
     sets: Sets,
+}
+
+/// At home, with no attributes.
+impl Default for Cursor {
+    fn default() -> Cursor {
+        Cursor {
+            row: 0,
+            column: 0,
+            attributes: "\x1b[m".to_owned(),
+            origin: false,
+            sets: Sets::default(),
+        }
+    }
 }
 
 /// The character sets G0 and G1, each by the byte that names it.
@@ -626,7 +636,8 @@ fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Opti
             column -= 1;
         }
         let mut drawn = screen.rows_formatted(column, columns.get() - column);
-        last = drawn.nth(row.into()).unwrap_or_default();
+        last.push_str("\x1b[m");
+        last.push_str(&drawn.nth(row.into()).unwrap_or_default());
         if !cell(column).is_some_and(vt100::Cell::has_contents) {
             // An erased cell shows no underline and isn't inverse, but a
             // space would be.
@@ -642,7 +653,7 @@ fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Opti
     if cursor.origin {
         out.push_str("\x1b[?6h");
     }
-    push(out, format_args!("\x1b[{};{}H\x1b[m", row + 1, column + 1));
+    push(out, format_args!("\x1b[{};{}H", row + 1, column + 1));
     out.push_str(&last);
     out.push_str(&cursor.attributes);
     for (slot, name) in ['(', ')'].into_iter().zip(cursor.sets.names) {

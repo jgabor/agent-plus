@@ -992,13 +992,16 @@ fn kill_tree_among(pid: u32, until: Instant, mut look: impl FnMut() -> Vec<[u32;
     // tree is whole when a look finds no other.
     let mut tree = vec![pid];
     let mut stopped = 0;
-    while stopped < tree.len() && Instant::now() < until {
+    loop {
         for &pid in &tree[stopped..] {
             stop(pid, until);
         }
         stopped = tree.len();
         let started = beneath(&tree, &look());
         tree.extend(started.into_iter().map(|[own, _, _]| own));
+        if stopped == tree.len() || Instant::now() >= until {
+            break;
+        }
     }
     // Children go first, because Linux lets a stopped group go on when the end
     // of a parent orphans it.
@@ -1014,7 +1017,7 @@ fn kill_tree_among(pid: u32, until: Instant, mut look: impl FnMut() -> Vec<[u32;
 fn stop(pid: u32, until: Instant) {
     if signal_process(pid, SIGSTOP).is_ok() {
         while !is_stopped(pid) && Instant::now() < until {
-            #[allow(
+            #[expect(
                 clippy::disallowed_methods,
                 reason = "the kernel tells only a process's parent that it has stopped"
             )]

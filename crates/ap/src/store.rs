@@ -274,12 +274,19 @@ fn in_use(history: &Path) -> io::Result<bool> {
         Ok(records) if records.len() > 0 => return Ok(true),
         records => absent_ok(records.map(drop))?,
     }
-    match File::open(state_lock(history)).map(|lock| lock.try_lock()) {
-        Ok(Ok(())) => Ok(false),
-        Ok(Err(TryLockError::WouldBlock)) => Ok(true),
-        Ok(Err(TryLockError::Error(error))) => Err(error),
-        Err(error) => absent_ok(Err(error)).map(|()| false),
+    match hold_alone(history) {
+        Ok(_) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => absent_ok(Err(error)).map(|()| false),
     }
+}
+
+/// Opens the lock file of `history`, if a run made it, and takes its lock
+/// alone, unless a run holds it.
+fn hold_alone(history: &Path) -> Result<File, TryLockError> {
+    let lock = File::open(state_lock(history)).map_err(TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
 }
 
 /// The path of each entry in `dir`, or none if there is no `dir`.
@@ -493,6 +500,7 @@ pub fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
 
     // spec(Build): Only you can read a store that `ap` makes, because its directory has mode `0700`.
@@ -506,5 +514,25 @@ mod tests {
         let mode = fs::metadata(&root).unwrap().permissions().mode();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// NFSv4 makes a `flock` a lock on the file's bytes, and refuses one held
+    /// alone on a file that isn't open to write.
+    #[test]
+    fn the_lock_that_a_move_takes_is_open_as_nfs_needs() {
+        let dir = std::env::temp_dir().join(format!("ap-store-move-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let history = dir.join("history");
+        fs::create_dir_all(&history).unwrap();
+        // A run that ended leaves its lock file.
+        File::create(state_lock(&history)).unwrap();
+        assert!(!in_use(&history).unwrap());
+        let held = hold_alone(&history).unwrap();
+        assert!(in_use(&history).unwrap(), "it is locked");
+        // SAFETY: the descriptor is open.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+        fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(flags, -1);
+        assert_ne!(flags & libc::O_ACCMODE, libc::O_RDONLY);
     }
 }

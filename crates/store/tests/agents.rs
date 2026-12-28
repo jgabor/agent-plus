@@ -978,6 +978,36 @@ fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
 }
 
 #[test]
+fn recording_a_new_agent_frees_the_layers_only_a_removed_one_s_home_needed() {
+    let root = store_root("removed-repositories");
+    let agents = Agents::new(&root);
+    let [old, left, both] = &layers(&root, &["old", "left", "both"])[..] else {
+        panic!("three layers");
+    };
+    let state = repositories(&root, "a", &[old, both], &[left]);
+    let new = agent("a", "/work/a", vec![both.clone()]);
+    let lock = agents.lock("a").unwrap();
+    let record = |before: &dyn Fn() -> std::io::Result<()>| {
+        let held = Layers::new(&root).hold().unwrap();
+        agents.record_moving(&lock, &new, false, Some(held), |from| {
+            assert_eq!(from, None);
+            before()
+        })
+    };
+
+    // State that can't go stops the record.
+    record(&|| Err(ErrorKind::ResourceBusy.into())).unwrap_err();
+    assert_eq!(agents.get("a").unwrap(), None);
+    assert!(has_layer(&root, &old.digest));
+
+    record(&|| fs::remove_dir_all(&state)).unwrap();
+    assert_eq!(agents.get("a").unwrap(), Some(new.clone()));
+    assert!(!has_layer(&root, &old.digest));
+    assert!(!has_layer(&root, &left.digest));
+    assert!(has_layer(&root, &both.digest));
+}
+
+#[test]
 fn repositories_that_can_t_be_read_free_no_layer() {
     let root = store_root("bad-repositories");
     let agents = Agents::new(&root);

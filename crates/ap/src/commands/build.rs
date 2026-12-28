@@ -815,7 +815,11 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
 
     let agents = ::store::Agents::new(root);
     let layers = ::store::Layers::new(root);
+    let runs = ::store::Runs::new(root);
     let old = agents.get(&name).map_err(|error| format!("ap: {error}"))?;
+    if old.is_none() {
+        super::rm::check_left_state(root, &runs, &name).map_err(|error| format!("ap: {error}"))?;
+    }
     if let Some(old) = &old
         && old.directory != directory
         && !args.replace
@@ -1054,12 +1058,14 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         // Moved before the record changes, so a build that is killed in
         // between moves the rest when it runs again. `ap apply` and the
         // others that change pending changes wait, as this waits for them.
-        let runs = ::store::Runs::new(root);
         let (_held, agent_lock) = match args.replace {
             true => super::rm::hold(&runs, &agents, &name)?,
             false => (None, agents.lock(&name).map_err(|e| format!("ap: {e}"))?),
         };
-        let moving = |old: &Path| {
+        let before = |old: Option<&Path>| {
+            let Some(old) = old else {
+                return super::rm::remove_left_state(root, &runs, &name).map_err(io::Error::other);
+            };
             let new = Path::new(directory);
             ap::store::move_sessions(root, &name, old, new)
                 .and_then(|()| runs.move_pending(&name, old, new))
@@ -1071,7 +1077,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     ))
                 })
         };
-        match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), moving) {
+        match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
             Ok(()) => break (lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {

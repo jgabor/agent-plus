@@ -1188,6 +1188,11 @@ changes, as it keeps the run's log. While a run of the agent is active, `ap rm`
 keeps the agent's persisted state, as it keeps the run's log. Once that run has
 ended, `ap rm <agent>` removes both and exits 0, though the agent is gone.
 
+An agent that you build under a removed agent's name never gets the state that
+`ap rm` kept, or left when it was killed, because `ap build` removes that state
+first. While a run of the removed agent is active and the store has its state,
+`ap build` names each active run on standard error and exits 1.
+
 A run's record that `ap` can't read in full, as after a power loss, never stops
 `ap rm` or `ap reset`. If the record still says which agent the run started,
 and when, they remove the run with that agent's other runs. Otherwise, they

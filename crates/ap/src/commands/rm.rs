@@ -30,7 +30,8 @@
 //! It also removes the agent's persisted state, as the PERSIST section
 //! says, with the runs and under the same lock. An active run's share
 //! server may still be writing it, so while any run of the agent is active
-//! it stays, as that run's log does, until `ap rm` of that name runs again.
+//! it stays, as that run's log does, until `ap rm` of that name runs again,
+//! or `ap build` gives the name to a new agent, which never gets the state.
 //! The repositories the agent kept are part of its home, so the layers they
 //! depend on are freed with the agent's own.
 
@@ -193,6 +194,42 @@ pub fn remove_runs_and_state(
         )
     })?;
     Ok(removed > 0 || state)
+}
+
+/// Fails if the store has state of `name`, an agent that was removed, and a
+/// run of it is active, which may still be writing the state.
+pub fn check_left_state(root: &Path, runs: &::store::Runs, name: &str) -> Result<(), String> {
+    let read = |error: std::io::Error| format!("can't read the runs of {name}: {error}");
+    if !(::store::state(root, name).try_exists())
+        .map_err(|error| format!("can't read the persisted state of {name}: {error}"))?
+    {
+        return Ok(());
+    }
+    let active = runs_where(runs, name, |run| runs.active(run)).map_err(read)?;
+    match active.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "agent {name} was removed, but its runs are still active and use its persisted \
+             state. Stop them first:\n{}",
+            active.join("\n")
+        )),
+    }
+}
+
+/// Removes the state that `name`, an agent that was removed, left in the
+/// store, as when a run of it was active, or `ap rm` was killed. It fails as
+/// [`check_left_state`] does. The caller holds the agent's lock, so no run of
+/// it starts meanwhile. The removal survives a power loss, even one that an
+/// earlier `ap rm` made, so that no agent recorded after it finds the state.
+pub fn remove_left_state(root: &Path, runs: &::store::Runs, name: &str) -> Result<(), String> {
+    check_left_state(root, runs, name)?;
+    let removed = ap::store::remove_state(root, name).and_then(|_| {
+        match std::fs::File::open(root.join("state")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            states => states?.sync_all(),
+        }
+    });
+    removed.map_err(|error| format!("can't remove the persisted state of {name}: {error}"))
 }
 
 /// Removes the finished runs of the agent `name`, their logs, and their

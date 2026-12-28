@@ -1965,12 +1965,13 @@ HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
 "#;
 
 /// The second machine's programs. `systemd-run` and `pasta` run what follows
-/// `--`, and the scope is the session. `systemctl` finds it active while there
-/// is a file `busy`, and its stop ends the session.
+/// `--`, and the scope is the session. A new scope forgets the last VM, or the
+/// guest would answer before its own VM runs. `systemctl` finds the scope active
+/// while there is a file `busy`, and its stop ends the session.
 const MACHINE: [(&str, &str); 10] = [
     (
         "systemd-run",
-        "echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
+        "rm -f \"$d/qemu.pid\"; echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
     ),
     (
         "systemctl",

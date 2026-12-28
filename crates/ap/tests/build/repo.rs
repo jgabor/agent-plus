@@ -1293,7 +1293,7 @@ fn fetches_within_memory(name: &str, chains: &[&[&str]], size: u64, config: &str
 /// `git` in it.
 struct Fetching {
     ap: common::Started,
-    _connection: TcpStream,
+    connection: Option<TcpStream>,
 }
 
 impl Fetching {
@@ -1312,23 +1312,25 @@ impl Fetching {
             .process_group(0)
             .spawn()
             .unwrap();
-        let mut ap = common::Started(Some(ap));
+        let mut fetching = Fetching {
+            ap: common::Started(Some(ap)),
+            connection: None,
+        };
         listener.set_nonblocking(true).unwrap();
-        let mut connection = None;
         common::wait_until("the fetch", || {
-            assert!(!ap.exited(), "the build ended before it fetched");
-            connection = listener.accept().ok();
-            connection.is_some()
+            assert!(!fetching.ap.exited(), "the build ended before it fetched");
+            fetching.connection = listener.accept().ok().map(|(stream, _)| stream);
+            fetching.connection.is_some()
         });
-        Fetching {
-            ap,
-            _connection: connection.unwrap().0,
-        }
+        fetching
     }
 }
 
 impl Drop for Fetching {
     fn drop(&mut self) {
+        if self.ap.exited() {
+            return;
+        }
         let group = -(self.ap.id() as i32);
         // SAFETY: this call takes plain integers, and `ap`, which nothing has
         // reaped, leads a process group of its own.

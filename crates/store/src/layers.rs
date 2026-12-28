@@ -543,17 +543,18 @@ fn is_unfinished(name: &str) -> bool {
 /// Removes each file that a killed [`LayerWriter`], [`Layers::open`], or
 /// [`replace_locked`] left unfinished in `dir`, which may not exist, and each
 /// lock that a killed [`Layers::lock`] left. One that a live writer holds
-/// stays.
+/// stays. The error is the first one, and what comes after it is removed too.
 pub fn remove_unfinished(dir: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
     for name in entries(dir)? {
         if is_unfinished(&name) {
             let path = dir.join(name);
-            remove_unheld(&path).map_err(|error| {
+            removed = removed.and(remove_unheld(&path).map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-            })?;
+            }));
         }
     }
-    Ok(())
+    removed
 }
 
 /// Removes the file at `path` unless its writer still holds its lock.

@@ -488,10 +488,11 @@ directory) and writes an image into the local store.
   in the store. When no other build is storing layers, they also free every
   other layer that nothing needs, such as one that a failed or killed build
   stored. `ap build` also removes what a killed `ap build` left unfinished in
-  the download cache, and keeps what another build is still fetching. Only you
-  can read a store that `ap` makes, because its directory has mode `0700`. `ap`
-  makes each missing directory above it with that mode too, and a directory that
-  is already there keeps its mode.
+  the download cache, and keeps what another build is still fetching. The build
+  goes on when it can't remove something there. Only you can read a store that
+  `ap` makes, because its directory has mode `0700`. `ap` makes each missing
+  directory above it with that mode too, and a directory that is already there
+  keeps its mode.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap`

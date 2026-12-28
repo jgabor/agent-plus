@@ -478,8 +478,9 @@ impl Work {
             };
             match fs::create_dir(&dir) {
                 Ok(()) => {
-                    fs::create_dir(dir.join("home")).map_err(failed)?;
-                    return Ok(Work { dir, _lock: lock });
+                    let work = Work { dir, _lock: lock };
+                    fs::create_dir(work.dir.join("home")).map_err(failed)?;
+                    return Ok(work);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(failed(error)),

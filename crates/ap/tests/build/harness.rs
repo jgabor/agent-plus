@@ -1736,3 +1736,21 @@ fn a_build_frees_what_a_killed_harness_download_left_in_the_cache() {
     scratch.build_offline();
     assert_eq!(unfinished(&scratch.cache()), [""; 0]);
 }
+
+// spec(Build): The build goes on when it can't remove something there.
+#[test]
+fn a_build_goes_on_past_what_it_cant_free_in_the_cache() {
+    let scratch = Scratch::new("harness-stuck-download");
+    drop(download(&scratch));
+    // A directory can't be opened to write, as an unfinished file is to free
+    // it. There are many, so that some are listed before the download.
+    let mut stuck: Vec<String> = (0..64)
+        .map(|id| format!(".{}.0.{id}", common::digest(b"stuck")))
+        .collect();
+    stuck.sort();
+    for name in &stuck {
+        fs::create_dir(scratch.cache().join(name)).unwrap();
+    }
+    scratch.build_offline();
+    assert_eq!(unfinished(&scratch.cache()), stuck);
+}

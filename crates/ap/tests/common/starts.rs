@@ -18,19 +18,31 @@ pub fn signal_job(ap: &Started, signal: i32) {
 }
 
 /// Whether job control has stopped the process `pid`, as its shell sees it:
-/// only once each of its threads has stopped, as
-/// `/proc/<pid>/task/<thread>/stat` says.
+/// only once each of its threads has stopped.
 pub fn stopped(pid: u32) -> bool {
-    let Ok(threads) = fs::read_dir(format!("/proc/{pid}/task")) else {
-        return false;
-    };
-    let mut states = threads.map(|thread| {
-        let stat = thread.and_then(|thread| fs::read_to_string(thread.path().join("stat")));
-        let stat = stat.unwrap_or_default();
-        stat.rsplit_once(") ")
-            .is_some_and(|(_, state)| state.starts_with('T'))
-    });
-    states.next() == Some(true) && states.all(|stopped| stopped)
+    let states = states(pid);
+    !states.is_empty() && states.iter().all(|state| *state == 'T')
+}
+
+/// Whether job control has stopped each process in the job of `ap` that
+/// hasn't ended.
+fn job_stopped(ap: &Started) -> bool {
+    let processes = fs::read_dir("/proc").unwrap();
+    processes
+        .filter_map(|process| process.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| in_job(*pid, ap))
+        .all(|pid| states(pid).iter().all(|state| "TZX".contains(*state)))
+}
+
+/// The state of each thread of the process `pid`, as
+/// `/proc/<pid>/task/<thread>/stat` says, or none once the process is gone.
+fn states(pid: u32) -> Vec<char> {
+    let threads = fs::read_dir(format!("/proc/{pid}/task"));
+    let stats = (threads.into_iter().flatten())
+        .filter_map(|thread| fs::read_to_string(thread.ok()?.path().join("stat")).ok());
+    stats
+        .filter_map(|stat| stat.rsplit_once(") ")?.1.chars().next())
+        .collect()
 }
 
 /// Whether the process `pid` blocks `signal`, as `/proc/<pid>/status` says.
@@ -123,11 +135,9 @@ impl Starts {
     }
 
     /// Sends the job that `ap` leads a `SIGTSTP`, as Ctrl-Z does, at each
-    /// call that this holds, until it exits or `ended` is
-    /// true. Each time, the whole of `ap` must
-    /// stop, and the process that made the call with it unless that has left
-    /// the job. Then this resumes the job, as `fg` does. It returns the
-    /// calls, in order.
+    /// call that this holds, until `ap` exits or `ended` is true. Each time,
+    /// the whole job must stop, and then this resumes it, as `fg` does. It
+    /// returns the calls, in order.
     pub fn suspend_in_each(
         &self,
         ap: &mut Started,
@@ -149,13 +159,14 @@ impl Starts {
                 stopped(start.pid) || blocks(start.pid, libc::SIGTSTP) || !in_job(start.pid, ap)
             });
             self.go_on(&start);
-            wait_until("`ap` to stop", || {
+            wait_until("the job to stop", || {
                 // The process may have more of these calls to make before its
-                // program starts, and `ap` can't stop until then.
+                // program starts, and what waits for it can't stop until
+                // then.
                 if let Some(start) = self.next() {
                     self.go_on(&start);
                 }
-                ap.exited() || stopped(ap.id()) && (stopped(start.pid) || !in_job(start.pid, ap))
+                ap.exited() || job_stopped(ap)
             });
             if ap.exited() {
                 return true;

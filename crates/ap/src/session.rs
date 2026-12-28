@@ -102,7 +102,14 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
         .args(&start.network)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    let mut process = runs::spawn_past_stops(&mut command)
+    // With a `pre_exec`, `command` starts by a `fork`, and not by a `vfork`,
+    // through which this process sleeps and nothing stops it. So a Ctrl-Z that
+    // stops the new process before its program begins stops this one too, and
+    // `fg` resumes both.
+    // SAFETY: the closure does nothing.
+    unsafe { command.pre_exec(|| Ok(())) };
+    let mut process = command
+        .spawn()
         .map_err(|error| failed(format!("can't start the session's run: {error}")))?;
     let (Some(input), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
         let _ = process.kill();

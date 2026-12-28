@@ -321,9 +321,9 @@ fn a_signal_ends_the_secret_s_command_that_a_session_waits_for() {
     }
 }
 
-// `ap acp` starts a session's process by a `vfork`, and sleeps until the new
-// one begins its program. A stop that took effect there first would leave
-// `ap acp` neither stopped nor running.
+// Were `ap acp` to start a session's process by a `vfork`, it would sleep
+// until the new one begins its program. A stop that took effect there first
+// would leave `ap acp` neither stopped nor running.
 #[test]
 fn an_ap_acp_suspended_as_it_starts_a_session_stops_and_goes_on() {
     let scratch = Scratch::new("suspended-in-a-start");
@@ -363,9 +363,13 @@ fn an_ap_acp_suspended_as_it_starts_a_session_stops_and_goes_on() {
     };
     let held = starts.suspend_in_each(&mut acp, || answer().is_some());
 
+    // The session's process is the first.
+    assert_eq!(held.first(), Some(&libc::SYS_execve));
+    // It may still be starting others, which then fail.
+    drop(starts);
     drop(editor);
     let acp = acp.output();
-    eprintln!("{held:?} {:?} {acp:?}", answer());
     assert_eq!(acp.status.code(), Some(0), "{acp:?}");
-    panic!("probe");
+    let answer = answer().expect("no answer to session/new");
+    assert!(answer["result"]["sessionId"].is_string(), "{answer}");
 }

@@ -121,9 +121,6 @@ fn main() -> ExitCode {
         return ExitCode::from(ap::runs::cleanup(&args));
     }
     if program.as_deref() == Some(OsStr::new(ap::session::PROGRAM)) {
-        // From here job control can stop this with the `ap` that started it,
-        // which held that back.
-        share::job_control(libc::SIG_UNBLOCK);
         return ExitCode::from(commands::run::session(&args));
     }
     if args.len() == 1 && args[0] == "--version" {

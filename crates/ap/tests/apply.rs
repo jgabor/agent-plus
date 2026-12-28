@@ -3087,6 +3087,7 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
 
     let expected = [
         "remove partial/.ap-1",
+        "sync the pending tree",
         "sync deleted",
         "sync made",
         "sync partial",
@@ -3147,6 +3148,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 
         assert!(repository.has_branch());
         let before = [
+            "sync the pending tree",
             "sync the pack",
             "sync .git/objects/pack",
             "sync .git/objects",
@@ -4493,11 +4495,12 @@ fn what_a_stopped_apply_moved_is_synced_before_the_next_writes_the_branch() {
     assert_eq!(repository.objects_and_refs().1, moved);
     let steps = steps(&text, repository.share(), &repository.pending);
     let expected = [
+        "sync the pending tree",
         "sync .git/objects/pack",
         "sync .git/objects",
         "rename pending branch",
     ];
-    assert_eq!(steps[..3], expected, "{text}");
+    assert_eq!(steps[..4], expected, "{text}");
 }
 
 /// A file or a directory the agent committed, then deleted without

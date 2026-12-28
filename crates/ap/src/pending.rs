@@ -39,7 +39,7 @@ pub use symlinks::Symlinks;
 const BINARY_PROBE: usize = 8000;
 /// How much of a diff [`Held`] holds, in bytes.
 const HELD: usize = 16 << 20;
-/// How many of the agent's files [`Share::sync_copies`] syncs at once. A
+/// How many of the agent's files [`sync_run`] syncs at once. A
 /// filesystem writes what syncs together in fewer steps: 1000 new files took
 /// btrfs 0.1 s this way, and 0.9 s one at a time.
 const SYNCS: usize = 32;
@@ -1328,11 +1328,10 @@ impl Share<'_> {
         Ok(text)
     }
 
-    /// Syncs each of the agent's files that an `ap apply` can read, and the
-    /// directories that name them, because the share server syncs what the
-    /// agent wrote only when the agent does. An `ap apply` reads no
-    /// git-ignored file, and those can be most of what the agent wrote.
-    fn sync_copies(&self, records: &Records) -> io::Result<()> {
+    /// Where each of the agent's files that an `ap apply` can read is, with
+    /// the directories that name them. It reads no git-ignored file, and
+    /// those can be most of what the agent wrote.
+    fn copies(&self, records: &Records) -> io::Result<BTreeSet<PathBuf>> {
         let files: Vec<&[u8]> = (records.entries.iter())
             .filter(|(_, entry)| matches!(entry, Entry::File { .. }))
             .map(|(path, _)| path.as_slice())
@@ -1340,8 +1339,8 @@ impl Share<'_> {
         let mut ignore = Gitignore::default();
         if let (directory, false) = self.directory()? {
             // Your share can be far larger than what the agent wrote, so this
-            // reads no other `.gitignore`. Where it can't read one, it syncs
-            // more.
+            // reads no other `.gitignore`. One it can't read leaves out
+            // nothing.
             let above = |path| parents(path).chain([&b""[..]]);
             let dirs: BTreeSet<&[u8]> = files.iter().copied().flat_map(above).collect();
             for dir in dirs.into_iter().map(bytes_path) {
@@ -1353,25 +1352,24 @@ impl Share<'_> {
                 }
             }
         }
-        let mut paths = BTreeSet::new();
+        let mut copies = BTreeSet::new();
         for path in files {
-            if in_git(path) || !ignore.is_ignored(bytes_path(path), false) {
-                let copy = tree_file(self.dir, path);
+            let copy = tree_file(self.dir, path);
+            if (in_git(path) || !ignore.is_ignored(bytes_path(path), false))
+                && fs::symlink_metadata(&copy).is_ok_and(|m| m.is_file())
+            {
                 let above = copy.ancestors().take_while(|above| *above != self.dir);
-                paths.extend(above.map(Path::to_owned));
+                copies.extend(above.map(Path::to_owned));
             }
         }
-        let paths: Vec<_> = paths.into_iter().collect();
-        thread::scope(|scope| {
-            let syncing: Vec<_> = (paths.chunks(paths.len().div_ceil(SYNCS).max(1)))
-                .map(|paths| scope.spawn(|| paths.iter().try_for_each(|path| sync_at(path))))
-                .collect();
-            (syncing.into_iter()).try_for_each(|syncing| {
-                syncing
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-        })
+        Ok(copies)
+    }
+
+    /// Syncs [`Share::copies`], before `ap apply` changes anything. The end
+    /// of the run did too, unless `ap run` was killed, so this is quick with
+    /// no threads, which would each take from the memory `ap apply` may use.
+    fn sync_copies(&self, records: &Records) -> io::Result<()> {
+        (self.copies(records)?.iter()).try_for_each(|copy| sync_at(copy))
     }
 
     /// The share's journal, whose bases are what an `ap apply` left at each
@@ -1819,14 +1817,23 @@ impl Share<'_> {
 
 /// Syncs the files that the agent left in the pending changes of the run
 /// `name`, which has ended, so that a power loss can't empty one that a
-/// later `ap apply` lands.
+/// later `ap apply` lands. The share server syncs what the agent wrote only
+/// when the agent does.
 pub fn sync_run(runs: &store::Runs, name: &str) -> io::Result<()> {
     for share in runs.pending_shares(name)? {
         let share = Share {
             root: &share.root,
             dir: &share.dir,
         };
-        share.sync_copies(&share.read()?)?;
+        let copies = Vec::from_iter(share.copies(&share.read()?)?);
+        thread::scope(|scope| {
+            let syncing: Vec<_> = (copies.chunks(copies.len().div_ceil(SYNCS).max(1)))
+                .map(|copies| scope.spawn(|| copies.iter().try_for_each(|copy| sync_at(copy))))
+                .collect();
+            (syncing.into_iter()).try_for_each(|syncing| {
+                (syncing.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+        })?;
     }
     Ok(())
 }

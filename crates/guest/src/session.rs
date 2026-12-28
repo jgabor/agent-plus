@@ -19,7 +19,9 @@
 //! harness's session is open; if setup fails with `AUTH_REQUIRED` (or
 //! `session/new` fails with the adapter-configured
 //! [`PassThroughConfig::signed_out_error`]), prompts receive `AUTH_REQUIRED`
-//! before the session fails.
+//! before the session fails. A session's update waits for nothing: from when
+//! the harness answers `session/new`, the host gets each one at once, so
+//! it learns the harness's commands before the first prompt.
 //!
 //! A harness that starts MCP servers on its own can answer `session/new`
 //! before they have started, and a prompt it takes then doesn't show the
@@ -517,9 +519,22 @@ impl PassThrough {
     /// What one message from the harness sends.
     fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
         let open = matches!(self.stage, Stage::Open(_));
+        // Whether the harness has answered `session/new`, and so named the
+        // session that an update is about.
+        let named = match self.stage {
+            Stage::SettingMode { .. }
+            | Stage::SettingOption { .. }
+            | Stage::Starting { .. }
+            | Stage::Open(_) => true,
+            Stage::Initializing { .. }
+            | Stage::Authenticating { .. }
+            | Stage::Opening { .. }
+            | Stage::SignedOut { .. }
+            | Stage::Failed => false,
+        };
         let sent = match acp::read(bytes) {
             Ok(Message::Response { id, result }) => return self.answered(bytes, id, result),
-            Ok(Message::Notification(Notification::Update { .. })) if open => {
+            Ok(Message::Notification(Notification::Update { .. })) if named => {
                 Some(Out::Host(bytes.to_vec()))
             }
             Ok(Message::Request {

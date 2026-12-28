@@ -1821,6 +1821,7 @@ const TARGETS: [Target; 57] = [
             include_str!("../../acp/tests/messages/session-prompt.error.json"),
             include_str!("../../acp/tests/messages/session-update.plan.json"),
             include_str!("../../acp/tests/messages/session-update.tool_call.json"),
+            include_str!("../../acp/tests/messages/session-update.available_commands.json"),
             include_str!("../../acp/tests/messages/session-request_permission.request.json"),
             include_str!("../../acp/tests/messages/session-request_permission.response.json"),
             include_str!("../../acp/tests/messages/_ap-runs.response.json"),
@@ -2225,7 +2226,7 @@ const TARGETS: [Target; 57] = [
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no","data":{"errorName":"CatalogNotReady"}}}"#,
             ),
             // A prompt that waits for the session and then for the harness's
-            // servers, which drops the update the harness sends meanwhile.
+            // servers, while the harness's update reaches the host.
             concat!(
                 "@servers\n",
                 r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
@@ -2234,7 +2235,7 @@ const TARGETS: [Target; 57] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
                 "\n",
-                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early"}}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan","input":{"hint":"what"}}]}}}"#,
                 "\n~\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
             ),
@@ -2922,6 +2923,7 @@ const TARGETS: [Target; 57] = [
             "\"sessionUpdate\":\"usage_update\",\"used\":1,\"size\":2,",
             "\"sessionUpdate\":\"session_info_update\",",
             "\"sessionUpdate\":\"current_mode_update\",",
+            "\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[],",
             "\"content\":{\"type\":\"text\",\"text\":\"a\"},",
             "\"status\":\"pending\",",
             "\"title\":null,",
@@ -5397,10 +5399,11 @@ struct PassedThrough {
     authenticated: bool,
     new_sessions: usize,
     mode_set: bool,
-    /// Whether the harness's session has opened (a prompt, update, model, or
-    /// end has crossed after setup).
+    /// Whether the harness's session has opened (a prompt, question, model, or
+    /// end has crossed after setup). An update can cross before that.
     opened: bool,
-    /// Whether any non-`AUTH_REQUIRED` message reached the host.
+    /// Whether a question, or any answer but `AUTH_REQUIRED`, reached the
+    /// host.
     host_activity: bool,
     /// Whether the host's input has ended.
     host_ended: bool,
@@ -5457,8 +5460,6 @@ impl PassedThrough {
                     match acp::read(&message) {
                         Ok(acp::Message::Notification(acp::Notification::Update { .. })) => {
                             assert!(self.new_sessions > 0, "{input:?}");
-                            self.opened = true;
-                            self.host_activity = true;
                         }
                         Ok(acp::Message::Request {
                             request: acp::Request::RequestPermission(_),
@@ -5571,8 +5572,8 @@ impl PassedThrough {
                     self.awaited = true;
                 }
                 // Only a session that never opened fails, so no regular turn
-                // message has reached the host (at most `AUTH_REQUIRED` prompt
-                // answers).
+                // message has reached the host (at most updates, and
+                // `AUTH_REQUIRED` prompt answers).
                 guest::session::Out::Failed(_) => {
                     assert!(
                         !self.failed && !self.opened && !self.host_activity,
@@ -11340,7 +11341,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pass_through_corpus_reaches_the_host_only_once_its_session_opens() {
+    fn the_pass_through_corpus_reaches_the_host_or_fails_its_session() {
         let target = TARGETS.iter().find(|t| t.name == "pass-through").unwrap();
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
@@ -11355,7 +11356,7 @@ mod tests {
                 (1, false),
                 (1, true),
                 (1, true),
-                (1, false),
+                (2, false),
             ]
         );
     }

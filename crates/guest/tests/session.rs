@@ -937,6 +937,7 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
     assert_eq!(driver.servers_started(), []);
 }
 
+// spec(ap acp across harnesses): An update that Antigravity or OpenCode sends before the first turn, such as the `available_commands_update` that lists its commands, reaches the client at once.
 #[test]
 fn the_host_gets_an_update_at_once_from_when_the_harness_answers_session_new() {
     let config = PassThroughConfig {

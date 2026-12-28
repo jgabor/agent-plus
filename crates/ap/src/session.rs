@@ -1887,7 +1887,7 @@ mod tests {
         .unwrap();
         t.from_client(p1.as_bytes());
 
-        // All 6 update kinds from Turns are kept; user_message_chunk is dropped.
+        // All 7 update kinds from Turns are kept; user_message_chunk is dropped.
         let updates = [
             SessionUpdate::UserMessage(Content::Text("dropped".to_owned())),
             SessionUpdate::AgentMessage(Content::Text("hi".to_owned())),
@@ -1920,6 +1920,11 @@ mod tests {
                     currency: "USD".to_owned(),
                 }),
             }),
+            SessionUpdate::AvailableCommands(vec![acp::AvailableCommand {
+                name: "plan".to_owned(),
+                description: "Plan first".to_owned(),
+                hint: None,
+            }]),
         ];
         for upd in updates {
             let line = Message::Notification(Notification::Update {
@@ -1980,8 +1985,8 @@ mod tests {
         t.from_guest(rogue.as_bytes(), Some("claude-opus-5-5"));
 
         let parsed = buf.lines();
-        // 1 prompt + 6 updates + 1 answer = 8 messages.
-        assert_eq!(parsed.len(), 8);
+        // 1 prompt + 7 updates + 1 answer = 9 messages.
+        assert_eq!(parsed.len(), 9);
         assert!(matches!(
             &parsed[0].0,
             Message::Request {
@@ -1989,7 +1994,7 @@ mod tests {
                 ..
             } if session_id == "k3x9q2mf"
         ));
-        for (msg, meta) in &parsed[1..7] {
+        for (msg, meta) in &parsed[1..8] {
             assert_eq!(meta.time.as_deref(), Some("2026-12-01T10:00:00.123Z"));
             assert!(meta.model.is_none() && meta.usage.is_none());
             assert!(matches!(
@@ -1999,15 +2004,15 @@ mod tests {
             ));
         }
         assert!(matches!(
-            &parsed[7].0,
+            &parsed[8].0,
             Message::Response {
                 id: Id::Number(1),
                 result: Ok(_)
             }
         ));
-        assert_eq!(parsed[7].1.model.as_deref(), Some("claude-opus-5-5"));
-        assert!(parsed[7].1.usage.is_none());
-        assert!(acp::is_rfc3339_utc(parsed[7].1.time.as_deref().unwrap()));
+        assert_eq!(parsed[8].1.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(parsed[8].1.usage.is_none());
+        assert!(acp::is_rfc3339_utc(parsed[8].1.time.as_deref().unwrap()));
     }
 
     /// A transcript in `buf` that holds at most `limit` bytes.

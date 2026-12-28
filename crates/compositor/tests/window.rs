@@ -876,8 +876,10 @@ fn a_window_that_draws_under_one_that_hides_it_does_not_keep_an_action_waiting()
         let mut last = 0;
         for next in [1, 0].into_iter().cycle() {
             under.surface.frame(&under.handle, ());
-            // In the window, but with no area.
-            under.surface.damage(50, 20, 0, 0);
+            // The window on top says that a part with no area changed.
+            over.surface.damage(50, 20, 0, 0);
+            over.surface.commit();
+            over.queue.roundtrip(&mut over.client).unwrap();
             under.show_buffer(frames[next].0.clone());
             under.told();
             last = next;
@@ -954,12 +956,11 @@ fn a_window_that_draws_under_one_that_hides_part_of_it_redraws_the_rest() {
     over.show_buffer(half.clone());
     under.show(&directory.join("third"), 100, 80, 0x0020_4060);
     // Each channel is half of 0x20, 0x40, or 0x60, and 0x80 more.
-    let through = |x, y| match (x, y) {
+    assert_screen(&compositor, |x, y| match (x, y) {
         (30..70, 20..70) => 0x0090_a0b0,
         (0..100, 0..80) => 0x0020_4060,
         _ => 0,
-    };
-    assert_screen(&compositor, through);
+    });
 
     // Nor does one that says it's opaque in a buffer that it scaled, which
     // the screen shows as it is.
@@ -969,8 +970,11 @@ fn a_window_that_draws_under_one_that_hides_part_of_it_redraws_the_rest() {
     over.surface.set_buffer_scale(2);
     over.show_buffer(half);
     under.show(&directory.join("fourth"), 100, 80, 0x0010_2030);
-    under.show(&directory.join("fifth"), 100, 80, 0x0020_4060);
-    assert_screen(&compositor, through);
+    assert_screen(&compositor, |x, y| match (x, y) {
+        (30..70, 20..70) => 0x0088_9098,
+        (0..100, 0..80) => 0x0010_2030,
+        _ => 0,
+    });
     compositor.stop();
 }
 

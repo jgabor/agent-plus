@@ -412,6 +412,8 @@ fn a_call_ends_when_codexs_line_that_ends_it_is_too_long() {
             ("call_2".to_owned(), ToolStatus::Failed, None),
             ("call_3".to_owned(), ToolStatus::Pending, Some(0)),
             ("call_3".to_owned(), ToolStatus::Completed, None),
+            ("call_6".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_6".to_owned(), ToolStatus::Failed, None),
             ("call_4".to_owned(), ToolStatus::Pending, Some(0)),
             ("call_4".to_owned(), ToolStatus::Failed, None),
         ]

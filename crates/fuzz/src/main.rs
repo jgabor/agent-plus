@@ -3790,6 +3790,24 @@ const TARGETS: [Target; 57] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
             ),
+            // A call that its turn left open, and that ends in the next.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","aggregatedOutput":"%"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
+            ),
             // The end of a call that never started, and an ID that is too long.
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c3","result":"%"}}}"#,
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"%"}}}"#,
@@ -5309,11 +5327,11 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
 }
 
 /// Gives the pass-through driver `line` from the harness, [`lengthened`].
-/// Only the harness
-/// gets anything for it: the one answer to a request, a no to a permission
-/// request and an error to any other, unless its ID leaves an answer no
-/// room, and nothing for any other message. The driver doesn't check that
-/// all of a line this long is JSON, so one that isn't may get an answer too.
+/// Only the harness gets anything for it: the one answer to a request, a no
+/// to a permission request and an error to any other, unless its ID leaves an
+/// answer no room, and nothing for any other message. The driver doesn't
+/// check that all of a line this long is JSON, so one that isn't may get an
+/// answer too.
 fn pass_through_long(driver: &mut guest::session::PassThrough, line: &str) {
     let long = lengthened(line);
     let (first, second) = long.as_bytes().split_at(long.len() / 2);
@@ -5928,21 +5946,38 @@ impl Coded {
     /// message: the status of the tool call that it ends, if the host saw that
     /// start.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
-        let ended: Vec<String> = statuses(sent).into_iter().map(|(id, _)| id).collect();
+        let ended = statuses(sent);
         let Some(line) = unlimited(line) else {
             // The driver can't tell that a line isn't JSON, or names a member
             // twice, in what it leaves out.
-            self.open.retain(|id, _| !ended.contains(id));
+            self.open
+                .retain(|open, _| ended.iter().all(|(id, _)| id != open));
             return;
         };
         let item = self.item(&line);
         let short = |text: &&str| text.len() < acp::MAX_MESSAGE;
         let kind = item.and_then(|item| text(item.get("type"))).filter(short);
-        let id = item.and_then(|item| text(item.get("id")));
-        let ends = id
-            .filter(|_| text(line.get("method")) == Some("item/completed") && kind.is_some())
-            .and_then(|id| self.open.remove_entry(id));
-        assert_eq!(ended, Vec::from_iter(ends.map(|(id, _)| id)), "{input:?}");
+        let id = item.and_then(|item| text(item.get("id"))).filter(short);
+        let (Some(item), Some(kind), Some(id)) = (item, kind, id) else {
+            assert_eq!(ended, [], "{input:?}");
+            return;
+        };
+        let method = text(line.get("method"));
+        if (method, kind) == (Some("item/started"), "fileChange") {
+            assert_eq!(sent.len(), 1, "a patch that didn't start in {input:?}");
+        }
+        let succeeded = matches!(item.get("success"), None | Some(acp::Value::Bool(true)));
+        let status = match text(item.get("status")) {
+            _ if !succeeded => acp::ToolStatus::Failed,
+            Some("failed" | "declined" | "interrupted") => acp::ToolStatus::Failed,
+            Some("inProgress") => acp::ToolStatus::InProgress,
+            _ => acp::ToolStatus::Completed,
+        };
+        let ends = (method == Some("item/completed"))
+            .then(|| self.open.remove_entry(id))
+            .flatten();
+        let ends = ends.map(|(id, _)| (id, status));
+        assert_eq!(ended, Vec::from_iter(ends), "{input:?}");
     }
 
     fn host_sends(&mut self, message: &str) {
@@ -5976,7 +6011,8 @@ impl Coded {
             return;
         }
         let id = message.get("id");
-        if let Some(item) = self.item(&message) {
+        // With an ID, it is a request.
+        if let Some(item) = self.item(&message).filter(|_| id.is_none()) {
             let call = text(item.get("id")).unwrap_or_default();
             let kind = text(item.get("type"));
             if text(message.get("method")) == Some("item/completed")
@@ -6051,7 +6087,10 @@ impl Coded {
                                 (true, Some(at)) => {
                                     self.waiting.remove(at);
                                 }
-                                _ if self.running.as_ref() == Some(&id) => self.running = None,
+                                _ if self.running.as_ref() == Some(&id) => {
+                                    self.running = None;
+                                    self.open.clear();
+                                }
                                 (_, Some(at)) => {
                                     self.waiting.remove(at);
                                 }
@@ -6131,9 +6170,6 @@ impl Coded {
                 }
                 guest::session::Out::Await(_) => panic!("Codex awaited from {input:?}"),
             }
-        }
-        if self.running.is_none() {
-            self.open.clear();
         }
         if self.cancelling {
             assert!(
@@ -11352,8 +11388,9 @@ mod tests {
         let codex: Vec<_> = (corpus("codex-driver-long").iter())
             .map(|input| codex_input(input))
             .collect();
-        // Two calls that start and end, and the turn's end.
-        assert_eq!(codex, [(5, true), (0, false), (0, false)]);
+        // Two calls that start and end, and the turn's end. Then a call that
+        // starts, and two turns' ends.
+        assert_eq!(codex, [(5, true), (3, true), (0, false), (0, false)]);
     }
 
     #[test]

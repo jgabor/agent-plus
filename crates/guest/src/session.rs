@@ -1090,8 +1090,8 @@ impl Lines {
 }
 
 /// How long a name or a value in an outline may be, apart from an ID: as long
-/// as the longest path that Linux takes.
-const MAX_OUTLINED: usize = 4 << 10;
+/// as the longest path that Linux takes, in its quotes.
+const MAX_OUTLINED: usize = (4 << 10) + 2;
 
 /// How long an outline may be: an ID as long as a message, and as much again.
 const MAX_OUTLINE: usize = 2 * MAX_MESSAGE;
@@ -1157,8 +1157,11 @@ impl Outline {
                 b'}' | b']' if self.left_out > 0 => self.left_out -= 1,
                 b'}' | b']' => {
                     self.end_value();
-                    self.open.pop();
-                    self.kept.push(byte);
+                    // One that ends nothing is left out, so what is kept of
+                    // these has the limit of what they end.
+                    if self.open.pop().is_some() && !self.over {
+                        self.kept.push(byte);
+                    }
                 }
                 _ if self.left_out > 0 => {}
                 b',' => self.end_value(),
@@ -1280,7 +1283,7 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
 /// request, as SPEC.md's `Messages` says, and an error to any other. Nothing,
 /// if its ID leaves an answer no room.
 fn refuse_too_long(outline: &[u8]) -> Option<Out> {
-    let message = json::object(outline, usize::MAX).ok()?;
+    let message = outlined(outline)?;
     let Envelope::Request { id, method, .. } = Envelope::read(message).ok()? else {
         return None;
     };
@@ -1531,6 +1534,20 @@ pub(crate) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outline_has_a_limit_whatever_a_harness_writes() {
+        for (start, repeated) in [("", "}"), ("", "["), ("[", "[],"), ("{\"id\":[", "1,")] {
+            let mut outline = Outline::new(&["id"]);
+            outline.read(start.as_bytes());
+            let part = repeated.repeat(4096 / repeated.len());
+            for _ in 0..=2 * MAX_OUTLINE / part.len() {
+                outline.read(part.as_bytes());
+            }
+            let kept = outline.end().len();
+            assert!(kept <= MAX_OUTLINE, "{kept} of {start}{repeated}");
+        }
+    }
 
     #[test]
     fn closing_keeps_host_and_model_outputs_after_end_and_drops_harness_writes() {

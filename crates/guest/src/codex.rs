@@ -51,8 +51,9 @@
 //! Codex writes all of a command's output, and all of a file that a patch
 //! deletes, in one line, which can be longer than an ACP message. Of such a
 //! line the driver reads only the members in [`OUTLINED`]: a call ends with
-//! its status alone, and a patch starts without its `diff`s, and its question
-//! is declined, because the client couldn't see what it would allow.
+//! its status alone, and one starts without its content and its input, such as
+//! a patch without its `diff`s. A question about such a call is declined,
+//! because the client couldn't see what it would allow.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
@@ -77,8 +78,8 @@ const INITIALIZE: i64 = 0;
 const THREAD_START: i64 = 1;
 
 /// What the driver reads of a line that is too long for a message: how a tool
-/// call ended, and which files a patch changes.
-const OUTLINED: [&str; 12] = [
+/// call ended, which tool it called, and which files a patch changes.
+const OUTLINED: [&str; 14] = [
     "method",
     "params",
     "threadId",
@@ -87,6 +88,8 @@ const OUTLINED: [&str; 12] = [
     "type",
     "status",
     "success",
+    "server",
+    "tool",
     "changes",
     "path",
     "kind",
@@ -366,7 +369,7 @@ impl Codex {
     }
 
     /// What a line of Codex's that is too long for a message sends, from its
-    /// `outline`: the start of a patch, or how a tool call ended.
+    /// `outline`: a tool call's start, or how one ended.
     fn long_line(&mut self, outline: &[u8]) -> Option<Out> {
         let message = outlined(outline)?;
         let params = message.get("params").filter(|params| self.runs(params))?;
@@ -438,6 +441,7 @@ impl Codex {
                         self.interrupt().into_iter().collect()
                     }
                     Err(why) => {
+                        self.calls.clear();
                         let turn = self.turn.take().map(|turn| turn.prompt);
                         let mut sent: Vec<Out> = (turn.into_iter())
                             .filter_map(|prompt| answer(prompt, Err(failure(why))))

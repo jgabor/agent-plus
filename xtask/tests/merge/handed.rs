@@ -43,6 +43,14 @@ impl Repo {
         self.another(pr, branch, issue, ("crates/demo/src/lib.rs", NO_CHECK))
     }
 
+    /// The owner changed the label of a handed-over PR's issue to `auto:pr`.
+    #[cfg(target_os = "linux")]
+    fn label_became_auto_pr(&self, one: Handed) {
+        let issue = self.bin.join(format!("issue-{}.json", one.issue));
+        let text = fs::read_to_string(&issue).unwrap();
+        fs::write(&issue, text.replace("auto:merge", "auto:pr")).unwrap();
+    }
+
     /// A commit on GitHub that `main` can move to, as another run's merge
     /// moves it.
     fn next_main(&self) -> String {
@@ -642,14 +650,36 @@ fn a_handed_over_pr_that_came_to_wait_for_the_owner_is_parked() {
 fn a_handed_over_pr_whose_label_became_auto_pr_is_proven_and_parked() {
     let repo = Repo::new("handed-auto-pr");
     repo.waits(&[NINE], &[]);
-    let issue = repo.bin.join("issue-7.json");
-    let text = fs::read_to_string(&issue).unwrap();
-    fs::write(&issue, text.replace("auto:merge", "auto:pr")).unwrap();
+    repo.label_became_auto_pr(NINE);
     let output = repo.refreshed_once();
     assert_code(&output, 0);
     assert_left_prepared(&repo);
     assert_handed_back(&repo, NINE, "it waits for the owner: ");
     assert!(last_post(&repo).starts_with("success "));
+}
+
+/// The proof of `main` can take long, and nothing merges after a parked PR's
+/// `prepare` failed, so other merges can go on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_parked_pr_that_fails_holds_no_turn_while_main_is_proven() {
+    let repo = Repo::new("handed-park-turn");
+    repo.waits(&[NINE], &[]);
+    repo.label_became_auto_pr(NINE);
+    let states = repo.bin.join("states");
+    // Every proof fails, and says first whether the turn is free. The first is
+    // the PR's, and the second is `main`'s.
+    let fails = format!(
+        "if flock -n '{}' true; then echo free; else echo held; fi >> '{}'; rm '{}'; exit 1",
+        repo.root.join(".git/xtask/turn.lock").display(),
+        states.display(),
+        repo.bin.join("ran").display()
+    );
+    let output = repo.refreshed("cargo fmt --all", &fails);
+    assert_code(&output, 1);
+    assert_eq!(mains(&output), 1, "{}", stdout(&output));
+    assert_eq!(fs::read_to_string(&states).unwrap(), "held\nfree\n");
+    assert_keeps_its_place(&repo, NINE);
 }
 
 /// A refusal that needs no proof is the change's, so it costs no proof of

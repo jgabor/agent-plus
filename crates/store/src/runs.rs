@@ -63,7 +63,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::ffi::OsStringExt;
 
 use crate::agents::{Agents, Unreadable, names_image};
-use crate::layers::{create_partial, create_private_dir, sync_up_from};
+use crate::layers::{Partial, create_private_dir, replace, sync_up_from};
 
 /// Why a transcript lacks some of its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,15 +268,15 @@ impl Runs {
             ));
         }
         create_private_dir(&self.dir)?;
-        let (partial, mut file) = create_partial(&self.dir, "run")?;
-        file.write_all(format!("AGENT {agent}\nSTARTED {started}\n").as_bytes())?;
-        file.sync_all()?;
+        let mut partial = Partial::beside(&self.dir.join("run"), 0o600)?;
+        (partial.file).write_all(format!("AGENT {agent}\nSTARTED {started}\n").as_bytes())?;
+        partial.file.sync_all()?;
         // A link, unlike a rename, fails instead of replacing a run that has
         // the name already.
         let name = loop {
             let name = pick()?;
             let record = self.dir.join(&name);
-            match fs::hard_link(&partial.0, &record) {
+            match fs::hard_link(&partial.path, &record) {
                 // Checked once the name is taken, so an agent recorded
                 // before the run's name appeared is never missed.
                 Ok(()) if self.agents.has(&name)? => fs::remove_file(&record)?,
@@ -287,7 +287,6 @@ impl Runs {
         };
         drop(partial);
         sync_up_from(&self.dir)?;
-        drop(file);
         let run = Run {
             name,
             agent: agent.to_owned(),
@@ -517,10 +516,9 @@ impl Runs {
                 };
                 // `ap diff` reads it without the lock, so it is replaced
                 // whole.
-                let (partial, mut file) = create_partial(&share.dir, ROOT)?;
-                file.write_all(root.as_os_str().as_encoded_bytes())?;
-                file.sync_all()?;
-                fs::rename(&partial.0, share.dir.join(ROOT))?;
+                replace(&share.dir.join(ROOT), 0o600, |file| {
+                    file.write_all(root.as_os_str().as_encoded_bytes())
+                })?;
                 File::open(&share.dir)?.sync_all()?;
             }
         }

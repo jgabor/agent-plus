@@ -4,9 +4,10 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+pub use ::store::replace;
 use graviola::hashing::sha2::Sha256Context;
 
 /// The store's root for these values of `XDG_DATA_HOME` and `HOME`, or `None`
@@ -460,45 +461,6 @@ impl Store {
         File::open(&self.layers)?.sync_all()?;
         Ok(path)
     }
-}
-
-/// Replaces the file at `path`, or makes it, with what `write` puts in a new
-/// file beside it, which is synced and then renamed. So a reader sees the old
-/// file or the whole new one, and a symlink at `path` is replaced, not
-/// followed. The new file has `mode` less the umask, from before `write`. The
-/// caller syncs the directory if the rename has to survive a power loss.
-pub fn replace(
-    path: &Path,
-    mode: u32,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut id = 0;
-    let (temporary, mut file) = loop {
-        let mut name = OsString::from(".");
-        name.push(path.file_name().unwrap_or_default());
-        name.push(format!(".{}.{id}", std::process::id()));
-        let temporary = path.with_file_name(name);
-        let created = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&temporary);
-        match created {
-            Ok(file) => break (temporary, file),
-            // Another call holds the name, or a killed process left it, whose
-            // process id came round again or is the same in another container.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
-            Err(error) => return Err(error),
-        }
-    };
-    let written = write(&mut file)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temporary, path));
-    // After the rename, the name can be another call's.
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
 }
 
 #[cfg(test)]

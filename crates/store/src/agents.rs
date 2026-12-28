@@ -53,8 +53,7 @@ use std::path::{Path, PathBuf};
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
 use crate::layers::{
-    create_partial, create_private_dir, is_digest, lock_named, open_lock, remove_if_there,
-    sync_up_from,
+    create_private_dir, is_digest, lock_named, open_lock, remove_if_there, sync_up_from,
 };
 use crate::{FileLock, Layers, Repositories};
 
@@ -266,10 +265,9 @@ impl Agents {
                 needed
             }
         };
-        let (partial, mut file) = create_partial(&self.dir, &agent.name)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&partial.0, self.dir.join(&agent.name))?;
+        crate::replace(&self.dir.join(&agent.name), 0o600, |file| {
+            file.write_all(text.as_bytes())
+        })?;
         sync_up_from(&self.dir)?;
         drop(held);
         if !unused.is_empty() {

@@ -75,14 +75,14 @@
 //! refused, which it only logs.
 //!
 //! Smithay panics when it can't start a thread, which it does to read what
-//! X says as its window manager starts, and to wait for XWayland's end as
+//! X says as its window manager starts, and to wait for XWayland's end when
 //! XWayland's Wayland connection ends. While no thread can start, no window
-//! manager starts, so XWayland ends, because no X client is left. The
-//! connection never ends, because Smithay would panic with the display's
-//! state locked, and no client could be served after that. So XWayland gets
-//! one end of a connection that the compositor holds too, and
-//! [`start_xwayland`] and [`State::end_xwayland`] say how. What XWayland had
-//! drawn then stays in memory until the compositor ends.
+//! manager starts, so XWayland ends, because no X client is left. The other
+//! panic would come with the display's state locked, and no client could be
+//! served after it. So the compositor holds XWayland's end of its Wayland
+//! connection too, and the connection outlives XWayland, as
+//! [`start_xwayland`] says. What XWayland had drawn then stays in memory,
+//! and XWayland stays a zombie, until the compositor ends.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X has it, over its window, even when
@@ -615,7 +615,6 @@ impl Socket {
         // the compositor has answered one.
         if on_devices && let Err(error) = start_xwayland(&handle, &mut state, x11) {
             eprintln!("compositor: can't start XWayland: {error}");
-            state.end_xwayland();
         }
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
         handle
@@ -729,7 +728,6 @@ fn start_xwayland(
     let mut inherited = vec![xwayland_end.as_raw_fd()];
     // Smithay sets it too, before it takes these.
     let mut env = vec![("WAYLAND_SOCKET", xwayland_end.as_raw_fd().to_string())];
-    state.xwayland_end = Some(xwayland_end);
     let init = x11.as_ref().map(|_| autobound()).transpose()?;
     // It waits there until XWayland takes it, as XWayland starts.
     let mut early = (init.as_ref())
@@ -765,12 +763,13 @@ fn start_xwayland(
     // ready yet, and wakes the loop without end, so the compositor waits
     // for the pipe itself, once.
     let ready = xwayland.poll_fd().try_clone_to_owned();
-    // Before anything else can fail, so the caller ends it then.
+    // Before anything can fail, because it must not go.
     state.xwayland = Some(xwayland);
     let ready = ready?;
     let data =
         (unserved.backend_handle().get_client_data(client.id())).map_err(io::Error::other)?;
     let client = state.display.insert_client(wayland, data)?;
+    state.xwayland_end = Some(xwayland_end);
     let windows = handle.clone();
     handle
         .insert_source(readable(ready), move |_, pipe, state: &mut State| {
@@ -813,7 +812,7 @@ fn manage_windows(
 ) -> Result<(Option<RustConnection>, X11Wm), Box<dyn std::error::Error>> {
     // Before the window manager owns `WM_S0`, so XWayland has taken no app's
     // connection, which would keep it from ending.
-    thread::Builder::new().spawn(|| {})?;
+    let _ = thread::Builder::new().spawn(|| {})?.join();
     let redirect = early.map(redirect_children).transpose()?;
     // Something else may have taken the last thread since.
     let started = panic::AssertUnwindSafe(|| X11Wm::start_wm(handle.clone(), x11, client.clone()));
@@ -1231,11 +1230,14 @@ struct State {
     compositor: CompositorState,
     xdg_shell: XdgShellState,
     xwayland_shell: XWaylandShellState,
-    /// XWayland, while it runs, which only [`State::end_xwayland`] drops.
+    /// XWayland, once it has started. It stays when XWayland ends, because
+    /// Smithay starts a thread as it goes.
     xwayland: Option<XWayland>,
     /// XWayland's end of its Wayland connection, which the compositor holds
-    /// too, so that the connection never ends.
+    /// too, as the module says, while XWayland runs.
     xwayland_end: Option<UnixStream>,
+    /// The same, once XWayland has ended.
+    ended_xwayland: Option<UnixStream>,
     /// What manages XWayland's windows, once XWayland is ready. It stays
     /// when XWayland ends, because Smithay asks for it as it handles what
     /// XWayland had already sent.
@@ -1351,6 +1353,7 @@ impl State {
             xwayland_shell: XWaylandShellState::new::<Self>(&handle),
             xwayland: None,
             xwayland_end: None,
+            ended_xwayland: None,
             xwm: None,
             redirect: None,
             shm: ShmState::new::<Self>(&handle, []),
@@ -2277,29 +2280,22 @@ impl State {
         }
     }
 
-    /// Lets go of XWayland, which has ended, or does so once no X client is
-    /// left. Its Wayland connection stays, as the module says.
+    /// Has [`State::drain_xwayland`] read XWayland's end of its Wayland
+    /// connection from now on. XWayland has ended, or does so once no X client
+    /// is left.
     fn end_xwayland(&mut self) {
-        let xwayland = panic::AssertUnwindSafe(self.xwayland.take());
-        // Smithay starts a thread that waits for XWayland's end, or panics
-        // with only the display locked that serves nothing. XWayland is then
-        // a zombie until the compositor ends.
-        let _ = panic::catch_unwind(|| drop(xwayland));
-        if let Some(end) = &self.xwayland_end {
+        if let Some(end) = self.xwayland_end.take() {
             // It fails only for a descriptor that isn't open.
             let _ = end.set_nonblocking(true);
+            self.ended_xwayland = Some(end);
         }
     }
 
-    /// Throws away what clients of XWayland's connection are told once
-    /// XWayland has ended, such as a new keymap, because Smithay's Rust
-    /// backend drops a client that takes nothing.
+    /// Throws away what the compositor sent XWayland once it ended, such as
+    /// a new keymap, because Smithay's Rust backend drops a client that reads
+    /// nothing.
     fn drain_xwayland(&mut self) {
-        if let Some(end) = self
-            .xwayland_end
-            .as_mut()
-            .filter(|_| self.xwayland.is_none())
-        {
+        if let Some(end) = &mut self.ended_xwayland {
             while matches!(end.read(&mut [0; 4096]), Ok(1..)) {}
         }
     }

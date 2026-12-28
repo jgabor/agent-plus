@@ -196,18 +196,17 @@ fn wait_for_x11_socket(was: u64) {
         fs::metadata(x11_socket_path())
             .is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
     };
-    while !bound() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(bound);
 }
 
 /// Waits until a compositor runs, which nothing in the guest starts.
 fn wait_for_compositor() {
-    while t1::compositors().is_empty() {
+    wait_until(|| !t1::compositors().is_empty());
+}
+
+/// Waits until `holds` does.
+fn wait_until(holds: impl Fn() -> bool) {
+    while !holds() {
         #[expect(
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"
@@ -305,30 +304,21 @@ fn leave_no_thread() -> i32 {
     let [compositor] = compositors[..] else {
         panic!("not one compositor: {compositors:?}");
     };
-    let mut limit = libc::rlimit {
+    let none = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: the kernel writes one `rlimit` to `limit`, and then reads one
-    // from it, and it outlives both calls.
+    // SAFETY: the kernel reads one `rlimit` from `none`, which outlives the
+    // call, and writes nothing.
     let limited = unsafe {
         libc::prlimit(
             compositor,
             libc::RLIMIT_NPROC,
-            std::ptr::null(),
-            &raw mut limit,
-        ) == 0
-            && {
-                limit.rlim_cur = 0;
-                libc::prlimit(
-                    compositor,
-                    libc::RLIMIT_NPROC,
-                    &raw const limit,
-                    std::ptr::null_mut(),
-                ) == 0
-            }
+            &raw const none,
+            std::ptr::null_mut(),
+        )
     };
-    assert!(limited, "{}", io::Error::last_os_error());
+    assert_eq!(limited, 0, "{}", io::Error::last_os_error());
     compositor
 }
 
@@ -347,13 +337,24 @@ fn still_serves(was: i32) {
 
 #[cfg(target_os = "linux")]
 fn no_thread_as_x11_ends() {
-    let (mut x11, _said, _named) = show("/x11-client", &[]);
+    // It names its menu once the window manager has mapped its window, so
+    // the window manager's thread runs by then.
+    let (mut x11, mut said, _named) = show("/x11-client", &["0", "0", "10", "10"]);
+    said.read_line(&mut String::new()).unwrap();
     let compositor = leave_no_thread();
-    let xwayland = |line: &[u8]| line.starts_with(format!("{}\0", agent::XWAYLAND).as_bytes());
-    for pid in t1::processes(xwayland) {
-        kill(pid);
-    }
+    let threads = || fs::read_dir(format!("/proc/{compositor}/task")).map_or(0, Iterator::count);
+    let before = threads();
+    let runs_xwayland =
+        |line: &[u8]| line.split(|byte| *byte == 0).next() == Some(agent::XWAYLAND.as_bytes());
+    let xwaylands = t1::processes(runs_xwayland);
+    let [xwayland] = xwaylands[..] else {
+        panic!("not one XWayland: {xwaylands:?}");
+    };
+    kill(xwayland);
     let _ = x11.wait();
+    // The window manager's thread tells the compositor that XWayland has
+    // ended, and ends, before the next window opens.
+    wait_until(|| threads() < before);
     still_serves(compositor);
 }
 

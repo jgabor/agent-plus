@@ -313,12 +313,5 @@ fn the_compositor_serves_on_when_xwayland_starts_and_no_thread_can_start() {
 // somewhere that never fills.
 #[test]
 fn a_compositor_that_writes_more_than_the_console_holds_still_answers() {
-    let booted = boot(Compositor::Probe, &["noisy"], &Input::new([-1, -1]));
-    let said = String::from_utf8_lossy(&booted.stdout);
-    let (status, stderr) = (booted.status, booted.stderr);
-    assert!(
-        matches!(status, Ok(Some(0))),
-        "{status:?}\n{said}\n{stderr}"
-    );
-    assert_eq!(said, "compositor wrote 65536\n", "{stderr}");
+    check_says(Compositor::Probe, "noisy", "compositor wrote 65536\n");
 }

@@ -685,7 +685,7 @@ impl Decrypted {
         let name = &self.name;
         // Where `passed` ends at the first head that had to carry only the
         // placeholder in each header on the list, and didn't, or that has a
-        // header or a parameter for another credential.
+        // parameter for another credential.
         let required = injection.requires(name);
         let refused_at = Cell::new(None);
         let mut rewrite = |head: &[u8], out: &mut Vec<u8>| {

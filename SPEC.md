@@ -2493,9 +2493,9 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 
   | What it reads | At most |
   |---|---|
-  | The agent's files that hold its refs, its index, and its files that say what git ignores | 512 MiB in all |
+  | The agent's files that hold its refs, its index, and its files that say what git ignores, and then the paths in its index, with each path counted in full | 512 MiB for each of the two |
   | The files that say what git ignores, the agent's and the `REPO`'s own | 4 MiB in all, and 4,096 bytes for each line |
-  | The paths that it matches with those lines | 268,435,456 steps in all, where each byte of a line that it compares takes at least one |
+  | The paths that it matches with those lines | 268,435,455 steps in all, where each byte of a line that it compares takes at least one |
 
   An object larger than 512 MiB isn't past a limit here, because `ap` reads
   only the type of each object that the agent wrote, and neither is a tree of

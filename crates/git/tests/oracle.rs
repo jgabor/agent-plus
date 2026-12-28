@@ -1053,6 +1053,7 @@ fn an_index_of_each_version_reads_as_git_reads_it() {
 }
 
 // A small index of version 4 can say far more than it holds.
+// spec(REPO): | The agent's files that hold its refs, its index, and its files that say what git ignores, and then the paths in its index, with each path counted in full | 512 MiB for each of the two |
 #[test]
 fn an_index_whose_paths_are_longer_than_the_limit_is_refused() {
     let root = init("index-limit");

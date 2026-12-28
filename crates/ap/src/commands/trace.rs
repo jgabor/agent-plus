@@ -8,7 +8,9 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 
-use acp::{Cost, Id, Message, Notification, Request, SessionUpdate, TurnUsage};
+use acp::{
+    Cost, Id, Message, Notification, Refusal, Request, SessionUpdate, TranscriptMeta, TurnUsage,
+};
 use ap::output;
 use ap::session::Transcript;
 use store::TranscriptMark;
@@ -60,12 +62,19 @@ fn print(args: &Args) -> Result<(), String> {
     };
     let limited = has(TranscriptMark::Limited)?;
     let left_out = has(TranscriptMark::LeftOut)?;
+    // Read before the length, or a run that ends in between could seem to have
+    // cut its last message short.
+    let active = runs.active(&args.name).map_err(|error| error.to_string())?;
     // An active run's transcript ends where it was when it was opened.
     let length = transcript
         .metadata()
         .map_err(|error| error.to_string())?
         .len();
-    let reader = BufReader::new(transcript.take(length));
+    let mut messages = Messages {
+        reader: BufReader::new(transcript.take(length)),
+        active,
+        cut: false,
+    };
     let mut stdout = output::stdout().lock();
     let mut stderr = output::stderr().lock();
     let mut notices = String::new();
@@ -82,13 +91,50 @@ fn print(args: &Args) -> Result<(), String> {
         );
     }
     let shown = if args.json {
-        show_json(reader, &mut stdout)
+        show_json(&mut messages, &mut stdout)
     } else {
-        show(reader, &mut stdout, &mut stderr)
+        show(&mut messages, &mut stdout, &mut stderr)
     };
+    if messages.cut {
+        notices += &format!(
+            "ap: transcript of run {} leaves out a message that was cut short, as on a full disk\n",
+            args.name
+        );
+    }
     shown
         .and_then(|()| write_bytes(&mut stderr, notices.as_bytes()))
         .or_else(|failed| failed.report(&format!("the transcript of run {}", args.name)))
+}
+
+/// The whole messages of a transcript, in order.
+struct Messages<R> {
+    reader: R,
+    /// Whether the run may still be writing the last message.
+    active: bool,
+    /// Whether a message was left out because it was cut short.
+    cut: bool,
+}
+
+/// A message's line, without its newline, and what it says if `ap` knows it.
+type Kept = (Vec<u8>, Result<(Message, TranscriptMeta), Refusal>);
+
+impl<R: BufRead> Messages<R> {
+    /// The next whole message. One that was cut short isn't JSON, because a
+    /// JSON object isn't whole before its last byte.
+    fn next(&mut self) -> Result<Option<Kept>, Failed> {
+        while let Some((line, terminated)) =
+            read_line_bounded(&mut self.reader).map_err(Failed::Read)?
+        {
+            if line.is_empty() {
+                continue;
+            }
+            match acp::read_with_meta(&line) {
+                Err(Refusal::NotJson) => self.cut |= terminated || !self.active,
+                read => return Ok(Some((line, read))),
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Reads the next line up to `acp::MAX_MESSAGE` bytes. Returns `Ok(None)` at
@@ -132,16 +178,9 @@ fn read_line_bounded(reader: &mut impl BufRead) -> io::Result<Option<(Vec<u8>, b
     }
 }
 
-/// Prints the stored JSON-RPC lines as kept, stopping cleanly if an active
-/// run left a partial trailing line.
-fn show_json(mut reader: impl BufRead, stdout: &mut impl Write) -> Result<(), Failed> {
-    while let Some((line, terminated)) = read_line_bounded(&mut reader).map_err(Failed::Read)? {
-        if line.is_empty() {
-            continue;
-        }
-        if !terminated && acp::read_with_meta(&line).is_err() {
-            break;
-        }
+/// Prints the line of each whole message as kept.
+fn show_json(messages: &mut Messages<impl BufRead>, stdout: &mut impl Write) -> Result<(), Failed> {
+    while let Some((line, _)) = messages.next()? {
         write_bytes(stdout, &line)?;
         write_bytes(stdout, b"\n")?;
     }
@@ -160,13 +199,13 @@ struct TurnAnswer {
     model: Option<String>,
 }
 
-/// Renders the transcript in `reader` to `stdout`, using the shared turn
+/// Renders the transcript's `messages` to `stdout`, using the shared turn
 /// renderer in [`Transcript`], and writes any omitted-turns notice to `stderr`.
 /// Completed turns and out-of-turn updates stream out as soon as no earlier
 /// turn is still open, and ignored fields (reasoning, plans, tool I/O) are
 /// discarded immediately so memory stays bounded on large transcripts.
 fn show(
-    mut reader: impl BufRead,
+    messages: &mut Messages<impl BufRead>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), Failed> {
@@ -177,14 +216,8 @@ fn show(
     let mut renderer = Transcript::default();
     let mut totals = Totals::default();
 
-    while let Some((line, terminated)) = read_line_bounded(&mut reader).map_err(Failed::Read)? {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok((message, meta)) = acp::read_with_meta(&line) else {
-            if !terminated {
-                break;
-            }
+    while let Some((_, read)) = messages.next()? {
+        let Ok((message, meta)) = read else {
             continue;
         };
         match message {

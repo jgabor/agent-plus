@@ -889,6 +889,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     };
     let agent = settings.agent;
     let cache = places.cache()?;
+    lock::clean(cache);
     let lock_path = context.join("Agentfile.lock");
     let settle = |elsewhere: &[RemoteLine], whole, lock: &Lock, approving: &mut Approving| {
         let remotes = remotes(&instructions);

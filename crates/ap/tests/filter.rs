@@ -838,6 +838,20 @@ fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     assert_passes(b"\x1b]711;x:5x7\x07\x1b]712;x:5x7\x07\x1b]713;x:5x7\x07");
 }
 
+// spec(Run): Any OSC 720 or 721 is removed too, because the scrolling it does on rxvt-unicode could move that question out of view.
+#[test]
+fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
+    // 720 scrolls up. 721 scrolls down, or up by a negative count.
+    for scroll in ["720;50", "721;-50"] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}{scroll}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // 2^32 + 720, which wraps at 32 bits.
+    assert_filters(b"a\x1b]4294968016;50\x07b", b"ab");
+    assert_passes(b"\x1b]72;50\x07\x1b]722;50\x07\x1b]7200;50\x07");
+}
+
 // spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, such as a command for your shell.
 #[test]
 fn kittys_color_control_is_removed() {
@@ -1230,7 +1244,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 17] = [
+const REMOVED: [(u8, &str); 19] = [
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),
@@ -1242,6 +1256,8 @@ const REMOVED: [(u8, &str); 17] = [
     (0x9d, "50;cursor"),
     (0x9d, "701;C"),
     (0x9d, "710;x:5x7"),
+    (0x9d, "720;50"),
+    (0x9d, "721;-50"),
     (0x90, "$qm"),
     (0x90, "@kitty-cmd{}"),
     (0x90, "1000p"),

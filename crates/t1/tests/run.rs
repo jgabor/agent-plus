@@ -6649,7 +6649,9 @@ fn persist_home_keeps_nothing_where_a_share_was_when_it_hides_the_image() {
     ] {
         fs::write(context.join(path), text).unwrap();
     }
-    let agentfile = "PERSIST home\nADD ./seed /home/agent\nENV FAKE_HARNESS_SLEEP 300\n";
+    let agentfile = "PERSIST home\nADD ./seed/work /home/agent/work\n\
+                     ADD ./seed/gone /home/agent/gone\nADD ./seed/flat /home/agent/flat\n\
+                     ENV FAKE_HARNESS_SLEEP 300\n";
     // What a shell prints in the home of a run of the agent.
     let shell = |script: &str| {
         let (mut run, name, _) = start_reporting(&scratch, "home", &[]);

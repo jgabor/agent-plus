@@ -169,8 +169,9 @@ const BYTE_READERS: [ByteReader; 3] = [
 
 impl ByteReader {
     /// Each CSI, OSC, DCS, and APC in `input`, as its 8-bit introducer and its
-    /// ASCII characters. A CSI has its final byte only if it is whole. Ghostty
-    /// reads an SOS or a PM as an APC, and so does this.
+    /// body. A CSI has its final byte only if it is whole. An OSC has U+FFFD for
+    /// what is past ASCII, and the others drop it. Ghostty reads an SOS or a PM
+    /// as an APC, and so does this.
     fn reads(self, input: &[u8]) -> Vec<(u8, String)> {
         #[derive(Clone, Copy, PartialEq)]
         enum State {
@@ -216,6 +217,8 @@ impl ByteReader {
             };
             if byte.is_ascii() && !(byte < b' ' && state != APC) {
                 body.push(char::from(byte));
+            } else if state == OSC && next.is_none() && !byte.is_ascii() {
+                body.push(char::REPLACEMENT_CHARACTER);
             }
             if let Some(next) = next {
                 if let State::Sequence(introducer) = state {
@@ -1234,8 +1237,9 @@ fn one_byte_of_a_character_starts_no_sequence_that_the_filter_removes() {
     let more = ["\x1b((", "\x1b\n(\n", "\x1b$("].map(str::to_string);
     for start in strings.into_iter().chain(intermediates).chain(more) {
         for (introducer, body) in REMOVED {
-            // Characters of two, three, and four bytes.
-            for before in [&b"\xc3"[..], b"\xe2\x80", b"\xf0\x9f\x98"] {
+            // Characters of two, three, and four bytes, such as `⠛`. In one like
+            // `”`, the 0x80 ends the sequence first, and Ghostty then reads text.
+            for before in [&b"\xc3"[..], b"\xe2\xa0", b"\xf0\x9f\x98"] {
                 let character = [before, &[introducer]].concat();
                 let hidden = [&character[..], body.as_bytes(), b"\x07\x1b\\"].concat();
                 let input = [start.as_bytes(), &hidden].concat();
@@ -1283,7 +1287,8 @@ fn a_terminal_that_reads_bytes_obeys_nothing_in_any_mix_of_these() {
         b"\x1b(",
         b"\x1b]0;a",
         // These end in the 8-bit OSC, DCS, CSI, and APC.
-        "\u{201d}".as_bytes(),
+        "”".as_bytes(),
+        "ŝ".as_bytes(),
         "Ő".as_bytes(),
         "Û".as_bytes(),
         "ß".as_bytes(),

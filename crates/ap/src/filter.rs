@@ -23,8 +23,8 @@
 //! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
 //! drops some characters past ASCII and takes others for 8-bit controls.
 //!
-//! It removes a DCS, and an ESC with intermediates such as `ESC (`, that holds a
-//! character past ASCII. WezTerm and Ghostty read those a byte at a time, and
+//! It removes a DCS, and an ESC with intermediates such as `ESC (`, that holds
+//! a character past ASCII. WezTerm and Ghostty read those a byte at a time, and
 //! one byte of the character can be an 8-bit control.
 //!
 //! A sequence is held back until it can be judged, and a character until it

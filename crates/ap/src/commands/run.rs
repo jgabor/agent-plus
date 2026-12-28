@@ -6220,6 +6220,74 @@ mod tests {
         );
     }
 
+    /// NFSv4 makes a `flock` a lock on the file's bytes, and refuses a shared
+    /// one on a file that isn't open to read, or one held alone on a file that
+    /// isn't open to write.
+    #[test]
+    fn each_file_that_a_run_locks_is_open_as_nfs_needs() {
+        let root = std::env::temp_dir().join(format!("ap-run-locks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mode = |held: &File| {
+            // SAFETY: the descriptor is open.
+            let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+            assert_ne!(flags, -1);
+            flags & libc::O_ACCMODE
+        };
+        let mut wrong = Vec::new();
+        let mut check = |what: &str, held: &File, path: &Path| {
+            let other = File::open(path).unwrap();
+            let shared = other.try_lock_shared().is_ok();
+            other.unlock().unwrap();
+            assert!(other.try_lock().is_err(), "{what} is locked");
+            let refused = if shared {
+                libc::O_WRONLY
+            } else {
+                libc::O_RDONLY
+            };
+            if mode(held) == refused {
+                wrong.push(format!("{what}, shared: {shared}"));
+            }
+        };
+
+        let state = root.join("history");
+        let lock = ap::store::state_lock(&state);
+        let held = hold_state(&state, false).unwrap().unwrap();
+        check("a history", &held, &lock);
+        drop(held);
+        let held = hold_state(&state, true).unwrap().unwrap();
+        check("a history to resume", &held, &lock);
+        held.lock_shared().unwrap();
+        check("a resumed history", &held, &lock);
+
+        let agents = ::store::Agents::new(&root);
+        let agent = ::store::Agent {
+            name: "notes".to_owned(),
+            edition: ::store::DEFAULT_EDITION,
+            directory: "/work/notes".to_owned(),
+            agentfile: "/work/notes/Agentfile".to_owned(),
+            layers: Vec::new(),
+            kinds: Vec::new(),
+            declared: Vec::new(),
+        };
+        agents.record(&agent, false).unwrap();
+        let held = agents.hold_layers("notes", &[]).unwrap().unwrap();
+        check("an agent", &held, &root.join("agents/.notes.lock"));
+        let image = ::store::sha256(b"image");
+        let held = agents.hold_layers(&image, &[]).unwrap().unwrap();
+        check("an image", &held, &root.join("agents/.lock"));
+
+        let runs = ::store::Runs::new(&root);
+        let run = runs.create("notes", 7).unwrap().name;
+        let held = runs.lock(&run).unwrap();
+        check("a record", &held, &root.join("runs").join(&run));
+        // A guest that took over the run process could write to it.
+        assert_eq!(mode(&held), libc::O_RDONLY);
+
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     #[test]
     fn a_working_directory_resolves_through_the_symlinks_in_shares() {
         let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));

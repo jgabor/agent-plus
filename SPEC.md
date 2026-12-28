@@ -3359,8 +3359,6 @@ those can run commands.
     a file there does.
   - A shared file is applied as a file, even if a `.git` directory or a
     `.gitignore` file lies beside it, because neither is in its share.
-    A shared file's directory that you can search but not list stops
-    neither `ap diff` nor `ap apply`.
   - If you can read a file of yours larger than 512 MiB, `ap diff` shows it
     as a binary file.
     Neither it nor `ap apply` reads such a file to compare it with the
@@ -3402,7 +3400,10 @@ those can run commands.
     neither `ap diff` nor `ap apply`, and neither mentions it, unless the
     agent made, removed, or replaced it or a directory above it, or changed
     anything in it. `ap apply` skips a symlink whose target names something
-    in a directory you can't search, and says why.
+    in a directory you can't search, and says why. A change in a directory
+    that you can search and write in, but not list, is shown and applied as
+    any other is, whether the directory is in the share or holds a shared
+    file.
   - Where your directory holds a git-ignored file, a `.git` entry, or a bare
     repository, at any depth, and the agent wrote a file or symlink in its
     place, `ap apply` skips that file and says why, unless the directory

@@ -2696,66 +2696,66 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 /// list. Such a directory can't be synced by itself, so everything is, after
 /// the agent's file lands there and before the records let go of it. In one
 /// you can't write in, the file stays pending.
-// spec(SHARE): A shared file's directory that you can search but not list stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): A change in a directory that you can search and write in, but not list, is shown and applied as any other is, whether the directory is in the share or holds a shared file.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_shared_file_in_a_directory_you_can_t_list_is_shown_and_applied() {
-    let scratch = Scratch::new("unlistable-file");
-    let share = &scratch.share;
-    yours(share, "notes.txt", b"one\n");
-    let (run, pending) = scratch.run_sharing("notes", 1, &share.join("notes.txt"));
-    ap::pending::mark_file(&pending).unwrap();
-    record(&pending, &base(share, "notes.txt"));
-    write(&pending, "notes.txt", 0o644, b"two\n");
-    let with_mode = |mode, command: &mut Command| {
-        fs::set_permissions(share, fs::Permissions::from_mode(mode)).unwrap();
-        let output = command.output();
-        fs::set_permissions(share, fs::Permissions::from_mode(0o755)).unwrap();
-        output.unwrap()
-    };
+fn a_change_in_a_directory_you_can_t_list_is_shown_and_applied() {
+    for one_file in [true, false] {
+        let scratch = Scratch::new(&format!("unlistable-change-{one_file}"));
+        let dir = scratch.share.join("data");
+        fs::create_dir(&dir).unwrap();
+        yours(&dir, "notes.txt", b"one\n");
+        let (above, path, root) = match one_file {
+            true => (&dir, "notes.txt", dir.join("notes.txt")),
+            false => (&scratch.share, "data/notes.txt", scratch.share.clone()),
+        };
+        let (run, pending) = scratch.run_sharing("notes", 1, &root);
+        if one_file {
+            ap::pending::mark_file(&pending).unwrap();
+        }
+        record(&pending, &base(above, path));
+        write(&pending, path, 0o644, b"two\n");
+        let with_mode = |mode, command: &mut Command| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            let output = command.output();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            output.unwrap()
+        };
 
-    let output = with_mode(0o311, &mut scratch.command(&["diff", &run]));
+        let output = with_mode(0o311, &mut scratch.command(&["diff", &run]));
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        concat!(
-            "diff --git a/notes.txt b/notes.txt\n",
-            "--- a/notes.txt\n",
-            "+++ b/notes.txt\n",
-            "@@ -1 +1 @@\n",
-            "-one\n",
-            "+two\n",
-        )
-    );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-one\n+two\n"
+            )
+        );
 
-    let mut apply = scratch.command(&["apply", &run]);
-    let output = with_mode(0o111, &mut apply);
+        let mut apply = scratch.command(&["apply", &run]);
+        let output = with_mode(0o111, &mut apply);
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        "failed notes.txt: Permission denied (os error 13)\n"
-    );
-    assert_eq!(fs::read(share.join("notes.txt")).unwrap(), b"one\n");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("failed {path}: Permission denied (os error 13)\n")
+        );
+        assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"one\n");
 
-    let trace = scratch.root.join("trace");
-    let options = [
-        "-e",
-        "status=successful",
-        "-e",
-        "trace=?rename,?renameat,renameat2,sync",
-    ];
-    let output = with_mode(0o311, &mut repo::strace(&apply, &options, &trace));
+        let trace = scratch.root.join("trace");
+        let calls = "trace=?rename,?renameat,renameat2,sync";
+        let options = ["-e", "status=successful", "-e", calls];
+        let output = with_mode(0o311, &mut repo::strace(&apply, &options, &trace));
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(fs::read(share.join("notes.txt")).unwrap(), b"two\n");
-    assert!(!pending.exists());
-    let trace = fs::read_to_string(trace).unwrap();
-    let at = |what: &str| trace.lines().position(|line| line.contains(what));
-    let order = [at("\"notes.txt\""), at("sync()"), at("records.new")];
-    assert!(
-        order[0].is_some() && order.is_sorted_by(|a, b| a < b),
-        "{trace}"
-    );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"two\n");
+        assert!(!pending.exists());
+        let trace = fs::read_to_string(trace).unwrap();
+        let at = |what: &str| trace.lines().position(|line| line.contains(what));
+        let order = [at("\"notes.txt\""), at("sync()"), at("records.new")];
+        assert!(
+            order[0].is_some() && order.is_sorted_by(|a, b| a < b),
+            "{trace}"
+        );
+    }
 }

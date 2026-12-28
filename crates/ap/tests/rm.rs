@@ -320,17 +320,27 @@ fn an_agent_built_after_rm_never_gets_the_state_of_the_removed_one() {
     drop(held);
     scratch.build(&new, SIMPLE_GRANTS);
     assert!(!store.join("state/notes").exists());
+}
 
-    // An `ap rm` that was killed before it removed the state leaves the same.
-    sign_in(&store, "notes");
-    fs::remove_file(store.join("agents/notes")).unwrap();
+// spec(ap rm): An agent that you build under a removed agent's name never gets the state that `ap rm` kept, or left when it was killed, because `ap build` removes that state first.
+#[test]
+fn an_agent_built_after_a_killed_rm_never_gets_the_state_it_left() {
+    let scratch = Scratch::new("state-after-killed-rm");
+    let store = scratch.store();
+    let old = scratch.project("notes", SIMPLE, "old");
+    let new = scratch.project("cloned/notes", SIMPLE, "new");
     scratch.build(&old, SIMPLE_GRANTS);
+    sign_in(&store, "notes");
+    // An `ap rm` that was killed after it removed the agent's record.
+    fs::remove_file(store.join("agents/notes")).unwrap();
+
+    scratch.build(&new, SIMPLE_GRANTS);
     assert!(!store.join("state/notes").exists());
 
     // The agent's own state survives a rebuild.
     sign_in(&store, "notes");
-    fs::write(old.join("data"), "changed").unwrap();
-    scratch.build(&old, SIMPLE_GRANTS);
+    fs::write(new.join("data"), "changed").unwrap();
+    scratch.build(&new, SIMPLE_GRANTS);
     assert!(store.join("state/notes/login/claude").is_dir());
 }
 

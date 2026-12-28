@@ -709,7 +709,7 @@ fn a_benchs_wait_for_the_activity_lock_in_its_own_xtask_does_not_count_either() 
 /// ended, and the merge still posts that the proof goes on. This test holds
 /// the merge as it posts the wait, until that xtask has exited.
 #[test]
-fn a_benchs_wait_that_ends_unheard_as_its_own_xtask_exits_still_ends() {
+fn a_benchs_wait_ends_when_its_own_xtask_exits_before_the_merge_hears() {
     let repo = benching_twice("own-bench-wait-unheard");
     let activity = activity_lock(&repo);
     let mut clock = Clock::new(&repo);

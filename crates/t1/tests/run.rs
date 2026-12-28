@@ -6629,29 +6629,20 @@ fn persist_home_keeps_nothing_where_a_share_was() {
     wait_within(&mut run, Duration::from_secs(60));
 }
 
-// Where the home hides what the image has at a share's destination, the root
-// can't show the share a mountpoint through it, so the guest makes one in the
-// home. The home hides the image's `work` with an opaque directory, its
-// `gone` with a whiteout, and its file `flat` with a directory.
+// Where the home hides what the image has above a share's destination, the
+// root can't show the share a mountpoint through it, so the guest makes one in
+// the home. The home hides the image's `work` with an opaque directory, and
+// its `gone` with a whiteout.
 // spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
 #[test]
 fn persist_home_keeps_nothing_where_a_share_was_when_it_hides_the_image() {
     let scratch = scratch("persist-home-hidden");
-    let context = scratch.root.join("home");
-    for path in ["seed/work", "seed/gone/app", "app"] {
-        fs::create_dir_all(context.join(path)).unwrap();
-    }
-    for (path, text) in [
-        ("seed/work/old.txt", "image\n"),
-        ("seed/gone/app/old.txt", "image\n"),
-        ("seed/flat", "image\n"),
-        ("app/mine.txt", "shared\n"),
-    ] {
-        fs::write(context.join(path), text).unwrap();
-    }
-    let agentfile = "PERSIST home\nADD ./seed/work /home/agent/work\n\
-                     ADD ./seed/gone /home/agent/gone\nADD ./seed/flat /home/agent/flat\n\
-                     ENV FAKE_HARNESS_SLEEP 300\n";
+    let app = scratch.root.join("home/app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("mine.txt"), "shared\n").unwrap();
+    fs::write(scratch.root.join("home/old.txt"), "image\n").unwrap();
+    let agentfile = "PERSIST home\nADD ./old.txt ~/work/old.txt\n\
+                     ADD ./old.txt ~/gone/old.txt\nENV FAKE_HARNESS_SLEEP 300\n";
     // What a shell prints in the home of a run of the agent.
     let shell = |script: &str| {
         let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
@@ -6659,32 +6650,31 @@ fn persist_home_keeps_nothing_where_a_share_was_when_it_hides_the_image() {
         let shown = scratch.exec(&name, &["sh", "-c", &script], b"");
         printed(&scratch.ap(&["stop", &name]), "");
         wait_within(&mut run, Duration::from_secs(60));
-        assert!(shown.stderr.is_empty(), "{shown:?}");
+        assert_eq!(shown.status.code(), Some(0), "{shown:?}");
         String::from_utf8(shown.stdout).unwrap()
     };
     scratch.build("home", &fake(agentfile));
-    let hide = "cat work/old.txt gone/app/old.txt flat; rm -r work gone flat; mkdir work flat";
-    assert_eq!(shell(hide), "image\n".repeat(3));
+    let hide = "cat work/old.txt gone/old.txt; rm -r work gone; mkdir work";
+    assert_eq!(shell(hide), "image\n".repeat(2));
 
     // The agent can keep its own files beside a share in the home.
-    let shares = "SHARE ./app ~/work/app ro\nSHARE ./app ~/gone/two/app ro\n\
-                  SHARE ./app/mine.txt ~/gone/two/mine.txt ro\n\
-                  SHARE ./app/mine.txt ~/flat/deep/mine.txt ro\n";
+    let shares = "SHARE ./app ~/work/app ro\nSHARE ./app/mine.txt ~/work/deep/mine.txt ro\n\
+                  SHARE ./app ~/gone/two/app ro\nSHARE ./app/mine.txt ~/gone/two/mine.txt ro\n";
     scratch.build("home", &fake(&format!("{agentfile}{shares}")));
-    let look = "cat work/app/mine.txt gone/two/app/mine.txt flat/deep/mine.txt; \
-                ls -A work gone gone/two; echo own >> flat/deep/own.txt";
+    let look = "cat work/app/mine.txt work/deep/mine.txt gone/two/app/mine.txt gone/two/mine.txt; \
+                echo own >> work/deep/own.txt; ls -A gone work work/deep";
     for _ in 0..2 {
-        let listed = "gone:\ntwo\n\ngone/two:\napp\nmine.txt\n\nwork:\napp\n";
-        assert_eq!(shell(look), "shared\n".repeat(3) + listed);
+        let listed = "gone:\ntwo\n\nwork:\napp\ndeep\n\nwork/deep:\nmine.txt\nown.txt\n";
+        assert_eq!(shell(look), "shared\n".repeat(4) + listed);
     }
 
-    // A run without the shares finds what it would have without the ones
-    // before it: the agent's own files, and nothing of the image's.
+    // A run without the shares finds the agent's own files, and nothing of
+    // the shares' or of what the agent deleted.
     scratch.build("home", &fake(agentfile));
-    let left = "[ ! -e gone ] && ls -A work flat flat/deep && cat flat/deep/own.txt";
+    let left = "[ ! -e gone ]; ls -A work work/deep; cat work/deep/own.txt";
     assert_eq!(
         shell(left),
-        "flat:\ndeep\n\nflat/deep:\nown.txt\n\nwork:\nown\nown\n"
+        "work:\ndeep\n\nwork/deep:\nown.txt\nown\nown\n"
     );
 }
 

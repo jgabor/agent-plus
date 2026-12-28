@@ -11,7 +11,10 @@ use std::thread;
 use common::wait_until;
 #[cfg(target_os = "linux")]
 use common::waits_for_a_lock_on;
-use store::{Agent, Agents, Approvals, DEFAULT_EDITION, Layer, Layers, Runs, TranscriptMark};
+use store::{
+    Agent, Agents, Approvals, DEFAULT_EDITION, Layer, Layers, Runs, TranscriptMark,
+    remove_unfinished, replace_locked,
+};
 
 mod common;
 
@@ -738,4 +741,42 @@ fn opening_a_missing_layer_is_not_found() {
 
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert!(layers.open("../escape").is_err());
+}
+
+#[test]
+fn a_file_stays_while_replace_locked_writes_it() {
+    let dir = empty_root("replace-locked");
+    let path = dir.join(DATA_SHA256);
+
+    replace_locked(&path, 0o600, |file| {
+        remove_unfinished(&dir)?;
+        file.write_all(DATA)
+    })
+    .unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), DATA);
+    assert!(!has_unfinished(&dir));
+}
+
+/// A directory can't be opened to write, as a file is before it is removed.
+/// Some are made before the file and some after, so that one is listed first
+/// in the order they were made in, and in the reverse.
+#[test]
+fn what_cannot_be_removed_leaves_the_rest_to_be_freed() {
+    let dir = empty_root("unremovable");
+    let name = |id: u32| format!(".{DATA_SHA256}.1.{id}");
+    for id in 0..65 {
+        match id {
+            32 => fs::write(dir.join(name(id)), "left behind").unwrap(),
+            _ => fs::create_dir(dir.join(name(id))).unwrap(),
+        }
+    }
+
+    let error = remove_unfinished(&dir).unwrap_err();
+
+    assert!(error.to_string().contains(DATA_SHA256), "{error}");
+    let mut left = files(&dir);
+    left.retain(|name| name.starts_with('.'));
+    assert_eq!(left.len(), 64);
+    assert!(!left.contains(&name(32)), "{left:?}");
 }

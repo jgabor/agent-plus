@@ -246,11 +246,14 @@ impl Scratch {
     }
 
     /// Builds an agent whose harness the cache holds and that has no remote
-    /// source, so the build fetches nothing.
+    /// source, so the build fetches nothing. Fails the test unless it exits 0
+    /// and prints nothing on stderr.
     fn build_offline(&self) {
         let dir = self.project("offline", SIMPLE);
         fs::write(dir.join("data"), "one").unwrap();
-        self.build(&dir, &[]);
+        let output = self.ap(&dir, &["build"]);
+        assert_eq!(stderr(&output), "");
+        assert_eq!(output.status.code(), Some(0));
     }
 
     /// The layer files in the store, by name.

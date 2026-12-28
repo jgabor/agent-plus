@@ -1693,8 +1693,8 @@ fn records_are_added_only_once_the_disk_has_a_rename_a_server_left() {
                     .collect::<Vec<String>>()
             };
             assert_eq!(synced(), [copies, named, &["records"]].concat(), "{label}");
-            // The agent can put a symlink where the directory was. It leads
-            // to a directory that isn't the share's to sync.
+            // Something on the host can put a symlink where the directory was.
+            // It leads to a directory that isn't the share's to sync.
             fs::remove_dir_all(dir.join("tree/e")).unwrap();
             fs::create_dir(dir.join("outside")).unwrap();
             std::os::unix::fs::symlink("../outside", dir.join("tree/e")).unwrap();
@@ -1704,4 +1704,18 @@ fn records_are_added_only_once_the_disk_has_a_rename_a_server_left() {
             assert_eq!(synced(), [copies, &left, &["records"]].concat(), "{label}");
         }
     }
+}
+
+// If the disk can't take the name that a rename gave a copy, `forget` fails,
+// and adds no record that makes the rename count.
+#[test]
+fn nothing_is_forgotten_while_the_disk_lacks_a_rename_a_server_left() {
+    let dir = state("forget-unsynced");
+    stop_between_directories(&dir, 0, 2);
+    fs::write(dir.join("tree/other"), "O").unwrap();
+    let before = fs::read(dir.join("records")).unwrap();
+    let (passed, trace) = traced("forget_other", &dir, "fsync");
+    assert!(!passed, "{trace}");
+    assert_eq!(fs::read(dir.join("records")).unwrap(), before);
+    assert!(dir.join("tree/other").exists());
 }

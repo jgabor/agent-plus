@@ -395,7 +395,7 @@ fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
         for _ in 0..count {
             let mut words = Words::new(lines.next().unwrap_or_default());
             let word = words.bare();
-            let path = words.quoted();
+            let path = words.quoted().filter(|path| valid_path(path));
             if word == Some(b"DELETE") {
                 deleted = path;
             } else if path == deleted && (word, words.rest) != (Some(b"CHAR"), b"0 0 0") {

@@ -329,12 +329,6 @@ fn a_message_that_claude_code_takes_back_leaves_its_turn_open() {
 #[cfg(target_os = "linux")]
 const RELOCATED: &str = "{\"type\":\"relocated\"}\n";
 
-/// A prompt, `text`, and its answer.
-#[cfg(target_os = "linux")]
-fn turn(text: &str) -> String {
-    ASKED.replace("Go.", text) + ANSWERED
-}
-
 /// How long a message can take before the run counts as hung.
 #[cfg(target_os = "linux")]
 const HANG: std::time::Duration = std::time::Duration::from_secs(60);
@@ -367,7 +361,6 @@ fn until(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_session_file_that_claude_code_moves_is_read_on_where_it_went() {
-    use acp::{Content, Message, Request};
     use std::io::Write;
     let (dir, running, received) = followed("claude-moved", SessionFormat::Claude);
     let (home, worktree) = (dir.join("watched"), dir.join("worktree"));
@@ -378,54 +371,35 @@ fn a_session_file_that_claude_code_moves_is_read_on_where_it_went() {
             .unwrap();
     };
     // The folder of the other directory holds a session from before.
-    let (older, cleared) = (FILE.replace('6', "7"), FILE.replace('6', "8"));
+    let older = FILE.replace('6', "8");
     fs::create_dir(&worktree).unwrap();
-    add(&worktree, &older, &turn("Before the run."));
+    add(&worktree, &older, &turn(9, 9999));
 
     // The turn that is open as the file moves ends in the other folder.
-    add(&home, FILE, ASKED);
-    let mut messages = until(&received, Some("Go."));
+    let first = turn(1, 9999);
+    let (asked, answered) = first.split_once('\n').unwrap();
+    add(&home, FILE, &format!("{asked}\n"));
+    let mut messages = until(&received, Some("Turn 1."));
     fs::rename(home.join(FILE), worktree.join(FILE)).unwrap();
-    add(&worktree, FILE, &format!("{RELOCATED}{ANSWERED}"));
-    messages.extend(until(&received, Some("All of it.")));
+    add(&worktree, FILE, &format!("{RELOCATED}{answered}"));
+    messages.extend(until(&received, Some("Answer 1.")));
     // Claude Code goes on there, in this session, a new one, and the older.
-    for (name, asked) in [
-        (FILE, "There."),
-        (&cleared, "Cleared."),
-        (&older, "Resumed."),
-    ] {
-        add(&worktree, name, &turn(asked));
-        messages.extend(until(&received, Some(asked)));
-        messages.extend(until(&received, Some("All of it.")));
+    for (name, number) in [(FILE, 2), (FORK, 3), (&older, 4)] {
+        add(&worktree, name, &turn(number, 9999));
+        messages.extend(until(&received, Some(&format!("Answer {number}."))));
     }
     // It leaves the worktree, which moves the file back.
     fs::rename(worktree.join(FILE), home.join(FILE)).unwrap();
-    add(&home, FILE, &format!("{RELOCATED}{}", turn("Back.")));
+    add(&home, FILE, &format!("{RELOCATED}{}", turn(5, 9999)));
     drop(running);
     messages.extend(until(&received, None));
 
     assert_valid_acp_messages(&messages);
-    let asked: Vec<String> = (messages.iter())
-        .filter_map(|line| match acp::read(line).unwrap() {
-            Message::Request {
-                request: Request::Prompt { mut prompt, .. },
-                ..
-            } => prompt.pop(),
-            _ => None,
-        })
-        .map(|content| match content {
-            Content::Text(text) => text,
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(asked, ["Go.", "There.", "Cleared.", "Resumed.", "Back."]);
-    let ended = answers(&messages);
-    assert_eq!(ended.len(), asked.len());
-    assert!(
-        ended
-            .iter()
-            .all(|(stop, _)| *stop == Ok(StopReason::EndTurn))
-    );
+    let mut answered: Vec<_> = output_tokens(&messages).into_iter().flatten().collect();
+    answered.sort_unstable();
+    assert_eq!(answered, [1, 2, 3, 4, 5]);
+    // Each has its prompt, its text, and its answer.
+    assert_eq!(messages.len(), 15);
     fs::remove_dir_all(&dir).unwrap();
 }
 

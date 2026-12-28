@@ -4623,7 +4623,7 @@ fn a_directory_you_can_t_search_lands_as_committed() {
     repository.land();
     record(&repository.pending, "DIR \"locked\" 700");
     let locked = repository.share().join("locked");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
     let output = repository.apply();
 

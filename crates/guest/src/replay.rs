@@ -770,7 +770,7 @@ impl Replayer {
             if self.is_finished() {
                 break;
             }
-            out.extend(self.line(item.as_deref(), emit));
+            out.extend(self.line(item.as_deref().ok(), emit));
         }
         out
     }

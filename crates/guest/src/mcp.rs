@@ -182,7 +182,7 @@ type Shared = Arc<dyn Fn(&Tool, Client) -> Result<Carried, String> + Send + Sync
 
 /// The calls under way of the older versions' clients: each one's session,
 /// its request's ID, and the socket that hangs up its [`Client`] when it is
-/// dropped.
+/// shut down.
 #[derive(Default)]
 pub struct Calls(Mutex<Vec<(String, mcp::Id, UnixStream)>>);
 
@@ -201,10 +201,16 @@ impl Calls {
 
     /// Ends the call `id` of `session`, if it is under way, because it was
     /// answered, or because its client gave up on it. MCP lets a session use
-    /// an ID once.
+    /// an ID once. A process that the guest starts holds a copy of the call's
+    /// socket until its `exec`, so to drop the socket wouldn't hang up at once.
     fn end(&self, session: &str, id: &mcp::Id) {
-        self.lock()
-            .retain(|(of, call, _)| (of.as_str(), call) != (session, id));
+        self.lock().retain(|(of, call, socket)| {
+            let ends = (of.as_str(), call) == (session, id);
+            if ends {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            !ends
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<(String, mcp::Id, UnixStream)>> {
@@ -2492,7 +2498,7 @@ mod tests {
             let (ours, socket) = UnixStream::pair().unwrap();
             let client = Client(Some(socket.as_fd()));
             assert_eq!(in_turn(client, || Ok(1)), Ok(1));
-            drop(ours);
+            ours.shutdown(Shutdown::Both).unwrap();
             let act = || -> Result<(), String> { panic!("the client gave up") };
             assert_eq!(in_turn(client, act), Err(GAVE_UP.to_owned()));
         }

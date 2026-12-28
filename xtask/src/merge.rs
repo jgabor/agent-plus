@@ -2757,6 +2757,7 @@ fn relay(
         let told = tell_supervisor(GOING);
         if ended.is_ok() {
             told?;
+            status.goes_on();
         }
     }
     if ended.is_err() {

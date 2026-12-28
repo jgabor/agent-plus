@@ -2183,6 +2183,42 @@ impl State {
         }
     }
 
+    /// Takes `window` off the screen, and passes the keyboard on, as
+    /// [`State::pass_keyboard`] says.
+    fn unmap(&mut self, window: &Window) {
+        self.space.unmap_elem(window);
+        self.pass_keyboard(window);
+    }
+
+    /// If `gone`, a window that is on the screen no more, has the keyboard,
+    /// itself or through a menu, raises the window that its app says it
+    /// belongs to, or else the topmost one left, and gives it the keyboard.
+    /// No window gets it if none is left.
+    fn pass_keyboard(&mut self, gone: &Window) {
+        let on_menu = (self.grabbed.as_ref()).is_some_and(|(window, _)| window == gone);
+        if !on_menu && self.keyboard.current_focus() != Some(Focus::Window(gone.clone())) {
+            return;
+        }
+        let owns = |window: &&Window| match (gone.underlying_surface(), window.underlying_surface())
+        {
+            (WindowSurface::Wayland(gone), WindowSurface::Wayland(window)) => {
+                gone.parent().as_ref() == Some(window.wl_surface())
+            }
+            (WindowSurface::X11(gone), WindowSurface::X11(window)) => {
+                gone.is_transient_for() == Some(window.window_id())
+            }
+            _ => false,
+        };
+        let left = || self.mapped().map(|(_, window)| window);
+        let next = left().find(owns).or_else(|| left().last()).cloned();
+        if let Some(next) = next {
+            self.focus_window(&next);
+        } else {
+            self.dismiss_menus(None);
+            (self.keyboard.clone()).set_focus(self, None, SERIAL_COUNTER.next_serial());
+        }
+    }
+
     /// Dismisses the open menus, unless they are `keep`'s.
     fn dismiss_menus(&mut self, keep: Option<&Window>) {
         if let Some((window, menus)) = &mut self.grabbed
@@ -2227,17 +2263,21 @@ impl State {
 
     /// Gives `window` the keyboard, and answers each wait for its process
     /// group, when it has a buffer and had none when the compositor last
-    /// looked.
+    /// looked. When it had one and has none, its app hid it, and it passes
+    /// the keyboard on.
     fn show(&mut self, window: &Window) {
         let has = surface_of(window).as_ref().and_then(buffer_size).is_some();
         let Some(shown) = window.user_data().get::<Shown>() else {
             return;
         };
-        if shown.0.replace(has) || !has {
-            return;
+        match (shown.0.replace(has), has) {
+            (false, true) => {
+                self.give_keyboard(window);
+                self.opened(window);
+            }
+            (true, false) => self.pass_keyboard(window),
+            _ => {}
         }
-        self.give_keyboard(window);
-        self.opened(window);
     }
 
     /// The mapped window, Wayland or X11, that `surface` is part of: the
@@ -2349,7 +2389,7 @@ impl State {
     /// Takes `x11` off the screen.
     fn unmap_x11(&mut self, x11: &X11Surface) {
         if let Some(window) = self.x11_window(x11) {
-            self.space.unmap_elem(&window);
+            self.unmap(&window);
         }
     }
 }
@@ -3035,7 +3075,7 @@ impl XdgShellHandler for State {
             .find(|window| window.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
-            self.space.unmap_elem(&window);
+            self.unmap(&window);
         }
     }
 
@@ -3277,13 +3317,13 @@ impl XwmHandler for State {
     }
 
     fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
-        self.unmap_x11(&x11);
         if !x11.is_override_redirect() {
-            // It has lost the keyboard, and X keeps its state for when its
-            // app maps it again.
+            // It loses the keyboard, and X keeps its state for when its app
+            // maps it again.
             let _ = x11.set_activated(false);
             let _ = x11.set_mapped(false);
         }
+        self.unmap_x11(&x11);
     }
 
     fn destroyed_window(&mut self, _: XwmId, x11: X11Surface) {
@@ -3340,12 +3380,12 @@ impl XwmHandler for State {
             .filter(|window| window.is_x11())
             .cloned()
             .collect();
-        for window in x11 {
-            self.space.unmap_elem(&window);
+        for window in &x11 {
+            self.space.unmap_elem(window);
         }
-        // Their surfaces stay, and would keep it.
-        if matches!(self.keyboard.current_focus(), Some(Focus::Window(window)) if window.is_x11()) {
-            (self.keyboard.clone()).set_focus(self, None, SERIAL_COUNTER.next_serial());
+        // Only now, so that none of them passes the keyboard to another.
+        for window in &x11 {
+            self.pass_keyboard(window);
         }
     }
 }

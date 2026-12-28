@@ -63,13 +63,25 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         if last == shown.get(path) {
             continue;
         }
-        let records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
+        let mut records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
+        let lost = drop_lost(&mut records, &home)?;
         let upper = [UPPER.as_bytes(), &path.as_bytes()[HOME.len()..]].concat();
         // Any other copy shows nothing of a layer already, and with no entry
         // it shows the layer alone.
         let (View::Agent(_), Above::Open) = view(&records, &upper) else {
             continue;
         };
+        // The copy can take a file of the layer to a lost path, so the
+        // records lose the path first. What they said of it, such as its
+        // attributes, would come back with that file, even if this is
+        // killed before the file has a record.
+        let lines: Vec<_> = (lost.range(below(&upper)))
+            .map(|path| line(path, &Entry::Deleted))
+            .collect();
+        if !lines.is_empty() {
+            records::add(&home, &upper, &lines)?;
+            step()?;
+        }
         let layer = match last {
             Some(digest) => Some(Layer::open(root, digest, path)?),
             None => None,
@@ -155,6 +167,42 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Drops from `records` each path that the tree of `home` lacks, as after a
+/// power loss, and returns them, because the next server drops them too. A
+/// whiteout stays while its directory is there, where that server makes its
+/// empty file again.
+fn drop_lost(records: &mut Records, home: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    let tree = home.join("tree");
+    let mut lost = BTreeSet::new();
+    for (path, entry) in &records.entries {
+        let at = match entry {
+            Entry::Deleted => split(path).0,
+            _ => path,
+        };
+        match fs::symlink_metadata(tree.join(bytes_path(at))) {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                lost.insert(path.clone());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    records.entries.retain(|path, _| !lost.contains(path));
+    Ok(lost)
+}
+
+/// The record that `path` is `entry`, with its newline.
+fn line(path: &[u8], entry: &Entry) -> Vec<u8> {
+    let mut line = Vec::new();
+    entry_record(&mut line, path, entry);
+    line
 }
 
 /// The layer that a repository was last shown from.
@@ -551,9 +599,7 @@ impl Copy<'_> {
                     _ => return Ok(path.is_empty()),
                 }
                 let entry = self.take(path, entry)?;
-                let mut line = Vec::new();
-                entry_record(&mut line, &self.at(path), &entry);
-                lines.push(line);
+                lines.push(line(&self.at(path), &entry));
                 step()?;
                 Ok(true)
             })?;
@@ -564,11 +610,7 @@ impl Copy<'_> {
             .filter(|(_, entry)| matches!(entry, Entry::Deleted))
             .map(|(path, _)| path)
             .collect();
-        for path in &whiteouts {
-            let mut line = Vec::new();
-            entry_record(&mut line, path, &Entry::Deleted);
-            lines.push(line);
-        }
+        lines.extend((whiteouts.iter()).map(|path| line(path, &Entry::Deleted)));
         records::add(self.home, &self.path, &lines)?;
         step()?;
         for path in whiteouts {

@@ -217,7 +217,9 @@ impl Repo {
             .env_remove("XTASK_MERGE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_CREATED_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
@@ -1012,79 +1014,73 @@ exit "$status"
 
 #[test]
 fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
+    // Each case shortens the limit of the call that hangs, and of no call
+    // before it, so that a slow start of the fake can't end another call first.
+    // A fork's is what is left once its id is printed, and `TIMEOUT` shortens
+    // a delete's.
     let cases = [
         (
             "status",
+            "status --check",
             "hold-status",
-            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
-            false,
+            Some("XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS"),
         ),
         (
             "list",
+            "list --filter s --json",
             "hold-list",
-            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
-            false,
+            Some("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS"),
         ),
         (
             "fork",
+            "fork",
             "hold-fork",
-            "XTASK_SANDBOX_READY_TIMEOUT_SECONDS",
-            true,
+            Some("XTASK_SANDBOX_CREATED_TIMEOUT_SECONDS"),
         ),
-        (
-            "delete",
-            "hold-delete",
-            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
-            false,
-        ),
-        (
-            "delete-124",
-            "hold-delete",
-            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
-            false,
-        ),
+        ("delete", "delete bx_fork", "hold-delete", None),
+        ("delete-124", "delete bx_fork", "hold-delete", None),
     ];
-    common::each(&cases, |&(name, hold, limit_env, created)| {
+    let limit = common::LIMIT.as_secs().to_string();
+    common::each(&cases, |&(name, hung, hold, short)| {
         let repo = Repo::new(&format!("hung-{name}"));
         common::fifo(&repo.bin.join(hold));
-        let mut limit = "1".to_string();
         if name == "fork" {
             repo.answer("fork", "{\"event\":\"created\",\"id\":\"bx_fork\"}\n");
         }
         if name.starts_with("delete") {
-            // The calls before the fork have this limit too, so it only
-            // guards against a hang, and `TIMEOUT` shortens the delete's.
-            limit = common::LIMIT.as_secs().to_string();
             let killed = if name == "delete-124" { "124" } else { "137" };
             let timeout = TIMEOUT.replace("LIMIT", &limit).replace("KILLED", killed);
             common::write_tool(&repo.bin.join("timeout"), &timeout);
             repo.answer("exec", &format!("{PRINTED}{LOST}"));
             repo.answer("exec.status", "1\n");
         }
-        let output = repo
-            .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-            .env(limit_env, &limit)
-            .output()
-            .unwrap();
+        let mut command = repo.xtask(&["run", "--sandbox", "sh", "-c", "echo here"]);
+        command
+            .env("XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS", &limit)
+            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", &limit)
+            .env("XTASK_SANDBOX_READY_TIMEOUT_SECONDS", &limit);
+        if let Some(short) = short {
+            command.env(short, "1");
+        }
+        let output = command.output().unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(0), "{said}");
         assert!(stdout(&output).ends_with("here\n"), "{said}");
-        if created {
-            // A fork created before hanging is still deleted by the guard.
-            assert!(
-                repo.calls()
-                    .iter()
-                    .any(|call| call == "1 delete bx_fork --yes --json"),
-                "{:?}",
-                repo.calls()
-            );
-        }
-        if name.starts_with("delete") {
-            let why = format!("`boat delete bx_fork` timed out after {limit} seconds");
-            assert!(said.contains(&why), "{said}");
+        // Each names its own limit, and what shortens a fork's or a delete's
+        // here leaves that as it was.
+        let named = if matches!(name, "status" | "list") {
+            "1"
         } else {
-            assert!(said.contains("timed out"), "{said}");
-            assert!(!said.contains("try 2"), "{said}");
+            &limit
+        };
+        let why = format!("`boat {hung}` timed out after {named} seconds");
+        assert!(said.contains(&why), "{said}");
+        assert!(!said.contains("try 2"), "{said}");
+        if name == "fork" {
+            // A fork created before hanging is still deleted by the guard.
+            let calls = repo.calls();
+            let deleted = calls.iter().any(|c| c == "1 delete bx_fork --yes --json");
+            assert!(deleted, "{calls:?}");
         }
     });
 }

@@ -64,9 +64,17 @@ const SETTLE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS";
 /// or `delete`).
 const CALL_TIMEOUT_SECONDS: u64 = 30;
 const CALL_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS";
+/// Time limit for `boat status` alone, which comes before every other call, so
+/// that a test can shorten the others' limit and still reach them. It is the
+/// limit of any short call when it isn't set.
+const STATUS_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS";
 /// Time limit for provisioning a sandbox (`boat fork --wait` or `boat new`).
 const READY_TIMEOUT_SECONDS: u64 = 4 * 60;
 const READY_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_READY_TIMEOUT_SECONDS";
+/// The most that is left of the limit for provisioning a sandbox once `boat`
+/// has printed its id, so that a test can stop the wait after the id, however
+/// late that comes. Nothing shortens the limit when it isn't set.
+const CREATED_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_CREATED_TIMEOUT_SECONDS";
 /// Time limit for a liveness probe while a command is silent.
 const PROBE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS";
 /// How long `boat exec` may stay silent before a probe checks whether the
@@ -264,7 +272,7 @@ fn warm_up(
     let silence_limit = silence_timeout();
     let left = |own: u64| deadline.limit(own).map_err(|Problem(why)| why);
     left(lifetime)?;
-    signed_in(left(call_limit)?)?;
+    signed_in(left(status_timeout())?)?;
     let ttl = lifetime.to_string();
     let file = format!("{SETUP_THERE}={}", script.display());
     let arguments = [
@@ -770,7 +778,7 @@ fn in_a_fork(
     let ready_limit = ready_timeout();
     let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
-    signed_in(call_limit).map_err(|why| Unforked::lasting(None, why))?;
+    signed_in(status_timeout()).map_err(|why| Unforked::lasting(None, why))?;
     let seconds = command_timeout();
     let settle_limit = settle_timeout();
     let lifetime = seconds
@@ -867,8 +875,16 @@ fn call_timeout() -> u64 {
     override_u64(CALL_TIMEOUT_OVERRIDE, CALL_TIMEOUT_SECONDS).max(1)
 }
 
+fn status_timeout() -> u64 {
+    override_u64(STATUS_TIMEOUT_OVERRIDE, call_timeout()).max(1)
+}
+
 fn ready_timeout() -> u64 {
     override_u64(READY_TIMEOUT_OVERRIDE, READY_TIMEOUT_SECONDS).max(1)
+}
+
+fn created_timeout(ready_limit: u64) -> u64 {
+    override_u64(CREATED_TIMEOUT_OVERRIDE, ready_limit).max(1)
 }
 
 fn probe_timeout() -> u64 {
@@ -1206,7 +1222,7 @@ fn signed_in(timeout: u64) -> Result<(), String> {
 /// Whether `boat status --check` says that boat is signed out, or why it
 /// couldn't tell.
 pub fn signed_out() -> Result<bool, Problem> {
-    signed_out_with(call_timeout())
+    signed_out_with(status_timeout())
         .map(|status| status.is_some())
         .map_err(Problem)
 }
@@ -1358,7 +1374,7 @@ fn ready(
         let _ = tx.send(ReadyEvent::Done(status, err));
     });
     let call = arguments[0];
-    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let mut deadline = Instant::now() + Duration::from_secs(timeout);
     let (mut made, mut is_ready, mut why) = (None, false, None);
     let result = loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1370,6 +1386,8 @@ fn ready(
                         if let Some(id) = event.get("id").and_then(Json::as_str) {
                             created(id);
                             made = Some(id.to_string());
+                            let left = Duration::from_secs(created_timeout(timeout));
+                            deadline = deadline.min(Instant::now() + left);
                         }
                     }
                     Some("ready") => is_ready = true,

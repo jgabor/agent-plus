@@ -77,7 +77,7 @@
 //! Smithay panics when it can't start a thread, which it does to read what
 //! X says as its window manager starts, and to wait for XWayland's end when
 //! XWayland's Wayland connection ends. While no thread can start, no window
-//! manager starts, so XWayland ends, because no X client is left. The other
+//! manager starts, and XWayland ends as its last X client leaves. The other
 //! panic would come with the display's state locked, and no client could be
 //! served after it. So the compositor holds XWayland's end of its Wayland
 //! connection too, and the connection outlives XWayland, as
@@ -809,10 +809,11 @@ fn manage_windows(
     x11: UnixStream,
     client: &Client,
 ) -> Result<(Option<RustConnection>, X11Wm), Box<dyn std::error::Error>> {
-    // Before the window manager owns `WM_S0`, so XWayland has taken no app's
-    // connection, which would keep it from ending.
-    let _ = thread::Builder::new().spawn(|| {})?.join();
     let redirect = early.map(redirect_children).transpose()?;
+    // Before the window manager owns `WM_S0`, so XWayland has taken no app's
+    // connection, which would keep it from ending. After the redirect,
+    // because XWayland ends only as a client that finished connecting leaves.
+    let _ = thread::Builder::new().spawn(|| {})?.join();
     // Something else may have taken the last thread since.
     let started = panic::AssertUnwindSafe(|| X11Wm::start_wm(handle.clone(), x11, client.clone()));
     let wm = panic::catch_unwind(started).map_err(|_| "Smithay panicked")??;

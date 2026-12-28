@@ -28,6 +28,7 @@ const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 
 /// The transcripts beneath a directory that has one directory for each
 /// conversation, and how long each was before the run.
+#[derive(Clone)]
 pub struct Transcripts {
     directory: PathBuf,
     before: BTreeMap<PathBuf, u64>,
@@ -40,6 +41,21 @@ impl Transcripts {
             directory: directory.to_owned(),
             before: lengths(directory).unwrap_or_default(),
         }
+    }
+
+    /// Whether the run has begun a turn. Antigravity 1.5.30 writes a turn's
+    /// first step only once its MCP servers have started or failed. True
+    /// when that can't be told, as when a rule in `PERMISSIONS` denies the
+    /// transcripts.
+    pub fn have_a_turn(&self) -> bool {
+        lengths(&self.directory).map_or(true, |lengths| {
+            (lengths.iter()).any(|(path, length)| *length > self.length_before(path))
+        })
+    }
+
+    /// How long the transcript at `path` was before the run.
+    fn length_before(&self, path: &Path) -> u64 {
+        self.before.get(path).copied().unwrap_or(0)
     }
 
     /// What the model answered in the run's turn after `printed`, which is
@@ -66,7 +82,7 @@ impl Transcripts {
     fn answers(&self) -> io::Result<Vec<Vec<u8>>> {
         let mut answers = Vec::new();
         for (path, length) in lengths(&self.directory)? {
-            let before = self.before.get(&path).copied().unwrap_or(0);
+            let before = self.length_before(&path);
             if length <= before {
                 continue;
             }

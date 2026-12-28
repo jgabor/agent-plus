@@ -492,6 +492,10 @@ pub struct Start {
     /// what the model answered, as [`crate::antigravity`] says. Only a
     /// harness with pipes takes it, and a session doesn't.
     pub transcripts: Option<Vec<u8>>,
+    /// The MCP servers that the harness holds its first turn for, whose wait
+    /// the guest ends, as [`crate::held`] says. It takes [`Start::transcripts`]
+    /// to tell when the wait is over.
+    pub servers: Option<Servers>,
     /// The directory and format that the harness keeps this run's session file
     /// in, when the guest reads the run's turns from it, as
     /// [`crate::transcript`] says. A session doesn't take it.
@@ -1396,9 +1400,10 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// for an overlay's share and nothing for any other, and each of its paths
 /// from the image, then an empty string, each file's guest path and
 /// contents, each file's written only when absent likewise, the directory,
-/// the run's certificate authority, the transcripts' directory and then the
-/// session files' directory (followed by its format name when non-empty), each
-/// empty when there is none, the replay fields when
+/// the run's certificate authority, the transcripts' directory, the servers'
+/// configuration directory (followed by where they show as started when
+/// non-empty), and then the session files' directory (followed by its format
+/// name when non-empty), each empty when there is none, the replay fields when
 /// `replay_argc > 0` (arguments, environment adjustments as `key=value` or
 /// `key` to unset, flags `r`/`m`/`p`, auth method, resumed session ID, the
 /// command that finds it, and absolute paths to preserve across each pass, the
@@ -1432,6 +1437,7 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             .session_files
             .as_ref()
             .is_some_and(|sf| !sf.directory.starts_with(b"/"))
+        || (start.servers.as_ref()).is_some_and(|servers| !servers.config.starts_with('/'))
         || (start.session_files.is_some() && start.replay.is_some())
         || start.replay.as_ref().is_some_and(|r| !valid_replay(r))
     {
@@ -1495,6 +1501,13 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
         replay_strings.extend(replay.preserve_files.iter().cloned());
         replay_strings.push(Vec::new());
     }
+    let server_strings: Vec<Vec<u8>> = match &start.servers {
+        Some(servers) => vec![
+            servers.config.clone().into_bytes(),
+            servers.started.clone().into_bytes(),
+        ],
+        None => vec![Vec::new()],
+    };
     let session_file_strings: Vec<Vec<u8>> = match &start.session_files {
         Some(sf) => vec![sf.directory.clone(), sf.format.tag().to_vec()],
         None => vec![Vec::new()],
@@ -1521,6 +1534,7 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             start.authority.clone(),
             start.transcripts.clone().unwrap_or_default(),
         ])
+        .chain(server_strings)
         .chain(session_file_strings)
         .chain(replay_strings)
         .chain(start.prompt.clone());
@@ -1609,13 +1623,23 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     let absent_files = read_files(&mut strings, absentc)?;
     let directory = strings.next().ok_or(ProtocolError::Malformed)?;
     let authority = strings.next().ok_or(ProtocolError::Malformed)?;
-    let mut path = || match strings.next().ok_or(ProtocolError::Malformed)? {
+    let path = |text: Option<Vec<u8>>| match text.ok_or(ProtocolError::Malformed)? {
         path if path.is_empty() => Ok(None),
         path if path.starts_with(b"/") => Ok(Some(path)),
         _ => Err(ProtocolError::Malformed),
     };
-    let transcripts = path()?;
-    let session_files = match path()? {
+    let transcripts = path(strings.next())?;
+    let servers = match path(strings.next())? {
+        None => None,
+        Some(config) => {
+            let started = strings.next().ok_or(ProtocolError::Malformed)?;
+            Some(Servers {
+                config: read_text(&config)?,
+                started: read_text(&started)?,
+            })
+        }
+    };
+    let session_files = match path(strings.next())? {
         None => None,
         Some(directory) => {
             let tag = strings.next().ok_or(ProtocolError::Malformed)?;
@@ -1723,6 +1747,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         absent_files,
         authority,
         transcripts,
+        servers,
         session_files,
         replay,
         prompt,

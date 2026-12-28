@@ -1357,6 +1357,15 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
     }
 }
 
+/// The MCP servers whose hold on the first prompt the guest ends, when
+/// `harness` holds it for too long by itself for `taking`.
+pub fn held_servers(harness: Harness, taking: Taking) -> Option<guest::protocol::Servers> {
+    match harness {
+        Harness::Antigravity => antigravity::held_servers(taking),
+        Harness::Claude | Harness::Codex | Harness::OpenCode => None,
+    }
+}
+
 /// The guest directory and format that `harness` keeps the session file of a
 /// run in the guest directory `directory` in, when the guest reads the run's
 /// turns from it, as [`guest::transcript`] says.

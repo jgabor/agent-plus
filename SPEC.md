@@ -5527,6 +5527,16 @@ The only channel for `antigravity` is `latest`.
   expands to isn't expanded again.
 - A headless Antigravity run holds the first prompt for longer than those 15
   seconds, because Antigravity does so by itself.
+- When Antigravity still holds that prompt 30 seconds after it starts, `ap`
+  ends the start of each MCP server that hasn't started, and the run goes on
+  without it. This covers the servers of plugins, of the project, and of any
+  other `SHARE` or `REPO` directory too. `ap` kills the processes of a stdio
+  server, and closes Antigravity's connections to the host and port of an HTTP
+  server. It kills no process that can be one of a server that has started, such
+  as when the scripts of two servers each replace themselves with another
+  program. It ends nothing when a `-read` rule covers Antigravity's transcripts
+  (see [PERMISSIONS](#permissions)), because it can't tell when Antigravity
+  sends the prompt.
 - In an Antigravity session, the first prompt sees every server in that file
   that starts within 15 seconds of Antigravity opening its session, because `ap`
   holds the prompt until Antigravity lists each server's tools in

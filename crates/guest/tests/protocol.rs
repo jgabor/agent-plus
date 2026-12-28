@@ -121,6 +121,10 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
+        servers: Some(Servers {
+            config: "/home/agent/.harness/config".to_owned(),
+            started: "/home/agent/.harness/started".to_owned(),
+        }),
         session_files: Some(SessionFiles {
             directory: b"/home/agent/.harness/sessions".to_vec(),
             format: SessionFormat::Claude,
@@ -147,6 +151,16 @@ fn without_transcripts(message: ToGuest) -> ToGuest {
     };
     ToGuest::Start(Start {
         transcripts: None,
+        ..start
+    })
+}
+
+fn without_servers(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Start(Start {
+        servers: None,
         ..start
     })
 }
@@ -329,6 +343,8 @@ fn every_message_survives_the_wire() {
         without_authority(start(Some(b"Hi"))),
         without_transcripts(start(None)),
         without_transcripts(start(Some(b"Hi"))),
+        without_servers(start(None)),
+        without_servers(start(Some(b"Hi"))),
         without_session_files(start(None)),
         without_session_files(start(Some(b"Hi"))),
         without_files(start(Some(b"Hi"))),
@@ -540,6 +556,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
         transcripts: Some(b"/t".to_vec()),
+        servers: Some(Servers {
+            config: "/m".to_owned(),
+            started: "/o".to_owned(),
+        }),
         session_files: Some(SessionFiles {
             directory: b"/n".to_vec(),
             format: SessionFormat::PassThrough,
@@ -564,7 +584,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         &1u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0passthrough\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/m\0/o\0/n\0passthrough\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -586,6 +606,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
             transcripts: Some(b"/t".to_vec()),
+            servers: Some(Servers {
+                config: "/m".to_owned(),
+                started: "/o".to_owned(),
+            }),
             session_files: Some(SessionFiles {
                 directory: b"/n".to_vec(),
                 format: SessionFormat::PassThrough,
@@ -625,6 +649,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files: None,
         replay: None,
         prompt: None,
@@ -764,6 +789,20 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
             ..base.clone()
         },
         Start {
+            servers: Some(Servers {
+                config: "m".to_owned(),
+                started: "/o".to_owned(),
+            }),
+            ..base.clone()
+        },
+        Start {
+            servers: Some(Servers {
+                config: "/m".to_owned(),
+                started: "/o\0".to_owned(),
+            }),
+            ..base.clone()
+        },
+        Start {
             session_files: Some(SessionFiles {
                 directory: b"n".to_vec(),
                 format: SessionFormat::Claude,
@@ -807,71 +846,83 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
     // so that the reader gets as far as the check for that defect.
     let cases: [(Body, &[Body]); 7] = [
         (
-            ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0"),
+            ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0\0p\0"),
             &[
                 // No strings, and no directory.
                 ([1, 0, 0, 0, 0, 0, 0], b""),
                 ([1, 0, 0, 0, 0, 0, 0], b"h\0"),
                 // No arguments.
-                ([0, 0, 0, 0, 0, 0, 0], b"/d\0\0\0\0p\0"),
+                ([0, 0, 0, 0, 0, 0, 0], b"/d\0\0\0\0\0p\0"),
                 // More arguments than strings, which leaves no directory.
-                ([u32::MAX, u32::MAX, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0"),
+                ([u32::MAX, u32::MAX, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0\0p\0"),
                 // A string after the prompt, and a prompt with no NUL.
-                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p\0extra\0"),
-                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0p"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0\0p\0extra\0"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0\0p"),
                 // Transcripts whose directory isn't absolute, and none at all.
-                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0t\0\0p\0"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0t\0\0\0p\0"),
                 ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0"),
+                // Servers whose configuration isn't absolute, and with no more.
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0m\0/o\0\0p\0"),
+                ([1, 0, 0, 0, 0, 0, 0], b"h\0/d\0\0\0/m\0"),
                 // A replay's variable without its arguments.
-                ([1, 0, 0, 0, 0, 0, 1], b"h\0/d\0\0\0\0p\0"),
+                ([1, 0, 0, 0, 0, 0, 1], b"h\0/d\0\0\0\0\0p\0"),
             ],
         ),
         (
-            ([1, 1, 0, 0, 0, 0, 0], b"h\0K=v\0/d\0\0\0\0"),
+            ([1, 1, 0, 0, 0, 0, 0], b"h\0K=v\0/d\0\0\0\0\0"),
             &[
                 // No variable, and one with no name.
-                ([1, 1, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0"),
-                ([1, 1, 0, 0, 0, 0, 0], b"h\0=v\0/d\0\0\0\0"),
+                ([1, 1, 0, 0, 0, 0, 0], b"h\0/d\0\0\0\0\0"),
+                ([1, 1, 0, 0, 0, 0, 0], b"h\0=v\0/d\0\0\0\0\0"),
             ],
         ),
         (
-            ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/y\0\0/d\0\0\0\0"),
+            ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/y\0\0/d\0\0\0\0\0"),
             &[
                 // Names from the image that aren't each one name.
-                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x//y\0\0/d\0\0\0\0"),
-                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0/x\0\0/d\0\0\0\0"),
-                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/..\0\0/d\0\0\0\0"),
-                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0.\0\0/d\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x//y\0\0/d\0\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0/x\0\0/d\0\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0x/..\0\0/d\0\0\0\0\0"),
+                ([1, 0, 1, 0, 0, 0, 0], b"h\0/i\0\0\0.\0\0/d\0\0\0\0\0"),
             ],
         ),
         (
-            ([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0\0/d\0\0\0\0"),
+            ([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0\0/d\0\0\0\0\0"),
             // A file share with a path from the image.
-            &[([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0x\0\0/d\0\0\0\0")],
+            &[([1, 0, 1, 0, 0, 0, 0], b"h\0/f\0n\0\0x\0\0/d\0\0\0\0\0")],
         ),
         (
-            ([1, 0, 0, 1, 0, 0, 0], b"h\0/w\0c\0/d\0\0\0\0"),
+            ([1, 0, 0, 1, 0, 0, 0], b"h\0/w\0c\0/d\0\0\0\0\0"),
             &[
                 // A file whose path isn't absolute, and one with no contents.
-                ([1, 0, 0, 1, 0, 0, 0], b"h\0w\0c\0/d\0\0\0\0"),
+                ([1, 0, 0, 1, 0, 0, 0], b"h\0w\0c\0/d\0\0\0\0\0"),
                 ([1, 0, 0, 1, 0, 0, 0], b"h\0/w\0"),
             ],
         ),
         (
-            ([1, 0, 0, 0, 1, 0, 0], b"h\0/v\0e\0/d\0\0\0\0"),
+            ([1, 0, 0, 0, 1, 0, 0], b"h\0/v\0e\0/d\0\0\0\0\0"),
             // A file written only when absent whose path isn't absolute.
-            &[([1, 0, 0, 0, 1, 0, 0], b"h\0v\0e\0/d\0\0\0\0")],
+            &[([1, 0, 0, 0, 1, 0, 0], b"h\0v\0e\0/d\0\0\0\0\0")],
         ),
         (
-            ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0\0\0"),
+            (
+                [1, 0, 0, 0, 0, 1, 0],
+                b"h\0/d\0\0\0\0\0r\0r\0\0\0find\0\0\0",
+            ),
             &[
                 // A replay with unknown flags, one that finds a session that
                 // the run doesn't resume, or that it knows, and one whose
                 // command doesn't end.
-                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0x\0\0\0find\0\0\0"),
-                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0\0\0\0find\0\0\0"),
-                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0s\0find\0\0\0"),
-                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0r\0r\0\0\0find\0"),
+                (
+                    [1, 0, 0, 0, 0, 1, 0],
+                    b"h\0/d\0\0\0\0\0r\0x\0\0\0find\0\0\0",
+                ),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0\0r\0\0\0\0find\0\0\0"),
+                (
+                    [1, 0, 0, 0, 0, 1, 0],
+                    b"h\0/d\0\0\0\0\0r\0r\0\0s\0find\0\0\0",
+                ),
+                ([1, 0, 0, 0, 0, 1, 0], b"h\0/d\0\0\0\0\0r\0r\0\0\0find\0"),
             ],
         ),
     ];
@@ -1997,6 +2048,7 @@ fn replay_round_trips_and_validates() {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files: None,
         replay: None,
         prompt: Some(b"hello".to_vec()),
@@ -2198,6 +2250,7 @@ fn replay_round_trips_and_validates() {
             absent_files: Vec::new(),
             authority: Vec::new(),
             transcripts: None,
+            servers: None,
             session_files: Some(SessionFiles {
                 directory: b"/n".to_vec(),
                 format,

@@ -91,6 +91,19 @@ fn a_run_is_active_while_a_file_that_can_only_read_its_record_holds_it() {
     assert!(!runs.active(&run.name).unwrap());
 }
 
+#[test]
+fn a_record_that_you_can_only_read_still_says_whether_its_run_is_active() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = store_root("read-only");
+    let runs = Runs::new(&root);
+    let run = runs.create("notes", 1).unwrap();
+    let record = root.join("runs").join(&run.name);
+    fs::set_permissions(record, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(!runs.active(&run.name).unwrap());
+    let _file = runs.lock(&run.name).unwrap();
+    assert!(runs.active(&run.name).unwrap());
+}
+
 /// To see whether a run is active takes its lock for a moment, so a second
 /// look waits for the first, and doesn't take it for the run.
 #[cfg(target_os = "linux")]

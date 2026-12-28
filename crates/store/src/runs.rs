@@ -628,7 +628,16 @@ impl Runs {
     /// Whether the run with this name is active: whether a process holds the
     /// lock on its record. A run the store doesn't have isn't.
     pub fn active(&self, name: &str) -> io::Result<bool> {
-        let Some(record) = self.open(name, OpenOptions::new().read(true).append(true))? else {
+        use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+        let record = match self.open(name, OpenOptions::new().read(true).append(true)) {
+            // Only NFSv4 needs the file open to write, so a store that you can
+            // only read still says which runs are active elsewhere.
+            Err(error) if matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem) => {
+                self.open(name, OpenOptions::new().read(true))
+            }
+            record => record,
+        };
+        let Some(record) = record? else {
             return Ok(false);
         };
         // The lock can be a shared one, so only an exclusive one finds it. Two

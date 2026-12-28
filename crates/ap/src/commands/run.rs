@@ -6239,10 +6239,14 @@ mod tests {
         };
         let mut wrong = Vec::new();
         let mut check = |what: &str, held: &File, path: &Path| {
-            let other = File::open(path).unwrap();
+            let other = File::options().read(true).write(true).open(path).unwrap();
             let shared = other.try_lock_shared().is_ok();
             other.unlock().unwrap();
-            assert!(other.try_lock().is_err(), "{what} is locked");
+            let taken = other.try_lock();
+            assert!(
+                matches!(taken, Err(std::fs::TryLockError::WouldBlock)),
+                "{what}: {taken:?}"
+            );
             let refused = if shared {
                 libc::O_WRONLY
             } else {
@@ -6286,6 +6290,7 @@ mod tests {
         check("a record", &held, &root.join("runs").join(&run));
         // A guest that took over the run process could write to it.
         assert_eq!(mode(&held), libc::O_RDONLY);
+        drop(held);
 
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(wrong, Vec::<String>::new());

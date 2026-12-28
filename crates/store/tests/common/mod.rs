@@ -1,6 +1,8 @@
 //! What more than one of the store's tests waits for.
 
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};

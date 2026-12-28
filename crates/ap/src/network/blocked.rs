@@ -662,53 +662,65 @@ mod tests {
         );
         assert!(text.contains("127.0.0.1    your host's loopback"), "{text}");
         assert_eq!(report(&args, &Reports::default()), None);
-        // Nor does one for a name at a cloud metadata address, whether a
-        // host rule or a URL rule allows the name.
-        let args: Vec<OsString> = ["--", "-", "+updates.tool.dev", "+https://tool.dev/latest"]
-            .map(OsString::from)
-            .to_vec();
-        let at = |name: &str| Blocked::Connection {
-            name: Some(name.to_owned()),
-            address: "169.254.169.254".parse().unwrap(),
-            port: 443,
-            on_your_host: false,
-        };
-        let reports = Reports {
-            blocked: vec![at("updates.tool.dev"), at("tool.dev")],
-            ..Reports::default()
-        };
-        let text = report(&args, &reports).unwrap();
-        let lines: Vec<Vec<&str>> = (text.lines().skip(1))
-            .map(|line| line.split_whitespace().collect())
-            .collect();
-        let why = "cloud metadata, which only an IP rule reaches";
-        let why: Vec<&str> = why.split(' ').collect();
-        assert_eq!(
-            lines,
-            [
-                [&["updates.tool.dev"][..], &why].concat(),
-                [&["tool.dev"][..], &why].concat(),
-            ],
-            "{text}"
-        );
+    }
+
+    // spec(Run): Where a host or URL rule, or a harness host, would allow a connection to cloud metadata or a local address that the default `-` denies, it gives the same reason as `ap logs`, cloud metadata or a local address.
+    #[test]
+    fn a_name_at_an_address_only_an_ip_rule_reaches_names_the_address() {
+        let args = [
+            "api.test",
+            "--",
+            "-",
+            "+own.test",
+            "+https://url.test/latest",
+        ]
+        .map(OsString::from);
+        for (address, why) in [
+            ("169.254.169.254", "cloud metadata"),
+            ("10.20.0.5", "a local address"),
+        ] {
+            let at = |name: &str| Blocked::Connection {
+                name: Some(name.to_owned()),
+                address: address.parse().unwrap(),
+                port: 443,
+                on_your_host: false,
+            };
+            let reports = Reports {
+                blocked: ["own.test", "url.test", "api.test"].map(at).to_vec(),
+                ..Reports::default()
+            };
+            let text = report(&args, &reports).unwrap();
+            let lines: Vec<&str> = text.lines().skip(1).collect();
+            assert_eq!(
+                lines,
+                [
+                    format!("  own.test  {why}, which only an IP rule reaches"),
+                    format!("  url.test  {why}, which only an IP rule reaches"),
+                    format!("  api.test  {why}, which only an IP rule reaches"),
+                ],
+                "{text}"
+            );
+        }
     }
 
     // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.
+    // spec(Run): Where a host or URL rule, or a harness host, would allow a connection to cloud metadata or a local address that the default `-` denies, it gives the same reason as `ap logs`, cloud metadata or a local address.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_name_refused_at_your_host_s_own_address_names_a_local_address() {
         let (mine, theirs) = super::super::link().unwrap();
-        let args: Vec<OsString> = ["--", "-", "+own.test", "+https://url.test/latest"]
-            .map(OsString::from)
-            .to_vec();
-        let (network, _) = super::super::rules(&args).unwrap();
-        let reporter = Reporter::new(
-            std::os::fd::AsRawFd::as_raw_fd(&theirs),
-            network,
-            Vec::new(),
-        );
+        let args = [
+            "api.test",
+            "--",
+            "-",
+            "+own.test",
+            "+https://url.test/latest",
+        ]
+        .map(OsString::from);
+        let (network, harness) = super::super::rules(&args).unwrap();
+        let reporter = Reporter::new(std::os::fd::AsRawFd::as_raw_fd(&theirs), network, harness);
         // A public address, which is local only because it is your host's.
-        for name in ["own.test", "url.test"] {
+        for name in ["own.test", "url.test", "api.test"] {
             reporter.blocked(&net::Connection {
                 name: Some(name),
                 address: "93.184.215.14".parse().unwrap(),
@@ -731,6 +743,7 @@ mod tests {
             [
                 "  own.test  a local address, which only an IP rule reaches",
                 "  url.test  a local address, which only an IP rule reaches",
+                "  api.test  a local address, which only an IP rule reaches",
             ]
         );
     }

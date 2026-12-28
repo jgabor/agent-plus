@@ -914,6 +914,7 @@ pub fn resize(terminal: BorrowedFd, size: Size) -> io::Result<()> {
 
 const SIGKILL: c_int = 9;
 const SIGTERM: c_int = 15;
+const SIGSTOP: c_int = 19;
 
 fn send_signal(target: c_int, signal: c_int) -> io::Result<()> {
     // SAFETY: `kill` takes no pointer.
@@ -923,8 +924,12 @@ fn send_signal(target: c_int, signal: c_int) -> io::Result<()> {
 
 /// Sends the process `pid` `SIGTERM`.
 pub fn terminate(pid: u32) -> io::Result<()> {
+    signal_process(pid, SIGTERM)
+}
+
+fn signal_process(pid: u32, signal: c_int) -> io::Result<()> {
     let pid = c_int::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    send_signal(pid, SIGTERM)
+    send_signal(pid, signal)
 }
 
 /// Sends every process in process group `group` `SIGTERM` (or `SIGKILL` when
@@ -968,22 +973,59 @@ pub fn children_of(pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Kills the process `pid`, and each process beneath it. One that has ended
-/// meanwhile needs nothing.
+/// How long [`kill_tree`] waits in all for processes to stop. One stops at
+/// once, unless the kernel holds it, such as for a file system that never
+/// answers.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// Kills the process `pid`, and each process beneath it, also one that is
+/// started meanwhile. One that has ended meanwhile needs nothing.
 pub fn kill_tree(pid: u32) {
     kill_tree_among(pid, processes);
 }
 
 /// [`kill_tree`], where `look` lists each process, as [`processes`] does.
 fn kill_tree_among(pid: u32, mut look: impl FnMut() -> Vec<[u32; 3]>) {
-    // All are found first, because a process whose parent has ended is no
-    // longer beneath it.
-    let beneath = beneath(&[pid], &look()).into_iter().map(|[own, _, _]| own);
-    for pid in [pid].into_iter().chain(beneath) {
-        if let Ok(pid) = c_int::try_from(pid) {
-            let _ = send_signal(pid, SIGKILL);
+    // All are found before one is killed, because a process whose parent has
+    // ended is no longer beneath it. Each is stopped once it is found, so the
+    // tree is whole when a look finds no other.
+    let until = Instant::now() + STOP_WITHIN;
+    let mut tree = vec![pid];
+    let mut stopped = 0;
+    while stopped < tree.len() {
+        for &pid in &tree[stopped..] {
+            stop(pid, until);
+        }
+        stopped = tree.len();
+        let started = beneath(&tree, &look());
+        tree.extend(started.into_iter().map(|[own, _, _]| own));
+    }
+    // Children go first, because Linux lets a stopped group go on when the end
+    // of a parent orphans it.
+    for pid in tree.into_iter().rev() {
+        let _ = signal_process(pid, SIGKILL);
+    }
+}
+
+/// Stops the process `pid`, and waits for that until `until`, because a thread
+/// that is starting a process finishes that first. With `vfork`, it finishes
+/// once that process runs its program, so a parent has to stop before its
+/// children.
+fn stop(pid: u32, until: Instant) {
+    if signal_process(pid, SIGSTOP).is_ok() {
+        while !is_stopped(pid) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// Whether no thread of the process `pid` runs, or is held by the kernel.
+fn is_stopped(pid: u32) -> bool {
+    let threads = fs::read_dir(format!("/proc/{pid}/task"));
+    (threads.into_iter().flatten().flatten())
+        .filter_map(|thread| stat(&thread.path()))
+        // Stopped, stopped by a tracer, or ended.
+        .all(|(state, _)| matches!(&*state, "T" | "t" | "Z" | "X"))
 }
 
 /// Shuts down each TCP connection of the process `pid` to one of the
@@ -1083,20 +1125,24 @@ fn beneath(above: &[u32], processes: &[[u32; 3]]) -> Vec<[u32; 3]> {
 /// Each process, with its parent and its group.
 fn processes() -> Vec<[u32; 3]> {
     (fs::read_dir("/proc").into_iter().flatten().flatten())
-        .filter_map(|entry| {
-            let stat = fs::read(entry.path().join("stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            // The name can hold anything, a `)` too. Its state comes after it,
-            // and then its parent and its group.
-            let (own, rest) = (stat.split_once(' ')?.0, stat.rsplit_once(") ")?.1);
-            let mut rest = rest.split(' ').skip(1);
-            let numbers = [own, rest.next()?, rest.next()?].map(|number| number.parse().ok());
-            let [Some(own), Some(parent), Some(group)] = numbers else {
-                return None;
-            };
-            Some([own, parent, group])
-        })
+        .filter_map(|entry| Some(stat(&entry.path())?.1))
         .collect()
+}
+
+/// The state of the process or the thread whose directory in `/proc` is
+/// `directory`, and its id, its parent, and its group.
+fn stat(directory: &Path) -> Option<(String, [u32; 3])> {
+    let stat = fs::read(directory.join("stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // The name can hold anything, a `)` too. The rest comes after it.
+    let (own, rest) = (stat.split_once(' ')?.0, stat.rsplit_once(") ")?.1);
+    let mut rest = rest.split(' ');
+    let state = rest.next()?.to_owned();
+    let numbers = [own, rest.next()?, rest.next()?].map(|number| number.parse().ok());
+    let [Some(own), Some(parent), Some(group)] = numbers else {
+        return None;
+    };
+    Some((state, [own, parent, group]))
 }
 
 /// Starts a session whose controlling terminal is standard input, as a
@@ -1475,8 +1521,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_process_started_after_the_look_is_killed_with_its_tree() {
-        const LASTS: u64 = 60;
-        let script = format!("sh -c 'echo; read go; sleep {LASTS} & echo; wait'; :");
+        const LASTS: Duration = Duration::from_secs(60);
+        let lasts = LASTS.as_secs();
+        let script = format!("sh -c 'echo; read go; sleep {lasts} & echo; wait'; :");
         let mut root = Command::new("sh")
             .args(["-c", &script])
             .stdin(Stdio::piped())
@@ -1487,6 +1534,9 @@ mod tests {
         let mut output = root.stdout.take().unwrap();
         let start = Instant::now();
         output.read_exact(&mut [0]).unwrap();
+        assert!(!is_stopped(root.id()));
+        stop(root.id(), start + LASTS);
+        assert!(is_stopped(root.id()));
         kill_tree_among(root.id(), || {
             let found = processes();
             // The first look is over, and only now does the tree grow.
@@ -1500,7 +1550,7 @@ mod tests {
         // What the tree started holds this open until it ends.
         output.read_to_end(&mut Vec::new()).unwrap();
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(LASTS), "{took:?}");
+        assert!(took < LASTS, "{took:?}");
     }
 
     #[test]

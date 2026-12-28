@@ -2574,10 +2574,12 @@ mod tests {
     /// The end of a run syncs each file that `ap apply` can land, which goes
     /// by the `.gitignore` files that `Gitignore::load` reads: none through
     /// a symlink of yours, and none beside a share of one file.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_end_of_a_run_leaves_out_only_what_apply_ignores() {
-        let scratch = std::env::temp_dir().join(format!("ap-copies-{}", std::process::id()));
-        let scratch = &scratch;
+        // `Host` opens no share that it reaches through a symlink.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = &temp.join(format!("ap-copies-{}", std::process::id()));
         let _ = fs::remove_dir_all(scratch);
         let (root, dir) = (&scratch.join("share"), &scratch.join("pending"));
         let mut text = String::new();

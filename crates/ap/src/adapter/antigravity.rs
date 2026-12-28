@@ -4,10 +4,10 @@
 //! MCP servers (including `ap`'s own server with `timeoutSeconds` set to 24
 //! hours when it offers a tool) in [`MCP_CONFIG`], and the user settings that
 //! mark onboarding complete, trust the run's working directory, and pick the
-//! Gemini API provider under `AUTH key`. Because Antigravity 1.5.30 reads no
-//! other MCP file but a plugin's and expands no `${VAR}` there, the adapter
+//! Gemini API provider under `AUTH key`. Because Antigravity 1.5.30 reads
+//! [`MCP_CONFIG`] in every run and expands no `${VAR}` there, the adapter
 //! expands `${VAR}` and `${VAR:-default}` against the guest environment via
-//! [`expand_mcp`] at every run's start and bind-mounts [`MCP_CONFIG`] over any
+//! [`expand_mcp`] at every run's start and bind-mounts the file over any
 //! persisted home. It does the same to each plugin's [`plugin_mcp_config`],
 //! where Antigravity expands only the plugin's own two directories. At
 //! every interactive or headless run's start, it also writes [`MODE_SETTINGS`]
@@ -22,7 +22,8 @@
 //! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
 //! because `agy acp` answers `session/new` before it has started them, and
 //! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
-//! run doesn't count. It holds it for the project's own servers too, which
+//! run doesn't count. It holds it for the project's own servers too, from
+//! `.agents/mcp_config.json` and the plugins in `.agents/plugins`, which
 //! [`guest::agent::add_project_servers`] lists in [`MCP_CONFIG`] while
 //! Antigravity starts, because `agy acp` on its own starts them only once it
 //! takes a prompt. In a headless run, Antigravity itself holds the prompt, for

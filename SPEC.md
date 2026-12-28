@@ -3434,7 +3434,8 @@ those can run commands.
     of your directory, if you changed or added a file in the directory, at any
     depth, after the agent emptied it, or changed the directory itself, such as
     by removing a file directly in it. Your directory then stays, even with
-    nothing left in it.
+    nothing left in it. A directory in it that you changed or added counts as
+    a file there does.
   - A shared file is applied as a file, even if a `.git` directory or a
     `.gitignore` file lies beside it, because neither is in its share.
   - If you can read a file of yours larger than 512 MiB, `ap diff` shows it
@@ -3482,6 +3483,9 @@ those can run commands.
     place, `ap apply` skips that file and says why, unless the directory
     changed on your side. The directory stays, with its git-ignored files and
     repositories, as if the agent had deleted it.
+  - Where the agent removed or replaced your directory, `ap apply` leaves
+    each directory at or beneath that path that you changed or added since,
+    even an empty one, whatever it does with the agent's change there.
   - `ap apply` makes a directory only to hold what it applies, and gives
     each file it writes and each directory it makes the permission bits
     the agent gave it.

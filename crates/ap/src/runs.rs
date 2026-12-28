@@ -376,7 +376,7 @@ pub fn write_log(log: &mut impl Write, stderr: bool, bytes: &[u8]) -> io::Result
     log.write_all(&message)
 }
 
-/// Adds output in frames no longer than either side reads. An image that the
+/// Adds output in frames no longer than either side reads. A string that the
 /// filter held until it was whole can take more than one.
 fn push_output(message: &mut Vec<u8>, stderr: bool, bytes: &[u8]) {
     for part in bytes.chunks(MAX_BODY) {
@@ -2816,8 +2816,6 @@ mod tests {
         an_attach_between("\x1b(0lqk\x1b(B lqk \x1b(0x", "tqu\x1b(Btqu");
         an_attach_between("\x1b)0a\x0eqqq", "qqq\x0fqqq");
         an_attach_between("\x1b)0a\x0eq\x0fq", "qqq\x0eqqq");
-        // The set is chosen, and its name hasn't come yet.
-        an_attach_between("\x1b(0q\x1b(", "Bq");
         an_attach_between("\x1b(0q\x1b[!pq", "q");
         // A saved cursor has its sets, which `avt` doesn't follow.
         for (before, after) in [
@@ -2911,11 +2909,10 @@ mod tests {
             ("\x1b]0;half a ", "title\x07"),
             ("\x1b]0;half a ", "title\x1b\\"),
             ("\x1b]8;;https://exam", "ple.com\x1b\\"),
-            ("\x1bPq#0;2;0;0;0", "#0~~\x1b\\"),
             // `CAN` ends a string, and so does the start of a sequence.
-            ("\x1bPq#0;2;0;0;0", "#0~~\x18"),
+            ("\x1b]0;half a ", "title\x18"),
             // So does the 8-bit form of what ends it.
-            ("\x1bPq#0;2;0;0;0", "#0~~\u{9c}"),
+            ("\x1b]0;half a ", "title\u{9c}"),
             ("\x1b]0;half a ", "title\x1b[31m"),
         ] {
             let before = format!("shown{begun}");
@@ -2939,30 +2936,38 @@ mod tests {
     }
 
     // spec(ap attach): A sequence that holds an image for kitty goes on there even if it is longer, because no terminal gets any of it before it is whole.
+    // spec(ap attach): So does a DCS, such as a Sixel image, for the same reason.
     #[cfg(target_os = "linux")]
     #[test]
-    fn an_attach_in_the_middle_of_an_image_gets_all_of_it() {
-        // The longest image that the filter passes, without what ends it.
-        let mut image = b"\x1b_Ga=T;".to_vec();
-        image.resize(MAX_BODY - 2, b'A');
-        let (keys, _harness) = UnixStream::pair().unwrap();
-        let (execs, _run) = execs_with(Some(keys));
-        let mut filter = Filter::default();
-        execs.show(false, &filter.push(&image));
-        let (theirs, mut attach) = UnixStream::pair().unwrap();
-        let taking = Arc::clone(&execs);
-        thread::spawn(move || taking.attach(theirs, false));
-        assert_eq!(
-            read_from_run(&mut attach).unwrap(),
-            Some(FromRun::Attached(true))
-        );
-        let rest = b"\x1b\\after";
-        execs.show(false, &filter.push(rest));
-        execs.show(false, b"out");
-        let shown = read_until(&mut attach, b"out").concat();
-        image.extend(rest);
-        assert!(shown.ends_with(&image));
-        assert!(shown.len() < image.len() + 1024, "{}", shown.len());
+    fn an_attach_in_the_middle_of_a_sequence_that_is_held_gets_all_of_it() {
+        for (start, length, rest) in [
+            // The longest image that the filter passes, without what ends it.
+            (&b"\x1b_Ga=T;"[..], MAX_BODY - 2, &b"\x1b\\after"[..]),
+            // More than one message holds.
+            (b"\x1bPq", 2 * MAX_BODY, b"\x1b\\after"),
+            // The set is chosen, and its name hasn't come yet.
+            (b"\x1b(", 2, b"0after"),
+        ] {
+            let mut sequence = start.to_vec();
+            sequence.resize(length, b'A');
+            let (keys, _harness) = UnixStream::pair().unwrap();
+            let (execs, _run) = execs_with(Some(keys));
+            let mut filter = Filter::default();
+            execs.show(false, &filter.push(&sequence));
+            let (theirs, mut attach) = UnixStream::pair().unwrap();
+            let taking = Arc::clone(&execs);
+            thread::spawn(move || taking.attach(theirs, false));
+            assert_eq!(
+                read_from_run(&mut attach).unwrap(),
+                Some(FromRun::Attached(true))
+            );
+            execs.show(false, &filter.push(rest));
+            execs.show(false, b"out");
+            let shown = read_until(&mut attach, b"out").concat();
+            sequence.extend(rest);
+            assert!(shown.ends_with(&sequence), "{}", start.escape_ascii());
+            assert!(shown.len() < sequence.len() + 1024, "{}", shown.len());
+        }
     }
 
     /// The keyboard of a terminal, as what it is sent sets it: `vte` reads

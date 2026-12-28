@@ -26,8 +26,8 @@ const DEL: u8 = 0x7f;
 /// The 8-bit form of what ends a string, U+009C.
 const ST: u8 = 0x9c;
 
-/// How much is kept of a string that hasn't ended. A longer one, such as an
-/// image, can't be shown whole.
+/// How much is kept of an OSC that hasn't ended. A longer one can't be shown
+/// whole.
 const MAX_STRING: usize = 8 * 1024;
 
 /// How many keyboard flags each screen holds, as in kitty. One more drops
@@ -556,10 +556,8 @@ impl Perform for State {
     }
 }
 
-/// A sequence that the output has begun and not ended. A filter passes a
-/// control sequence or an image for kitty whole, and no other APC, SOS, or PM.
-/// But an OSC or a DCS goes on for as long as its sender likes, and the byte
-/// that names a character set can come later.
+/// A sequence that the output has begun and not ended. A filter passes every
+/// sequence whole but an OSC, which goes on for as long as its sender likes.
 #[derive(Default)]
 struct Unfinished {
     reading: Reading,
@@ -570,11 +568,10 @@ struct Unfinished {
 enum Reading {
     #[default]
     Text,
-    /// After `ESC`, and what may come between it and the last byte.
+    /// After `ESC`, and any controls that follow it.
     Escape,
     /// In an OSC, which `BEL` ends too.
     Osc,
-    Dcs,
 }
 
 impl Unfinished {
@@ -595,12 +592,9 @@ impl Unfinished {
             (_, CAN | SUB | ST) | (Reading::Osc, BEL) | (Reading::Text, _) => Reading::Text,
             // The terminal does what the control says, and reads on.
             (Reading::Escape, 0..0x20 | DEL) => return,
-            (Reading::Escape, 0x20..0x30) => Reading::Escape,
-            (Reading::Escape, _) if self.begun.len() > 1 => Reading::Text,
             (Reading::Escape, b']') => Reading::Osc,
-            (Reading::Escape, b'P') => Reading::Dcs,
             (Reading::Escape, _) => Reading::Text,
-            (string, _) => string,
+            (Reading::Osc, _) => Reading::Osc,
         };
         // One more than fits says that it was too long.
         if self.reading != Reading::Text && self.begun.len() <= MAX_STRING {
@@ -609,13 +603,12 @@ impl Unfinished {
     }
 
     /// What begins the sequence on another terminal, so that the rest of it
-    /// ends it there. Nothing shows for the rest of a string that was too
-    /// long, because no terminal has an OSC 9999, or a DCS that is only `z`.
+    /// ends it there. Nothing shows for the rest of one that was too long,
+    /// because no terminal has an OSC 9999.
     fn begun(&self) -> &str {
         match self.reading {
             Reading::Text => "",
             Reading::Osc if self.begun.len() > MAX_STRING => "\x1b]9999;",
-            Reading::Dcs if self.begun.len() > MAX_STRING => "\x1bPz",
             _ => &self.begun,
         }
     }

@@ -726,7 +726,15 @@ directory) and writes an image into the local store.
   differ on how to read those. An image reaches your terminal only once it is
   whole, so that no other output can change it, and one longer than 1 MiB is
   removed. Any other APC is removed, and so is any SOS or PM, because Ghostty
-  can find an image in one.
+  can find an image in one. A DCS, such as a Sixel image, reaches your terminal
+  only once it is whole too, and one longer than 16 MiB is removed. A DCS that
+  holds a character past ASCII is removed, because WezTerm and Ghostty can read
+  one byte of that character as the start of a sequence. A DCS is removed too if
+  anything but `ESC \` ends it, because terminals differ on what else does. An
+  ESC with any bytes from 0x20 to 0x2F after it, such as `ESC (`, reaches your
+  terminal only with the byte that ends the sequence, and is removed if a
+  character past ASCII comes first, because WezTerm and Ghostty read that
+  character a byte at a time too.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each
@@ -1223,7 +1231,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - A sequence that the harness has begun and not ended, such as a title or an
   image, goes on there, but one that is longer than 8 KiB by then shows
   nothing there. A sequence that holds an image for kitty goes on there even
-  if it is longer, because no terminal gets any of it before it is whole.
+  if it is longer, because no terminal gets any of it before it is whole. So
+  does a DCS, such as a Sixel image, for the same reason.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.

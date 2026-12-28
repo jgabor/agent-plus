@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use agentfile::{print_argument, read_arguments};
 
-use crate::layers::{create_partial, is_digest, sync_up_from};
+use crate::layers::{is_digest, replace, sync_up_from};
 
 const FILE: &str = "repositories";
 
@@ -90,10 +90,9 @@ impl Repositories {
         for digest in &self.left {
             text.push_str(&format!("FREE {digest}\n"));
         }
-        let (partial, mut file) = create_partial(state, FILE)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&partial.0, state.join(FILE))?;
+        replace(&state.join(FILE), 0o600, |file| {
+            file.write_all(text.as_bytes())
+        })?;
         sync_up_from(state)
     }
 }

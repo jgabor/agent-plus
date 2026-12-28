@@ -8,11 +8,11 @@
 //! the blocks its guest reads, in its page cache, rather than the whole layer
 //! in the run's memory.
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use graviola::hashing::sha2::Sha256Context;
 use structured_zstd::encoding::StreamingEncoder;
@@ -61,12 +61,11 @@ impl Layers {
     /// dropping it first leaves the store as it was.
     pub fn writer(&self, level: i8) -> io::Result<LayerWriter> {
         create_private_dir(&self.dir)?;
-        let (partial, file) = create_locked(&self.dir, UNNAMED)?;
+        let partial = Partial::locked(&self.dir.join(UNNAMED))?;
         Ok(LayerWriter {
             dir: self.dir.clone(),
             level,
-            encoder: crate::encoder(file, level),
-            partial,
+            encoder: crate::encoder(partial, level),
             hash: Sha256Context::new(),
         })
     }
@@ -151,12 +150,12 @@ impl Layers {
         }
         let frame = BufReader::new(File::open(self.dir.join(digest))?);
         create_private_dir(&self.plain)?;
-        let (partial, mut file) = create_locked(&self.plain, digest)?;
+        let mut partial = Partial::locked(&path)?;
         let mut hash = Sha256Context::new();
         let mut writing_failed = false;
         let decoded = crate::decompress_to(frame, |piece| {
             hash.update(piece);
-            file.write_all(piece).inspect_err(|_| writing_failed = true)
+            (partial.file.write_all(piece)).inspect_err(|_| writing_failed = true)
         });
         match decoded {
             Err(error) if !writing_failed => {
@@ -174,13 +173,13 @@ impl Layers {
                 format!("layer {digest} holds bytes with digest {actual}"),
             ));
         }
-        file.sync_all()?;
+        partial.file.sync_all()?;
         // Opened before it has its name, which another run's cleanup may
         // remove as soon as it does.
-        let copy = File::open(&partial.0)?;
+        let copy = File::open(&partial.path)?;
         // Another run may have finished first. Its copy holds the same
         // bytes, so replacing it is harmless.
-        fs::rename(&partial.0, &path)?;
+        partial.rename(&path)?;
         // Freeing removes the layer, then its copy. A layer freed while this
         // made the copy is gone by now, so the copy goes too, and this run
         // keeps reading what it opened.
@@ -239,10 +238,7 @@ impl Layers {
 pub struct LayerWriter {
     dir: PathBuf,
     level: i8,
-    // Before `partial`, so that a writer dropped unfinished closes its file
-    // before removing it.
-    encoder: StreamingEncoder<File>,
-    partial: Partial,
+    encoder: StreamingEncoder<Partial>,
     hash: Sha256Context,
 }
 
@@ -254,18 +250,17 @@ impl LayerWriter {
             dir,
             level,
             encoder,
-            partial,
             hash,
         } = self;
-        let mut file = encoder.finish()?;
-        file.write_all(&level_frame(level))?;
-        file.sync_all()?;
+        let mut partial = encoder.finish()?;
+        partial.file.write_all(&level_frame(level))?;
+        partial.file.sync_all()?;
         let digest = hex(hash.finish());
         // The encoder and the decoder are different crates. A frame that
         // doesn't read back never reaches the store. Its bytes are hashed as
         // they are read, so that no copy of the layer is held.
         let mut hash = Sha256Context::new();
-        crate::decompress_to(BufReader::new(File::open(&partial.0)?), |piece| {
+        crate::decompress_to(BufReader::new(File::open(&partial.path)?), |piece| {
             hash.update(piece);
             Ok(())
         })?;
@@ -278,7 +273,6 @@ impl LayerWriter {
             dir,
             level,
             partial,
-            _file: file,
             digest,
         })
     }
@@ -304,9 +298,8 @@ impl Write for LayerWriter {
 pub struct WrittenLayer {
     dir: PathBuf,
     level: i8,
+    /// Its open file holds the lock until the layer has its name.
     partial: Partial,
-    /// Holds the lock on the file until the layer has its name.
-    _file: File,
     digest: String,
 }
 
@@ -325,7 +318,7 @@ impl WrittenLayer {
         // Another writer may finish between the look and the rename. Its
         // file holds the same bytes, so replacing it is harmless.
         if stored_level(&path)? != Some(self.level) {
-            fs::rename(&self.partial.0, &path)?;
+            self.partial.rename(&path)?;
         }
         // Another writer may have renamed it, or made a directory above it,
         // and been killed before syncing.
@@ -415,24 +408,103 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-/// Creates a file in `dir` for `stem`, yours alone, with a name no other
-/// writer holds and that starts with a dot. A killed writer can leave a name
-/// behind, and its process id can come round again.
-pub(crate) fn create_partial(dir: &Path, stem: &str) -> io::Result<(Partial, File)> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    loop {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".{stem}.{}.{id}", std::process::id());
-        let path = dir.join(name);
-        let created = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
-        match created {
-            Ok(file) => return Ok((Partial(path), file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+/// Replaces the file at `path`, or makes it, with what `write` puts in a new
+/// file beside it, which is synced and then renamed. So a reader sees the old
+/// file or the whole new one, and a symlink at `path` is replaced, not
+/// followed. The new file has `mode` less the umask, from before `write`. The
+/// caller syncs the directory if the rename has to survive a power loss.
+pub fn replace(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut partial = Partial::beside(path, mode)?;
+    write(&mut partial.file)?;
+    partial.file.sync_all()?;
+    partial.rename(path)
+}
+
+/// An unfinished file, whose name starts with a dot. Dropping it removes the
+/// name, whichever way its writer returns, unless the file was renamed.
+pub(crate) struct Partial {
+    pub(crate) path: PathBuf,
+    /// Closes after the name is removed, so that a lock on it lasts until
+    /// then.
+    pub(crate) file: File,
+    /// Whether `path` still names `file`. Once it doesn't, the name can be
+    /// another writer's.
+    named: bool,
+}
+
+impl Partial {
+    /// Creates a file beside `path`, with `mode` less the umask, and a name
+    /// that no other writer holds.
+    pub(crate) fn beside(path: &Path, mode: u32) -> io::Result<Partial> {
+        let mut id = 0;
+        loop {
+            let mut name = OsString::from(".");
+            name.push(path.file_name().unwrap_or_default());
+            name.push(format!(".{}.{id}", std::process::id()));
+            let path = path.with_file_name(name);
+            let created = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&path);
+            match created {
+                Ok(file) => {
+                    return Ok(Partial {
+                        path,
+                        file,
+                        named: true,
+                    });
+                }
+                // Another writer holds the name, or a killed process left it,
+                // whose process id came round again or is the same in another
+                // container.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Creates a file beside `path`, yours alone, with a lock that lasts until
+    /// it closes, so that [`Layers::remove_leftovers`] keeps it that long.
+    fn locked(path: &Path) -> io::Result<Partial> {
+        loop {
+            let mut partial = Partial::beside(path, 0o600)?;
+            partial.file.lock()?;
+            // It may have been taken for a killed writer's before it was
+            // locked.
+            partial.named = names(&partial.path, &partial.file)?;
+            if partial.named {
+                return Ok(partial);
+            }
+        }
+    }
+
+    /// Renames the file to `path`, in place of any file there.
+    pub(crate) fn rename(mut self, path: &Path) -> io::Result<()> {
+        fs::rename(&self.path, path)?;
+        self.named = false;
+        Ok(())
+    }
+}
+
+impl Write for Partial {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if self.named {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -440,20 +512,7 @@ pub(crate) fn create_partial(dir: &Path, stem: &str) -> io::Result<(Partial, Fil
 /// The stem of a layer's file until its digest is known.
 const UNNAMED: &str = "layer";
 
-/// Creates a file as [`create_partial`] does, with a lock that lasts until it
-/// closes, so that [`Layers::remove_leftovers`] keeps it that long.
-fn create_locked(dir: &Path, stem: &str) -> io::Result<(Partial, File)> {
-    loop {
-        let (partial, file) = create_partial(dir, stem)?;
-        file.lock()?;
-        // It may have been taken for a killed writer's before it was locked.
-        if names(&partial.0, &file)? {
-            return Ok((partial, file));
-        }
-    }
-}
-
-/// Whether `name` is one that [`create_locked`] or [`Layers::lock`] gives.
+/// Whether `name` is one that [`Partial::locked`] or [`Layers::lock`] gives.
 fn is_unfinished(name: &str) -> bool {
     (name.strip_prefix('.'))
         .and_then(|name| name.split_once('.'))
@@ -582,21 +641,37 @@ pub fn hex(digest: [u8; 32]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Removes an unfinished file, whichever way its writer returns.
-pub(crate) struct Partial(pub(crate) PathBuf);
-
-impl Drop for Partial {
-    fn drop(&mut self) {
-        // After the rename there's nothing here to remove.
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// Another writer can take the temporary name as soon as the rename frees
+    /// it. A rename between two names of one file leaves both, so the name is
+    /// taken with nothing in between.
+    #[test]
+    fn a_file_that_takes_the_temporary_name_after_the_rename_stays() {
+        let dir = std::env::temp_dir().join(format!("ap-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record");
+        let mut temporary = None;
+
+        replace(&path, 0o600, |file| {
+            let name = entries(&dir)?.pop().expect("the unfinished file");
+            let name = temporary.insert(dir.join(name));
+            fs::hard_link(name, &path)?;
+            file.write_all(b"new")
+        })
+        .unwrap();
+
+        let replaced = fs::read(&path).unwrap();
+        let taken = fs::read(temporary.unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(replaced, b"new");
+        assert_eq!(taken.unwrap(), b"new");
+    }
 
     #[test]
     fn a_directory_above_that_can_t_be_read_is_skipped() {

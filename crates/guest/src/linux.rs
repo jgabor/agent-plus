@@ -1014,6 +1014,10 @@ fn kill_tree_among(pid: u32, mut look: impl FnMut() -> Vec<[u32; 3]>) {
 fn stop(pid: u32, until: Instant) {
     if signal_process(pid, SIGSTOP).is_ok() {
         while !is_stopped(pid) && Instant::now() < until {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the kernel tells only a process's parent that it has stopped"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }

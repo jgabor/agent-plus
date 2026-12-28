@@ -542,7 +542,10 @@ fn characters(class: &str) -> Vec<char> {
 /// The characters that `escape` doesn't leave as they are.
 fn escaped(escape: fn(&str) -> String) -> Vec<char> {
     ('\0'..=char::MAX)
-        .filter(|c| !escape(c.encode_utf8(&mut [0; 4])).contains(*c))
+        .filter(|c| {
+            let text = c.to_string();
+            escape(&text) != text
+        })
         .collect()
 }
 

@@ -294,7 +294,7 @@ fn added_entries(
 /// The budgets as a commit has them, read with `accepts::budgets_in`, the
 /// reader the bench uses. `side` names the side of the PR the commit is on,
 /// for the error.
-fn budgets_at(root: &Path, commit: &str, side: &str) -> Result<Vec<Budget>, Problem> {
+pub fn budgets_at(root: &Path, commit: &str, side: &str) -> Result<Vec<Budget>, Problem> {
     let text = file_at(root, commit, BUDGETS)?.unwrap_or_default();
     accepts::budgets_in(&text)
         .map_err(|e| Problem(format!("{BUDGETS} at the {side}, {commit}: {e}")))

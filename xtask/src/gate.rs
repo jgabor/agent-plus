@@ -882,6 +882,14 @@ fn compare_with_base(
     };
     let floor = ledger::newest(root, &commit)?.map_or(0, |base| base.proven);
     compare_with(root, score, &commit, floor, false, failed)?;
+    if root.join(bench::BUDGETS_FILE).exists() {
+        let before = score::general_at(root, &commit)?;
+        let full = accepts::out_of_room(&bench::read_budgets(root)?, before, score.general);
+        if let Some(said) = &full {
+            eprintln!("{said}");
+        }
+        record("spec-room", full.is_none(), failed);
+    }
     if score.proven == floor {
         eprintln!(
             "hills: the spec count is level with the base's at {floor}, so the PR body needs a `Hill: none, <reason>` line unless the journey or a budget rises"

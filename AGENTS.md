@@ -372,7 +372,8 @@ read-only. In T3 Code, use `delegate_task` with a review role.
   only in the PR body, and that each test the diff adds or changes keeps
   the rules in [Flaky tests](HARNESS.md#check-tiers).
 - Have the reviewer search for code that the diff repeats, in the diff and
-  in the rest of the tree.
+  in the rest of the tree, and for a sentence it adds to SPEC.md that repeats
+  another there.
 - Rank findings: blocker (the intended case is wrong), should (a real bug
   callers will hit), and nit (everything else).
 - Verify each finding against the source. Fix real ones with the smallest

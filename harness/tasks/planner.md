@@ -379,9 +379,11 @@ Drafter targets, in order:
    non-paid step (`"spend": false`), any unwritten or unfixed nightly-failed
    paid step above, and the budgets and promises that the parent's goal names.
    The milestone's actionable steps come first, in journey order, then the
-   budgets and promises that the parent's goal names. Never file or adopt an
-   issue for a missed `spec_general`, which `gaps` still lists, because only
-   the owner's raise of its target answers it.
+   budgets and promises that the parent's goal names. A missed `spec_general`
+   is a gap in every milestone, and comes before them all, because no PR can
+   add a general promise until it is met. File one sub-issue that makes room in
+   SPEC.md, as Budgets in HARNESS.md says, unless an open issue already does.
+   Never file one that raises the target.
 
    If no actionable gaps remain, no remaining gap is covered by an open
    sub-issue, standalone `auto:*` issue, or open nightly-failure issue, no

@@ -771,7 +771,10 @@ directory) and writes an image into the local store.
   It also leaves out TCP that a host's URL rules refuse because it isn't
   HTTP. It leaves out a connection to a name that gets no address. Where no
   rule for a host alone would allow what it blocked, such as a request that a
-  `-` URL rule denies, it says so.
+  `-` URL rule denies, it says so. Where a host or URL rule, or a harness host,
+  would allow a connection to cloud metadata or a local address that the default
+  `-` denies, it gives the same reason as `ap logs`, cloud metadata or a local
+  address.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
   desktop in a native window. On Linux, the window needs a Wayland session, and
   `ap` draws it through Wayland alone. On a session with no Wayland socket,

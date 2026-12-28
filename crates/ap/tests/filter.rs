@@ -148,47 +148,91 @@ fn names_a_host_object(body: &str) -> bool {
     })
 }
 
-/// Whether Ghostty opens a file or shared memory as it reads `input`, as
-/// `src/terminal/parse_table.zig` of its main branch does in December 2026.
-/// Outside its ground state it reads bytes, not characters, so one byte of a
-/// character can be an 8-bit control. This leaves out `ESC (` and its like.
-fn ghostty_opens_something(input: &[u8]) -> bool {
-    #[derive(Clone, Copy, PartialEq)]
-    enum State {
-        Ground,
-        Escape,
-        Csi,
-        /// An OSC or a DCS.
-        Other,
-        /// An APC, an SOS, or a PM.
-        Apc,
-    }
-    let mut state = State::Ground;
-    let mut body = String::new();
-    for &byte in input {
-        let next = match (state, byte) {
-            (_, 0x1b) => State::Escape,
-            (_, 0x18 | 0x1a) | (State::Other, 0x07) => State::Ground,
-            (State::Ground | State::Other, _) => state,
-            (State::Escape, b'[') | (_, 0x9b) => State::Csi,
-            (State::Escape, b']' | b'P') | (_, 0x90 | 0x9d) => State::Other,
-            (State::Escape, b'X' | b'^' | b'_') | (_, 0x98 | 0x9e | 0x9f) => State::Apc,
-            (_, 0x80..=0x9f) | (State::Escape, 0x20..=0x7e) | (State::Csi, 0x40..=0x7e) => {
-                State::Ground
-            }
-            _ => state,
-        };
-        if state != next {
-            if state == State::Apc && names_a_host_object(&body) {
-                return true;
-            }
-            body.clear();
-        } else if state == State::Apc && byte.is_ascii() {
-            body.push(char::from(byte));
+/// A terminal that reads some sequences a byte at a time, so that one byte of a
+/// character can be an 8-bit control there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ByteReader {
+    /// `vtparse/src/transitions.rs` of its main branch in December 2026.
+    WezTerm,
+    /// `src/terminal/parse_table.zig` of Ghostty 1.2.3.
+    Ghostty,
+    /// The same file of its main branch in December 2026, where such a byte is
+    /// part of a DCS's body.
+    GhosttyMain,
+}
+
+const BYTE_READERS: [ByteReader; 3] = [
+    ByteReader::WezTerm,
+    ByteReader::Ghostty,
+    ByteReader::GhosttyMain,
+];
+
+impl ByteReader {
+    /// Each CSI, OSC, DCS, and APC in `input`, as its 8-bit introducer and its
+    /// ASCII characters. A CSI has its final byte only if it is whole. Ghostty
+    /// reads an SOS or a PM as an APC, and so does this.
+    fn reads(self, input: &[u8]) -> Vec<(u8, String)> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State {
+            Ground,
+            Escape,
+            Intermediate,
+            Sequence(u8),
         }
-        state = next;
+        const CSI: State = State::Sequence(0x9b);
+        const OSC: State = State::Sequence(0x9d);
+        const DCS: State = State::Sequence(0x90);
+        const APC: State = State::Sequence(0x9f);
+        let ghostty = self != ByteReader::WezTerm;
+        let mut read = Vec::new();
+        let mut state = State::Ground;
+        let mut body = String::new();
+        let mut rest = input;
+        while let Some(&first) = rest.first() {
+            // WezTerm reads whole characters in text and in an OSC, and takes
+            // U+0080 to U+009F for the 8-bit controls there.
+            let start = rest[..rest.len().min(4)].utf8_chunks().next();
+            let character = (start.and_then(|chunk| chunk.valid().chars().next()))
+                .filter(|_| !ghostty && matches!(state, State::Ground | OSC));
+            let byte = character.map_or(first, |c| u8::try_from(c).unwrap_or(u8::MAX));
+            rest = &rest[character.map_or(1, char::len_utf8)..];
+
+            let in_body = state == DCS && body.bytes().any(|byte| matches!(byte, b'@'..=b'~'));
+            let next = match (state, byte) {
+                (_, 0x1b) => Some(State::Escape),
+                (_, 0x18 | 0x1a) | (OSC, 0x07) => Some(State::Ground),
+                (State::Ground, _) if ghostty => None,
+                (OSC, 0x80..) if ghostty => None,
+                (_, 0x80..) if in_body && self == ByteReader::GhosttyMain => None,
+                (State::Escape, b'[') | (_, 0x9b) => Some(CSI),
+                (State::Escape, b']') | (_, 0x9d) => Some(OSC),
+                (State::Escape, b'P') | (_, 0x90) => Some(DCS),
+                (State::Escape, b'X' | b'^' | b'_') | (_, 0x98 | 0x9e | 0x9f) => Some(APC),
+                (State::Escape | State::Intermediate, b' '..=b'/') => Some(State::Intermediate),
+                (State::Escape | State::Intermediate, b'0'..=b'~')
+                | (CSI, b'@'..=b'~')
+                | (_, 0x80..=0x9f) => Some(State::Ground),
+                _ => None,
+            };
+            if byte.is_ascii() && !(byte < b' ' && state != APC) {
+                body.push(char::from(byte));
+            }
+            if let Some(next) = next {
+                if let State::Sequence(introducer) = state {
+                    read.push((introducer, std::mem::take(&mut body)));
+                }
+                body.clear();
+                state = next;
+            }
+        }
+        read
     }
-    false
+}
+
+/// Whether Ghostty opens a file or shared memory as it reads `input`.
+fn ghostty_opens_something(input: &[u8]) -> bool {
+    (ByteReader::GhosttyMain.reads(input).iter())
+        .any(|(introducer, body)| *introducer == 0x9f && names_a_host_object(body))
 }
 
 /// How often the Linux console sets or resets its palette as it reads `input`,
@@ -365,10 +409,9 @@ fn a_removed_sequence_inside_a_passed_string_is_still_removed() {
 #[test]
 fn removing_a_sequence_closes_a_string_it_would_have_ended() {
     assert_filters(b"\x1b]0;a\x1b[21tb", b"\x1b]0;a\x1b\\b");
-    assert_filters(b"\x1bP1|a\x1bP$qm\x1b\\b", b"\x1bP1|a\x1b\\b");
     assert_filters(b"\x1b]0;a\x1b[1m\x1b[21tb", b"\x1b]0;a\x1b[1m\x1b\\b");
-    // BEL ends an OSC but not a DCS, so it never counts as an end.
-    assert_filters(b"\x1bP1|a\x07\x1b[21tb", b"\x1bP1|a\x07\x1b\\b");
+    // BEL doesn't end an OSC on every terminal, so it never counts as an end.
+    assert_filters(b"\x1b]0;a\x07\x1b[21tb", b"\x1b]0;a\x07\x1b\\b");
     assert_filters(b"\x1b]0;a\x1b_b\x1b\\c", b"\x1b]0;a\x1b\\c");
     assert_filters(b"\x1b]0;a\x98b\x9cc", b"\x1b]0;a\x1b\\c");
 }
@@ -529,6 +572,8 @@ fn an_unfinished_sequence_is_never_written() {
         b"\x1bP$",
         b"\x1b%",
         b"\x1b%/",
+        b"\x1b(",
+        b"\x1bPq#0",
         b"\x1b]701;",
         b"\x1b]701;?",
         b"\x1b]701;?\x1b",
@@ -567,6 +612,7 @@ fn controls_after_the_esc_do_not_lift_the_limit_on_a_sequence() {
         (b"P", b'1', b"q\x1b\\"),
         (b"%", b'\n', b"G"),
         (b" ", b'\n', b"F"),
+        (b"(", b'\n', b"B"),
         (b"_G", b'1', b"\x1b\\"),
         (b"X", b'1', b"\x1b\\"),
         (b"^", b'1', b"\x1b\\"),
@@ -1072,7 +1118,7 @@ fn what_old_kitty_drops_hides_no_sequence() {
         ),
         (
             [b"\x1bPx\x1b\xc3\xa9", &command[..], b"\x1b\\"].concat(),
-            [b"\x1bPx\xc3\xa9", &command[..], b"\x1b\\"].concat(),
+            ["é".as_bytes(), command, b"\x1b\\"].concat(),
         ),
         // Half of a surrogate pair, which kitty drops a byte at a time.
         (
@@ -1156,4 +1202,166 @@ fn sixel_graphics_and_other_lookalikes_pass() {
     assert_passes(b"\x1bPq#0;2;0;0;0#0~~\x1b\\");
     assert_passes(b"\x1b[21m");
     assert_passes(b"\x1b[20 t");
+}
+
+/// What the filter removes after an 8-bit introducer. A CSI ends by itself.
+const REMOVED: [(u8, &str); 17] = [
+    (0x9b, "20t"),
+    (0x9b, "21t"),
+    (0x9b, "1337n"),
+    (0x9b, "62;0\"p"),
+    (0x9d, "52;c;aGk="),
+    (0x9d, "5522;type=read"),
+    (0x9d, "1337;Copy=:aGk="),
+    (0x9d, "21;a=?"),
+    (0x9d, "50;cursor"),
+    (0x9d, "701;C"),
+    (0x9d, "710;x:5x7"),
+    (0x90, "$qm"),
+    (0x90, "@kitty-cmd{}"),
+    (0x90, "1000p"),
+    (0x90, "2000p"),
+    (0x9f, "Gt=s;L25hbWU="),
+    (0x9f, "x"),
+];
+
+// spec(Run): A DCS that holds a character past ASCII is removed, because WezTerm and Ghostty can read one byte of that character as the start of a sequence.
+// spec(Run): An ESC with any bytes from 0x20 to 0x2F after it, such as `ESC (`, reaches your terminal only with the byte that ends the sequence, and is removed if a character past ASCII comes first, because WezTerm and Ghostty read that character a byte at a time too.
+#[test]
+fn one_byte_of_a_character_starts_no_sequence_that_the_filter_removes() {
+    let strings = ["\x1bPq#0", "\x1bP1|", "\x1bP1:2|", "\u{90}1|"].map(str::to_string);
+    let intermediates = (b' '..=b'/').map(|byte| format!("\x1b{}", char::from(byte)));
+    let more = ["\x1b((", "\x1b\n(\n", "\x1b$("].map(str::to_string);
+    for start in strings.into_iter().chain(intermediates).chain(more) {
+        for (introducer, body) in REMOVED {
+            // Characters of two, three, and four bytes.
+            for before in [&b"\xc3"[..], b"\xe2\x80", b"\xf0\x9f\x98"] {
+                let character = [before, &[introducer]].concat();
+                let hidden = [&character[..], body.as_bytes(), b"\x07\x1b\\"].concat();
+                let input = [start.as_bytes(), &hidden].concat();
+                let (mut stdout, mut stderr) = (Filter::default(), Filter::default());
+                let mut split = stdout.push(start.as_bytes());
+                split.extend(stderr.push(&hidden));
+                split.extend(stdout.push(b"B\x1b\\"));
+                let sequence = (introducer, body.to_string());
+                for terminal in BYTE_READERS {
+                    let obeys = |bytes: &[u8]| {
+                        let read = terminal.reads(bytes);
+                        (read.iter()).any(|(kind, read)| {
+                            // Ghostty reads on past the BEL in these.
+                            *kind == introducer && read.trim_end_matches('\x07') == sequence.1
+                        })
+                    };
+                    let in_a_body = start.contains(['P', '\u{90}']);
+                    // The 8-bit DCS is only text for Ghostty, and it takes the
+                    // character for part of the body on its main branch.
+                    let safe = match terminal {
+                        ByteReader::WezTerm => false,
+                        ByteReader::Ghostty => start.starts_with('\u{90}'),
+                        ByteReader::GhosttyMain => in_a_body,
+                    };
+                    assert_eq!(obeys(&input), !safe, "{terminal:?} reads {input:?}");
+                    let output = filtered(&input);
+                    assert!(!obeys(&output), "{input:?} gave {terminal:?} {output:?}");
+                    assert!(
+                        !obeys(&split),
+                        "{input:?} in two gave {terminal:?} {split:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminal_that_reads_bytes_obeys_nothing_in_any_mix_of_these() {
+    let pieces = [
+        &b"\x1b"[..],
+        b"P",
+        b"(",
+        b"\x1bPq",
+        b"\x1b(",
+        b"\x1b]0;a",
+        // These end in the 8-bit OSC, DCS, CSI, and APC.
+        "\u{201d}".as_bytes(),
+        "Ő".as_bytes(),
+        "Û".as_bytes(),
+        "ß".as_bytes(),
+        "\u{9d}".as_bytes(),
+        b"\x9d",
+        b"\xff",
+        b"52;c;aGk=",
+        b"21t",
+        b"$qm",
+        b"Gt=s",
+        b"\n",
+        b"\x07",
+        b"\x18",
+        b"\x1b\\",
+    ];
+    for mut input in mixes(pieces) {
+        input.extend(b"\x07\x1b\\");
+        let output = filtered(&input);
+        for terminal in BYTE_READERS {
+            for (introducer, body) in terminal.reads(&output) {
+                let obeys = match introducer {
+                    0x9b => body == "21t",
+                    0x9d => body.starts_with("52;"),
+                    0x90 => body.starts_with("$q"),
+                    _ => names_a_host_object(&body),
+                };
+                assert!(!obeys, "{input:?} gave {terminal:?} {output:?}");
+            }
+        }
+    }
+}
+
+// spec(Run): A DCS, such as a Sixel image, reaches your terminal only once it is whole too, and one longer than 16 MiB is removed.
+#[test]
+fn a_dcs_is_written_whole_or_not_at_all() {
+    let mut filter = Filter::default();
+    assert_eq!(filter.push(b"\x1bPq#0"), b"");
+    assert_eq!(filter.push(b";2;0;0;0\n#0~~"), b"");
+    assert_eq!(filter.push(b"\x1b"), b"");
+    assert_eq!(filter.push(b"\\"), b"\x1bPq#0;2;0;0;0\n#0~~\x1b\\");
+    let mut image = b"\x1bPq".to_vec();
+    image.resize((16 << 20) - 2, b'~');
+    let whole = [&image[..], b"\x1b\\"].concat();
+    assert!(filtered(&whole) == whole);
+    image.extend(b"~\x1b\\b");
+    assert_eq!(filtered(&image), b"b");
+}
+
+// spec(Run): A DCS is removed too if anything but `ESC \` ends it, because terminals differ on what else does.
+#[test]
+fn a_dcs_that_terminals_end_differently_is_removed() {
+    for (end, rest) in [
+        (&b"\x07b"[..], &b"b"[..]),
+        (b"\x9cb", b"b"),
+        (b"\xc2\x9cb", b"b"),
+        (b"\x85b\x1b\\b", b"\x85b\x1b\\b"),
+        (b"\x1b[1mb", b"\x1b[1mb"),
+        (b"\x18b", b"\x18b"),
+        ("é#0\x1b\\b".as_bytes(), b"b"),
+        (b"\xff#0\x1b\\b", b"b"),
+    ] {
+        let input = [b"a\x1bPq#0", end].concat();
+        assert_filters(&input, &[b"a", rest].concat());
+        let input = [b"\x1b]0;a\x1bPq#0", end].concat();
+        let closed = !rest.starts_with(b"\x1b[") && !rest.starts_with(b"\x18");
+        let close = if closed { &b"\x1b\\"[..] } else { b"" };
+        assert_filters(&input, &[b"\x1b]0;a", close, rest].concat());
+    }
+}
+
+#[test]
+fn a_sequence_with_intermediates_is_written_whole_or_not_at_all() {
+    for sequence in ["\x1b(0", "\x1b#8", "\x1b$(C", "\x1b(%5", "\x1b\n(\nB"] {
+        assert_passes(sequence.as_bytes());
+        let start = &sequence.as_bytes()[..sequence.len() - 1];
+        assert_eq!(filtered(start), b"", "{sequence:?}");
+        assert_filters(&[start, "éb".as_bytes()].concat(), "éb".as_bytes());
+        assert_filters(&[start, b"\x18b"].concat(), b"\x18b");
+        assert_filters(&[start, b"\x1b[1mb"].concat(), b"\x1b[1mb");
+    }
 }

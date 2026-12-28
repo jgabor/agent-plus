@@ -565,6 +565,24 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 59] = [
         None,
     ),
     (
+        "session-update.available_commands.json",
+        "/params/update",
+        "AvailableCommandsUpdate",
+        Some("sessionUpdate"),
+    ),
+    (
+        "session-update.available_commands.json",
+        "/params/update/availableCommands/0",
+        "AvailableCommand",
+        None,
+    ),
+    (
+        "session-update.available_commands.json",
+        "/params/update/availableCommands/0/input",
+        "UnstructuredCommandInput",
+        None,
+    ),
+    (
         "session-prompt.transcript.json",
         "/params",
         "PromptRequest",

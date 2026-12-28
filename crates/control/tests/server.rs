@@ -543,10 +543,14 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a file", "kind": "read", "status": "pending"}),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
         json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": 0.31, "currency": "USD"}}),
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "plan", "description": "Plan first", "input": {"hint": "what to plan"}},
+            {"name": "compact", "description": "Summarize"},
+        ]}),
     ];
     let dropped = [
         json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "as if you said"}}),
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "x", "description": "y"}]}),
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "x"}]}),
         json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}),
         json!({"sessionUpdate": "config_option_update", "configOptions": []}),
         json!({"sessionUpdate": "session_info_update", "title": "t"}),

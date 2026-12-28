@@ -22,10 +22,10 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, LATE, MAX_VMS, NEVER, SERVER_SCRIPT, Scratch, Slots, TracedTurn, UPSTREAM_LINES,
-    event_kinds, extensions, forget_requests, late, late_servers, listed, next_run, padded_system,
-    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
-    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
-    whole_replay,
+    commands, event_kinds, extensions, forget_requests, late, late_servers, listed, next_run,
+    padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn,
+    prompt_params, reaching, rendered, requests, start_recording_session, start_upstream,
+    wait_for_exit, whole_replay,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2723,6 +2723,8 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let mut acp = acp_command(&scratch, &upstream);
     let mut client = Client::start(&mut acp);
     let session = client.new_session("opencode", &project);
+    let commands = commands(&mut client, &session);
+    assert_eq!(commands, ["?"]);
 
     // Turn 1: `shell` asks for permission (with allow_once, allow_always,
     // reject_once), runs once allowed, reports output only once completed (no

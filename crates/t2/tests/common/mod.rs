@@ -936,6 +936,25 @@ pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Va
     events
 }
 
+/// The name of each command that the harness of `session` lists, which the
+/// client gets with no prompt sent. Every other update before it is skipped.
+pub fn commands(client: &mut Client, session: &str) -> Vec<String> {
+    loop {
+        let message = client.read();
+        let named = at(&message, &["params", "sessionId"]);
+        assert_eq!(named.as_deref(), Some(session), "{message:?}");
+        let update = message
+            .get("params")
+            .and_then(|params| params.get("update"));
+        let Some(Value::Array(listed)) = update.and_then(|u| u.get("availableCommands")) else {
+            continue;
+        };
+        return (listed.iter())
+            .map(|command| at(command, &["name"]).unwrap_or_else(|| panic!("{message:?}")))
+            .collect();
+    }
+}
+
 /// The update kind or JSON-RPC method of each message emitted during a turn,
 /// keeping 1-to-1 indices with `messages`.
 pub fn event_kinds(messages: &[Value]) -> Vec<String> {

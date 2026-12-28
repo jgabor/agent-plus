@@ -1333,44 +1333,36 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
 // The reader can't tell a symlink from a file, so it says where one would
 // lead the harness to a skill or a command.
 #[test]
-fn a_plugin_says_which_folders_the_harness_looks_in() {
-    let looked_in = |keys: &str, files: &[&str]| {
+fn a_plugin_says_which_folders_its_manifest_names() {
+    let files = [
+        "extra/a",
+        "own/SKILL.md",
+        "own/in/x",
+        "cmds/a.md",
+        "cmds/b/c",
+    ];
+    let named = |keys: &str| {
         let manifest = format!(r#"{{"name": "p"{keys}}}"#);
         let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
         for file in files {
-            // A skill is named after its folder.
-            let folder = file.rsplit('/').nth(1).unwrap();
-            source = source.with(file, &skill(folder));
+            source = source.with(file, &skill("own"));
         }
-        Vec::from_iter(source.plugin(Harness::Claude).looked_in)
+        let plugin = source.plugin(Harness::Claude);
+        (plugin.skill_folders, Vec::from_iter(plugin.command_folders))
     };
-    // A folder of skills, but not one that is a skill, or is inside one.
-    let skills = ["extra/link", "extra/a/deep/x", "own/SKILL.md", "own/in/x"];
-    assert_eq!(
-        looked_in(r#", "skills": ["./extra", "./own", "./own/in"]"#, &skills),
-        ["extra"]
-    );
-    assert_eq!(looked_in(r#", "skills": "./""#, &["a/SKILL.md"]), [""]);
+    let none: [&str; 0] = [];
+    // One that is a skill, or is inside one, has only files of the skill.
+    let (skills, commands) = named(r#", "skills": ["./extra", "./own", "./own/in"]"#);
+    assert_eq!(skills, ["extra"]);
+    assert_eq!(commands, ["commands"]);
+    assert_eq!(named(r#", "skills": "./""#).0, [""]);
 
-    // Each folder below one of commands, but not one with a `SKILL.md`.
-    let commands = [
-        "cmds/a/b/link",
-        "cmds/foo/skill.md",
-        "cmds/foo/deep/x",
-        "cmds/x.md",
-        "other/link",
-    ];
-    assert_eq!(
-        looked_in(r#", "commands": "./cmds""#, &commands),
-        ["cmds", "cmds/a/b"]
-    );
-    assert_eq!(
-        looked_in(
-            r#", "commands": {"c": {"source": "./cmds/foo/deep"}}"#,
-            &commands
-        ),
-        ["cmds/foo/deep"]
-    );
+    let (skills, commands) = named(r#", "commands": ["./cmds/b", "./cmds", "./cmds/"]"#);
+    assert_eq!(skills, none);
+    assert_eq!(commands, ["cmds", "cmds/b"]);
+    let object = r#", "commands": {"c": {"source": "./cmds/b"}, "d": {"content": "Hi."}}"#;
+    assert_eq!(named(object).1, ["cmds/b"]);
+    assert_eq!(named(r#", "commands": "./cmds/a.md""#).1, none);
 }
 
 // Claude Code 2.1.323 lists each name that a case here expects, and no other.

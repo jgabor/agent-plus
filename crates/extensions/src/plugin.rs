@@ -152,11 +152,13 @@ pub struct Plugin {
     pub servers: Vec<Server>,
     /// The parts the reader leaves out of the model, in the order read.
     pub left_out: Vec<LeftOut>,
-    /// Each folder that the harness looks for skills or commands directly in,
-    /// because a manifest names it or, for commands, a folder above it. When
-    /// no manifest names commands, it has the folders in `commands/` instead.
-    /// One that holds only folders is left out.
-    pub looked_in: BTreeSet<String>,
+    /// The folders that a manifest's `skills` names, except each that is a
+    /// skill itself. The harness looks for a skill in each folder in them.
+    pub skill_folders: Vec<String>,
+    /// The folders of commands that a Claude Code manifest names, or else
+    /// `commands`. Claude Code looks for commands at any depth in them, but
+    /// not beside or below a file that [`is_skill_md`] picks.
+    pub command_folders: BTreeSet<String>,
 }
 
 /// A part of a plugin that the reader leaves out of the neutral model,
@@ -568,7 +570,8 @@ struct Parts {
     hooks: Vec<Hook>,
     servers: Vec<(Server, String)>,
     left_out: Vec<LeftOut>,
-    looked_in: BTreeSet<String>,
+    skill_folders: Vec<String>,
+    command_folders: BTreeSet<String>,
 }
 
 impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
@@ -690,6 +693,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 self.push_command(Command::plain(name, file))?;
             }
         }
+        self.parts.command_folders = folders.into_iter().collect();
 
         match key("agents") {
             None => {
@@ -983,7 +987,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
         let own = skill::skill_md(dir);
         if matches!(scan, Scan::Itself) && !self.files.contains(own.as_str()) {
-            self.parts.looked_in.insert(dir.to_string());
+            self.parts.skill_folders.push(dir.to_string());
         }
         let folders = if deep { skill::CODEX_DEPTH } else { 1 };
         let inside: Vec<&str> = (self.skill_files(dir, folders).into_iter())
@@ -1136,7 +1140,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// Each file is looked at once, however many nested folders a manifest
     /// names, and counts for the nearest of them. Claude Code scans them all at
     /// the same time, so that one reaches the file first.
-    fn command_files(&mut self, folders: &[String]) -> Vec<(Option<String>, String)> {
+    fn command_files(&self, folders: &[String]) -> Vec<(Option<String>, String)> {
         if folders.is_empty() {
             return Vec::new();
         }
@@ -1144,14 +1148,16 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         for (at, folder) in folders.iter().enumerate() {
             listed.entry(folder.as_str()).or_insert(at);
         }
+        let files = self.files.iter().copied();
+        let markdown = files.filter(|path| path.ends_with(".md"));
         let mut skills = BTreeMap::new();
-        for &file in &self.files {
-            if file.ends_with(".md") && stem(file).eq_ignore_ascii_case("SKILL") {
+        for file in markdown.clone() {
+            if is_skill_md(last(file)) {
                 skills.entry(parent(file)).or_insert(file);
             }
         }
         let mut found = Vec::new();
-        for &file in &self.files {
+        for file in markdown {
             let parent = parent(file);
             let mut nearest = None;
             for dir in skill::ancestors(parent).chain([parent]) {
@@ -1164,12 +1170,6 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             let Some(at) = nearest else {
                 continue;
             };
-            if !skills.contains_key(parent) && !self.parts.looked_in.contains(parent) {
-                self.parts.looked_in.insert(parent.to_string());
-            }
-            if !file.ends_with(".md") {
-                continue;
-            }
             let named = match skills.get(parent) {
                 Some(skill) if *skill != file => None,
                 Some(_) => Some(parent),
@@ -1508,7 +1508,8 @@ impl Parts {
             hooks: self.hooks,
             servers: self.servers.into_iter().map(|(server, _)| server).collect(),
             left_out: self.left_out,
-            looked_in: self.looked_in,
+            skill_folders: self.skill_folders,
+            command_folders: self.command_folders,
         };
         Ok(plugin)
     }
@@ -1659,6 +1660,12 @@ pub(crate) fn join(dir: &str, path: &str) -> String {
 fn stem(file: &str) -> &str {
     let name = last(file);
     name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// Whether a file named `name` makes its folder, in a folder of commands, one
+/// command itself.
+pub fn is_skill_md(name: &str) -> bool {
+    (name.strip_suffix(".md")).is_some_and(|stem| stem.eq_ignore_ascii_case("SKILL"))
 }
 
 /// The last part of `path`.

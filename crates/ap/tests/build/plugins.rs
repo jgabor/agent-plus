@@ -505,12 +505,6 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
-    let skill = |path: &str, name: &str| {
-        let folder = tools.join(path);
-        fs::create_dir_all(&folder).unwrap();
-        let text = format!("---\nname: {name}\ndescription: Does it.\n---\n");
-        fs::write(folder.join("SKILL.md"), text).unwrap();
-    };
     let manifest = |keys: &str| {
         let text = format!("{{\"name\": \"tools\", {keys}}}\n");
         fs::write(tools.join(".claude-plugin/plugin.json"), text).unwrap();
@@ -534,7 +528,7 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
         let named = format!("{}: ", link.display());
         assert!(message.contains(&named), "{keys}: {message}");
     };
-    skill("elsewhere", "elsewhere");
+    skill(&tools.join("elsewhere"));
 
     // Each folder holds nothing else, or only a component further below.
     let links = [
@@ -556,11 +550,28 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
     }
 
     // The folder of a skill, or of a command with a `SKILL.md`, keeps its own.
-    skill("extra/own", "own");
-    skill("alone", "alone");
-    skill("cmds/run", "run");
+    for path in ["extra/own", "alone", "cmds/run"] {
+        skill(&tools.join(path));
+    }
     for path in ["extra/own/more", "alone/more", "cmds/run/more"] {
         link("../elsewhere", path);
+    }
+    // A name that isn't UTF-8 hides no symlink. A Mac's disk takes none.
+    #[cfg(target_os = "linux")]
+    for name in [&b"more-\xff"[..], b"sub-\xff/more"] {
+        use std::os::unix::ffi::OsStrExt;
+        let keys = r#""commands": "./cmds""#;
+        manifest(keys);
+        let cmds = tools.join("cmds");
+        let link = cmds.join(std::ffi::OsStr::from_bytes(name));
+        let folder = link.parent().unwrap();
+        fs::create_dir_all(folder).unwrap();
+        symlink("../elsewhere", &link).unwrap();
+        fails("claude", keys, &link);
+        fs::remove_file(&link).unwrap();
+        if folder != cmds {
+            fs::remove_dir(folder).unwrap();
+        }
     }
     manifest(r#""skills": ["./extra", "./alone"], "commands": ["./cmds", "./extra"]"#);
     let output = scratch.ap(&dir, &["build"]);

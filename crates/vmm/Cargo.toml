@@ -8,11 +8,14 @@ publish.workspace = true
 [dependencies]
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+applevisor-sys = { version = "1.0.0", default-features = false, features = ["macos-15-0"] }
+vm-fdt = "0.3.0"
+
 [dev-dependencies]
 png = "0.18.1"
-
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
-applevisor-sys = { version = "1.0.0", default-features = false, features = ["macos-15-0"] }
+# Every host's tests check the arm64 loader, which writes the device tree.
+vm-fdt = "0.3.0"
 
 [lints]
 workspace = true

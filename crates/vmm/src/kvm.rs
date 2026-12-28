@@ -5,8 +5,8 @@
 
 use crate::deadline::Deadline;
 use crate::serial::Serial;
-use crate::sys::{self, Mapping};
-use crate::{Bus, GuestMemory, Stop};
+use crate::sys::{self, KVM_IRQ_LINE, KVM_RUN, Mapping};
+use crate::{Bus, GuestMemory, Stop, Waker, run};
 use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -16,8 +16,6 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::thread::{self, Thread};
 use std::time::Duration;
 
 const KVM_API_VERSION: c_int = 12;
@@ -36,16 +34,12 @@ const KVM_CREATE_VCPU: c_ulong = 0xAE41;
 const KVM_SET_TSS_ADDR: c_ulong = 0xAE47;
 // _IO(0xAE, 0x60)
 const KVM_CREATE_IRQCHIP: c_ulong = 0xAE60;
-// _IOW(0xAE, 0x61, struct kvm_irq_level)
-pub(crate) const KVM_IRQ_LINE: c_ulong = 0x4008_AE61;
 // _IOW(0xAE, 0x77, struct kvm_pit_config)
 const KVM_CREATE_PIT2: c_ulong = 0x4040_AE77;
 // _IOW(0xAE, 0x90, struct kvm_cpuid2)
 const KVM_SET_CPUID2: c_ulong = 0x4008_AE90;
 // _IOW(0xAE, 0x46, struct kvm_userspace_memory_region)
 const KVM_SET_USER_MEMORY_REGION: c_ulong = 0x4020_AE46;
-// _IO(0xAE, 0x80)
-pub(crate) const KVM_RUN: c_ulong = 0xAE80;
 // _IOW(0xAE, 0x82, struct kvm_regs)
 const KVM_SET_REGS: c_ulong = 0x4090_AE82;
 // _IOR(0xAE, 0x83, struct kvm_sregs)
@@ -287,55 +281,42 @@ const _: () = {
     assert!(offset_of!(KvmRun, exit) == 32);
 };
 
-/// Wakes a vCPU that [`Vcpu::run_waking`] runs, from any thread, so that
-/// [`Bus::woken`] runs on the vCPU's thread soon after. Wakes coalesce, and
-/// one that comes before the run starts is handled when it does.
-#[derive(Default)]
-pub struct Waker {
-    /// Whether a wake is waiting to be handled.
-    pending: AtomicBool,
-    /// The running vCPU's thread, and the address of its `immediate_exit`
-    /// byte, for as long as it runs.
-    running: Mutex<Option<(usize, usize)>>,
+/// Kicks a vCPU out of `KVM_RUN`: the thread that runs it, and the address of
+/// its `immediate_exit` byte.
+///
+/// The byte covers a vCPU that isn't in the guest yet, and the signal one that
+/// is. The byte is set first, so whichever side of KVM's checks the signal
+/// lands on, the vCPU can't enter the guest again until the byte is cleared.
+#[derive(Clone, Copy)]
+pub struct Kick {
+    thread: usize,
+    exit: usize,
 }
 
-impl Waker {
-    /// Asks the vCPU's thread to call [`Bus::woken`].
-    pub fn wake(&self) {
-        self.pending.store(true, Ordering::SeqCst);
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((thread, exit)) = *running {
-            // SAFETY: `Running` clears these under this lock before the run
-            // ends, so the thread and its run area outlive this use. The byte
-            // is only ever accessed atomically, and the signal's handler does
-            // nothing. As with the watchdog, the byte covers a vCPU that
-            // isn't in the guest yet, and the signal one that is.
-            unsafe {
-                AtomicU8::from_ptr(exit as *mut u8).store(1, Ordering::SeqCst);
-                sys::pthread_kill(thread, KICK_SIGNAL);
-            }
+impl Kick {
+    /// The kick for a vCPU that this thread runs, whose `immediate_exit` byte
+    /// is `exit`. The kick signal has a handler from here on.
+    pub(crate) fn this_thread(exit: &AtomicU8) -> io::Result<Self> {
+        ignore_kick_signal()?;
+        Ok(Self {
+            // SAFETY: this call has no preconditions.
+            thread: unsafe { sys::pthread_self() },
+            exit: exit.as_ptr() as usize,
+        })
+    }
+
+    /// Kicks the vCPU.
+    ///
+    /// # Safety
+    ///
+    /// The thread and the byte must still exist.
+    pub(crate) unsafe fn send(self) {
+        // SAFETY: the caller promises that both exist. The byte is only ever
+        // accessed atomically, and the signal's handler does nothing.
+        unsafe {
+            AtomicU8::from_ptr(self.exit as *mut u8).store(1, Ordering::SeqCst);
+            sys::pthread_kill(self.thread, KICK_SIGNAL);
         }
-    }
-}
-
-/// Lets a [`Waker`] reach the vCPU's thread until it drops.
-struct Running<'a>(&'a Waker);
-
-impl<'a> Running<'a> {
-    fn start(waker: &'a Waker, thread: usize, exit: &AtomicU8) -> Self {
-        let mut running = waker.running.lock().unwrap_or_else(PoisonError::into_inner);
-        *running = Some((thread, exit.as_ptr() as usize));
-        Running(waker)
-    }
-}
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        *self
-            .0
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -558,51 +539,21 @@ impl Vcpu {
         bus: &mut impl Bus,
         waker: &Waker,
     ) -> io::Result<Stop> {
-        ignore_kick_signal()?;
-        let _mask = unblock_kick_signal()?;
         let this = &*self;
-        let kick = this.immediate_exit();
-        kick.store(0, Ordering::SeqCst);
-        let done = AtomicBool::new(false);
-        let timed_out = AtomicBool::new(false);
-        // SAFETY: this call has no preconditions. The thread stays alive for
-        // as long as the watchdog can use the handle, because the scope below
-        // joins the watchdog before this function returns, and as long as
-        // the waker can, because `Running` lets go of it first.
-        let vcpu_thread = unsafe { sys::pthread_self() };
-        let _running = Running::start(waker, vcpu_thread, kick);
-
-        thread::scope(|scope| {
-            let watchdog = scope.spawn(|| watch(deadline, &done, &timed_out, kick, vcpu_thread));
-            let _cancel = CancelWatchdog {
-                done: &done,
-                watchdog: watchdog.thread(),
-            };
-            this.run_until_stop(kick, &timed_out, waker, serial, bus)
-        })
-    }
-
-    fn run_until_stop(
-        &self,
-        kick: &AtomicU8,
-        timed_out: &AtomicBool,
-        waker: &Waker,
-        serial: &mut Serial,
-        bus: &mut impl Bus,
-    ) -> io::Result<Stop> {
-        loop {
-            if waker.pending.swap(false, Ordering::SeqCst) {
-                bus.woken();
-            }
-            // SAFETY: KVM_RUN takes no argument. It writes only to the run
-            // area, which this value owns, and to guest memory.
-            let stop = match unsafe { ioctl_value(self.fd.as_raw_fd(), KVM_RUN, 0) } {
-                Ok(_) => self.handle_exit(serial, bus)?,
-                Err(error) => interrupted(error, kick, timed_out)?,
-            };
-            if let Some(stop) = stop {
-                return Ok(stop);
-            }
+        let exit = this.immediate_exit();
+        exit.store(0, Ordering::SeqCst);
+        let kick = Kick::this_thread(exit)?;
+        let _mask = unblock_kick_signal()?;
+        // SAFETY: this thread and the run area outlive the call.
+        unsafe {
+            run::until_stop(kick, deadline, waker, bus, |bus, timed_out| {
+                // KVM_RUN takes no argument. It writes only to the run area,
+                // which `this` owns, and to guest memory.
+                match ioctl_value(this.fd.as_raw_fd(), KVM_RUN, 0) {
+                    Ok(_) => this.handle_exit(serial, bus),
+                    Err(error) => interrupted(error, exit, timed_out),
+                }
+            })
         }
     }
 
@@ -665,7 +616,7 @@ impl Vcpu {
             .ok_or_else(|| io::Error::other("KVM reported port data outside its run area"))?;
         // SAFETY: the range was just checked to lie inside the mapping, and
         // the vCPU isn't running, so nothing else uses it during this borrow.
-        // `run_until_stop` drops the borrow before it enters the guest again.
+        // `run_waking` drops the borrow before it enters the guest again.
         Ok(unsafe {
             std::slice::from_raw_parts_mut(self.run.start().add(io.data_offset as usize), len)
         })
@@ -696,20 +647,6 @@ fn interrupted(
     }
     kick.store(0, Ordering::SeqCst);
     Ok(timed_out.load(Ordering::SeqCst).then_some(Stop::TimedOut))
-}
-
-/// Ends the watchdog on drop, so that a panic in a device doesn't wait
-/// out the timeout.
-struct CancelWatchdog<'a> {
-    done: &'a AtomicBool,
-    watchdog: &'a Thread,
-}
-
-impl Drop for CancelWatchdog<'_> {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::SeqCst);
-        self.watchdog.unpark();
-    }
 }
 
 /// Puts this thread's signal mask back on drop. It isn't `Send`, because a
@@ -756,35 +693,6 @@ fn unblock_kick_signal() -> io::Result<RestoreSignalMask> {
     })
 }
 
-/// Waits for `deadline`, and then stops the vCPU unless it is `done`.
-///
-/// `immediate_exit` covers a vCPU that isn't in the guest yet, and the signal
-/// covers one that is. `immediate_exit` is set first, so whichever side of
-/// KVM's checks the signal lands on, the vCPU can't re-enter the guest.
-fn watch(
-    deadline: &Deadline,
-    done: &AtomicBool,
-    timed_out: &AtomicBool,
-    kick: &AtomicU8,
-    vcpu_thread: usize,
-) {
-    loop {
-        if done.load(Ordering::SeqCst) {
-            return;
-        }
-        let wait = deadline.wait();
-        if wait.is_zero() {
-            break;
-        }
-        thread::park_timeout(wait);
-    }
-    timed_out.store(true, Ordering::SeqCst);
-    kick.store(1, Ordering::SeqCst);
-    // SAFETY: `Vcpu::run` keeps `vcpu_thread` alive until this thread is
-    // joined, and its handler for this signal does nothing.
-    unsafe { sys::pthread_kill(vcpu_thread, KICK_SIGNAL) };
-}
-
 #[cfg(test)]
 impl Vm {
     /// A VM whose descriptors aren't KVM's, so that every ioctl fails.
@@ -816,7 +724,7 @@ impl Vcpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::thread;
 
     const RUN_SIZE: usize = 4096;
     const DATA_OFFSET: u64 = 512;
@@ -824,7 +732,6 @@ mod tests {
     const PORT: u16 = 0x3f8;
     const STATUS_PORT: u16 = PORT + 5;
     const ADDRESS: u64 = 0xd000_0000;
-    const TIMEOUT: Duration = Duration::from_secs(5);
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     #[test]
@@ -1076,32 +983,7 @@ mod tests {
         assert!(interrupted(other, &kick, &timed_out).is_err());
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_wake_before_the_run_waits_for_it_and_one_during_kicks_the_vcpu() {
-        ignore_kick_signal().unwrap();
-        let waker = Waker::default();
-        waker.wake();
-        assert!(waker.pending.load(Ordering::SeqCst));
-
-        let kick = AtomicU8::new(0);
-        // SAFETY: this call has no preconditions.
-        let this_thread = unsafe { sys::pthread_self() };
-        let running = Running::start(&waker, this_thread, &kick);
-        waker.wake();
-        assert_eq!(kick.load(Ordering::SeqCst), 1);
-        drop(running);
-        kick.store(0, Ordering::SeqCst);
-        waker.wake();
-        assert_eq!(
-            kick.load(Ordering::SeqCst),
-            0,
-            "a run that ended was kicked"
-        );
-    }
-
     /// This thread's signal mask.
-    #[cfg(target_os = "linux")]
     fn signal_mask() -> sys::SignalSet {
         let mut mask = sys::EMPTY_SIGNAL_SET;
         // SAFETY: a null new set only reads the mask into `mask`.
@@ -1110,7 +992,6 @@ mod tests {
         mask
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_kick_signal_is_unblocked_until_the_guard_drops() {
         // A thread of its own, so that no other test sees its mask change.
@@ -1133,44 +1014,5 @@ mod tests {
         })
         .join()
         .unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_watchdog_kicks_a_vcpu_that_outlives_the_timeout() {
-        ignore_kick_signal().unwrap();
-        let done = AtomicBool::new(false);
-        let timed_out = AtomicBool::new(false);
-        let kick = AtomicU8::new(0);
-        // SAFETY: this call has no preconditions.
-        let this_thread = unsafe { sys::pthread_self() };
-        watch(
-            &Deadline::after(Duration::from_millis(1)),
-            &done,
-            &timed_out,
-            &kick,
-            this_thread,
-        );
-        assert_eq!(kick.load(Ordering::SeqCst), 1);
-        assert!(timed_out.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn cancelling_the_watchdog_wakes_it_at_once() {
-        let done = AtomicBool::new(false);
-        let start = Instant::now();
-        thread::scope(|scope| {
-            let watchdog = scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) && start.elapsed() < TIMEOUT {
-                    thread::park_timeout(TIMEOUT);
-                }
-            });
-            drop(CancelWatchdog {
-                done: &done,
-                watchdog: watchdog.thread(),
-            });
-        });
-        assert!(start.elapsed() < TIMEOUT);
-        assert!(done.load(Ordering::SeqCst));
     }
 }

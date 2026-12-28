@@ -35,12 +35,23 @@ pub const SO_SNDTIMEO: c_int = 0x1005;
 pub const SO_SNDBUF: c_int = 0x1001;
 
 /// `sigset_t`, which is 128 bytes on both glibc and musl.
+#[cfg(target_os = "linux")]
 pub type SignalSet = [u64; 16];
+#[cfg(target_os = "linux")]
 pub const EMPTY_SIGNAL_SET: SignalSet = [0; 16];
+#[cfg(target_os = "linux")]
 pub const SIG_UNBLOCK: c_int = 1;
+#[cfg(target_os = "linux")]
 pub const SIG_SETMASK: c_int = 2;
 
+// The requests that a running guest needs of KVM, which `confine` allows.
+/// _IOW(0xAE, 0x61, struct kvm_irq_level)
+pub const KVM_IRQ_LINE: c_ulong = 0x4008_AE61;
+/// _IO(0xAE, 0x80)
+pub const KVM_RUN: c_ulong = 0xAE80;
+
 /// The value of `SIG_ERR`.
+#[cfg(target_os = "linux")]
 pub const SIGNAL_FAILED: usize = usize::MAX;
 /// The value of `SIG_IGN`.
 pub const SIG_IGN: usize = 1;
@@ -56,14 +67,36 @@ unsafe extern "C" {
         offset: i64,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, length: usize) -> c_int;
-    pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     /// Takes a handler's address, or `SIG_IGN`.
     pub fn signal(signum: c_int, handler: usize) -> usize;
+    pub fn _exit(status: c_int) -> !;
+    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+}
+
+// What only KVM needs.
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     pub fn pthread_sigmask(how: c_int, set: *const SignalSet, old: *mut SignalSet) -> c_int;
     pub fn pthread_self() -> usize;
     pub fn pthread_kill(thread: usize, signum: c_int) -> c_int;
-    pub fn _exit(status: c_int) -> !;
-    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+}
+
+// What only an arm64 guest's device tree needs.
+#[cfg(any(target_os = "macos", test))]
+unsafe extern "C" {
+    fn getentropy(buffer: *mut c_void, length: usize) -> c_int;
+}
+
+/// Bytes from the host's random source.
+#[cfg(any(target_os = "macos", test))]
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    // SAFETY: the call writes at most the `N` bytes it is given.
+    match unsafe { getentropy(bytes.as_mut_ptr().cast(), N) } {
+        0 => Ok(bytes),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Sets the socket-level option `option` of `socket` to `value`.

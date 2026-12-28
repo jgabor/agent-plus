@@ -1,8 +1,7 @@
-//! Boots the pinned kernel on real KVM.
-
-#![cfg(target_os = "linux")]
+//! Boots the pinned kernel on the host's real hypervisor.
 
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::mem;
 use std::time::Duration;
 use vmm::serial::Serial;
@@ -17,6 +16,7 @@ const ARGUMENTS: &str = "panic=-1";
 /// Boots the kernel until it panics and ends the VM, and returns what it
 /// printed.
 fn boot() -> String {
+    let _vm = t1::one_vm();
     let image = fs::read(t1::kernel::vmlinux()).unwrap();
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
@@ -35,6 +35,7 @@ fn boot() -> String {
 
 /// Moves this thread to the last CPU it may run on. KVM reads the CPUID of
 /// the host CPU that asks, and CPU 0's APIC ID is 0, the same as the vCPU's.
+#[cfg(target_os = "linux")]
 fn leave_cpu_0() {
     // SAFETY: a `cpu_set_t` of zeros is an empty set.
     let mut set: libc::cpu_set_t = unsafe { mem::zeroed() };
@@ -63,6 +64,7 @@ fn the_pinned_kernel_prints_its_banner_on_the_serial_port() {
     assert!(output.contains(&banner), "{output}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_guest_finds_its_own_apic_id_in_cpuid() {
     leave_cpu_0();

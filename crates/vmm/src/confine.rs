@@ -24,8 +24,7 @@ use std::ffi::{c_int, c_ulong};
 use std::io;
 use std::os::fd::RawFd;
 
-use crate::kvm::{KVM_IRQ_LINE, KVM_RUN};
-use crate::sys::{_exit, SIG_IGN, SIGPIPE, signal};
+use crate::sys::{_exit, KVM_IRQ_LINE, KVM_RUN, SIG_IGN, SIGPIPE, signal};
 
 // From <linux/prctl.h>, <linux/seccomp.h>, <linux/filter.h>, and
 // <linux/audit.h>.
@@ -578,13 +577,25 @@ fn compiled(rule: &Rule) -> (u32, Vec<Instruction>) {
     }
 }
 
+/// Fails on a host that has no seccomp, or whose system call numbers the
+/// filters don't have, which is every one but Linux x86_64.
+fn supported() -> io::Result<()> {
+    match cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "ap can't confine a process on this host yet, only on Linux x86_64",
+        )),
+    }
+}
+
 /// Confines every thread of this process, for the rest of its life. Call it
 /// from the thread that will run the vCPU, once the VM is set up, because the
 /// watchdog may signal only that thread, and no file can be opened after.
 /// Only the descriptors in `readable` may be read.
 pub fn confine(readable: &[RawFd]) -> io::Result<()> {
     // Before the call below, whose number is x86_64's.
-    crate::supported()?;
+    supported()?;
     let pid = std::process::id();
     // SAFETY: gettid takes no arguments and can't fail.
     let tid = unsafe { syscall(GETTID as c_long) } as u32;
@@ -647,7 +658,7 @@ fn install(rules: &[Rule]) -> io::Result<()> {
 /// macOS has no seccomp, so nothing can confine a process there yet.
 #[cfg(target_os = "macos")]
 fn load(_instructions: &[Instruction]) -> io::Result<()> {
-    crate::supported()
+    supported()
 }
 
 /// Installs `instructions` on every thread, and caps `RLIMIT_CORE` at one
@@ -656,7 +667,7 @@ fn load(_instructions: &[Instruction]) -> io::Result<()> {
 /// while keeping `/proc/<pid>/*` readable to the same user.
 #[cfg(target_os = "linux")]
 fn load(instructions: &[Instruction]) -> io::Result<()> {
-    crate::supported()?;
+    supported()?;
     let mut limit = Rlimit {
         rlim_cur: 0,
         rlim_max: 0,

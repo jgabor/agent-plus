@@ -470,21 +470,28 @@ fn stopped(pid: u32) {
 
 /// Every process under the process `pid`, as `/proc` lists them now.
 pub fn descendants(pid: u32) -> Vec<u32> {
+    descendants_among(ids(&format!("/proc/{pid}/task")))
+}
+
+/// The old walk, which reads the children of each of `threads` in turn.
+fn descendants_among(threads: impl Iterator<Item = u32>) -> Vec<u32> {
     let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-            .into_iter()
-            .flatten();
-        for task in tasks.flatten() {
-            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
-            for child in children.split_whitespace().filter_map(|c| c.parse().ok()) {
-                found.push(child);
-                next.push(child);
-            }
+    for thread in threads {
+        let children = fs::read_to_string(format!("/proc/{thread}/task/{thread}/children"));
+        for child in children.unwrap_or_default().split_whitespace() {
+            let child = child.parse().expect("a process ID");
+            found.push(child);
+            found.extend(descendants(child));
         }
     }
     found
+}
+
+/// The processes or threads that the directory `dir` in `/proc` lists, read
+/// as the caller takes them, or none once it has gone.
+fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
 }
 
 /// The state of the process `pid`, such as `Z` for a zombie, or `None` if it
@@ -592,6 +599,50 @@ mod tests {
         let none: [&str; 0] = [];
         assert!(super::scope("true", &none, Some(1)).is_err());
         assert!(super::scope("true", &none, None).is_ok());
+    }
+
+    /// Linux gives a child to another thread of its process once the thread
+    /// that started it has ended, which here is after the walk has read one
+    /// entry, and before it reads the next.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_whose_starting_thread_ends_during_the_walk_is_found() {
+        use std::path::Path;
+        use std::sync::mpsc;
+
+        let (tell, told) = mpsc::channel();
+        let (end, ends) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let sleeper = Command::new("sleep").arg("600").spawn().unwrap();
+            let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self").unwrap());
+            tell.send((sleeper, thread)).unwrap();
+            let _ = ends.recv();
+        });
+        let (mut sleeper, thread) = told.recv().unwrap();
+
+        let mut end = Some(end);
+        let walk = super::ids("/proc/self/task").enumerate().map(|(read, id)| {
+            if read == 1 {
+                drop(end.take());
+                // Only a guard against a hang.
+                let deadline = Instant::now() + Duration::from_secs(180);
+                while thread.exists() && Instant::now() < deadline {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "polls for the condition it waits for"
+                    )]
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            id
+        });
+        let found = super::descendants_among(walk);
+        let ended = !thread.exists();
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+
+        assert!(ended, "the starting thread didn't end during the walk");
+        assert!(found.contains(&sleeper.id()), "{found:?}");
     }
 
     /// A name can hold spaces and parentheses, as a test's thread names do.

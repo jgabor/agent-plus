@@ -739,7 +739,16 @@ directory) and writes an image into the local store.
   because the 8-bit controls that they make your terminal send could hide a
   reply from `ap`, which could then answer that question. Any OSC 21 is removed
   too, because kitty 0.48.2 and older can answer it with text that the guest
-  chose, such as a command for your shell.
+  chose, such as a command for your shell. An image for kitty (an APC that
+  starts with `G`) is removed if its `t` key has any value but `d`, because
+  your terminal would open the file or shared memory that the image names on
+  your machine, and could delete it. An image is removed too if a key isn't one
+  letter with a value of letters, digits, or minus signs, if it holds a
+  character past ASCII, or if anything but `ESC \` ends it, because terminals
+  differ on how to read those. An image reaches your terminal only once it is
+  whole, so that no other output can change it, and one longer than 1 MiB is
+  removed. Any other APC is removed, and so is any SOS or PM, because Ghostty
+  can find an image in one.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each
@@ -1223,7 +1232,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   there as it does in `ap run`'s terminal.
 - A sequence that the harness has begun and not ended, such as a title or an
   image, goes on there, but one that is longer than 8 KiB by then shows
-  nothing there.
+  nothing there. A sequence that holds an image for kitty goes on there even
+  if it is longer, because no terminal gets any of it before it is whole.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.

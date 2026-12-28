@@ -18,6 +18,10 @@
 //! with text that no sequence frames, so that it looks typed, and `ESC SP G`
 //! and DECSCL, which can make a terminal reply with 8-bit controls, which look
 //! like the coordinates in a mouse report.
+//! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
+//! which the terminal would look up on the host. It removes every other APC,
+//! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
+//! drops some characters past ASCII and takes others for 8-bit controls.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -46,6 +50,9 @@ const C1_APC: u8 = 0x9f;
 /// More than any real introducer needs. Longer sequences are removed, so a
 /// guest can't make the host hold an unbounded amount.
 const MAX_HELD: usize = 256;
+/// An image is held until it is whole. This is as much as kitty reads at once,
+/// without the `ESC \` that ends it.
+const MAX_IMAGE: usize = (1 << 20) - 2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -60,8 +67,14 @@ enum State {
     OscKey,
     /// In an OSC 50 or 701, until it is a whole query or anything else.
     Query,
-    /// Saw ESC after a query. Only `\` makes the query whole.
-    QueryEscape,
+    /// After `ESC _`, until the byte that says whether it is an image.
+    Apc,
+    /// In the keys of an image for kitty.
+    Image,
+    /// After the `;` that ends an image's keys.
+    Payload,
+    /// Saw ESC after a query or an image. Only `\` makes it whole.
+    WholeEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
     Palette,
     Dcs,
@@ -146,18 +159,21 @@ impl Filter {
 
     /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
+        if self.in_image() {
+            self.remove(out);
+        }
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
         self.discard();
         match control {
             C1_CSI => self.begin(State::Csi, raw),
             C1_OSC => self.begin(State::Osc, raw),
             C1_DCS => self.begin(State::Dcs, raw),
+            C1_APC => self.begin(State::Apc, raw),
+            C1_SOS | C1_PM => self.remove(out),
             C1_ST if removing => {}
             _ => {
-                match control {
-                    C1_ST => self.string_open = false,
-                    C1_SOS | C1_PM | C1_APC => self.string_open = true,
-                    _ => {}
+                if control == C1_ST {
+                    self.string_open = false;
                 }
                 out.extend_from_slice(raw);
             }
@@ -175,7 +191,7 @@ impl Filter {
             }
             self.begin(State::Escape, &[ESC]);
         }
-        if self.state == State::QueryEscape {
+        if self.state == State::WholeEscape {
             if byte == b'\\' {
                 self.pass(out);
             } else {
@@ -186,8 +202,14 @@ impl Filter {
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
-            } else if self.state == State::Query && self.held.ends_with(b"?") {
-                self.state = State::QueryEscape;
+            } else if (self.state == State::Query && self.held.ends_with(b"?"))
+                || (self.state == State::Image && names_nothing(&self.held))
+                || self.state == State::Payload
+            {
+                self.state = State::WholeEscape;
+            } else if self.in_image() {
+                self.remove(out);
+                self.state = State::RemovingEscape;
             } else {
                 self.discard();
                 self.begin(State::Escape, &[ESC]);
@@ -221,6 +243,9 @@ impl Filter {
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
             State::Query => self.query(byte, out),
+            State::Apc => self.apc(byte, out),
+            State::Image => self.image(byte, out),
+            State::Payload => self.payload(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -228,7 +253,7 @@ impl Filter {
                     self.state = State::Ground;
                 }
             }
-            State::QueryEscape | State::RemovingEscape => unreachable!("handled above"),
+            State::WholeEscape | State::RemovingEscape => unreachable!("handled above"),
         }
     }
 
@@ -245,6 +270,8 @@ impl Filter {
             b'[' => self.state = State::Csi,
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
+            b'_' => self.state = State::Apc,
+            b'X' | b'^' => self.remove(out),
             _ => self.pass(out),
         }
     }
@@ -355,6 +382,32 @@ impl Filter {
         }
     }
 
+    fn apc(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte == b'G' {
+            self.held.push(byte);
+            self.state = State::Image;
+        } else {
+            self.remove_from(byte, out);
+        }
+    }
+
+    fn image(&mut self, byte: u8, out: &mut Vec<u8>) {
+        let ends_keys = byte == b';' && names_nothing(&self.held);
+        let in_keys = byte.is_ascii_alphanumeric() || matches!(byte, b'=' | b',' | b'-');
+        if !(ends_keys || in_keys) || !self.hold(byte) {
+            self.remove_from(byte, out);
+        } else if ends_keys {
+            self.state = State::Payload;
+        }
+    }
+
+    /// Ghostty reads on past a BEL, so only `ESC \` ends an image.
+    fn payload(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte == BEL || !byte.is_ascii() || !self.hold(byte) {
+            self.remove_from(byte, out);
+        }
+    }
+
     /// The Linux console ends the sequence at its seventh digit, or at the
     /// first character that is neither a digit nor a control.
     fn palette(&mut self, byte: u8, out: &mut Vec<u8>) {
@@ -399,6 +452,11 @@ impl Filter {
         }
     }
 
+    /// Whether what is held is an image, or could still become one.
+    fn in_image(&self) -> bool {
+        matches!(self.state, State::Apc | State::Image | State::Payload)
+    }
+
     fn begin(&mut self, state: State, introducer: &[u8]) {
         self.state = state;
         self.held.extend_from_slice(introducer);
@@ -406,7 +464,8 @@ impl Filter {
 
     /// Keeps a byte of the sequence, or returns false if there is no room.
     fn hold(&mut self, byte: u8) -> bool {
-        if self.held.len() == MAX_HELD {
+        let limit = if self.in_image() { MAX_IMAGE } else { MAX_HELD };
+        if self.held.len() == limit {
             return false;
         }
         self.held.push(byte);
@@ -419,8 +478,7 @@ impl Filter {
         if matches!(
             self.state,
             State::Osc | State::OscKey | State::Query | State::Dcs
-        ) || matches!(self.held[..], [ESC, b'X' | b'^' | b'_'])
-        {
+        ) {
             self.string_open = true;
         } else if self.held == [ESC, b'\\'] {
             self.string_open = false;
@@ -521,6 +579,22 @@ fn iterm2_key(held: &[u8]) -> Vec<u8> {
         .copied()
         .filter(|byte| !is_ignored_inside(*byte) || *byte == BEL)
         .collect()
+}
+
+/// Whether an image's keys are all ones that every terminal reads the same way,
+/// and none of them names a file or shared memory. Only `t` can, and with `d`
+/// the image is in the payload.
+fn names_nothing(held: &[u8]) -> bool {
+    let start = held.iter().position(|byte| *byte == b'G');
+    let keys = &held[start.expect("the `G` was held") + 1..];
+    keys.is_empty()
+        || keys.split(|byte| *byte == b',').all(|pair| match pair {
+            [b't', b'=', value @ ..] => value == b"d",
+            [key, b'=', value @ ..] => {
+                key.is_ascii_alphabetic() && !value.is_empty() && !value.contains(&b'=')
+            }
+            _ => false,
+        })
 }
 
 /// Whether a whole CSI is a title report, iTerm2's query for its version, or

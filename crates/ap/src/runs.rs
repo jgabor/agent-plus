@@ -372,10 +372,16 @@ pub enum Logged {
 /// write, so no other write lands between them.
 pub fn write_log(log: &mut impl Write, stderr: bool, bytes: &[u8]) -> io::Result<()> {
     let mut message = Vec::new();
-    for part in bytes.chunks(MAX_BODY) {
-        push_frame(&mut message, if stderr { STDERR } else { STDOUT }, part);
-    }
+    push_output(&mut message, stderr, bytes);
     log.write_all(&message)
+}
+
+/// Adds output in frames no longer than either side reads. An image that the
+/// filter held until it was whole can take more than one.
+fn push_output(message: &mut Vec<u8>, stderr: bool, bytes: &[u8]) {
+    for part in bytes.chunks(MAX_BODY) {
+        push_frame(message, if stderr { STDERR } else { STDOUT }, part);
+    }
 }
 
 /// Adds a network decision, made `at` nanoseconds since the Unix epoch, to
@@ -770,8 +776,8 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
 pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()> {
     let mut frame = Vec::new();
     match message {
-        FromRun::Stdout(bytes) => push_frame(&mut frame, STDOUT, bytes),
-        FromRun::Stderr(bytes) => push_frame(&mut frame, STDERR, bytes),
+        FromRun::Stdout(bytes) => push_output(&mut frame, false, bytes),
+        FromRun::Stderr(bytes) => push_output(&mut frame, true, bytes),
         FromRun::End(End::Exited(status)) => push_frame(&mut frame, EXITED, &[*status]),
         FromRun::End(End::Failed(status, reason)) => {
             push_frame(
@@ -2889,11 +2895,8 @@ mod tests {
             ("\x1b]0;half a ", "title\x1b\\"),
             ("\x1b]8;;https://exam", "ple.com\x1b\\"),
             ("\x1bPq#0;2;0;0;0", "#0~~\x1b\\"),
-            ("\x1b_Gf=24;AAAA", "BBBB\x1b\\"),
-            ("\x1b^half a ", "message\x1b\\"),
-            ("\x1bXhalf a ", "string\x1b\\"),
             // `CAN` ends a string, and so does the start of a sequence.
-            ("\x1b_Gf=24;AAAA", "BBBB\x18"),
+            ("\x1bPq#0;2;0;0;0", "#0~~\x18"),
             // So does the 8-bit form of what ends it.
             ("\x1bPq#0;2;0;0;0", "#0~~\u{9c}"),
             ("\x1b]0;half a ", "title\x1b[31m"),
@@ -2916,6 +2919,33 @@ mod tests {
             };
             assert_eq!(shows(&drawn), shows(&long), "{drawn:?}");
         }
+    }
+
+    // spec(ap attach): A sequence that holds an image for kitty goes on there even if it is longer, because no terminal gets any of it before it is whole.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_in_the_middle_of_an_image_gets_all_of_it() {
+        // The longest image that the filter passes, without what ends it.
+        let mut image = b"\x1b_Ga=T;".to_vec();
+        image.resize(MAX_BODY - 2, b'A');
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        let mut filter = Filter::default();
+        execs.show(false, &filter.push(&image));
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs, false));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        let rest = b"\x1b\\after";
+        execs.show(false, &filter.push(rest));
+        execs.show(false, b"out");
+        let shown = read_until(&mut attach, b"out").concat();
+        image.extend(rest);
+        assert!(shown.ends_with(&image));
+        assert!(shown.len() < image.len() + 1024, "{}", shown.len());
     }
 
     /// The keyboard of a terminal, as what it is sent sets it: `vte` reads

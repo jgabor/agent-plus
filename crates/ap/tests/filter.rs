@@ -45,8 +45,11 @@ fn mixes<const N: usize>(pieces: [&[u8]; N]) -> Vec<Vec<u8>> {
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
 /// kitty only logs a title report, but this counts it. This also reads the
-/// body of an APC or a PM, which kitty ignores. It counts `ESC % @`,
-/// which switches kitty to Latin-1, but reads what follows as UTF-8.
+/// body of a PM, which kitty ignores. It counts `ESC % @`, which switches
+/// kitty to Latin-1, but reads what follows as UTF-8. It ends an APC at BEL, as
+/// kitty 0.32.2 does. kitty 0.26.5 reads on, but then rejects the command. It
+/// counts a graphics command with a key that names something on the host, even
+/// if kitty would reject the command for another key.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -57,6 +60,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
         Csi,
         Osc,
         Dcs,
+        Apc,
     }
     let mut obeyed = Vec::new();
     let mut state = State::Ground;
@@ -69,7 +73,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
             state = State::Escape;
         }
         let ended = match state {
-            State::Osc => {
+            State::Osc | State::Apc => {
                 matches!(character, '\x07' | '\u{9c}')
                     || (character == '\\' && body.ends_with('\x1b'))
             }
@@ -87,6 +91,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                 State::Osc => matches!(&code[..], "52" | "5522"),
                 State::Csi => character == 't' && matches!(&body[..], "20" | "21"),
                 State::Dcs => body.starts_with('@') || body.starts_with("$q"),
+                State::Apc => names_a_host_object(&body),
                 _ => false,
             };
             if forbidden {
@@ -103,6 +108,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                     (State::Ground, '\u{9b}') | (State::Escape, '[') => State::Csi,
                     (State::Ground, '\u{9d}') | (State::Escape, ']') => State::Osc,
                     (State::Ground, '\u{90}') | (State::Escape, 'P') => State::Dcs,
+                    (State::Ground, '\u{9f}') | (State::Escape, '_') => State::Apc,
                     (State::Escape, '%') => State::Coding,
                     (State::Escape, ' ' | '#' | '('..='+' | '-'..='/') => State::Intermediate,
                     _ => State::Ground,
@@ -118,10 +124,71 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
             (State::Csi, _) => state = State::Ground,
             (State::Dcs, '\x1b' | ' '..='~') => body.push(character),
             (State::Dcs, _) | (_, '\0' | '\x7f') => {}
-            (State::Osc, _) => body.push(character),
+            (State::Osc | State::Apc, _) => body.push(character),
         }
     }
     obeyed
+}
+
+/// Whether an APC is a graphics command that names a file or shared memory.
+/// kitty 0.26.5 keeps only the low byte of a value's character, so U+0173 is an
+/// `s` there. Ghostty reads a longer value as a number, so 115 is one too.
+fn names_a_host_object(body: &str) -> bool {
+    let Some(command) = body.strip_prefix('G') else {
+        return false;
+    };
+    let control = command.split(';').next().unwrap_or_default();
+    control.split(',').any(|pair| {
+        let value = pair.strip_prefix("t=").unwrap_or_default();
+        let codes = [value.chars().next().map(u32::from), value.parse().ok()];
+        codes
+            .iter()
+            .flatten()
+            .any(|code| matches!(code & 0xff, 0x66 | 0x73 | 0x74))
+    })
+}
+
+/// Whether Ghostty opens a file or shared memory as it reads `input`, as
+/// `src/terminal/parse_table.zig` of its main branch does in December 2026.
+/// Outside its ground state it reads bytes, not characters, so one byte of a
+/// character can be an 8-bit control. This leaves out `ESC (` and its like.
+fn ghostty_opens_something(input: &[u8]) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Ground,
+        Escape,
+        Csi,
+        /// An OSC or a DCS.
+        Other,
+        /// An APC, an SOS, or a PM.
+        Apc,
+    }
+    let mut state = State::Ground;
+    let mut body = String::new();
+    for &byte in input {
+        let next = match (state, byte) {
+            (_, 0x1b) => State::Escape,
+            (_, 0x18 | 0x1a) | (State::Other, 0x07) => State::Ground,
+            (State::Ground | State::Other, _) => state,
+            (State::Escape, b'[') | (_, 0x9b) => State::Csi,
+            (State::Escape, b']' | b'P') | (_, 0x90 | 0x9d) => State::Other,
+            (State::Escape, b'X' | b'^' | b'_') | (_, 0x98 | 0x9e | 0x9f) => State::Apc,
+            (_, 0x80..=0x9f) | (State::Escape, 0x20..=0x7e) | (State::Csi, 0x40..=0x7e) => {
+                State::Ground
+            }
+            _ => state,
+        };
+        if state != next {
+            if state == State::Apc && names_a_host_object(&body) {
+                return true;
+            }
+            body.clear();
+        } else if state == State::Apc && byte.is_ascii() {
+            body.push(char::from(byte));
+        }
+        state = next;
+    }
+    false
 }
 
 /// How often the Linux console sets or resets its palette as it reads `input`,
@@ -288,7 +355,6 @@ fn other_sequences_pass() {
     assert_passes(b"\x1bP1;2|x\x1b\\");
     assert_passes(b"\x1bc");
     assert_passes(b"\x1b(B");
-    assert_passes(b"\x1b_kitty\x1b\\");
 }
 
 #[test]
@@ -303,8 +369,8 @@ fn removing_a_sequence_closes_a_string_it_would_have_ended() {
     assert_filters(b"\x1b]0;a\x1b[1m\x1b[21tb", b"\x1b]0;a\x1b[1m\x1b\\b");
     // BEL ends an OSC but not a DCS, so it never counts as an end.
     assert_filters(b"\x1bP1|a\x07\x1b[21tb", b"\x1bP1|a\x07\x1b\\b");
-    assert_filters(b"\x1b_a\x1b[21tb", b"\x1b_a\x1b\\b");
-    assert_filters(b"\x98a\x1b[21tb", b"\x98a\x1b\\b");
+    assert_filters(b"\x1b]0;a\x1b_b\x1b\\c", b"\x1b]0;a\x1b\\c");
+    assert_filters(b"\x1b]0;a\x98b\x9cc", b"\x1b]0;a\x1b\\c");
 }
 
 #[test]
@@ -718,6 +784,206 @@ fn what_makes_a_terminal_send_8_bit_controls_is_removed() {
     // 7-bit controls, and other sequences that look like these.
     for sequence in ["\x1b F", "\x1b[!p", "\x1b[?1$p", "\x1b[1\"q", "\x1b(G"] {
         assert_passes(format!("a{sequence}b").as_bytes());
+    }
+}
+
+// spec(Run): An image for kitty (an APC that starts with `G`) is removed if its `t` key has any value but `d`, because your terminal would open the file or shared memory that the image names on your machine, and could delete it.
+#[test]
+fn an_image_that_names_something_on_the_host_is_removed() {
+    let others = ["a=T", "f=100", "i=31", "z=-1"];
+    for medium in [
+        "f", "t", "s", "115", "x", "ds", "D", "ų", "\0s", "\x7fs", "",
+    ] {
+        for place in 0..=others.len() {
+            let mut keys = others.map(str::to_string).to_vec();
+            keys.insert(place, format!("t={medium}"));
+            for (start, end) in [
+                (&b"\x1b_G"[..], &b"\x1b\\"[..]),
+                (b"\x1b\n_\0\x7fG", b"\x07"),
+                ("\x1b_éG".as_bytes(), b"\x1b\\"),
+                (b"\x1b_\xffG", b"\x1b\\"),
+                (b"\x1bXG", b"\x1b\\"),
+                (b"\x1b^G", b"\x1b\\"),
+                (b"\x9fG", b"\x9c"),
+                (b"\xc2\x9fG", b"\xc2\x9c"),
+            ] {
+                let keys = keys.join(",");
+                let image = [b"a", start, keys.as_bytes(), b";L25hbWU=", end, b"b"].concat();
+                assert_filters(&image, b"ab");
+            }
+        }
+    }
+    // Terminals disagree on which of two keys counts.
+    assert_filters(b"a\x1b_Gt=d,t=s;L25hbWU=\x1b\\b", b"ab");
+    assert_filters(b"a\x1b_Gt=s,t=d;L25hbWU=\x1b\\b", b"ab");
+    // A later chunk has no `t`, so it can't name anything on its own.
+    assert_filters(
+        b"\x1b_Gt=s,m=1;L25h\x1b\\\x1b_Gm=0;bWU=\x1b\\",
+        b"\x1b_Gm=0;bWU=\x1b\\",
+    );
+    assert_filters(b"\x1b]0;a\x1b_Gt=s;L25hbWU=\x1b\\b", b"\x1b]0;a\x1b\\b");
+}
+
+#[test]
+fn an_image_that_the_guest_sends_itself_passes() {
+    for command in [
+        "Gt=d;AAAA",
+        "Ga=T,f=100,t=d,i=31,z=-1;AAAA",
+        "Ga=T,f=24,s=1,v=1;AAAA",
+        "G;AAAA",
+        // The payload names nothing here, whatever it says.
+        "Ga=T;,t=s;",
+        "Ga=T;AAAA\nAAAA\n",
+        // No payload.
+        "Ga=d,d=I,I=7",
+        "Ga=p,i=31",
+        "G",
+    ] {
+        assert_passes(format!("a\x1b_{command}\x1b\\b").as_bytes());
+        assert_passes(format!("a\u{9f}{command}\x1b\\b").as_bytes());
+    }
+    for first in ["a=T,t=d,m=1", "a=T,m=1"] {
+        let chunks = format!("\x1b_G{first};AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\\x1b_Gm=0;AA==\x1b\\");
+        assert_passes(chunks.as_bytes());
+    }
+}
+
+// spec(Run): An image is removed too if a key isn't one letter with a value of letters, digits, or minus signs, if it holds a character past ASCII, or if anything but `ESC \` ends it, because terminals differ on how to read those.
+#[test]
+fn an_image_that_terminals_read_differently_is_removed() {
+    for control in [
+        "a", "a=", "=T", "a=T,", ",a=T", "a=T,,i=1", "ab=T", "1=T", "a=T=T", "a=T i=1", "a=T:i=1",
+        "a=T\n", "a=é",
+    ] {
+        for payload in [";AAAA", ""] {
+            let input = format!("a\x1b_G{control}{payload}\x1b\\b");
+            assert_filters(input.as_bytes(), b"ab");
+        }
+    }
+    for image in [&b"a\x1b_Ga=p"[..], b"a\x1b_Ga=T;AAAA"] {
+        for (end, rest) in [
+            (&b"\x07b"[..], &b"b"[..]),
+            (b"\x9cb", b"b"),
+            (b"\x1b[1mb", b"\x1b[1mb"),
+            (b"\x18b", b"\x18b"),
+            ("ß\x1b\\b".as_bytes(), b"b"),
+            (b"\xff\x1b\\b", b"b"),
+        ] {
+            assert_filters(&[image, end].concat(), &[b"a", rest].concat());
+        }
+    }
+}
+
+// spec(Run): An image reaches your terminal only once it is whole, so that no other output can change it, and one longer than 1 MiB is removed.
+#[test]
+fn an_image_is_written_whole_or_not_at_all() {
+    let start = b"\x1b_Ga=T;";
+    let mut filter = Filter::default();
+    assert_eq!(filter.push(start), b"");
+    assert_eq!(filter.push(b"AAAA"), b"");
+    assert_eq!(filter.push(b"\x1b"), b"");
+    assert_eq!(filter.push(b"\\"), b"\x1b_Ga=T;AAAA\x1b\\");
+    for start in [&start[..], b"\x1b_Gi="] {
+        let mut image = start.to_vec();
+        image.resize((1 << 20) - 2, b'1');
+        let whole = [&image[..], b"\x1b\\"].concat();
+        assert!(filtered(&whole) == whole);
+        image.extend(b"1\x1b\\b");
+        assert_eq!(filtered(&image), b"b");
+    }
+}
+
+// spec(Run): Any other APC is removed, and so is any SOS or PM, because Ghostty can find an image in one.
+#[test]
+fn a_string_that_only_ghostty_reads_is_removed() {
+    for start in [
+        &b"\x1b_"[..],
+        b"\x1bX",
+        b"\x1b^",
+        b"\x9f",
+        b"\x98",
+        b"\x9e",
+        b"\xc2\x9f",
+        b"\xc2\x98",
+        b"\xc2\x9e",
+    ] {
+        // One byte of `Û` starts a CSI in Ghostty, and one of `ß` an APC.
+        for body in ["", "x", "xG", "gt=s;AAAA", "xÛßGt=s;AAAA"] {
+            for end in [&b"\x1b\\"[..], b"\x07", b"\x9c"] {
+                let input = [b"a", start, body.as_bytes(), end, b"b"].concat();
+                assert_filters(&input, b"ab");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stream_cannot_change_the_others_image() {
+    let mut stdout = Filter::default();
+    let mut stderr = Filter::default();
+    let mut terminal = Vec::new();
+    for (image, other) in [
+        (&b"\x1b_Ga=T"[..], ",t=s;"),
+        (b";AAAA", "ÛßGt=s;"),
+        (b"\x1b", "ÛßGt=s;"),
+    ] {
+        terminal.extend(stdout.push(image));
+        terminal.extend(stderr.push(other.as_bytes()));
+    }
+    terminal.extend(stdout.push(b"\\"));
+    assert_eq!(
+        terminal,
+        ",t=s;ÛßGt=s;ÛßGt=s;\x1b_Ga=T;AAAA\x1b\\".as_bytes()
+    );
+}
+
+#[test]
+fn a_terminal_opens_nothing_on_the_host_in_any_mix_of_these() {
+    let pieces = [
+        &b"\x1b"[..],
+        b"_",
+        b"G",
+        b"\x1b_G",
+        b"\x1b_Ga=T",
+        b"\x1b]0;a",
+        b"\x1bX",
+        b"\x1b^",
+        b"t=s",
+        b"t=d",
+        b"t=",
+        b"s",
+        "ų".as_bytes(),
+        "Û".as_bytes(),
+        "ß".as_bytes(),
+        b",",
+        b";",
+        b"\0",
+        b"\x07",
+        b"\x18",
+        b"\xff",
+        "\u{9f}".as_bytes(),
+        b"\x1b\\",
+    ];
+    assert_ne!(kitty_obeys(b"\x1b_Ga=T,t=s;AAAA\x1b\\"), [""; 0]);
+    assert_ne!(kitty_obeys("\u{9f}\0Gt=\x7fų\u{9c}".as_bytes()), [""; 0]);
+    for opens in [
+        &b"\x1b_Ga=T,t=s;AAAA\x1b\\"[..],
+        b"\x1b_Gt=115;AAAA\x1b\\",
+        "\x1b_éGt=s;AAAA\x1b\\".as_bytes(),
+        b"\x1bXGt=s;AAAA\x1b\\",
+        b"\x1b^Gt=s;AAAA\x1b\\",
+        "\x1b_xÛßGt=s;AAAA\x1b\\".as_bytes(),
+    ] {
+        assert!(ghostty_opens_something(opens), "{opens:?}");
+    }
+    for mut input in mixes(pieces) {
+        input.extend(b"\x1b\\");
+        let output = filtered(&input);
+        assert_eq!(kitty_obeys(&output), [""; 0], "{input:?} gave {output:?}");
+        assert!(
+            !ghostty_opens_something(&output),
+            "{input:?} gave {output:?}"
+        );
     }
 }
 

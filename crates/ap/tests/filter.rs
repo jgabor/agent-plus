@@ -1247,13 +1247,12 @@ fn one_byte_of_a_character_starts_no_sequence_that_the_filter_removes() {
                 let mut split = stdout.push(start.as_bytes());
                 split.extend(stderr.push(&hidden));
                 split.extend(stdout.push(b"B\x1b\\"));
-                let sequence = (introducer, body.to_string());
                 for terminal in BYTE_READERS {
                     let obeys = |bytes: &[u8]| {
                         let read = terminal.reads(bytes);
                         (read.iter()).any(|(kind, read)| {
                             // Ghostty reads on past the BEL in these.
-                            *kind == introducer && read.trim_end_matches('\x07') == sequence.1
+                            *kind == introducer && read.trim_end_matches('\x07') == body
                         })
                     };
                     let in_a_body = start.contains(['P', '\u{90}']);

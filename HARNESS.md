@@ -1215,7 +1215,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask refresh` | Runs the [refresh](#refresh), which proves and merges the `land-needed` PRs that the owner approved, and the PRs that workers handed over |
 | `cargo xtask land <pr>` | Runs the [merge sequence](#merge-sequence) through the squash, under the rules for the owner |
 | `cargo xtask prove <pr> <merge\|prepare\|land> [--keep <file>]` | Proves a PR that changes `xtask/` outside `xtask/tests/` with its own xtask, in its rebased tree, for the [merge sequence](#merge-sequence) |
-| `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr, and first builds the guest's `ap` for a command that builds the Mac's, as [Check tiers](#check-tiers) says. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does |
+| `cargo xtask run [--sandbox \| --sandbox-only] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On Linux, the command [can't use root](#worker). On macOS it runs with no memory limit, and says so on stderr, and first builds the guest's `ap` for a command that builds the Mac's, as [Check tiers](#check-tiers) says. With `--sandbox`, it runs `cargo xtask run <command>` in a sandbox, as `gate --sandbox` does. With `--sandbox-only`, it runs the command itself in a sandbox, where it can use root, and never here |
 | `cargo xtask places [--since <hours>]` | Prints, from the [record of the places](#check-tiers), what took a place in the last 24 hours, or the hours given, by command, and then what holds one now |
 | `cargo xtask nightly` | Runs the [nightly sequence](#nightly-job) |
 | `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) and the second machine's warm disk again at `origin/main`, as the nightly job's `sandbox` and `vm` steps do, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails in either, and 2 when a build fails or `main` has no setup script |
@@ -1793,9 +1793,10 @@ except where it names boat.dev, a fork, or `boat`:
   shared `xtask` directory, so operators and tools can inspect live runs with
   `boat history` even when the command's output is buffered. It removes the
   file when the command exits, and the guard removes it if `xtask` is killed.
-- When each `--sandbox` command finishes, `xtask` appends one JSON line to
-  `sandbox.log` in the shared `xtask` directory. Each record holds `on`
-  (where the command ran: `vm`, `boat.dev`, or `here`), `fork` (the last
+- When each `--sandbox` or `--sandbox-only` command finishes, `xtask` appends
+  one JSON line to `sandbox.log` in the shared `xtask` directory. Each record
+  holds `on` (where the command ran: `vm`, `boat.dev`, or `here`, or `nowhere`
+  when `--sandbox-only` kept it from running here), `fork` (the last
   fork id made, or `null` if none), `command` (the `xtask`
   arguments as an array), `commit` (`HEAD`), and `started` (UTC timestamp,
   `YYYY-MM-DDTHH:MM:SSZ`). It also holds `duration_ms` (elapsed
@@ -1820,6 +1821,21 @@ except where it names boat.dev, a fork, or `boat`:
   command after that tries it again. A fallback for the setup script
   starts no such wait, because only commands at a `HEAD` with another script
   would skip boat.dev for it.
+- A command that `cargo xtask run` starts on Linux, with `--sandbox` or
+  without, can't gain privileges: it has `no_new_privs` set, so `sudo` and
+  every other setuid program stay the caller. A script that is harmless in a
+  sandbox can change the Linux machine when it falls back, and `sudo` there
+  needs no password. The same holds in a sandbox, so a script that needs root
+  fails there too, and not only after a fallback. This stops an accident, and
+  isn't a boundary, because a program can still ask a service that has root,
+  such as Docker, to act for it. The gate's own tests start without the
+  flag, because some of them check that `ap` sets it.
+- For a command that needs root, use `cargo xtask run --sandbox-only
+  <command>`. It runs the command itself in the sandbox's clone, not under
+  `cargo xtask run`, so it can use `sudo` there. When no sandbox gives an exit
+  status, it says why on stderr, and exits 2. It never runs on the Linux
+  machine, and adding `--sandbox` doesn't change that. It tries boat.dev even
+  in the 30 minutes after a fallback, because it has nowhere else to run.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
   installs nothing on the machine.
 

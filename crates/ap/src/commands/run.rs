@@ -6983,18 +6983,6 @@ mod tests {
 
     // spec(MODEL): A recorded model changes nothing that a run passes to the harness.
     #[test]
-    fn a_run_given_up_on_records_the_status_it_exits_with() {
-        let (recorded, record) = io::pipe().unwrap();
-        let record = File::from(OwnedFd::from(record));
-        drop(RecordedExit {
-            record: &record,
-            status: runs::FAILED_STATUS,
-        });
-        drop(record);
-        assert_eq!(io::read_to_string(recorded).unwrap(), "EXITED 125\n");
-    }
-
-    #[test]
     fn recorded_model_changes_nothing_passed_to_the_harness() {
         let settings = Settings {
             agent: agentfile::Agent {
@@ -7023,6 +7011,25 @@ mod tests {
             !argv.iter().any(|arg| arg.contains("claude-opus-5-5")),
             "{argv:?}"
         );
+    }
+
+    #[test]
+    fn a_run_given_up_on_records_the_status_it_exits_with_unless_it_panics() {
+        let recorded = |gives_up: fn()| {
+            let (recorded, record) = io::pipe().unwrap();
+            let record = File::from(OwnedFd::from(record));
+            let _ = std::panic::catch_unwind(|| {
+                let _recorded = RecordedExit {
+                    record: &record,
+                    status: runs::FAILED_STATUS,
+                };
+                gives_up();
+            });
+            drop(record);
+            io::read_to_string(recorded).unwrap()
+        };
+        assert_eq!(recorded(|| ()), "EXITED 125\n");
+        assert_eq!(recorded(|| panic!("a bug")), "");
     }
 
     #[test]

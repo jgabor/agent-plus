@@ -3624,31 +3624,28 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
 /// The kernel gives an error, and doesn't suspend, a process that sets the
 /// modes of its terminal from the background once nothing in its session is
 /// left to resume it. So `ap run` gives up on a run that has its log.
-// spec(ap ps): A run that has ended shows `exited ?` until its `ap run` records the exit status.
+// spec(ap ps): It adds each run's status: `running`, or `exited` and the run's exit status.
 #[test]
 fn a_run_that_can_t_set_up_your_terminal_records_its_exit_status() {
     let scratch = scratch("orphaned");
     scratch.build("open", &fake(""));
     let (_controller, terminal) = open_terminal(size(24, 80)).unwrap();
-    // `--foreground` leaves `ap run` in the job's process group.
+    // `ap run` starts once the shell that started the job has ended.
+    // `--foreground` leaves it in the job's process group.
+    let timeout = TIMEOUT.as_secs();
     let job = format!(
-        "read -r go <go
-        timeout --foreground -k 10 {} \"$1\" run open 2>said
-        echo $? >ended",
-        TIMEOUT.as_secs()
+        "while kill -0 $2 2>/dev/null; do sleep 0.01; done
+        timeout --foreground -k 10 {timeout} \"$1\" run open 2>said
+        echo $? >status"
     );
     fs::write(scratch.root.join("job"), job).unwrap();
     let mut command = Command::new("sh");
-    // The shell that starts the job has ended before `ap run` starts.
     command
         .arg("-c")
-        .arg(
-            "mkfifo go ended
-            sh -c 'set -m; sh job \"$0\" &' \"$0\"
-            echo >go
-            read -r status <ended
-            exit $status",
-        )
+        .arg(format!(
+            "sh -c 'set -m; sh job \"$0\" $$ &' \"$0\"
+            exec sleep {timeout}"
+        ))
         .arg(guest_binary::ap())
         .current_dir(&scratch.root)
         .env_clear()
@@ -3660,17 +3657,21 @@ fn a_run_that_can_t_set_up_your_terminal_records_its_exit_status() {
         .stderr(terminal.try_clone().unwrap());
     // SAFETY: `take_terminal` only makes system calls.
     unsafe { command.pre_exec(take_terminal) };
-    let status = Started(command.spawn().unwrap()).0.wait().unwrap();
-    let said = fs::read_to_string(scratch.root.join("said")).unwrap();
-    assert_eq!(status.code(), Some(FAILED), "{said}");
+    // The terminal's session lasts as long as this shell.
+    let _shell = Started(command.spawn().unwrap());
+    let read = |name| fs::read_to_string(scratch.root.join(name)).unwrap_or_default();
+    wait_until(|| read("status").ends_with('\n'), "`ap run` didn't end");
+    let said = read("said");
+    assert_eq!(read("status"), format!("{FAILED}\n"), "{said}");
     assert!(said.contains("can't set up your terminal"), "{said}");
 
-    // The run is active until its run process, which outlives this `ap run`,
-    // has ended too.
-    wait_until(|| scratch.ps().is_empty(), "the run process didn't end");
-    let runs = scratch.ps_all();
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0][3..], ["exited", "125"], "{runs:?}");
+    // The run is active until its run process has ended too.
+    let statuses = || -> Vec<String> {
+        let runs = scratch.ps_all();
+        runs.iter().map(|run| run[3..].join(" ")).collect()
+    };
+    wait_until(|| statuses() != ["running"], "the run process didn't end");
+    assert_eq!(statuses(), ["exited 125"]);
 }
 
 /// Fails unless `output` is a success that printed `stdout` and nothing on

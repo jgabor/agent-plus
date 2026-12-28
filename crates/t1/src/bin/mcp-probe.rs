@@ -113,6 +113,13 @@
 //! and the next line that either client printed. A client that no click
 //! reached keeps its windows until the machine powers off.
 //!
+//! With `x11-grab` as its argument, it starts `/x11-client grab` before
+//! anything starts the desktop, and lists the windows until the client's
+//! shows. It calls `pointer_move` until X has the pointer in that window, and
+//! then `click` at 10 and 10. It prints the list and the click's answer as
+//! above, then `x11`, its length, a newline, and what `/x11-client` printed
+//! after its window's ID, until it exited.
+//!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
 //! move the pointer off the screen, which the host refuses, and type `h`,
@@ -350,12 +357,9 @@ fn x11() -> Vec<u8> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::ConnectionExt as _;
 
-    let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
-        .spawn()
-        .unwrap();
     // The client names its window once X has answered it, which only its
     // own connection can have started.
-    let mut said = BufReader::new(x11.stdout.take().unwrap());
+    let (x11, mut said) = x11_client(&[]);
     let window = x11_id(&mut said, "window");
     let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
     let mut stdout = framed("answer", &shown);
@@ -397,10 +401,7 @@ fn x11_keys() -> Vec<u8> {
     ask(&call("windows", "{}"));
     // XWayland answers a connection once it is ready.
     let (display, _) = x11rb::connect(None).unwrap();
-    let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
-        .spawn()
-        .unwrap();
-    let mut keys = BufReader::new(x11.stdout.take().unwrap());
+    let (mut x11, mut keys) = x11_client(&[]);
     let window = x11_id(&mut keys, "window");
     windows_until(|said| said.contains(r#""title":"x11-client""#));
     let pid = libc::pid_t::try_from(x11.id()).unwrap();
@@ -506,6 +507,7 @@ fn x11_menu() -> Vec<u8> {
     // XWayland answers a connection once it is ready.
     let (display, screen) = x11rb::connect(None).unwrap();
     let root = display.setup().roots[screen].root;
+    let pointed = |menu, x, y| pointed(&display, root, menu, x, y);
     let shown = |count: usize| {
         windows_until(|said| said.matches(r#""title":"x11-client""#).count() == count);
     };
@@ -531,23 +533,6 @@ fn x11_menu() -> Vec<u8> {
     shown(3);
     // So the last wait for the focus sees no focus from before this.
     unfocused(&display, other_window);
-    // X has the pointer in a menu only once the compositor gives the menu's
-    // surface the pointer, which takes a buffer the compositor has, and
-    // XWayland hears of it only after the compositor draws what it has.
-    // Until then X has the pointer at the last point it heard of, which may
-    // be in the menu too, so the point counts as well. X finds the menu
-    // under the point by its own places and stack, which change before the
-    // compositor's. So no surface may cover the points, `x` and `y` and the
-    // one beside it, until the compositor has the menu where X does.
-    let pointed = |menu: u32, x: i16, y: i16| {
-        for x in [x, x + 1].into_iter().cycle() {
-            ask(&call("pointer_move", &format!(r#"{{"x":{x},"y":{y}}}"#)));
-            let pointer = display.query_pointer(root).unwrap().reply().unwrap();
-            if (pointer.child, pointer.root_x, pointer.root_y) == (menu, x, y) {
-                break;
-            }
-        }
-    };
     // With no event mask, a client message goes to the window's own client.
     let moved = |menu: u32, x: u32, y: u32, raise: bool| {
         let data = [x, y, raise.into(), 0, 0];
@@ -622,6 +607,56 @@ fn x11_menu() -> Vec<u8> {
     stdout
 }
 
+/// Clicks the window of an X11 client that holds the X server until then, as
+/// the module says, and returns what it prints.
+#[cfg(target_os = "linux")]
+fn x11_grab() -> Vec<u8> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (mut x11, mut said) = x11_client(&["grab"]);
+    let window = x11_id(&mut said, "window");
+    let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
+    let (display, _) = x11rb::connect(None).unwrap();
+    // The window manager has put the window in a frame.
+    let tree = display.query_tree(window).unwrap().reply().unwrap();
+    pointed(&display, tree.root, tree.parent, 10, 10);
+    let mut stdout = framed("answer", &shown);
+    let clicked = ask(&call("click", r#"{"x":10,"y":10}"#));
+    stdout.extend(framed("answer", &clicked));
+    let mut rest = Vec::new();
+    said.read_to_end(&mut rest).unwrap();
+    x11.wait().unwrap();
+    stdout.extend(framed("x11", &rest));
+    stdout
+}
+
+/// Moves the pointer to `x` and `y`, or to the point on its right, until X
+/// has it there, in `child`, one of the root window `root`'s children. X has
+/// the pointer in a window only once the compositor gives the window's
+/// surface the pointer, which takes a buffer the compositor has, and
+/// XWayland hears of it only after the compositor draws what it has. Until
+/// then X has the pointer at the last point it heard of, which may be in the
+/// window too, so the point counts as well. X finds the window under the
+/// point by its own places and stack, which change before the compositor's.
+/// So no surface may cover the two points until the compositor has the window
+/// where X does.
+#[cfg(target_os = "linux")]
+fn pointed(
+    display: &impl x11rb::protocol::xproto::ConnectionExt,
+    root: u32,
+    child: u32,
+    x: i16,
+    y: i16,
+) {
+    for x in [x, x + 1].into_iter().cycle() {
+        ask(&call("pointer_move", &format!(r#"{{"x":{x},"y":{y}}}"#)));
+        let pointer = display.query_pointer(root).unwrap().reply().unwrap();
+        if (pointer.child, pointer.root_x, pointer.root_y) == (child, x, y) {
+            break;
+        }
+    }
+}
+
 /// Waits until X's input focus is on `window`, and checks that X says the
 /// window is active. The compositor gives it the focus on its own connection
 /// to X, and keys and clicks on XWayland's to the compositor, so what should
@@ -667,6 +702,17 @@ fn x11_id(said: &mut impl BufRead, name: &str) -> u32 {
         .and_then(|rest| rest.strip_prefix(' '))
         .and_then(|id| id.trim_end().parse().ok())
         .unwrap_or_else(|| panic!("{line:?}"))
+}
+
+/// Starts `/x11-client` with `args`, and returns it, and its stdout.
+#[cfg(target_os = "linux")]
+fn x11_client(args: &[&str]) -> (Child, BufReader<ChildStdout>) {
+    let mut client = (Command::new("/x11-client").args(args))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = BufReader::new(client.stdout.take().unwrap());
+    (client, said)
 }
 
 /// Starts `/window-client` with `args`, which begin with the width and the
@@ -989,6 +1035,10 @@ fn main() {
     }
     if argument == "x11-menu" {
         io::stdout().write_all(&x11_menu()).unwrap();
+        return;
+    }
+    if argument == "x11-grab" {
+        io::stdout().write_all(&x11_grab()).unwrap();
         return;
     }
     if argument == "batch" {

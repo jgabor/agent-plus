@@ -894,6 +894,27 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     );
 }
 
+// spec(OS): An X11 app that grabs the X server doesn't stop the desktop, because the compositor ends a grab that keeps it waiting for X.
+#[test]
+fn a_click_reaches_an_x11_app_that_holds_the_x_server_until_a_button_is_released() {
+    let (status, stdout, stderr) = boot_compositor("x11-grab", &["x11-client"]);
+    let (answers, rest) = frames(&stdout, "answer");
+    let (x11, rest) = frames(rest, "x11");
+    assert_eq!(
+        (status, answers.len(), x11.len(), rest),
+        (Some(0), 2, 1, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = answers.into_iter().map(result).collect();
+    assert_eq!(
+        listed(&results[0]),
+        ["1 x11-client x11-client 0 0 300 200 true"]
+    );
+    assert_eq!(text(&results[1], &["content", "0", "text"]), SETTLED);
+    assert_eq!(String::from_utf8_lossy(x11[0]), "click 10 10\n", "{stderr}");
+}
+
 // spec(OS): A window's popups, such as its menus and tooltips, show over it, where its app puts them.
 // spec(OS): As an X11 app moves or restacks its menus and tooltips, they move and restack on the screen.
 // spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.

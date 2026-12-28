@@ -7,6 +7,9 @@
 //! <height>` after any menu arguments, it opens a second window of that size,
 //! like the first but filled with `0x9933cc`. Once it has asked X to map its
 //! windows, it prints `window <id>` for each window, with its ID in decimal.
+//! With `grab` before its other arguments, it grabs the X server before it
+//! opens its windows, and lets go only as it exits after a click, as old drag
+//! code does.
 //! When any `<x> <y> <width> <height>` arguments are given, it then waits
 //! until its windows are mapped, opens an override-redirect window for each,
 //! as an app opens a menu, the first filled with `0xcc6633` and the second
@@ -38,14 +41,16 @@ fn main() {
     use x11rb::wrapper::ConnectionExt as _;
 
     const NAME: &[u8] = b"x11-client\0";
-    let numbers: Vec<u16> = (std::env::args().skip(1))
+    let mut args = std::env::args().skip(1).peekable();
+    let grab = args.next_if(|arg| arg == "grab").is_some();
+    let numbers: Vec<u16> = args
         .map(|number| number.parse().expect("a number"))
         .collect();
     let (menus, rest) = numbers.as_chunks::<4>();
     let second: Option<[u16; 2]> = rest.try_into().ok();
     assert!(
         menus.len() <= 2 && (second.is_some() || rest.is_empty()),
-        "usage: x11-client [x y width height [x y width height]] [width height]"
+        "usage: x11-client [grab] [x y width height [x y width height]] [width height]"
     );
     let (connection, screen) = x11rb::connect(None).unwrap_or_else(|error| {
         eprintln!("x11-client: can't connect to the display: {error}");
@@ -86,6 +91,9 @@ fn main() {
             .atom
     };
     let (net_wm_name, utf8) = (atom(b"_NET_WM_NAME"), atom(b"UTF8_STRING"));
+    if grab {
+        connection.grab_server().unwrap();
+    }
     let sizes = [[300, 200]].into_iter().chain(second);
     let windows: Vec<u32> = (sizes.zip([0x0033_66cc, 0x0099_33cc]))
         .map(|([width, height], color)| {
@@ -165,6 +173,10 @@ fn main() {
             Event::KeyPress(key) => say(key, 1),
             Event::KeyRelease(key) => say(key, 0),
             Event::ButtonRelease(button) => {
+                if grab {
+                    connection.ungrab_server().unwrap();
+                    connection.flush().unwrap();
+                }
                 println!("click {} {}", button.event_x, button.event_y);
                 return;
             }
